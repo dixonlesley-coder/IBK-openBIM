@@ -12,7 +12,7 @@
 use semver::Version;
 
 /// GitHub repository that publishes releases (set by the release workflow; the public app repository by default).
-pub const DEFAULT_REPO: &str = "Kentucky-ai/opentakeoff";
+pub const DEFAULT_REPO: &str = "dixonlesley-coder/IBK-openBIM";
 /// The rolling release that holds `beta.json`.
 pub const BETA_RELEASE_TAG: &str = "updater-beta";
 /// How often a running app looks for updates (it also looks shortly after start).

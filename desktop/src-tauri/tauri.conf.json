@@ -45,9 +45,9 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/Kentucky-ai/opentakeoff/releases/latest/download/latest.json"
+        "https://github.com/dixonlesley-coder/IBK-openBIM/releases/latest/download/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEyMDVDMzVFNjg4MDMxQzkKUldUSk1ZQm9Yc01GRXAwUDVKNlNMY0ZXeEFoUklWSlloNjJrZmRtVjdXYXZYbHphQTdYYW9DeUoK",
+      "pubkey": "REPLACE_WITH_UPDATER_PUBLIC_KEY",
       "windows": { "installMode": "passive" }
     }
   }

@@ -25,15 +25,13 @@ name: Desktop release
 on:
   push:
     tags: ['v*']
-    branches: [main]          # every merge to main is a release the installed apps update to (owner 2026-12-01)
-    paths-ignore: ['docs/**', '**/*.md', 'e2e/**', 'evals/**', '.github/ISSUE_TEMPLATE/**']
   workflow_dispatch:
     inputs:
       channel:
         description: 'beta = next patch as a pre-release; stable = the version in tauri.conf.json'
         type: choice
         options: [beta, stable]
-        default: beta
+        default: stable
 
 permissions:
   contents: read
@@ -45,8 +43,7 @@ concurrency:
 
 jobs:
   plan:
-    # the public repository releases; the private one may dispatch a signed build to test it (nothing is published there)
-    if: github.repository == 'Kentucky-ai/opentakeoff' || (github.repository == 'Kentucky-ai/opentakeoff-premium' && github.event_name == 'workflow_dispatch')
+    if: github.repository == 'dixonlesley-coder/IBK-openBIM' || github.repository == 'Kentucky-ai/opentakeoff' || (github.repository == 'Kentucky-ai/opentakeoff-premium' && github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     outputs:
       channel: ${{ steps.plan.outputs.channel }}
@@ -110,8 +107,6 @@ jobs:
             arch: x86_64
             bundles: app        # its disk image is made by the step after Build (no mount)
     runs-on: ${{ matrix.os }}
-    # Azure trusts GitHub's sign-in token from this environment only (Windows signing; no stored secret)
-    environment: release
     permissions:
       contents: read
       id-token: write
@@ -129,8 +124,8 @@ jobs:
       UPDATER_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       APPLE_CERTIFICATE_B64: ${{ secrets.APPLE_CERTIFICATE }}
-      # Azure Artifact Signing (Windows): ids, not secrets. On since the 'opentakeoff' certificate profile exists (CN=Kentucky AI).
-      AZURE_SIGNING: 'on'
+      # Azure Artifact Signing (Windows): only active on Kentucky-ai/opentakeoff where the OIDC trust is registered.
+      AZURE_SIGNING: ${{ github.repository == 'Kentucky-ai/opentakeoff' && 'on' || 'off' }}
       AZURE_TENANT_ID: f56f8b1a-bdc1-4f24-b88f-1b8b952d0cca
       AZURE_CLIENT_ID: 43f8e7f0-38b1-40ff-83e6-83a612896695
       AZURE_SIGNING_ENDPOINT: https://eus.codesigning.azure.net/
@@ -412,7 +407,7 @@ jobs:
 
   publish:
     needs: [plan, build]
-    if: github.repository == 'Kentucky-ai/opentakeoff'
+    if: github.repository == 'dixonlesley-coder/IBK-openBIM' || github.repository == 'Kentucky-ai/opentakeoff'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -435,10 +430,10 @@ jobs:
       - name: Release notes
         run: |
           {
-            echo "OpenTakeoff $VERSION ($CHANNEL) built from ${GITHUB_SHA::12}."
+            echo "IBK-openBIM $VERSION ($CHANNEL) built from ${GITHUB_SHA::12}."
             echo
-            echo "Windows: OpenTakeoff_*-setup.exe (or the .msi). macOS: the .dmg for your Mac (aarch64 = Apple silicon, x64 = Intel)."
-            echo "Linux: the .AppImage or the .deb. Unsigned builds: see the first-launch notes in desktop/RELEASING.md."
+            echo "Windows: *-setup.exe (or .msi). macOS: .dmg for your Mac (aarch64 = Apple silicon, x64 = Intel)."
+            echo "Linux: .AppImage or .deb. Unsigned builds: see the first-launch notes in desktop/RELEASING.md."
           } > notes.md
       - name: Update manifest
         if: needs.plan.outputs.signed == 'true'
@@ -448,7 +443,7 @@ jobs:
             --notes "$(head -1 notes.md)" --out "dist/$MANIFEST" dist
       - name: Create the release
         run: |
-          args=(--title "OpenTakeoff $VERSION" --notes-file notes.md --target "$GITHUB_SHA")
+          args=(--title "$VERSION" --notes-file notes.md --target "$GITHUB_SHA")
           if [ "$CHANNEL" = beta ]; then args+=(--prerelease); else args+=(--latest); fi
           # GitHub's API sometimes answers 500 here. Try again; if the release was made before the error, finish its uploads.
           for attempt in 1 2 3 4; do
