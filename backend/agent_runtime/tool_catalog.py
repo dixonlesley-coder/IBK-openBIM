@@ -341,3 +341,14 @@ def fixed_project_list():
     return stable_enabled() and claude.hosted_enabled()
 # the takeoff check's own fixes (propose_missed_items) and a condition's printed mounting height (2026-12-04)
 GROUPS["measurement"].update(("propose_missed_items", "set_condition_height"))
+# iSystem Engineered MEP & Bidirectional IFC4 tools (mep_mcp_tools.py)
+GROUPS["measurement"].update((
+    "mep_get_summary", "mep_list_issues", "mep_list_clashes", "mep_get_panel_schedule",
+    "mep_get_equipment_schedule", "mep_get_bom", "mep_get_riser_layout", "mep_get_electrical_sld",
+    "mep_propose_building_levels", "mep_propose_rooms", "mep_propose_network_runs",
+    "mep_propose_elevation_offset", "mep_propose_electrical_panels", "mep_propose_from_takeoff",
+    "mep_propose_from_plan_vectors", "mep_solve", "mep_sync_electrical_duties",
+    "mep_import_mechx", "mep_import_ifc",
+))
+GROUPS["estimating"].add("mep_propose_bom_to_estimate")
+GROUPS["deliverables"].update(("mep_export_ifc", "mep_export_calc_report"))

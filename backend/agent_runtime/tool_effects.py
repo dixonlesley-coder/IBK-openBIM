@@ -280,6 +280,17 @@ _group("export_bidsheet export_condition_report export_proposal export_takeoff e
        prerequisites=("project_access", "source_revision"))
 _group("rfi_email rfi_package", R, coverage=Coverage.FILTERED)
 
+# iSystem Engineered MEP & Bidirectional IFC4 tools (mep_mcp_tools.py)
+_group("mep_get_summary mep_get_panel_schedule mep_get_equipment_schedule mep_get_riser_layout mep_get_electrical_sld",
+       R, coverage=Coverage.STATE)
+_group("mep_list_issues mep_list_clashes mep_get_bom", R, coverage=Coverage.FILTERED)
+_group("mep_propose_building_levels mep_propose_rooms mep_propose_network_runs mep_propose_elevation_offset "
+       "mep_propose_electrical_panels mep_propose_from_takeoff mep_propose_from_plan_vectors "
+       "mep_propose_bom_to_estimate mep_sync_electrical_duties mep_import_ifc",
+       R, P, coverage=Coverage.OPERATION, prerequisites=("project_access", "project_edit_access"))
+_group("mep_solve mep_import_mechx", R, M, coverage=Coverage.OPERATION, prerequisites=("project_access",))
+_group("mep_export_ifc mep_export_calc_report", R, Effect.EXPORT, prerequisites=("project_access",))
+
 
 def bind_contracts(specs: list[dict]) -> None:
     """Require complete coverage so new tools cannot inherit a read default."""

@@ -22,7 +22,8 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[1]
 # The modules whose specs and handlers build tool requests (agent_tools imports the rest of the registry from these).
 TOOL_SOURCES = ("agent_tools.py", "reading/tool_specs.py", "learning_agent_tools.py", "specifications/tool_specs.py",
-                "estimating_workspace_tools.py", "library_intake_tools.py", "inbox_tools.py", "trade_suites_tools.py")
+                "estimating_workspace_tools.py", "library_intake_tools.py", "inbox_tools.py", "trade_suites_tools.py",
+                "mep_mcp_tools.py")
 CONTRACTS = ("agent_runtime/estimating_workspace_contracts.json", "agent_runtime/trade_suite_contracts.json",
              "agent_runtime/domain_contracts.json")
 
@@ -252,6 +253,17 @@ ALLOWED: tuple[str, ...] = (
     "/api/projects/{x}/learning-agent/review",
     "/api/projects/{x}/learning-agent/workflows",
     "/api/projects/{x}/library",
+    "/api/projects/{x}/mep",
+    "/api/projects/{x}/mep/clashes",
+    "/api/projects/{x}/mep/export/calc-report",
+    "/api/projects/{x}/mep/ifc/export",
+    "/api/projects/{x}/mep/ifc/import-mep",
+    "/api/projects/{x}/mep/ifc/{x}",
+    "/api/projects/{x}/mep/import-mechx",
+    "/api/projects/{x}/mep/push-estimate",
+    "/api/projects/{x}/mep/seed-from-takeoff",
+    "/api/projects/{x}/mep/solve",
+    "/api/projects/{x}/mep/sync-duties",
     "/api/projects/{x}/model-records",
     "/api/projects/{x}/parse",
     "/api/projects/{x}/parse-estimate",

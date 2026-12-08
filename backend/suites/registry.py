@@ -30,18 +30,18 @@ DEFINITIONS = {
     # server-side (no model call). Counting is automatic; pricing the fixtures and rough-in is not.
     "plumbing": SuiteDefinition("plumbing", "1", ("plumbing",),
         ("count",), ("fixture_count",), None, ("trade_takeoff",),
-        ("schedule_qty_check",), ("condition_report", "fixture_counts"),
+        ("schedule_qty_check",), ("condition_report", "fixture_counts", "mep_hydraulics", "riser_schematic", "mep_bom"),
         True, "automatic_fixture_counts", "experimental",
-        ("fixture_schedule", "tag_counts", "schedule_qty_check", "needs_you")),
+        ("fixture_schedule", "tag_counts", "schedule_qty_check", "mep_water_sizing", "mep_drainage_storm", "mep_bom_bridge", "needs_you")),
     # Electrical: devices by the symbol sweep seeded on the indexed legend (as every trade), tagged light fixtures by
     # trade_takeoff, drawn conduit and wire by the systems tools; panels from the indexed schedules (2026-10-29: the
     # one-call electrical_takeoff and its own legend reader are gone).
     "electrical": SuiteDefinition("electrical", "1", ("electrical", "lighting"),
         ("count", "linear"), ("device_count", "light_fixture", "branch_wire", "conduit"), None,
         ("symbol_sweep", "trade_takeoff"), ("schedule_qty_check", "circuit_coverage"),
-        ("condition_report", "device_counts", "wire_conduit_lf"),
+        ("condition_report", "device_counts", "wire_conduit_lf", "panel_schedule", "sld_schematic", "mep_bom"),
         True, "automatic_device_counts_estimated_wire", "experimental",
-        ("legend_devices", "panel_schedules", "circuits", "branch_wire", "conduit", "light_fixtures", "needs_you")),
+        ("legend_devices", "panel_schedules", "circuits", "branch_wire", "conduit", "light_fixtures", "puil_electrical_solve", "mep_duty_sync", "mep_bom_bridge", "needs_you")),
     # Doors & Windows (2026-10-18): doors_windows_takeoff reads the door and window schedules and the tags on the plans.
     # Counts are automatic; hardware pricing, glazing specs and installation labor are not.
     "doors_windows": SuiteDefinition("doors_windows", "1", ("doors_windows", "doors", "windows"),
@@ -90,6 +90,59 @@ DEFINITIONS = {
         ("ceiling_types", "tiles", "main_runners", "cross_tees", "hangers", "wall_angle")),
 }
 
+# iSystem MEP Engineering Suites (CSI Divisions 21, 22, 23, 26): kept in MEP_DEFINITIONS so company switchable
+# DEFINITIONS / catalog() retain their exact 11-suite contract while MEP endpoints, estimating bridges and guidance
+# inspect full specialty definitions.
+MEP_DEFINITIONS = {
+    "hvac": SuiteDefinition(
+        "hvac", "1", ("mechanical", "hvac"),
+        ("area", "linear", "count"), ("duct_run", "air_terminal", "hvac_equipment", "room_load"),
+        "isystem.mep.v1", ("mep_seed_from_takeoff", "mep_solve", "mep_push_estimate"),
+        ("sni_ventilation_check", "terminal_face_velocity", "duct_static_fan_duty"),
+        ("condition_report", "duct_sizing", "cooling_loads", "riser_schematic", "calc_report", "mep_bom"),
+        True, "engineered_mep_workflow", "experimental",
+        ("room_ventilation", "cooling_load", "duct_sizing", "duct_static", "fan_duty", "mep_bom_bridge", "verify_review"),
+    ),
+    "fire_protection": SuiteDefinition(
+        "fire_protection", "1", ("fire sprinkler", "fire protection"),
+        ("linear", "count"), ("sprinkler_pipe", "standpipe_hydrant", "fire_head_valve", "fire_pump_tank"),
+        "isystem.mep.v1", ("mep_seed_from_takeoff", "mep_solve", "mep_push_estimate"),
+        ("sni_sprinkler_hydraulics", "standpipe_residual_pressure", "fire_water_reserve", "fire_pressure_class"),
+        ("condition_report", "fire_hydraulics", "fire_zones", "riser_schematic", "calc_report", "mep_bom"),
+        True, "engineered_mep_workflow", "experimental",
+        ("hazard_classification", "sprinkler_sizing", "standpipe_hydraulics", "fire_zones", "fire_pump_rating", "fire_reserve", "mep_bom_bridge", "verify_review"),
+    ),
+    "plumbing_engineering": SuiteDefinition(
+        "plumbing_engineering", "1", ("plumbing",),
+        ("linear", "count"), ("water_pipe", "drainage_vent_pipe", "storm_pipe", "plumbing_fixture_equipment"),
+        "isystem.mep.v1", ("mep_seed_from_takeoff", "mep_solve", "mep_push_estimate"),
+        ("sni_hunter_ubap", "residual_pressure_solve", "manning_drainage_slope", "water_reserve"),
+        ("condition_report", "water_hydraulics", "pressure_heatmap", "riser_schematic", "calc_report", "mep_bom"),
+        True, "engineered_mep_workflow", "experimental",
+        ("water_supply_sizing", "pressure_solve", "prv_zoning", "tank_fill_reserve", "drainage_vent_sizing", "storm_sizing", "hot_water_recirc", "mep_bom_bridge", "verify_review"),
+    ),
+    "electrical_engineering": SuiteDefinition(
+        "electrical_engineering", "1", ("electrical", "lighting"),
+        ("linear", "count"), ("panelboard", "feeder_cable", "branch_circuit", "protective_device"),
+        "isystem.mep.v1", ("mep_seed_from_takeoff", "mep_solve", "mep_push_estimate"),
+        ("puil_cable_ampacity", "voltage_drop_cumulative", "fault_ads_selectivity", "genset_step_load"),
+        ("condition_report", "panel_schedule", "sld_schematic", "calc_report", "mep_bom"),
+        True, "engineered_mep_workflow", "experimental",
+        ("mep_duty_sync", "puil_cable_breaker_sizing", "fault_study", "selectivity_check", "genset_mv_study", "mep_bom_bridge", "verify_review"),
+    ),
+}
+
+ALL_DEFINITIONS = {**DEFINITIONS, **MEP_DEFINITIONS}
+
 
 def catalog():
     return [asdict(definition) for definition in DEFINITIONS.values()]
+
+
+def mep_catalog():
+    return [asdict(definition) for definition in MEP_DEFINITIONS.values()]
+
+
+def get_definition(suite_id: str) -> SuiteDefinition | None:
+    return ALL_DEFINITIONS.get(suite_id)
+

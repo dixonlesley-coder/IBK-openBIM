@@ -372,6 +372,20 @@ def sheets_of(doc) -> list:
 
 
 def convert(src: str, dst: str, texts_out: str | None = None) -> dict:
+    from pathlib import Path
+    import tempfile
+
+    src_path = Path(src)
+    if src_path.suffix.lower() == ".dwg":
+        import dwg_converter
+        with tempfile.TemporaryDirectory(prefix="otp-dwg2dxf-") as td:
+            res = dwg_converter.OdaDwgConverter().to_dxf(src_path, td)
+            if not res.is_ok or not res.dxf_path:
+                raise ValueError(res.message or "DWG conversion failed")
+            report = convert(res.dxf_path, dst, texts_out=texts_out)
+            report["converted_from"] = "dwg"
+            return report
+
     recovered = 0
     try:
         doc = ezdxf.readfile(src)

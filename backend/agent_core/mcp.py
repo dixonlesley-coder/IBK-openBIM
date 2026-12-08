@@ -52,6 +52,16 @@ _STAGE = {
     "estimate_summary": "revise",
     # what goes out to the GC and the vendors goes with the hand-off
     "draft_proposal_email": "handoff", "draft_po": "handoff",
+    # iSystem Engineered MEP & Bidirectional IFC4
+    "mep_get_summary": "setup", "mep_list_issues": "setup", "mep_list_clashes": "setup",
+    "mep_get_panel_schedule": "setup", "mep_get_equipment_schedule": "setup", "mep_get_bom": "setup",
+    "mep_get_riser_layout": "setup", "mep_get_electrical_sld": "setup",
+    "mep_propose_building_levels": "setup", "mep_import_mechx": "setup", "mep_import_ifc": "setup",
+    "mep_propose_rooms": "measure", "mep_propose_network_runs": "measure",
+    "mep_propose_electrical_panels": "measure", "mep_propose_from_takeoff": "measure",
+    "mep_propose_from_plan_vectors": "measure", "mep_solve": "measure", "mep_sync_electrical_duties": "measure",
+    "mep_propose_elevation_offset": "revise",
+    "mep_propose_bom_to_estimate": "handoff", "mep_export_ifc": "handoff", "mep_export_calc_report": "handoff",
 }
 
 

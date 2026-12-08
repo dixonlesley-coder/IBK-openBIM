@@ -3390,6 +3390,8 @@ from inbox_tools import TOOLS as INBOX_TOOLS
 TOOLS.extend(INBOX_TOOLS)
 from trade_suites_tools import TOOLS as TRADE_SUITE_TOOLS
 TOOLS.extend(TRADE_SUITE_TOOLS)
+from mep_mcp_tools import TOOLS as MEP_TOOLS, HANDLERS as MEP_HANDLERS
+TOOLS.extend(MEP_TOOLS)
 
 bind_contracts(TOOLS)
 BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOLS}
@@ -6083,7 +6085,7 @@ _HANDLERS = {"library_attachments": _h_library_attachments, "tool_catalog": _h_t
              "attachments": _h_attachments, "start_parse": _h_start_parse, "parse_status": _h_parse_status,
              "quantity_check": _h_quantity_check, "company_setup_draft": _h_company_setup_draft,
              "run_takeoff": _h_run_takeoff, "takeoff_method": _h_takeoff_method, "object_takeoff": _h_object_takeoff,
-             "missed_items": _h_missed_items}
+             "missed_items": _h_missed_items, **MEP_HANDLERS}
 
 
 # ── action summaries (what the widget shows above the reply) ─────────────────

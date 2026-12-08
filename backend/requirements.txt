@@ -48,5 +48,9 @@ pillow==13.0.0
 boto3>=1.35,<2  # shared R2 workspace files in explicit replica mode
 psutil==7.2.2  # BSD-3; process trees, memory and pid checks on Windows/macOS (platform_compat.py)
 
+# Bidirectional IFC4 BIM import/export & storey GLB mesh generation (backend/mep_ifc/)
+ifcopenshell>=0.8.0  # LGPL-3.0-or-later; unmodified dynamic library for IFC2x3/IFC4/IFC4x3 geometry & psets
+trimesh>=4.0        # MIT; pure-Python GLB/glTF mesh assembly for 3D viewer & storey floor cuts
+
 # Deterministic reading engines (permissive, pinned runtime).
 -r requirements-reading.txt

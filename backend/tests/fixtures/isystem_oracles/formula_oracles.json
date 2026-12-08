@@ -1,0 +1,3949 @@
+{
+  "darcy_weisbach": {
+    "constants": {
+      "standard_gravity": 9.81,
+      "default_water_density": 1000.0,
+      "default_kinematic_viscosity": 0.000001004,
+      "laminar_reynolds_limit": 2300.0
+    },
+    "friction_factor_cases": [
+      {
+        "reynolds": 0.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.0,
+        "colebrook": 0.0
+      },
+      {
+        "reynolds": 0.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.0,
+        "colebrook": 0.0
+      },
+      {
+        "reynolds": 0.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.0,
+        "colebrook": 0.0
+      },
+      {
+        "reynolds": 0.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.0,
+        "colebrook": 0.0
+      },
+      {
+        "reynolds": 0.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.0,
+        "colebrook": 0.0
+      },
+      {
+        "reynolds": 0.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.0,
+        "colebrook": 0.0
+      },
+      {
+        "reynolds": 500.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.128,
+        "colebrook": 0.128
+      },
+      {
+        "reynolds": 500.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.128,
+        "colebrook": 0.128
+      },
+      {
+        "reynolds": 500.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.128,
+        "colebrook": 0.128
+      },
+      {
+        "reynolds": 500.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.128,
+        "colebrook": 0.128
+      },
+      {
+        "reynolds": 500.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.128,
+        "colebrook": 0.128
+      },
+      {
+        "reynolds": 500.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.128,
+        "colebrook": 0.128
+      },
+      {
+        "reynolds": 1500.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.042666666666666665,
+        "colebrook": 0.042666666666666665
+      },
+      {
+        "reynolds": 1500.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.042666666666666665,
+        "colebrook": 0.042666666666666665
+      },
+      {
+        "reynolds": 1500.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.042666666666666665,
+        "colebrook": 0.042666666666666665
+      },
+      {
+        "reynolds": 1500.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.042666666666666665,
+        "colebrook": 0.042666666666666665
+      },
+      {
+        "reynolds": 1500.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.042666666666666665,
+        "colebrook": 0.042666666666666665
+      },
+      {
+        "reynolds": 1500.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.042666666666666665,
+        "colebrook": 0.042666666666666665
+      },
+      {
+        "reynolds": 2300.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.02782608695652174,
+        "colebrook": 0.02782608695652174
+      },
+      {
+        "reynolds": 2300.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.02782608695652174,
+        "colebrook": 0.02782608695652174
+      },
+      {
+        "reynolds": 2300.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.02782608695652174,
+        "colebrook": 0.02782608695652174
+      },
+      {
+        "reynolds": 2300.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.02782608695652174,
+        "colebrook": 0.02782608695652174
+      },
+      {
+        "reynolds": 2300.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.02782608695652174,
+        "colebrook": 0.02782608695652174
+      },
+      {
+        "reynolds": 2300.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.02782608695652174,
+        "colebrook": 0.02782608695652174
+      },
+      {
+        "reynolds": 2301.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.04865288463643809,
+        "colebrook": 0.047276783996592416
+      },
+      {
+        "reynolds": 2301.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.04866219726785271,
+        "colebrook": 0.04728487540039274
+      },
+      {
+        "reynolds": 2301.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.04874592218705706,
+        "colebrook": 0.04735765280651238
+      },
+      {
+        "reynolds": 2301.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.04957462225046721,
+        "colebrook": 0.048081017252311745
+      },
+      {
+        "reynolds": 2301.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.053092190459285475,
+        "colebrook": 0.05120593047659452
+      },
+      {
+        "reynolds": 2301.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.0571870715051675,
+        "colebrook": 0.0549329562557451
+      },
+      {
+        "reynolds": 4000.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.04055149073008527,
+        "colebrook": 0.0399070140528921
+      },
+      {
+        "reynolds": 4000.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.04056314567265888,
+        "colebrook": 0.03991716684768301
+      },
+      {
+        "reynolds": 4000.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.04066783630703152,
+        "colebrook": 0.040008431230966486
+      },
+      {
+        "reynolds": 4000.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.041695435508001435,
+        "colebrook": 0.04091038987228417
+      },
+      {
+        "reynolds": 4000.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.04591364328851218,
+        "colebrook": 0.044711236307635516
+      },
+      {
+        "reynolds": 4000.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.05061448579825883,
+        "colebrook": 0.04908226944659183
+      },
+      {
+        "reynolds": 10000.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.030972096533322144,
+        "colebrook": 0.03088295034948365
+      },
+      {
+        "reynolds": 10000.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.030989837055037963,
+        "colebrook": 0.030898423047995664
+      },
+      {
+        "reynolds": 10000.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.031148700328012254,
+        "colebrook": 0.03103721219667607
+      },
+      {
+        "reynolds": 10000.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.03266534531791186,
+        "colebrook": 0.032381806359902024
+      },
+      {
+        "reynolds": 10000.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.03832935911748699,
+        "colebrook": 0.03762986197708878
+      },
+      {
+        "reynolds": 10000.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.044041794821864516,
+        "colebrook": 0.04312658470530347
+      },
+      {
+        "reynolds": 50000.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.020760639711525856,
+        "colebrook": 0.02089144352023794
+      },
+      {
+        "reynolds": 50000.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.02080200025027967,
+        "colebrook": 0.020927646658107875
+      },
+      {
+        "reynolds": 50000.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.021165385409014175,
+        "colebrook": 0.021247883748756975
+      },
+      {
+        "reynolds": 50000.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.0241809020299194,
+        "colebrook": 0.02402078397354435
+      },
+      {
+        "reynolds": 50000.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.032532967519553944,
+        "colebrook": 0.03217464522029733
+      },
+      {
+        "reynolds": 50000.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.03946389982641314,
+        "colebrook": 0.03908164702043454
+      },
+      {
+        "reynolds": 100000.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.017862577892437576,
+        "colebrook": 0.01798977307994164
+      },
+      {
+        "reynolds": 100000.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.017924032203736805,
+        "colebrook": 0.01804380289138397
+      },
+      {
+        "reynolds": 100000.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.018452445307566383,
+        "colebrook": 0.018513866085081952
+      },
+      {
+        "reynolds": 100000.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.02234241216395183,
+        "colebrook": 0.02217453594702696
+      },
+      {
+        "reynolds": 100000.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.03156013149154959,
+        "colebrook": 0.03130638293691925
+      },
+      {
+        "reynolds": 100000.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.03875093180485757,
+        "colebrook": 0.038503543527328425
+      },
+      {
+        "reynolds": 500000.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.013090164749712732,
+        "colebrook": 0.013157946663874561
+      },
+      {
+        "reynolds": 500000.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.013251526726502568,
+        "colebrook": 0.013302741955606743
+      },
+      {
+        "reynolds": 500000.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.014467331520956318,
+        "colebrook": 0.014430182320009489
+      },
+      {
+        "reynolds": 500000.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.020354889062885288,
+        "colebrook": 0.020235463780348555
+      },
+      {
+        "reynolds": 500000.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.030655111862385023,
+        "colebrook": 0.030561706540244763
+      },
+      {
+        "reynolds": 500000.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.038105191439765734,
+        "colebrook": 0.038025532240738506
+      },
+      {
+        "reynolds": 1000000.0,
+        "relative_roughness": 0.0,
+        "swamee_jain": 0.011606476119274452,
+        "colebrook": 0.011645041000447108
+      },
+      {
+        "reynolds": 1000000.0,
+        "relative_roughness": 0.00001,
+        "swamee_jain": 0.011853158126668628,
+        "colebrook": 0.01186954482189211
+      },
+      {
+        "reynolds": 1000000.0,
+        "relative_roughness": 0.0001,
+        "swamee_jain": 0.013507702761523164,
+        "colebrook": 0.01344143769304172
+      },
+      {
+        "reynolds": 1000000.0,
+        "relative_roughness": 0.001,
+        "swamee_jain": 0.020029241315825598,
+        "colebrook": 0.019943465840757485
+      },
+      {
+        "reynolds": 1000000.0,
+        "relative_roughness": 0.005,
+        "swamee_jain": 0.030522223403271508,
+        "colebrook": 0.03046502582087547
+      },
+      {
+        "reynolds": 1000000.0,
+        "relative_roughness": 0.01,
+        "swamee_jain": 0.03801187502605869,
+        "colebrook": 0.037964741876135695
+      }
+    ],
+    "head_loss_cases": [
+      {
+        "material": "pvc",
+        "regime": "laminar",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 50.0,
+        "length_m": 10.0,
+        "velocity_mps": 0.02,
+        "flow_lps": 0.03926990816987242,
+        "reynolds": 996.01593625498,
+        "relative_roughness": 0.00003,
+        "f_swamee_jain": 0.06425600000000001,
+        "f_colebrook": 0.06425600000000001,
+        "head_loss_swamee_jain_m": 0.0002620020387359837,
+        "head_loss_colebrook_m": 0.0002620020387359837
+      },
+      {
+        "material": "pvc",
+        "regime": "laminar",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 40.0,
+        "length_m": 15.0,
+        "velocity_mps": 0.04,
+        "flow_lps": 0.0502654824574367,
+        "reynolds": 1593.6254980079682,
+        "relative_roughness": 0.000037500000000000003,
+        "f_swamee_jain": 0.04016,
+        "f_colebrook": 0.04016,
+        "head_loss_swamee_jain_m": 0.0012281345565749236,
+        "head_loss_colebrook_m": 0.0012281345565749236
+      },
+      {
+        "material": "pvc",
+        "regime": "transitional",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 40.0,
+        "length_m": 25.0,
+        "velocity_mps": 0.08,
+        "flow_lps": 0.1005309649148734,
+        "reynolds": 3187.2509960159364,
+        "relative_roughness": 0.000037500000000000003,
+        "f_swamee_jain": 0.04365440061053514,
+        "f_colebrook": 0.04275592788623832,
+        "head_loss_swamee_jain_m": 0.008899979737112158,
+        "head_loss_colebrook_m": 0.008716804869773357
+      },
+      {
+        "material": "pvc",
+        "regime": "turbulent",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 25.0,
+        "length_m": 12.0,
+        "velocity_mps": 0.5,
+        "flow_lps": 0.24543692606170261,
+        "reynolds": 12450.19920318725,
+        "relative_roughness": 0.00006,
+        "f_swamee_jain": 0.02930388287018747,
+        "f_colebrook": 0.02926562550957325,
+        "head_loss_swamee_jain_m": 0.17922864140787442,
+        "head_loss_colebrook_m": 0.17899465143469878
+      },
+      {
+        "material": "pvc",
+        "regime": "turbulent",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 50.0,
+        "length_m": 30.0,
+        "velocity_mps": 1.5,
+        "flow_lps": 2.9452431127404313,
+        "reynolds": 74701.19521912352,
+        "relative_roughness": 0.00003,
+        "f_swamee_jain": 0.01915778287258853,
+        "f_colebrook": 0.01927090106138451,
+        "head_loss_swamee_jain_m": 1.318196069214807,
+        "head_loss_colebrook_m": 1.3259794308292092
+      },
+      {
+        "material": "pvc",
+        "regime": "turbulent",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 100.0,
+        "length_m": 100.0,
+        "velocity_mps": 2.0,
+        "flow_lps": 15.707963267948967,
+        "reynolds": 199203.187250996,
+        "relative_roughness": 0.000015,
+        "f_swamee_jain": 0.015681530420246774,
+        "f_colebrook": 0.015771663028417395,
+        "head_loss_swamee_jain_m": 3.1970500347088224,
+        "head_loss_colebrook_m": 3.2154256938669508
+      },
+      {
+        "material": "hdpe",
+        "regime": "laminar",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 50.0,
+        "length_m": 10.0,
+        "velocity_mps": 0.02,
+        "flow_lps": 0.03926990816987242,
+        "reynolds": 996.01593625498,
+        "relative_roughness": 0.00003,
+        "f_swamee_jain": 0.06425600000000001,
+        "f_colebrook": 0.06425600000000001,
+        "head_loss_swamee_jain_m": 0.0002620020387359837,
+        "head_loss_colebrook_m": 0.0002620020387359837
+      },
+      {
+        "material": "hdpe",
+        "regime": "laminar",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 40.0,
+        "length_m": 15.0,
+        "velocity_mps": 0.04,
+        "flow_lps": 0.0502654824574367,
+        "reynolds": 1593.6254980079682,
+        "relative_roughness": 0.000037500000000000003,
+        "f_swamee_jain": 0.04016,
+        "f_colebrook": 0.04016,
+        "head_loss_swamee_jain_m": 0.0012281345565749236,
+        "head_loss_colebrook_m": 0.0012281345565749236
+      },
+      {
+        "material": "hdpe",
+        "regime": "transitional",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 40.0,
+        "length_m": 25.0,
+        "velocity_mps": 0.08,
+        "flow_lps": 0.1005309649148734,
+        "reynolds": 3187.2509960159364,
+        "relative_roughness": 0.000037500000000000003,
+        "f_swamee_jain": 0.04365440061053514,
+        "f_colebrook": 0.04275592788623832,
+        "head_loss_swamee_jain_m": 0.008899979737112158,
+        "head_loss_colebrook_m": 0.008716804869773357
+      },
+      {
+        "material": "hdpe",
+        "regime": "turbulent",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 25.0,
+        "length_m": 12.0,
+        "velocity_mps": 0.5,
+        "flow_lps": 0.24543692606170261,
+        "reynolds": 12450.19920318725,
+        "relative_roughness": 0.00006,
+        "f_swamee_jain": 0.02930388287018747,
+        "f_colebrook": 0.02926562550957325,
+        "head_loss_swamee_jain_m": 0.17922864140787442,
+        "head_loss_colebrook_m": 0.17899465143469878
+      },
+      {
+        "material": "hdpe",
+        "regime": "turbulent",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 50.0,
+        "length_m": 30.0,
+        "velocity_mps": 1.5,
+        "flow_lps": 2.9452431127404313,
+        "reynolds": 74701.19521912352,
+        "relative_roughness": 0.00003,
+        "f_swamee_jain": 0.01915778287258853,
+        "f_colebrook": 0.01927090106138451,
+        "head_loss_swamee_jain_m": 1.318196069214807,
+        "head_loss_colebrook_m": 1.3259794308292092
+      },
+      {
+        "material": "hdpe",
+        "regime": "turbulent",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 100.0,
+        "length_m": 100.0,
+        "velocity_mps": 2.0,
+        "flow_lps": 15.707963267948967,
+        "reynolds": 199203.187250996,
+        "relative_roughness": 0.000015,
+        "f_swamee_jain": 0.015681530420246774,
+        "f_colebrook": 0.015771663028417395,
+        "head_loss_swamee_jain_m": 3.1970500347088224,
+        "head_loss_colebrook_m": 3.2154256938669508
+      },
+      {
+        "material": "copper",
+        "regime": "laminar",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 50.0,
+        "length_m": 10.0,
+        "velocity_mps": 0.02,
+        "flow_lps": 0.03926990816987242,
+        "reynolds": 996.01593625498,
+        "relative_roughness": 0.00003,
+        "f_swamee_jain": 0.06425600000000001,
+        "f_colebrook": 0.06425600000000001,
+        "head_loss_swamee_jain_m": 0.0002620020387359837,
+        "head_loss_colebrook_m": 0.0002620020387359837
+      },
+      {
+        "material": "copper",
+        "regime": "laminar",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 40.0,
+        "length_m": 15.0,
+        "velocity_mps": 0.04,
+        "flow_lps": 0.0502654824574367,
+        "reynolds": 1593.6254980079682,
+        "relative_roughness": 0.000037500000000000003,
+        "f_swamee_jain": 0.04016,
+        "f_colebrook": 0.04016,
+        "head_loss_swamee_jain_m": 0.0012281345565749236,
+        "head_loss_colebrook_m": 0.0012281345565749236
+      },
+      {
+        "material": "copper",
+        "regime": "transitional",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 40.0,
+        "length_m": 25.0,
+        "velocity_mps": 0.08,
+        "flow_lps": 0.1005309649148734,
+        "reynolds": 3187.2509960159364,
+        "relative_roughness": 0.000037500000000000003,
+        "f_swamee_jain": 0.04365440061053514,
+        "f_colebrook": 0.04275592788623832,
+        "head_loss_swamee_jain_m": 0.008899979737112158,
+        "head_loss_colebrook_m": 0.008716804869773357
+      },
+      {
+        "material": "copper",
+        "regime": "turbulent",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 25.0,
+        "length_m": 12.0,
+        "velocity_mps": 0.5,
+        "flow_lps": 0.24543692606170261,
+        "reynolds": 12450.19920318725,
+        "relative_roughness": 0.00006,
+        "f_swamee_jain": 0.02930388287018747,
+        "f_colebrook": 0.02926562550957325,
+        "head_loss_swamee_jain_m": 0.17922864140787442,
+        "head_loss_colebrook_m": 0.17899465143469878
+      },
+      {
+        "material": "copper",
+        "regime": "turbulent",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 50.0,
+        "length_m": 30.0,
+        "velocity_mps": 1.5,
+        "flow_lps": 2.9452431127404313,
+        "reynolds": 74701.19521912352,
+        "relative_roughness": 0.00003,
+        "f_swamee_jain": 0.01915778287258853,
+        "f_colebrook": 0.01927090106138451,
+        "head_loss_swamee_jain_m": 1.318196069214807,
+        "head_loss_colebrook_m": 1.3259794308292092
+      },
+      {
+        "material": "copper",
+        "regime": "turbulent",
+        "roughness_m": 0.0000015,
+        "diameter_mm": 100.0,
+        "length_m": 100.0,
+        "velocity_mps": 2.0,
+        "flow_lps": 15.707963267948967,
+        "reynolds": 199203.187250996,
+        "relative_roughness": 0.000015,
+        "f_swamee_jain": 0.015681530420246774,
+        "f_colebrook": 0.015771663028417395,
+        "head_loss_swamee_jain_m": 3.1970500347088224,
+        "head_loss_colebrook_m": 3.2154256938669508
+      },
+      {
+        "material": "galvanizedIron",
+        "regime": "laminar",
+        "roughness_m": 0.00015,
+        "diameter_mm": 50.0,
+        "length_m": 10.0,
+        "velocity_mps": 0.02,
+        "flow_lps": 0.03926990816987242,
+        "reynolds": 996.01593625498,
+        "relative_roughness": 0.0029999999999999996,
+        "f_swamee_jain": 0.06425600000000001,
+        "f_colebrook": 0.06425600000000001,
+        "head_loss_swamee_jain_m": 0.0002620020387359837,
+        "head_loss_colebrook_m": 0.0002620020387359837
+      },
+      {
+        "material": "galvanizedIron",
+        "regime": "laminar",
+        "roughness_m": 0.00015,
+        "diameter_mm": 40.0,
+        "length_m": 15.0,
+        "velocity_mps": 0.04,
+        "flow_lps": 0.0502654824574367,
+        "reynolds": 1593.6254980079682,
+        "relative_roughness": 0.0037499999999999994,
+        "f_swamee_jain": 0.04016,
+        "f_colebrook": 0.04016,
+        "head_loss_swamee_jain_m": 0.0012281345565749236,
+        "head_loss_colebrook_m": 0.0012281345565749236
+      },
+      {
+        "material": "galvanizedIron",
+        "regime": "transitional",
+        "roughness_m": 0.00015,
+        "diameter_mm": 40.0,
+        "length_m": 25.0,
+        "velocity_mps": 0.08,
+        "flow_lps": 0.1005309649148734,
+        "reynolds": 3187.2509960159364,
+        "relative_roughness": 0.0037499999999999994,
+        "f_swamee_jain": 0.04738904485247749,
+        "f_colebrook": 0.04606895760107717,
+        "head_loss_swamee_jain_m": 0.009661375097345055,
+        "head_loss_colebrook_m": 0.009392244159241014
+      },
+      {
+        "material": "galvanizedIron",
+        "regime": "turbulent",
+        "roughness_m": 0.00015,
+        "diameter_mm": 25.0,
+        "length_m": 12.0,
+        "velocity_mps": 0.5,
+        "flow_lps": 0.24543692606170261,
+        "reynolds": 12450.19920318725,
+        "relative_roughness": 0.005999999999999999,
+        "f_swamee_jain": 0.038386138747600315,
+        "f_colebrook": 0.03770003769140011,
+        "head_loss_swamee_jain_m": 0.23477760701896216,
+        "head_loss_colebrook_m": 0.23058127028379272
+      },
+      {
+        "material": "galvanizedIron",
+        "regime": "turbulent",
+        "roughness_m": 0.00015,
+        "diameter_mm": 50.0,
+        "length_m": 30.0,
+        "velocity_mps": 1.5,
+        "flow_lps": 2.9452431127404313,
+        "reynolds": 74701.19521912352,
+        "relative_roughness": 0.0029999999999999996,
+        "f_swamee_jain": 0.028149416679995137,
+        "f_colebrook": 0.027874473743032105,
+        "head_loss_swamee_jain_m": 1.9368864688070049,
+        "head_loss_colebrook_m": 1.9179683768141356
+      },
+      {
+        "material": "galvanizedIron",
+        "regime": "turbulent",
+        "roughness_m": 0.00015,
+        "diameter_mm": 100.0,
+        "length_m": 100.0,
+        "velocity_mps": 2.0,
+        "flow_lps": 15.707963267948967,
+        "reynolds": 199203.187250996,
+        "relative_roughness": 0.0014999999999999998,
+        "f_swamee_jain": 0.0229789954647939,
+        "f_colebrook": 0.0228068510735143,
+        "head_loss_swamee_jain_m": 4.684810492312722,
+        "head_loss_colebrook_m": 4.649714795823506
+      },
+      {
+        "material": "ductileIron",
+        "regime": "laminar",
+        "roughness_m": 0.00025,
+        "diameter_mm": 50.0,
+        "length_m": 10.0,
+        "velocity_mps": 0.02,
+        "flow_lps": 0.03926990816987242,
+        "reynolds": 996.01593625498,
+        "relative_roughness": 0.005,
+        "f_swamee_jain": 0.06425600000000001,
+        "f_colebrook": 0.06425600000000001,
+        "head_loss_swamee_jain_m": 0.0002620020387359837,
+        "head_loss_colebrook_m": 0.0002620020387359837
+      },
+      {
+        "material": "ductileIron",
+        "regime": "laminar",
+        "roughness_m": 0.00025,
+        "diameter_mm": 40.0,
+        "length_m": 15.0,
+        "velocity_mps": 0.04,
+        "flow_lps": 0.0502654824574367,
+        "reynolds": 1593.6254980079682,
+        "relative_roughness": 0.00625,
+        "f_swamee_jain": 0.04016,
+        "f_colebrook": 0.04016,
+        "head_loss_swamee_jain_m": 0.0012281345565749236,
+        "head_loss_colebrook_m": 0.0012281345565749236
+      },
+      {
+        "material": "ductileIron",
+        "regime": "transitional",
+        "roughness_m": 0.00025,
+        "diameter_mm": 40.0,
+        "length_m": 25.0,
+        "velocity_mps": 0.08,
+        "flow_lps": 0.1005309649148734,
+        "reynolds": 3187.2509960159364,
+        "relative_roughness": 0.00625,
+        "f_swamee_jain": 0.049722879777820535,
+        "f_colebrook": 0.04819099683515041,
+        "head_loss_swamee_jain_m": 0.010137182421574013,
+        "head_loss_colebrook_m": 0.009824871933771745
+      },
+      {
+        "material": "ductileIron",
+        "regime": "turbulent",
+        "roughness_m": 0.00025,
+        "diameter_mm": 25.0,
+        "length_m": 12.0,
+        "velocity_mps": 0.5,
+        "flow_lps": 0.24543692606170261,
+        "reynolds": 12450.19920318725,
+        "relative_roughness": 0.01,
+        "f_swamee_jain": 0.043027313554699784,
+        "f_colebrook": 0.04220967926153424,
+        "head_loss_swamee_jain_m": 0.26316399727645123,
+        "head_loss_colebrook_m": 0.2581631759115244
+      },
+      {
+        "material": "ductileIron",
+        "regime": "turbulent",
+        "roughness_m": 0.00025,
+        "diameter_mm": 50.0,
+        "length_m": 30.0,
+        "velocity_mps": 1.5,
+        "flow_lps": 2.9452431127404313,
+        "reynolds": 74701.19521912352,
+        "relative_roughness": 0.005,
+        "f_swamee_jain": 0.03190310829779004,
+        "f_colebrook": 0.031607599355453694,
+        "head_loss_swamee_jain_m": 2.1951680021415165,
+        "head_loss_colebrook_m": 2.174834818035805
+      },
+      {
+        "material": "ductileIron",
+        "regime": "turbulent",
+        "roughness_m": 0.00025,
+        "diameter_mm": 100.0,
+        "length_m": 100.0,
+        "velocity_mps": 2.0,
+        "flow_lps": 15.707963267948967,
+        "reynolds": 199203.187250996,
+        "relative_roughness": 0.0025,
+        "f_swamee_jain": 0.025820076178674094,
+        "f_colebrook": 0.025642319089011177,
+        "head_loss_swamee_jain_m": 5.264031840708276,
+        "head_loss_colebrook_m": 5.227791863203094
+      },
+      {
+        "material": "steel",
+        "regime": "laminar",
+        "roughness_m": 0.000045,
+        "diameter_mm": 50.0,
+        "length_m": 10.0,
+        "velocity_mps": 0.02,
+        "flow_lps": 0.03926990816987242,
+        "reynolds": 996.01593625498,
+        "relative_roughness": 0.0009,
+        "f_swamee_jain": 0.06425600000000001,
+        "f_colebrook": 0.06425600000000001,
+        "head_loss_swamee_jain_m": 0.0002620020387359837,
+        "head_loss_colebrook_m": 0.0002620020387359837
+      },
+      {
+        "material": "steel",
+        "regime": "laminar",
+        "roughness_m": 0.000045,
+        "diameter_mm": 40.0,
+        "length_m": 15.0,
+        "velocity_mps": 0.04,
+        "flow_lps": 0.0502654824574367,
+        "reynolds": 1593.6254980079682,
+        "relative_roughness": 0.0011250000000000001,
+        "f_swamee_jain": 0.04016,
+        "f_colebrook": 0.04016,
+        "head_loss_swamee_jain_m": 0.0012281345565749236,
+        "head_loss_colebrook_m": 0.0012281345565749236
+      },
+      {
+        "material": "steel",
+        "regime": "transitional",
+        "roughness_m": 0.000045,
+        "diameter_mm": 40.0,
+        "length_m": 25.0,
+        "velocity_mps": 0.08,
+        "flow_lps": 0.1005309649148734,
+        "reynolds": 3187.2509960159364,
+        "relative_roughness": 0.0011250000000000001,
+        "f_swamee_jain": 0.04478737865432573,
+        "f_colebrook": 0.04374855439963058,
+        "head_loss_swamee_jain_m": 0.00913096404777283,
+        "head_loss_colebrook_m": 0.008919175208895123
+      },
+      {
+        "material": "steel",
+        "regime": "turbulent",
+        "roughness_m": 0.000045,
+        "diameter_mm": 25.0,
+        "length_m": 12.0,
+        "velocity_mps": 0.5,
+        "flow_lps": 0.24543692606170261,
+        "reynolds": 12450.19920318725,
+        "relative_roughness": 0.0018,
+        "f_swamee_jain": 0.032412856304246424,
+        "f_colebrook": 0.03205893275596195,
+        "head_loss_swamee_jain_m": 0.19824376944493224,
+        "head_loss_colebrook_m": 0.19607909942484372
+      },
+      {
+        "material": "steel",
+        "regime": "turbulent",
+        "roughness_m": 0.000045,
+        "diameter_mm": 50.0,
+        "length_m": 30.0,
+        "velocity_mps": 1.5,
+        "flow_lps": 2.9452431127404313,
+        "reynolds": 74701.19521912352,
+        "relative_roughness": 0.0009,
+        "f_swamee_jain": 0.022688718766627668,
+        "f_colebrook": 0.022536634294705465,
+        "head_loss_swamee_jain_m": 1.5611503738505275,
+        "head_loss_colebrook_m": 1.5506858459659723
+      },
+      {
+        "material": "steel",
+        "regime": "turbulent",
+        "roughness_m": 0.000045,
+        "diameter_mm": 100.0,
+        "length_m": 100.0,
+        "velocity_mps": 2.0,
+        "flow_lps": 15.707963267948967,
+        "reynolds": 199203.187250996,
+        "relative_roughness": 0.00045,
+        "f_swamee_jain": 0.018672290385180586,
+        "f_colebrook": 0.01856735240840283,
+        "head_loss_swamee_jain_m": 3.8067870306178566,
+        "head_loss_colebrook_m": 3.7853929476866113
+      }
+    ]
+  },
+  "hazen_williams": {
+    "cases": [
+      {
+        "material": "pvc",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 0.069444,
+        "diameter_mm": 15.0,
+        "length_m": 16.0,
+        "head_loss_m": 0.2421229960234247,
+        "pressure_loss_kpa": 2.3752265909897963
+      },
+      {
+        "material": "pvc",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 0.5,
+        "diameter_mm": 25.0,
+        "length_m": 10.0,
+        "head_loss_m": 0.4866411586210004,
+        "pressure_loss_kpa": 4.773949766072014
+      },
+      {
+        "material": "pvc",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 0.694444,
+        "diameter_mm": 25.0,
+        "length_m": 3.5,
+        "head_loss_m": 0.312965585220017,
+        "pressure_loss_kpa": 3.070192391008367
+      },
+      {
+        "material": "pvc",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 2.77778,
+        "diameter_mm": 50.0,
+        "length_m": 46.0,
+        "head_loss_m": 1.8325935017192962,
+        "pressure_loss_kpa": 17.977742251866296
+      },
+      {
+        "material": "pvc",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 3.91733,
+        "diameter_mm": 50.0,
+        "length_m": 15.0,
+        "head_loss_m": 1.1295070114385308,
+        "pressure_loss_kpa": 11.080463782211988
+      },
+      {
+        "material": "pvc",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 8.33333,
+        "diameter_mm": 80.0,
+        "length_m": 124.0,
+        "head_loss_m": 3.830113384486259,
+        "pressure_loss_kpa": 37.5734123018102
+      },
+      {
+        "material": "pvc",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 31.5451,
+        "diameter_mm": 100.0,
+        "length_m": 45.0,
+        "head_loss_m": 5.516680290877798,
+        "pressure_loss_kpa": 54.118633653511196
+      },
+      {
+        "material": "hdpe",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 0.069444,
+        "diameter_mm": 15.0,
+        "length_m": 16.0,
+        "head_loss_m": 0.2421229960234247,
+        "pressure_loss_kpa": 2.3752265909897963
+      },
+      {
+        "material": "hdpe",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 0.5,
+        "diameter_mm": 25.0,
+        "length_m": 10.0,
+        "head_loss_m": 0.4866411586210004,
+        "pressure_loss_kpa": 4.773949766072014
+      },
+      {
+        "material": "hdpe",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 0.694444,
+        "diameter_mm": 25.0,
+        "length_m": 3.5,
+        "head_loss_m": 0.312965585220017,
+        "pressure_loss_kpa": 3.070192391008367
+      },
+      {
+        "material": "hdpe",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 2.77778,
+        "diameter_mm": 50.0,
+        "length_m": 46.0,
+        "head_loss_m": 1.8325935017192962,
+        "pressure_loss_kpa": 17.977742251866296
+      },
+      {
+        "material": "hdpe",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 3.91733,
+        "diameter_mm": 50.0,
+        "length_m": 15.0,
+        "head_loss_m": 1.1295070114385308,
+        "pressure_loss_kpa": 11.080463782211988
+      },
+      {
+        "material": "hdpe",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 8.33333,
+        "diameter_mm": 80.0,
+        "length_m": 124.0,
+        "head_loss_m": 3.830113384486259,
+        "pressure_loss_kpa": 37.5734123018102
+      },
+      {
+        "material": "hdpe",
+        "hazen_williams_c": 150.0,
+        "flow_lps": 31.5451,
+        "diameter_mm": 100.0,
+        "length_m": 45.0,
+        "head_loss_m": 5.516680290877798,
+        "pressure_loss_kpa": 54.118633653511196
+      },
+      {
+        "material": "copper",
+        "hazen_williams_c": 135.0,
+        "flow_lps": 0.069444,
+        "diameter_mm": 15.0,
+        "length_m": 16.0,
+        "head_loss_m": 0.2942923085205524,
+        "pressure_loss_kpa": 2.8870075465866187
+      },
+      {
+        "material": "copper",
+        "hazen_williams_c": 135.0,
+        "flow_lps": 0.5,
+        "diameter_mm": 25.0,
+        "length_m": 10.0,
+        "head_loss_m": 0.5914958609624791,
+        "pressure_loss_kpa": 5.802574396041919
+      },
+      {
+        "material": "copper",
+        "hazen_williams_c": 135.0,
+        "flow_lps": 0.694444,
+        "diameter_mm": 25.0,
+        "length_m": 3.5,
+        "head_loss_m": 0.38039907846247584,
+        "pressure_loss_kpa": 3.7317149597168884
+      },
+      {
+        "material": "copper",
+        "hazen_williams_c": 135.0,
+        "flow_lps": 2.77778,
+        "diameter_mm": 50.0,
+        "length_m": 46.0,
+        "head_loss_m": 2.227455388618093,
+        "pressure_loss_kpa": 21.85133736234349
+      },
+      {
+        "material": "copper",
+        "hazen_williams_c": 135.0,
+        "flow_lps": 3.91733,
+        "diameter_mm": 50.0,
+        "length_m": 15.0,
+        "head_loss_m": 1.3728775512683473,
+        "pressure_loss_kpa": 13.467928777942486
+      },
+      {
+        "material": "copper",
+        "hazen_williams_c": 135.0,
+        "flow_lps": 8.33333,
+        "diameter_mm": 80.0,
+        "length_m": 124.0,
+        "head_loss_m": 4.655373212492697,
+        "pressure_loss_kpa": 45.669211214553364
+      },
+      {
+        "material": "copper",
+        "hazen_williams_c": 135.0,
+        "flow_lps": 31.5451,
+        "diameter_mm": 100.0,
+        "length_m": 45.0,
+        "head_loss_m": 6.7053382158512065,
+        "pressure_loss_kpa": 65.77936789750034
+      },
+      {
+        "material": "galvanizedIron",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 0.069444,
+        "diameter_mm": 15.0,
+        "length_m": 16.0,
+        "head_loss_m": 0.3660272199584057,
+        "pressure_loss_kpa": 3.59072702779196
+      },
+      {
+        "material": "galvanizedIron",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 0.5,
+        "diameter_mm": 25.0,
+        "length_m": 10.0,
+        "head_loss_m": 0.735675311031379,
+        "pressure_loss_kpa": 7.216974801217828
+      },
+      {
+        "material": "galvanizedIron",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 0.694444,
+        "diameter_mm": 25.0,
+        "length_m": 3.5,
+        "head_loss_m": 0.4731228548388504,
+        "pressure_loss_kpa": 4.641335205969122
+      },
+      {
+        "material": "galvanizedIron",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 2.77778,
+        "diameter_mm": 50.0,
+        "length_m": 46.0,
+        "head_loss_m": 2.770406428818755,
+        "pressure_loss_kpa": 27.177687066711986
+      },
+      {
+        "material": "galvanizedIron",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 3.91733,
+        "diameter_mm": 50.0,
+        "length_m": 15.0,
+        "head_loss_m": 1.7075218715713163,
+        "pressure_loss_kpa": 16.75078956011461
+      },
+      {
+        "material": "galvanizedIron",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 8.33333,
+        "diameter_mm": 80.0,
+        "length_m": 124.0,
+        "head_loss_m": 5.79013880248431,
+        "pressure_loss_kpa": 56.80126165237108
+      },
+      {
+        "material": "galvanizedIron",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 31.5451,
+        "diameter_mm": 100.0,
+        "length_m": 45.0,
+        "head_loss_m": 8.339790864284415,
+        "pressure_loss_kpa": 81.81334837863012
+      },
+      {
+        "material": "ductileIron",
+        "hazen_williams_c": 130.0,
+        "flow_lps": 0.069444,
+        "diameter_mm": 15.0,
+        "length_m": 16.0,
+        "head_loss_m": 0.31559779665383125,
+        "pressure_loss_kpa": 3.0960143851740844
+      },
+      {
+        "material": "ductileIron",
+        "hazen_williams_c": 130.0,
+        "flow_lps": 0.5,
+        "diameter_mm": 25.0,
+        "length_m": 10.0,
+        "head_loss_m": 0.6343175986761562,
+        "pressure_loss_kpa": 6.222655643013092
+      },
+      {
+        "material": "ductileIron",
+        "hazen_williams_c": 130.0,
+        "flow_lps": 0.694444,
+        "diameter_mm": 25.0,
+        "length_m": 3.5,
+        "head_loss_m": 0.40793832368718236,
+        "pressure_loss_kpa": 4.001874955371259
+      },
+      {
+        "material": "ductileIron",
+        "hazen_williams_c": 130.0,
+        "flow_lps": 2.77778,
+        "diameter_mm": 50.0,
+        "length_m": 46.0,
+        "head_loss_m": 2.38871350843843,
+        "pressure_loss_kpa": 23.433279517781
+      },
+      {
+        "material": "ductileIron",
+        "hazen_williams_c": 130.0,
+        "flow_lps": 3.91733,
+        "diameter_mm": 50.0,
+        "length_m": 15.0,
+        "head_loss_m": 1.472267938071304,
+        "pressure_loss_kpa": 14.442948472479491
+      },
+      {
+        "material": "ductileIron",
+        "hazen_williams_c": 130.0,
+        "flow_lps": 8.33333,
+        "diameter_mm": 80.0,
+        "length_m": 124.0,
+        "head_loss_m": 4.992402063954578,
+        "pressure_loss_kpa": 48.97546424739441
+      },
+      {
+        "material": "ductileIron",
+        "hazen_williams_c": 130.0,
+        "flow_lps": 31.5451,
+        "diameter_mm": 100.0,
+        "length_m": 45.0,
+        "head_loss_m": 7.1907756522069795,
+        "pressure_loss_kpa": 70.54150914815047
+      },
+      {
+        "material": "steel",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 0.069444,
+        "diameter_mm": 15.0,
+        "length_m": 16.0,
+        "head_loss_m": 0.3660272199584057,
+        "pressure_loss_kpa": 3.59072702779196
+      },
+      {
+        "material": "steel",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 0.5,
+        "diameter_mm": 25.0,
+        "length_m": 10.0,
+        "head_loss_m": 0.735675311031379,
+        "pressure_loss_kpa": 7.216974801217828
+      },
+      {
+        "material": "steel",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 0.694444,
+        "diameter_mm": 25.0,
+        "length_m": 3.5,
+        "head_loss_m": 0.4731228548388504,
+        "pressure_loss_kpa": 4.641335205969122
+      },
+      {
+        "material": "steel",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 2.77778,
+        "diameter_mm": 50.0,
+        "length_m": 46.0,
+        "head_loss_m": 2.770406428818755,
+        "pressure_loss_kpa": 27.177687066711986
+      },
+      {
+        "material": "steel",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 3.91733,
+        "diameter_mm": 50.0,
+        "length_m": 15.0,
+        "head_loss_m": 1.7075218715713163,
+        "pressure_loss_kpa": 16.75078956011461
+      },
+      {
+        "material": "steel",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 8.33333,
+        "diameter_mm": 80.0,
+        "length_m": 124.0,
+        "head_loss_m": 5.79013880248431,
+        "pressure_loss_kpa": 56.80126165237108
+      },
+      {
+        "material": "steel",
+        "hazen_williams_c": 120.0,
+        "flow_lps": 31.5451,
+        "diameter_mm": 100.0,
+        "length_m": 45.0,
+        "head_loss_m": 8.339790864284415,
+        "pressure_loss_kpa": 81.81334837863012
+      }
+    ]
+  },
+  "manning_partial_full": {
+    "self_cleansing_velocity_mps": 0.6,
+    "partial_full_factors": [
+      {
+        "fill_ratio": 0.1,
+        "capacity_factor": 0.020877817547358013
+      },
+      {
+        "fill_ratio": 0.2,
+        "capacity_factor": 0.08757131525123545
+      },
+      {
+        "fill_ratio": 0.25,
+        "capacity_factor": 0.1369818036961503
+      },
+      {
+        "fill_ratio": 0.3,
+        "capacity_factor": 0.19583118810179856
+      },
+      {
+        "fill_ratio": 0.4,
+        "capacity_factor": 0.3369877662500968
+      },
+      {
+        "fill_ratio": 0.5,
+        "capacity_factor": 0.5
+      },
+      {
+        "fill_ratio": 0.6,
+        "capacity_factor": 0.6718402017045828
+      },
+      {
+        "fill_ratio": 0.7,
+        "capacity_factor": 0.8372376585885263
+      },
+      {
+        "fill_ratio": 0.75,
+        "capacity_factor": 0.9118776861227951
+      },
+      {
+        "fill_ratio": 0.8,
+        "capacity_factor": 0.9774668828543854
+      },
+      {
+        "fill_ratio": 0.9,
+        "capacity_factor": 1.0657973440395647
+      },
+      {
+        "fill_ratio": 0.95,
+        "capacity_factor": 1.0745145481191194
+      },
+      {
+        "fill_ratio": 1.0,
+        "capacity_factor": 1.0
+      }
+    ],
+    "full_bore_cases": [
+      {
+        "diameter_mm": 50.0,
+        "slope": 0.005,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 0.7478047754468099,
+        "full_bore_velocity_mps": 0.3808538447362707
+      },
+      {
+        "diameter_mm": 50.0,
+        "slope": 0.005,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 0.5752344426513922,
+        "full_bore_velocity_mps": 0.29296449595097745
+      },
+      {
+        "diameter_mm": 50.0,
+        "slope": 0.01,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 1.0575556554442456,
+        "full_bore_velocity_mps": 0.5386086725079711
+      },
+      {
+        "diameter_mm": 50.0,
+        "slope": 0.01,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 0.8135043503417273,
+        "full_bore_velocity_mps": 0.41431436346767003
+      },
+      {
+        "diameter_mm": 50.0,
+        "slope": 0.02,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 1.4956095508936198,
+        "full_bore_velocity_mps": 0.7617076894725414
+      },
+      {
+        "diameter_mm": 50.0,
+        "slope": 0.02,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 1.1504688853027845,
+        "full_bore_velocity_mps": 0.5859289919019549
+      },
+      {
+        "diameter_mm": 75.0,
+        "slope": 0.005,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 2.2047782960256113,
+        "full_bore_velocity_mps": 0.49905971802197635
+      },
+      {
+        "diameter_mm": 75.0,
+        "slope": 0.005,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 1.6959833046350854,
+        "full_bore_velocity_mps": 0.3838920907861356
+      },
+      {
+        "diameter_mm": 75.0,
+        "slope": 0.01,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 3.1180273682652624,
+        "full_bore_velocity_mps": 0.7057770216607715
+      },
+      {
+        "diameter_mm": 75.0,
+        "slope": 0.01,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 2.3984825909732783,
+        "full_bore_velocity_mps": 0.5429054012775165
+      },
+      {
+        "diameter_mm": 75.0,
+        "slope": 0.02,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 4.4095565920512225,
+        "full_bore_velocity_mps": 0.9981194360439527
+      },
+      {
+        "diameter_mm": 75.0,
+        "slope": 0.02,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 3.391966609270171,
+        "full_bore_velocity_mps": 0.7677841815722712
+      },
+      {
+        "diameter_mm": 100.0,
+        "slope": 0.005,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 4.748264348844437,
+        "full_bore_velocity_mps": 0.6045677937804894
+      },
+      {
+        "diameter_mm": 100.0,
+        "slope": 0.005,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 3.6525110375726437,
+        "full_bore_velocity_mps": 0.4650521490619149
+      },
+      {
+        "diameter_mm": 100.0,
+        "slope": 0.01,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 6.715059839868456,
+        "full_bore_velocity_mps": 0.8549879733383486
+      },
+      {
+        "diameter_mm": 100.0,
+        "slope": 0.01,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 5.165430646052658,
+        "full_bore_velocity_mps": 0.6576830564141143
+      },
+      {
+        "diameter_mm": 100.0,
+        "slope": 0.02,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 9.496528697688873,
+        "full_bore_velocity_mps": 1.2091355875609788
+      },
+      {
+        "diameter_mm": 100.0,
+        "slope": 0.02,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 7.3050220751452875,
+        "full_bore_velocity_mps": 0.9301042981238298
+      },
+      {
+        "diameter_mm": 125.0,
+        "slope": 0.005,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 8.609176086186716,
+        "full_bore_velocity_mps": 0.7015387801933582
+      },
+      {
+        "diameter_mm": 125.0,
+        "slope": 0.005,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 6.622443143220549,
+        "full_bore_velocity_mps": 0.5396452155333524
+      },
+      {
+        "diameter_mm": 125.0,
+        "slope": 0.01,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 12.175213581943373,
+        "full_bore_velocity_mps": 0.9921256574801248
+      },
+      {
+        "diameter_mm": 125.0,
+        "slope": 0.01,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 9.36554890918721,
+        "full_bore_velocity_mps": 0.7631735826770191
+      },
+      {
+        "diameter_mm": 125.0,
+        "slope": 0.02,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 17.218352172373432,
+        "full_bore_velocity_mps": 1.4030775603867165
+      },
+      {
+        "diameter_mm": 125.0,
+        "slope": 0.02,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 13.244886286441098,
+        "full_bore_velocity_mps": 1.0792904310667049
+      },
+      {
+        "diameter_mm": 150.0,
+        "slope": 0.005,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 13.999469545870834,
+        "full_bore_velocity_mps": 0.7922079213830381
+      },
+      {
+        "diameter_mm": 150.0,
+        "slope": 0.005,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 10.76882272759295,
+        "full_bore_velocity_mps": 0.6093907087561832
+      },
+      {
+        "diameter_mm": 150.0,
+        "slope": 0.01,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 19.79823969779965,
+        "full_bore_velocity_mps": 1.1203511866392912
+      },
+      {
+        "diameter_mm": 150.0,
+        "slope": 0.01,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 15.229415152153578,
+        "full_bore_velocity_mps": 0.8618086051071471
+      },
+      {
+        "diameter_mm": 150.0,
+        "slope": 0.02,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 27.99893909174167,
+        "full_bore_velocity_mps": 1.5844158427660762
+      },
+      {
+        "diameter_mm": 150.0,
+        "slope": 0.02,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 21.5376454551859,
+        "full_bore_velocity_mps": 1.2187814175123663
+      },
+      {
+        "diameter_mm": 200.0,
+        "slope": 0.005,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 30.149599289515027,
+        "full_bore_velocity_mps": 0.9596915518332424
+      },
+      {
+        "diameter_mm": 200.0,
+        "slope": 0.005,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 23.191999453473098,
+        "full_bore_velocity_mps": 0.7382242706409556
+      },
+      {
+        "diameter_mm": 200.0,
+        "slope": 0.01,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 42.63797221534638,
+        "full_bore_velocity_mps": 1.3572088082974536
+      },
+      {
+        "diameter_mm": 200.0,
+        "slope": 0.01,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 32.79844016565106,
+        "full_bore_velocity_mps": 1.0440067756134257
+      },
+      {
+        "diameter_mm": 200.0,
+        "slope": 0.02,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 60.299198579030055,
+        "full_bore_velocity_mps": 1.9193831036664848
+      },
+      {
+        "diameter_mm": 200.0,
+        "slope": 0.02,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 46.383998906946196,
+        "full_bore_velocity_mps": 1.4764485412819113
+      },
+      {
+        "diameter_mm": 250.0,
+        "slope": 0.005,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 54.66486070316902,
+        "full_bore_velocity_mps": 1.1136233976754242
+      },
+      {
+        "diameter_mm": 250.0,
+        "slope": 0.005,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 42.04989284859155,
+        "full_bore_velocity_mps": 0.8566333828272492
+      },
+      {
+        "diameter_mm": 250.0,
+        "slope": 0.01,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 77.30778739165768,
+        "full_bore_velocity_mps": 1.5749013123685915
+      },
+      {
+        "diameter_mm": 250.0,
+        "slope": 0.01,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 59.46752876281359,
+        "full_bore_velocity_mps": 1.2114625479758396
+      },
+      {
+        "diameter_mm": 250.0,
+        "slope": 0.02,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 109.32972140633804,
+        "full_bore_velocity_mps": 2.2272467953508484
+      },
+      {
+        "diameter_mm": 250.0,
+        "slope": 0.02,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 84.0997856971831,
+        "full_bore_velocity_mps": 1.7132667656544984
+      },
+      {
+        "diameter_mm": 300.0,
+        "slope": 0.005,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 88.89109073644856,
+        "full_bore_velocity_mps": 1.2575516877809756
+      },
+      {
+        "diameter_mm": 300.0,
+        "slope": 0.005,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 68.37776210496042,
+        "full_bore_velocity_mps": 0.9673474521392118
+      },
+      {
+        "diameter_mm": 300.0,
+        "slope": 0.01,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 125.71098609362294,
+        "full_bore_velocity_mps": 1.7784466522450317
+      },
+      {
+        "diameter_mm": 300.0,
+        "slope": 0.01,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 96.7007585335561,
+        "full_bore_velocity_mps": 1.3680358863423319
+      },
+      {
+        "diameter_mm": 300.0,
+        "slope": 0.02,
+        "manning_n": 0.01,
+        "full_bore_flow_lps": 177.78218147289712,
+        "full_bore_velocity_mps": 2.515103375561951
+      },
+      {
+        "diameter_mm": 300.0,
+        "slope": 0.02,
+        "manning_n": 0.013,
+        "full_bore_flow_lps": 136.75552420992085,
+        "full_bore_velocity_mps": 1.9346949042784236
+      }
+    ],
+    "size_for_flow_cases": [
+      {
+        "flow_lps": 0.5,
+        "slope": 0.005,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 75.0,
+        "full_bore_capacity_lps": 2.2047782960256113,
+        "usable_capacity_lps": 1.1023891480128056,
+        "full_bore_velocity_mps": 0.49905971802197635,
+        "self_cleansing": false
+      },
+      {
+        "flow_lps": 0.5,
+        "slope": 0.005,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 50.0,
+        "full_bore_capacity_lps": 0.7478047754468099,
+        "usable_capacity_lps": 0.6819064883060134,
+        "full_bore_velocity_mps": 0.3808538447362707,
+        "self_cleansing": false
+      },
+      {
+        "flow_lps": 0.5,
+        "slope": 0.01,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 50.0,
+        "full_bore_capacity_lps": 1.0575556554442456,
+        "usable_capacity_lps": 0.5287778277221228,
+        "full_bore_velocity_mps": 0.5386086725079711,
+        "self_cleansing": false
+      },
+      {
+        "flow_lps": 0.5,
+        "slope": 0.01,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 50.0,
+        "full_bore_capacity_lps": 1.0575556554442456,
+        "usable_capacity_lps": 0.9643614040325745,
+        "full_bore_velocity_mps": 0.5386086725079711,
+        "self_cleansing": false
+      },
+      {
+        "flow_lps": 0.5,
+        "slope": 0.02,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 50.0,
+        "full_bore_capacity_lps": 1.4956095508936198,
+        "usable_capacity_lps": 0.7478047754468099,
+        "full_bore_velocity_mps": 0.7617076894725414,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 0.5,
+        "slope": 0.02,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 50.0,
+        "full_bore_capacity_lps": 1.4956095508936198,
+        "usable_capacity_lps": 1.3638129766120268,
+        "full_bore_velocity_mps": 0.7617076894725414,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 1.5,
+        "slope": 0.005,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 100.0,
+        "full_bore_capacity_lps": 4.748264348844437,
+        "usable_capacity_lps": 2.3741321744222184,
+        "full_bore_velocity_mps": 0.6045677937804894,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 1.5,
+        "slope": 0.005,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 75.0,
+        "full_bore_capacity_lps": 2.2047782960256113,
+        "usable_capacity_lps": 2.010488130993593,
+        "full_bore_velocity_mps": 0.49905971802197635,
+        "self_cleansing": false
+      },
+      {
+        "flow_lps": 1.5,
+        "slope": 0.01,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 75.0,
+        "full_bore_capacity_lps": 3.1180273682652624,
+        "usable_capacity_lps": 1.5590136841326312,
+        "full_bore_velocity_mps": 0.7057770216607715,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 1.5,
+        "slope": 0.01,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 75.0,
+        "full_bore_capacity_lps": 3.1180273682652624,
+        "usable_capacity_lps": 2.8432595818412754,
+        "full_bore_velocity_mps": 0.7057770216607715,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 1.5,
+        "slope": 0.02,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 75.0,
+        "full_bore_capacity_lps": 4.4095565920512225,
+        "usable_capacity_lps": 2.2047782960256113,
+        "full_bore_velocity_mps": 0.9981194360439527,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 1.5,
+        "slope": 0.02,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 75.0,
+        "full_bore_capacity_lps": 4.4095565920512225,
+        "usable_capacity_lps": 4.020976261987186,
+        "full_bore_velocity_mps": 0.9981194360439527,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 3.0,
+        "slope": 0.005,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 125.0,
+        "full_bore_capacity_lps": 8.609176086186716,
+        "usable_capacity_lps": 4.304588043093358,
+        "full_bore_velocity_mps": 0.7015387801933582,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 3.0,
+        "slope": 0.005,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 100.0,
+        "full_bore_capacity_lps": 4.748264348844437,
+        "usable_capacity_lps": 4.3298363075236255,
+        "full_bore_velocity_mps": 0.6045677937804894,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 3.0,
+        "slope": 0.01,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 100.0,
+        "full_bore_capacity_lps": 6.715059839868456,
+        "usable_capacity_lps": 3.357529919934228,
+        "full_bore_velocity_mps": 0.8549879733383486,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 3.0,
+        "slope": 0.01,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 100.0,
+        "full_bore_capacity_lps": 6.715059839868456,
+        "usable_capacity_lps": 6.123313228955355,
+        "full_bore_velocity_mps": 0.8549879733383486,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 3.0,
+        "slope": 0.02,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 100.0,
+        "full_bore_capacity_lps": 9.496528697688873,
+        "usable_capacity_lps": 4.748264348844437,
+        "full_bore_velocity_mps": 1.2091355875609788,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 3.0,
+        "slope": 0.02,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 75.0,
+        "full_bore_capacity_lps": 4.4095565920512225,
+        "usable_capacity_lps": 4.020976261987186,
+        "full_bore_velocity_mps": 0.9981194360439527,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 8.0,
+        "slope": 0.005,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 200.0,
+        "full_bore_capacity_lps": 30.149599289515027,
+        "usable_capacity_lps": 15.074799644757514,
+        "full_bore_velocity_mps": 0.9596915518332424,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 8.0,
+        "slope": 0.005,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 150.0,
+        "full_bore_capacity_lps": 13.999469545870834,
+        "usable_capacity_lps": 12.765803896435234,
+        "full_bore_velocity_mps": 0.7922079213830381,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 8.0,
+        "slope": 0.01,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 150.0,
+        "full_bore_capacity_lps": 19.79823969779965,
+        "usable_capacity_lps": 9.899119848899826,
+        "full_bore_velocity_mps": 1.1203511866392912,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 8.0,
+        "slope": 0.01,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 125.0,
+        "full_bore_capacity_lps": 12.175213581943373,
+        "usable_capacity_lps": 11.102305589153351,
+        "full_bore_velocity_mps": 0.9921256574801248,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 8.0,
+        "slope": 0.02,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 125.0,
+        "full_bore_capacity_lps": 17.218352172373432,
+        "usable_capacity_lps": 8.609176086186716,
+        "full_bore_velocity_mps": 1.4030775603867165,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 8.0,
+        "slope": 0.02,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 100.0,
+        "full_bore_capacity_lps": 9.496528697688873,
+        "usable_capacity_lps": 8.659672615047251,
+        "full_bore_velocity_mps": 1.2091355875609788,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 20.0,
+        "slope": 0.005,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 250.0,
+        "full_bore_capacity_lps": 54.66486070316902,
+        "usable_capacity_lps": 27.33243035158451,
+        "full_bore_velocity_mps": 1.1136233976754242,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 20.0,
+        "slope": 0.005,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 200.0,
+        "full_bore_capacity_lps": 30.149599289515027,
+        "usable_capacity_lps": 27.49274683765243,
+        "full_bore_velocity_mps": 0.9596915518332424,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 20.0,
+        "slope": 0.01,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 200.0,
+        "full_bore_capacity_lps": 42.63797221534638,
+        "usable_capacity_lps": 21.31898610767319,
+        "full_bore_velocity_mps": 1.3572088082974536,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 20.0,
+        "slope": 0.01,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 200.0,
+        "full_bore_capacity_lps": 42.63797221534638,
+        "usable_capacity_lps": 38.88061544469809,
+        "full_bore_velocity_mps": 1.3572088082974536,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 20.0,
+        "slope": 0.02,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 200.0,
+        "full_bore_capacity_lps": 60.299198579030055,
+        "usable_capacity_lps": 30.149599289515027,
+        "full_bore_velocity_mps": 1.9193831036664848,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 20.0,
+        "slope": 0.02,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 150.0,
+        "full_bore_capacity_lps": 27.99893909174167,
+        "usable_capacity_lps": 25.531607792870467,
+        "full_bore_velocity_mps": 1.5844158427660762,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 50.0,
+        "slope": 0.005,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 300.0,
+        "full_bore_capacity_lps": 88.89109073644856,
+        "usable_capacity_lps": 44.44554536822428,
+        "full_bore_velocity_mps": 1.2575516877809756,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 50.0,
+        "slope": 0.005,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 300.0,
+        "full_bore_capacity_lps": 88.89109073644856,
+        "usable_capacity_lps": 81.05780213768413,
+        "full_bore_velocity_mps": 1.2575516877809756,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 50.0,
+        "slope": 0.01,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 300.0,
+        "full_bore_capacity_lps": 125.71098609362294,
+        "usable_capacity_lps": 62.85549304681147,
+        "full_bore_velocity_mps": 1.7784466522450317,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 50.0,
+        "slope": 0.01,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 250.0,
+        "full_bore_capacity_lps": 77.30778739165768,
+        "usable_capacity_lps": 70.4952462859778,
+        "full_bore_velocity_mps": 1.5749013123685915,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 50.0,
+        "slope": 0.02,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 250.0,
+        "full_bore_capacity_lps": 109.32972140633804,
+        "usable_capacity_lps": 54.66486070316902,
+        "full_bore_velocity_mps": 2.2272467953508484,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 50.0,
+        "slope": 0.02,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 200.0,
+        "full_bore_capacity_lps": 60.299198579030055,
+        "usable_capacity_lps": 54.98549367530486,
+        "full_bore_velocity_mps": 1.9193831036664848,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 120.0,
+        "slope": 0.005,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 300.0,
+        "full_bore_capacity_lps": 88.89109073644856,
+        "usable_capacity_lps": 44.44554536822428,
+        "full_bore_velocity_mps": 1.2575516877809756,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 120.0,
+        "slope": 0.005,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 300.0,
+        "full_bore_capacity_lps": 88.89109073644856,
+        "usable_capacity_lps": 81.05780213768413,
+        "full_bore_velocity_mps": 1.2575516877809756,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 120.0,
+        "slope": 0.01,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 300.0,
+        "full_bore_capacity_lps": 125.71098609362294,
+        "usable_capacity_lps": 62.85549304681147,
+        "full_bore_velocity_mps": 1.7784466522450317,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 120.0,
+        "slope": 0.01,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 300.0,
+        "full_bore_capacity_lps": 125.71098609362294,
+        "usable_capacity_lps": 114.63304311926775,
+        "full_bore_velocity_mps": 1.7784466522450317,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 120.0,
+        "slope": 0.02,
+        "fill_ratio": 0.5,
+        "manning_n": 0.01,
+        "diameter_mm": 300.0,
+        "full_bore_capacity_lps": 177.78218147289712,
+        "usable_capacity_lps": 88.89109073644856,
+        "full_bore_velocity_mps": 2.515103375561951,
+        "self_cleansing": true
+      },
+      {
+        "flow_lps": 120.0,
+        "slope": 0.02,
+        "fill_ratio": 0.75,
+        "manning_n": 0.01,
+        "diameter_mm": 300.0,
+        "full_bore_capacity_lps": 177.78218147289712,
+        "usable_capacity_lps": 162.11560427536827,
+        "full_bore_velocity_mps": 2.515103375561951,
+        "self_cleansing": true
+      }
+    ]
+  },
+  "sni_hunter_curve": {
+    "curves": {
+      "flushTank": [
+        {
+          "ubap": 0.0,
+          "flow_lps": 0.0
+        },
+        {
+          "ubap": 0.5,
+          "flow_lps": 0.025
+        },
+        {
+          "ubap": 1.0,
+          "flow_lps": 0.05
+        },
+        {
+          "ubap": 2.0,
+          "flow_lps": 0.1
+        },
+        {
+          "ubap": 3.0,
+          "flow_lps": 0.15
+        },
+        {
+          "ubap": 5.0,
+          "flow_lps": 0.25
+        },
+        {
+          "ubap": 6.0,
+          "flow_lps": 0.3
+        },
+        {
+          "ubap": 8.0,
+          "flow_lps": 0.4
+        },
+        {
+          "ubap": 10.0,
+          "flow_lps": 0.5
+        },
+        {
+          "ubap": 12.0,
+          "flow_lps": 0.5511106666666667
+        },
+        {
+          "ubap": 12.5,
+          "flow_lps": 0.5638883333333334
+        },
+        {
+          "ubap": 15.0,
+          "flow_lps": 0.6277766666666666
+        },
+        {
+          "ubap": 20.0,
+          "flow_lps": 0.7555533333333333
+        },
+        {
+          "ubap": 25.0,
+          "flow_lps": 0.88333
+        },
+        {
+          "ubap": 30.0,
+          "flow_lps": 1.07333
+        },
+        {
+          "ubap": 37.5,
+          "flow_lps": 1.35833
+        },
+        {
+          "ubap": 40.0,
+          "flow_lps": 1.45333
+        },
+        {
+          "ubap": 50.0,
+          "flow_lps": 1.83333
+        },
+        {
+          "ubap": 60.0,
+          "flow_lps": 2.07333
+        },
+        {
+          "ubap": 75.0,
+          "flow_lps": 2.43333
+        },
+        {
+          "ubap": 80.0,
+          "flow_lps": 2.55333
+        },
+        {
+          "ubap": 100.0,
+          "flow_lps": 3.03333
+        },
+        {
+          "ubap": 120.0,
+          "flow_lps": 3.3733299999999997
+        },
+        {
+          "ubap": 150.0,
+          "flow_lps": 3.88333
+        },
+        {
+          "ubap": 180.0,
+          "flow_lps": 4.39333
+        },
+        {
+          "ubap": 200.0,
+          "flow_lps": 4.73333
+        },
+        {
+          "ubap": 250.0,
+          "flow_lps": 5.581286140350877
+        },
+        {
+          "ubap": 300.0,
+          "flow_lps": 6.4292422807017555
+        },
+        {
+          "ubap": 400.0,
+          "flow_lps": 7.229211720430107
+        },
+        {
+          "ubap": 500.0,
+          "flow_lps": 7.883329999999999
+        },
+        {
+          "ubap": 720.0,
+          "flow_lps": 10.185999599999999
+        },
+        {
+          "ubap": 750.0,
+          "flow_lps": 10.499999999999998
+        },
+        {
+          "ubap": 1000.0,
+          "flow_lps": 13.116670000000001
+        },
+        {
+          "ubap": 1250.0,
+          "flow_lps": 14.900002500000001
+        },
+        {
+          "ubap": 1500.0,
+          "flow_lps": 16.683335
+        },
+        {
+          "ubap": 2000.0,
+          "flow_lps": 20.25
+        },
+        {
+          "ubap": 2500.0,
+          "flow_lps": 23.741665
+        },
+        {
+          "ubap": 3000.0,
+          "flow_lps": 27.23333
+        },
+        {
+          "ubap": 4000.0,
+          "flow_lps": 34.21666
+        },
+        {
+          "ubap": 5000.0,
+          "flow_lps": 41.19999
+        }
+      ],
+      "flushValve": [
+        {
+          "ubap": 0.0,
+          "flow_lps": 0.0
+        },
+        {
+          "ubap": 0.5,
+          "flow_lps": 0.044166500000000004
+        },
+        {
+          "ubap": 1.0,
+          "flow_lps": 0.08833300000000001
+        },
+        {
+          "ubap": 2.0,
+          "flow_lps": 0.17666600000000002
+        },
+        {
+          "ubap": 3.0,
+          "flow_lps": 0.264999
+        },
+        {
+          "ubap": 5.0,
+          "flow_lps": 0.441665
+        },
+        {
+          "ubap": 6.0,
+          "flow_lps": 0.529998
+        },
+        {
+          "ubap": 8.0,
+          "flow_lps": 0.7066640000000001
+        },
+        {
+          "ubap": 10.0,
+          "flow_lps": 0.88333
+        },
+        {
+          "ubap": 12.0,
+          "flow_lps": 0.9677753333333333
+        },
+        {
+          "ubap": 12.5,
+          "flow_lps": 0.9888866666666666
+        },
+        {
+          "ubap": 15.0,
+          "flow_lps": 1.0944433333333332
+        },
+        {
+          "ubap": 20.0,
+          "flow_lps": 1.3055566666666665
+        },
+        {
+          "ubap": 25.0,
+          "flow_lps": 1.51667
+        },
+        {
+          "ubap": 30.0,
+          "flow_lps": 1.730002
+        },
+        {
+          "ubap": 37.5,
+          "flow_lps": 2.05
+        },
+        {
+          "ubap": 40.0,
+          "flow_lps": 2.156666
+        },
+        {
+          "ubap": 50.0,
+          "flow_lps": 2.58333
+        },
+        {
+          "ubap": 60.0,
+          "flow_lps": 2.8733299999999997
+        },
+        {
+          "ubap": 75.0,
+          "flow_lps": 3.3083299999999998
+        },
+        {
+          "ubap": 80.0,
+          "flow_lps": 3.4533300000000002
+        },
+        {
+          "ubap": 100.0,
+          "flow_lps": 4.03333
+        },
+        {
+          "ubap": 120.0,
+          "flow_lps": 4.41333
+        },
+        {
+          "ubap": 150.0,
+          "flow_lps": 4.98333
+        },
+        {
+          "ubap": 180.0,
+          "flow_lps": 5.55333
+        },
+        {
+          "ubap": 200.0,
+          "flow_lps": 5.93333
+        },
+        {
+          "ubap": 250.0,
+          "flow_lps": 6.438886666666666
+        },
+        {
+          "ubap": 300.0,
+          "flow_lps": 6.944443333333333
+        },
+        {
+          "ubap": 400.0,
+          "flow_lps": 7.9555566666666655
+        },
+        {
+          "ubap": 500.0,
+          "flow_lps": 8.966669999999999
+        },
+        {
+          "ubap": 720.0,
+          "flow_lps": 10.792670000000001
+        },
+        {
+          "ubap": 750.0,
+          "flow_lps": 11.04167
+        },
+        {
+          "ubap": 1000.0,
+          "flow_lps": 13.116670000000001
+        },
+        {
+          "ubap": 1250.0,
+          "flow_lps": 14.900002500000001
+        },
+        {
+          "ubap": 1500.0,
+          "flow_lps": 16.683335
+        },
+        {
+          "ubap": 2000.0,
+          "flow_lps": 20.25
+        },
+        {
+          "ubap": 2500.0,
+          "flow_lps": 23.741665
+        },
+        {
+          "ubap": 3000.0,
+          "flow_lps": 27.23333
+        },
+        {
+          "ubap": 4000.0,
+          "flow_lps": 34.21666
+        },
+        {
+          "ubap": 5000.0,
+          "flow_lps": 41.19999
+        }
+      ]
+    },
+    "fixture_unit_loads": {
+      "waterClosetFlushValve": {
+        "ubap_by_occupancy": {
+          "private": 6.0,
+          "public": 10.0,
+          "assembly": 10.0
+        },
+        "dfu": 8.0
+      },
+      "waterClosetFlushTank": {
+        "ubap_by_occupancy": {
+          "private": 2.5,
+          "public": 2.5,
+          "assembly": 3.5
+        },
+        "dfu": 4.0
+      },
+      "urinalFlushTank": {
+        "ubap_by_occupancy": {
+          "private": 2.0,
+          "public": 2.0,
+          "assembly": 3.0
+        },
+        "dfu": 4.0
+      },
+      "urinalFlushValve": {
+        "ubap_by_occupancy": {
+          "private": 5.0,
+          "public": 5.0,
+          "assembly": 6.0
+        },
+        "dfu": 4.0
+      },
+      "lavatory": {
+        "ubap_by_occupancy": {
+          "private": 1.0,
+          "public": 1.0,
+          "assembly": 1.0
+        },
+        "dfu": 1.0
+      },
+      "shower": {
+        "ubap_by_occupancy": {
+          "private": 2.0,
+          "public": 2.0,
+          "assembly": 2.0
+        },
+        "dfu": 2.0
+      },
+      "bathtub": {
+        "ubap_by_occupancy": {
+          "private": 4.0,
+          "public": 4.0,
+          "assembly": 4.0
+        },
+        "dfu": 2.0
+      },
+      "kitchenSink": {
+        "ubap_by_occupancy": {
+          "private": 2.0,
+          "public": 2.0,
+          "assembly": 2.0
+        },
+        "dfu": 2.0
+      },
+      "hoseBibb": {
+        "ubap_by_occupancy": {
+          "private": 2.5,
+          "public": 2.5,
+          "assembly": 2.5
+        },
+        "dfu": 0.0
+      }
+    }
+  },
+  "duct_sizing": {
+    "rectangular_equivalent_diameter_cases": [
+      {
+        "width_mm": 200.0,
+        "height_mm": 150.0,
+        "equivalent_diameter_mm": 188.8544077331679
+      },
+      {
+        "width_mm": 300.0,
+        "height_mm": 200.0,
+        "equivalent_diameter_mm": 266.4068470870339
+      },
+      {
+        "width_mm": 400.0,
+        "height_mm": 250.0,
+        "equivalent_diameter_mm": 343.33257690075607
+      },
+      {
+        "width_mm": 500.0,
+        "height_mm": 300.0,
+        "equivalent_diameter_mm": 419.9793068775631
+      },
+      {
+        "width_mm": 600.0,
+        "height_mm": 400.0,
+        "equivalent_diameter_mm": 532.8136941740677
+      },
+      {
+        "width_mm": 800.0,
+        "height_mm": 500.0,
+        "equivalent_diameter_mm": 686.6651538015119
+      },
+      {
+        "width_mm": 1000.0,
+        "height_mm": 600.0,
+        "equivalent_diameter_mm": 839.9586137551262
+      },
+      {
+        "width_mm": 1200.0,
+        "height_mm": 800.0,
+        "equivalent_diameter_mm": 1065.6273883481356
+      }
+    ],
+    "round_equal_friction_cases": [
+      {
+        "airflow_lps": 50.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": null,
+        "diameter_mm": 160.0,
+        "actual_velocity_mps": 2.4867959858108644,
+        "friction_pa_per_m": 0.5939834952376548,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 50.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 160.0,
+        "actual_velocity_mps": 2.4867959858108644,
+        "friction_pa_per_m": 0.5939834952376548,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 50.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": null,
+        "diameter_mm": 150.0,
+        "actual_velocity_mps": 2.8294212105225838,
+        "friction_pa_per_m": 0.8129417958613302,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 50.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 150.0,
+        "actual_velocity_mps": 2.8294212105225838,
+        "friction_pa_per_m": 0.8129417958613302,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 50.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": null,
+        "diameter_mm": 150.0,
+        "actual_velocity_mps": 2.8294212105225838,
+        "friction_pa_per_m": 0.8129417958613302,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 50.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 150.0,
+        "actual_velocity_mps": 2.8294212105225838,
+        "friction_pa_per_m": 0.8129417958613302,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": null,
+        "diameter_mm": 200.0,
+        "actual_velocity_mps": 3.1830988618379066,
+        "friction_pa_per_m": 0.7025281296064987,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 200.0,
+        "actual_velocity_mps": 3.1830988618379066,
+        "friction_pa_per_m": 0.7025281296064987,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": null,
+        "diameter_mm": 200.0,
+        "actual_velocity_mps": 3.1830988618379066,
+        "friction_pa_per_m": 0.7025281296064987,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 200.0,
+        "actual_velocity_mps": 3.1830988618379066,
+        "friction_pa_per_m": 0.7025281296064987,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": null,
+        "diameter_mm": 200.0,
+        "actual_velocity_mps": 3.1830988618379066,
+        "friction_pa_per_m": 0.7025281296064987,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 200.0,
+        "actual_velocity_mps": 3.1830988618379066,
+        "friction_pa_per_m": 0.7025281296064987,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 250.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": null,
+        "diameter_mm": 315.0,
+        "actual_velocity_mps": 3.2079605561480546,
+        "friction_pa_per_m": 0.406197010473456,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 250.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 315.0,
+        "actual_velocity_mps": 3.2079605561480546,
+        "friction_pa_per_m": 0.406197010473456,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 250.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": null,
+        "diameter_mm": 315.0,
+        "actual_velocity_mps": 3.2079605561480546,
+        "friction_pa_per_m": 0.406197010473456,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 250.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 315.0,
+        "actual_velocity_mps": 3.2079605561480546,
+        "friction_pa_per_m": 0.406197010473456,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 250.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": null,
+        "diameter_mm": 315.0,
+        "actual_velocity_mps": 3.2079605561480546,
+        "friction_pa_per_m": 0.406197010473456,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 250.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 315.0,
+        "actual_velocity_mps": 3.2079605561480546,
+        "friction_pa_per_m": 0.406197010473456,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 500.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": null,
+        "diameter_mm": 400.0,
+        "actual_velocity_mps": 3.9788735772973833,
+        "friction_pa_per_m": 0.44984374395353227,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 500.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 400.0,
+        "actual_velocity_mps": 3.9788735772973833,
+        "friction_pa_per_m": 0.44984374395353227,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 500.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": null,
+        "diameter_mm": 355.0,
+        "actual_velocity_mps": 5.051535587126216,
+        "friction_pa_per_m": 0.808647238856254,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 500.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 400.0,
+        "actual_velocity_mps": 3.9788735772973833,
+        "friction_pa_per_m": 0.44984374395353227,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 500.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": null,
+        "diameter_mm": 355.0,
+        "actual_velocity_mps": 5.051535587126216,
+        "friction_pa_per_m": 0.808647238856254,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 500.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 400.0,
+        "actual_velocity_mps": 3.9788735772973833,
+        "friction_pa_per_m": 0.44984374395353227,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1000.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": null,
+        "diameter_mm": 500.0,
+        "actual_velocity_mps": 5.092958178940651,
+        "friction_pa_per_m": 0.5411166616808119,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1000.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 560.0,
+        "actual_velocity_mps": 4.06007507887488,
+        "friction_pa_per_m": 0.31000679036004936,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1000.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": null,
+        "diameter_mm": 450.0,
+        "actual_velocity_mps": 6.287602690050186,
+        "friction_pa_per_m": 0.9100898073946176,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1000.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 560.0,
+        "actual_velocity_mps": 4.06007507887488,
+        "friction_pa_per_m": 0.31000679036004936,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1000.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": null,
+        "diameter_mm": 450.0,
+        "actual_velocity_mps": 6.287602690050186,
+        "friction_pa_per_m": 0.9100898073946176,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1000.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 560.0,
+        "actual_velocity_mps": 4.06007507887488,
+        "friction_pa_per_m": 0.31000679036004936,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": null,
+        "diameter_mm": 500.0,
+        "actual_velocity_mps": 6.111549814728781,
+        "friction_pa_per_m": 0.7596431522359344,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 560.0,
+        "actual_velocity_mps": 4.872090094649856,
+        "friction_pa_per_m": 0.4344214510039286,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": null,
+        "diameter_mm": 500.0,
+        "actual_velocity_mps": 6.111549814728781,
+        "friction_pa_per_m": 0.7596431522359344,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 560.0,
+        "actual_velocity_mps": 4.872090094649856,
+        "friction_pa_per_m": 0.4344214510039286,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": null,
+        "diameter_mm": 500.0,
+        "actual_velocity_mps": 6.111549814728781,
+        "friction_pa_per_m": 0.7596431522359344,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 560.0,
+        "actual_velocity_mps": 4.872090094649856,
+        "friction_pa_per_m": 0.4344214510039286,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": null,
+        "diameter_mm": 630.0,
+        "actual_velocity_mps": 6.415921112296109,
+        "friction_pa_per_m": 0.6291338754432808,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 800.0,
+        "actual_velocity_mps": 3.9788735772973833,
+        "friction_pa_per_m": 0.19402307500918042,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": null,
+        "diameter_mm": 630.0,
+        "actual_velocity_mps": 6.415921112296109,
+        "friction_pa_per_m": 0.6291338754432808,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 800.0,
+        "actual_velocity_mps": 3.9788735772973833,
+        "friction_pa_per_m": 0.19402307500918042,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": null,
+        "diameter_mm": 560.0,
+        "actual_velocity_mps": 8.12015015774976,
+        "friction_pa_per_m": 1.1278107898013565,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 800.0,
+        "actual_velocity_mps": 3.9788735772973833,
+        "friction_pa_per_m": 0.19402307500918042,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3500.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": null,
+        "diameter_mm": 800.0,
+        "actual_velocity_mps": 6.96302876027042,
+        "friction_pa_per_m": 0.5501943849299304,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3500.0,
+        "target_pa_per_m": 0.8,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 1000.0,
+        "actual_velocity_mps": 4.45633840657307,
+        "friction_pa_per_m": 0.1830442993648341,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3500.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": null,
+        "diameter_mm": 710.0,
+        "actual_velocity_mps": 8.84018727747088,
+        "friction_pa_per_m": 0.9947018309723568,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3500.0,
+        "target_pa_per_m": 1.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 1000.0,
+        "actual_velocity_mps": 4.45633840657307,
+        "friction_pa_per_m": 0.1830442993648341,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3500.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": null,
+        "diameter_mm": 710.0,
+        "actual_velocity_mps": 8.84018727747088,
+        "friction_pa_per_m": 0.9947018309723568,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3500.0,
+        "target_pa_per_m": 1.2,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 1000.0,
+        "actual_velocity_mps": 4.45633840657307,
+        "friction_pa_per_m": 0.1830442993648341,
+        "over_capacity": false
+      }
+    ],
+    "round_velocity_cases": [
+      {
+        "airflow_lps": 50.0,
+        "max_velocity_mps": 4.0,
+        "diameter_mm": 150.0,
+        "actual_velocity_mps": 2.8294212105225838,
+        "friction_pa_per_m": 0.8129417958613302,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 50.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 125.0,
+        "actual_velocity_mps": 4.074366543152521,
+        "friction_pa_per_m": 1.9810582583066172,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 50.0,
+        "max_velocity_mps": 6.0,
+        "diameter_mm": 125.0,
+        "actual_velocity_mps": 4.074366543152521,
+        "friction_pa_per_m": 1.9810582583066172,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 150.0,
+        "max_velocity_mps": 4.0,
+        "diameter_mm": 250.0,
+        "actual_velocity_mps": 3.0557749073643903,
+        "friction_pa_per_m": 0.49447563389404603,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 150.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 200.0,
+        "actual_velocity_mps": 4.77464829275686,
+        "friction_pa_per_m": 1.4752988078280054,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 150.0,
+        "max_velocity_mps": 6.0,
+        "diameter_mm": 200.0,
+        "actual_velocity_mps": 4.77464829275686,
+        "friction_pa_per_m": 1.4752988078280054,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 400.0,
+        "max_velocity_mps": 4.0,
+        "diameter_mm": 400.0,
+        "actual_velocity_mps": 3.1830988618379066,
+        "friction_pa_per_m": 0.29866661797555394,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 400.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 355.0,
+        "actual_velocity_mps": 4.0412284697009735,
+        "friction_pa_per_m": 0.5356396181481962,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 400.0,
+        "max_velocity_mps": 6.0,
+        "diameter_mm": 315.0,
+        "actual_velocity_mps": 5.132736889836888,
+        "friction_pa_per_m": 0.9639758168082627,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1000.0,
+        "max_velocity_mps": 4.0,
+        "diameter_mm": 630.0,
+        "actual_velocity_mps": 3.2079605561480546,
+        "friction_pa_per_m": 0.17414383793945928,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1000.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 560.0,
+        "actual_velocity_mps": 4.06007507887488,
+        "friction_pa_per_m": 0.31000679036004936,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1000.0,
+        "max_velocity_mps": 6.0,
+        "diameter_mm": 500.0,
+        "actual_velocity_mps": 5.092958178940651,
+        "friction_pa_per_m": 0.5411166616808119,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2500.0,
+        "max_velocity_mps": 4.0,
+        "diameter_mm": 900.0,
+        "actual_velocity_mps": 3.929751681281366,
+        "friction_pa_per_m": 0.1645413785420033,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2500.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 800.0,
+        "actual_velocity_mps": 4.973591971621729,
+        "friction_pa_per_m": 0.29349244469819746,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2500.0,
+        "max_velocity_mps": 6.0,
+        "diameter_mm": 800.0,
+        "actual_velocity_mps": 4.973591971621729,
+        "friction_pa_per_m": 0.29349244469819746,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 5000.0,
+        "max_velocity_mps": 4.0,
+        "diameter_mm": 1000.0,
+        "actual_velocity_mps": 6.366197723675814,
+        "friction_pa_per_m": 0.35601944094469146,
+        "over_capacity": true
+      },
+      {
+        "airflow_lps": 5000.0,
+        "max_velocity_mps": 5.0,
+        "diameter_mm": 1000.0,
+        "actual_velocity_mps": 6.366197723675814,
+        "friction_pa_per_m": 0.35601944094469146,
+        "over_capacity": true
+      },
+      {
+        "airflow_lps": 5000.0,
+        "max_velocity_mps": 6.0,
+        "diameter_mm": 1000.0,
+        "actual_velocity_mps": 6.366197723675814,
+        "friction_pa_per_m": 0.35601944094469146,
+        "over_capacity": true
+      }
+    ],
+    "rectangular_equal_friction_cases": [
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 250.0,
+        "height_mm": 150.0,
+        "equivalent_diameter_mm": 209.9896534387816,
+        "actual_velocity_mps": 2.666666666666667,
+        "friction_pa_per_m": 0.5539039109510012,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 250.0,
+        "height_mm": 150.0,
+        "equivalent_diameter_mm": 209.9896534387816,
+        "actual_velocity_mps": 2.666666666666667,
+        "friction_pa_per_m": 0.5539039109510012,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 300.0,
+        "height_mm": 150.0,
+        "equivalent_diameter_mm": 228.5062298889145,
+        "actual_velocity_mps": 2.2222222222222223,
+        "friction_pa_per_m": 0.36717783240718477,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 300.0,
+        "height_mm": 150.0,
+        "equivalent_diameter_mm": 228.5062298889145,
+        "actual_velocity_mps": 2.2222222222222223,
+        "friction_pa_per_m": 0.36717783240718477,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 250.0,
+        "height_mm": 150.0,
+        "equivalent_diameter_mm": 209.9896534387816,
+        "actual_velocity_mps": 2.666666666666667,
+        "friction_pa_per_m": 0.5539039109510012,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 200.0,
+        "height_mm": 150.0,
+        "equivalent_diameter_mm": 188.8544077331679,
+        "actual_velocity_mps": 3.3333333333333335,
+        "friction_pa_per_m": 0.9297037382803351,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 300.0,
+        "height_mm": 150.0,
+        "equivalent_diameter_mm": 228.5062298889145,
+        "actual_velocity_mps": 2.2222222222222223,
+        "friction_pa_per_m": 0.36717783240718477,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 100.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 300.0,
+        "height_mm": 150.0,
+        "equivalent_diameter_mm": 228.5062298889145,
+        "actual_velocity_mps": 2.2222222222222223,
+        "friction_pa_per_m": 0.36717783240718477,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 300.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 400.0,
+        "height_mm": 250.0,
+        "equivalent_diameter_mm": 343.33257690075607,
+        "actual_velocity_mps": 2.9999999999999996,
+        "friction_pa_per_m": 0.3721654561764609,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 300.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 400.0,
+        "height_mm": 250.0,
+        "equivalent_diameter_mm": 343.33257690075607,
+        "actual_velocity_mps": 2.9999999999999996,
+        "friction_pa_per_m": 0.3721654561764609,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 300.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 400.0,
+        "height_mm": 200.0,
+        "equivalent_diameter_mm": 304.67497318521936,
+        "actual_velocity_mps": 3.749999999999999,
+        "friction_pa_per_m": 0.6678903857191625,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 300.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 400.0,
+        "height_mm": 200.0,
+        "equivalent_diameter_mm": 304.67497318521936,
+        "actual_velocity_mps": 3.749999999999999,
+        "friction_pa_per_m": 0.6678903857191625,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 300.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 400.0,
+        "height_mm": 250.0,
+        "equivalent_diameter_mm": 343.33257690075607,
+        "actual_velocity_mps": 2.9999999999999996,
+        "friction_pa_per_m": 0.3721654561764609,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 300.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 400.0,
+        "height_mm": 250.0,
+        "equivalent_diameter_mm": 343.33257690075607,
+        "actual_velocity_mps": 2.9999999999999996,
+        "friction_pa_per_m": 0.3721654561764609,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 300.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 400.0,
+        "height_mm": 200.0,
+        "equivalent_diameter_mm": 304.67497318521936,
+        "actual_velocity_mps": 3.749999999999999,
+        "friction_pa_per_m": 0.6678903857191625,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 300.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 350.0,
+        "height_mm": 200.0,
+        "equivalent_diameter_mm": 286.44348897983906,
+        "actual_velocity_mps": 4.285714285714286,
+        "friction_pa_per_m": 0.9043262029077541,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 600.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 450.0,
+        "height_mm": 300.0,
+        "equivalent_diameter_mm": 399.61027063055076,
+        "actual_velocity_mps": 4.444444444444444,
+        "friction_pa_per_m": 0.632819975842298,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 600.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 450.0,
+        "height_mm": 300.0,
+        "equivalent_diameter_mm": 399.61027063055076,
+        "actual_velocity_mps": 4.444444444444444,
+        "friction_pa_per_m": 0.632819975842298,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 600.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 600.0,
+        "height_mm": 300.0,
+        "equivalent_diameter_mm": 457.012459777829,
+        "actual_velocity_mps": 3.3333333333333335,
+        "friction_pa_per_m": 0.3274826854029416,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 600.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 600.0,
+        "height_mm": 300.0,
+        "equivalent_diameter_mm": 457.012459777829,
+        "actual_velocity_mps": 3.3333333333333335,
+        "friction_pa_per_m": 0.3274826854029416,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 600.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 450.0,
+        "height_mm": 300.0,
+        "equivalent_diameter_mm": 399.61027063055076,
+        "actual_velocity_mps": 4.444444444444444,
+        "friction_pa_per_m": 0.632819975842298,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 600.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 450.0,
+        "height_mm": 300.0,
+        "equivalent_diameter_mm": 399.61027063055076,
+        "actual_velocity_mps": 4.444444444444444,
+        "friction_pa_per_m": 0.632819975842298,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 600.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 500.0,
+        "height_mm": 250.0,
+        "equivalent_diameter_mm": 380.8437164815242,
+        "actual_velocity_mps": 4.8,
+        "friction_pa_per_m": 0.8019418081323872,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 600.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 500.0,
+        "height_mm": 250.0,
+        "equivalent_diameter_mm": 380.8437164815242,
+        "actual_velocity_mps": 4.8,
+        "friction_pa_per_m": 0.8019418081323872,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 600.0,
+        "height_mm": 350.0,
+        "equivalent_diameter_mm": 496.47743006780814,
+        "actual_velocity_mps": 5.714285714285714,
+        "friction_pa_per_m": 0.786654219432835,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 600.0,
+        "height_mm": 400.0,
+        "equivalent_diameter_mm": 532.8136941740677,
+        "actual_velocity_mps": 5.0,
+        "friction_pa_per_m": 0.5550891998240908,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 700.0,
+        "height_mm": 350.0,
+        "equivalent_diameter_mm": 533.1812030741338,
+        "actual_velocity_mps": 4.8979591836734695,
+        "friction_pa_per_m": 0.5532055866603607,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 700.0,
+        "height_mm": 350.0,
+        "equivalent_diameter_mm": 533.1812030741338,
+        "actual_velocity_mps": 4.8979591836734695,
+        "friction_pa_per_m": 0.5532055866603607,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 600.0,
+        "height_mm": 350.0,
+        "equivalent_diameter_mm": 496.47743006780814,
+        "actual_velocity_mps": 5.714285714285714,
+        "friction_pa_per_m": 0.786654219432835,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 600.0,
+        "height_mm": 400.0,
+        "equivalent_diameter_mm": 532.8136941740677,
+        "actual_velocity_mps": 5.0,
+        "friction_pa_per_m": 0.5550891998240908,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 700.0,
+        "height_mm": 350.0,
+        "equivalent_diameter_mm": 533.1812030741338,
+        "actual_velocity_mps": 4.8979591836734695,
+        "friction_pa_per_m": 0.5532055866603607,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 1200.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 700.0,
+        "height_mm": 350.0,
+        "equivalent_diameter_mm": 533.1812030741338,
+        "actual_velocity_mps": 4.8979591836734695,
+        "friction_pa_per_m": 0.5532055866603607,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 700.0,
+        "height_mm": 450.0,
+        "equivalent_diameter_mm": 609.83590193654,
+        "actual_velocity_mps": 6.349206349206349,
+        "friction_pa_per_m": 0.7389974695024121,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 800.0,
+        "height_mm": 500.0,
+        "equivalent_diameter_mm": 686.6651538015119,
+        "actual_velocity_mps": 5.0,
+        "friction_pa_per_m": 0.4112165734726909,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 800.0,
+        "height_mm": 400.0,
+        "equivalent_diameter_mm": 609.3499463704387,
+        "actual_velocity_mps": 6.249999999999999,
+        "friction_pa_per_m": 0.7419198218588716,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 900.0,
+        "height_mm": 450.0,
+        "equivalent_diameter_mm": 685.5186896667435,
+        "actual_velocity_mps": 4.938271604938271,
+        "friction_pa_per_m": 0.41461805769142046,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 700.0,
+        "height_mm": 450.0,
+        "equivalent_diameter_mm": 609.83590193654,
+        "actual_velocity_mps": 6.349206349206349,
+        "friction_pa_per_m": 0.7389974695024121,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 800.0,
+        "height_mm": 500.0,
+        "equivalent_diameter_mm": 686.6651538015119,
+        "actual_velocity_mps": 5.0,
+        "friction_pa_per_m": 0.4112165734726909,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 800.0,
+        "height_mm": 400.0,
+        "equivalent_diameter_mm": 609.3499463704387,
+        "actual_velocity_mps": 6.249999999999999,
+        "friction_pa_per_m": 0.7419198218588716,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 2000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 900.0,
+        "height_mm": 450.0,
+        "equivalent_diameter_mm": 685.5186896667435,
+        "actual_velocity_mps": 4.938271604938271,
+        "friction_pa_per_m": 0.41461805769142046,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 900.0,
+        "height_mm": 600.0,
+        "equivalent_diameter_mm": 799.2205412611015,
+        "actual_velocity_mps": 5.555555555555555,
+        "friction_pa_per_m": 0.41427285741374065,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 1000.0,
+        "height_mm": 700.0,
+        "equivalent_diameter_mm": 910.9979442965835,
+        "actual_velocity_mps": 4.285714285714286,
+        "friction_pa_per_m": 0.21736159456264503,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 1000.0,
+        "height_mm": 500.0,
+        "equivalent_diameter_mm": 761.6874329630483,
+        "actual_velocity_mps": 6.0,
+        "friction_pa_per_m": 0.5254448412826772,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 1200.0,
+        "height_mm": 600.0,
+        "equivalent_diameter_mm": 914.024919555658,
+        "actual_velocity_mps": 4.166666666666667,
+        "friction_pa_per_m": 0.21384569771791678,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 800.0,
+        "height_mm": 500.0,
+        "equivalent_diameter_mm": 686.6651538015119,
+        "actual_velocity_mps": 7.5,
+        "friction_pa_per_m": 0.8783949175461234,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 1000.0,
+        "height_mm": 700.0,
+        "equivalent_diameter_mm": 910.9979442965835,
+        "actual_velocity_mps": 4.285714285714286,
+        "friction_pa_per_m": 0.21736159456264503,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 900.0,
+        "height_mm": 450.0,
+        "equivalent_diameter_mm": 685.5186896667435,
+        "actual_velocity_mps": 7.4074074074074066,
+        "friction_pa_per_m": 0.8857132961642541,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 3000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 1200.0,
+        "height_mm": 600.0,
+        "equivalent_diameter_mm": 914.024919555658,
+        "actual_velocity_mps": 4.166666666666667,
+        "friction_pa_per_m": 0.21384569771791678,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 5000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 1200.0,
+        "height_mm": 700.0,
+        "equivalent_diameter_mm": 992.9548601356163,
+        "actual_velocity_mps": 5.9523809523809526,
+        "friction_pa_per_m": 0.36868175145794313,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 5000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 1200.0,
+        "height_mm": 900.0,
+        "equivalent_diameter_mm": 1133.1264463990071,
+        "actual_velocity_mps": 4.62962962962963,
+        "friction_pa_per_m": 0.19220311502389587,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 5000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 1200.0,
+        "height_mm": 600.0,
+        "equivalent_diameter_mm": 914.024919555658,
+        "actual_velocity_mps": 6.944444444444445,
+        "friction_pa_per_m": 0.5555750808213393,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 5000.0,
+        "target_pa_per_m": 0.8,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 1200.0,
+        "height_mm": 900.0,
+        "equivalent_diameter_mm": 1133.1264463990071,
+        "actual_velocity_mps": 4.62962962962963,
+        "friction_pa_per_m": 0.19220311502389587,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 5000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": null,
+        "width_mm": 1200.0,
+        "height_mm": 700.0,
+        "equivalent_diameter_mm": 992.9548601356163,
+        "actual_velocity_mps": 5.9523809523809526,
+        "friction_pa_per_m": 0.36868175145794313,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 5000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 1.5,
+        "max_velocity_mps": 5.0,
+        "width_mm": 1200.0,
+        "height_mm": 900.0,
+        "equivalent_diameter_mm": 1133.1264463990071,
+        "actual_velocity_mps": 4.62962962962963,
+        "friction_pa_per_m": 0.19220311502389587,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 5000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": null,
+        "width_mm": 1200.0,
+        "height_mm": 600.0,
+        "equivalent_diameter_mm": 914.024919555658,
+        "actual_velocity_mps": 6.944444444444445,
+        "friction_pa_per_m": 0.5555750808213393,
+        "over_capacity": false
+      },
+      {
+        "airflow_lps": 5000.0,
+        "target_pa_per_m": 1.0,
+        "aspect_ratio": 2.0,
+        "max_velocity_mps": 5.0,
+        "width_mm": 1200.0,
+        "height_mm": 900.0,
+        "equivalent_diameter_mm": 1133.1264463990071,
+        "actual_velocity_mps": 4.62962962962963,
+        "friction_pa_per_m": 0.19220311502389587,
+        "over_capacity": false
+      }
+    ],
+    "duct_friction_cases": [
+      {
+        "product": "bjls",
+        "roughness_m": 0.00009,
+        "airflow_lps": 100.0,
+        "diameter_mm": 200.0,
+        "friction_pa_per_m": 0.7025281296064987
+      },
+      {
+        "product": "bjls",
+        "roughness_m": 0.00009,
+        "airflow_lps": 400.0,
+        "diameter_mm": 355.0,
+        "friction_pa_per_m": 0.5356396181481962
+      },
+      {
+        "product": "bjls",
+        "roughness_m": 0.00009,
+        "airflow_lps": 1200.0,
+        "diameter_mm": 500.0,
+        "friction_pa_per_m": 0.7596431522359344
+      },
+      {
+        "product": "bjls",
+        "roughness_m": 0.00009,
+        "airflow_lps": 2500.0,
+        "diameter_mm": 710.0,
+        "friction_pa_per_m": 0.5287687015720028
+      },
+      {
+        "product": "pu",
+        "roughness_m": 0.00003,
+        "airflow_lps": 100.0,
+        "diameter_mm": 200.0,
+        "friction_pa_per_m": 0.6717390566360393
+      },
+      {
+        "product": "pu",
+        "roughness_m": 0.00003,
+        "airflow_lps": 400.0,
+        "diameter_mm": 355.0,
+        "friction_pa_per_m": 0.5111926702199098
+      },
+      {
+        "product": "pu",
+        "roughness_m": 0.00003,
+        "airflow_lps": 1200.0,
+        "diameter_mm": 500.0,
+        "friction_pa_per_m": 0.7177322988001272
+      },
+      {
+        "product": "pu",
+        "roughness_m": 0.00003,
+        "airflow_lps": 2500.0,
+        "diameter_mm": 710.0,
+        "friction_pa_per_m": 0.5007678949488183
+      }
+    ]
+  }
+}

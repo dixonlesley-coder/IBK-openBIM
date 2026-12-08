@@ -10,7 +10,7 @@
 // grid and section cut are dropped. The upstream doctrine is kept: a
 // read-only projection — nothing here feeds back into a quantity. Axis contract: world
 // (x, up, +y_ft), lib/scene3d.js.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { buildSplineScene } from "../lib/scene3dSpline.js";
@@ -25,6 +25,8 @@ import { familyLabel } from "../lib/wallProfiles.js";
 import { Z, S } from "../lib/ui.js";
 import { tx, appLocale } from "../i18n/index.js";
 import { Tx } from "../i18n/Tx.jsx";
+
+const Mep3DAuthoringView = lazy(() => import("../suites/mep/editor3d/Mep3DAuthoringView.jsx"));
 
 const LIMITATIONS_TEXT = tx("Schematic 3D from the takeoff — not as-built. Walls are the traced wall lines (no thickness); trims are drawn 1\" square so they read at room scale; context (tub, counter, wall above a wainscot) is not a quantity. Verify in the field.");
 const EXPORT_CAVEAT = "schematic 3D from the takeoff — not as-built; trims drawn oversize; context shown is not a quantity; verify in field";
@@ -47,10 +49,67 @@ function disposeTree(root) {
 }
 function visibleChain(o) { for (let x = o; x; x = x.parent) if (!x.visible) return false; return true; }
 
-export default function View3D({
+export default function View3D(props) {
+  const [mode, setMode] = useState(props.initialMode === "mep" ? "mep" : "takeoff");
+  const pillBtn = (on) => ({
+    padding: "4px 10px",
+    fontSize: 11.5,
+    fontFamily: "var(--f-mono)",
+    cursor: "pointer",
+    border: "none",
+    background: on ? "var(--cobalt)" : "transparent",
+    color: on ? "var(--accent-contrast)" : "var(--ink)",
+    borderRadius: "var(--r-1)",
+    whiteSpace: "nowrap",
+  });
+  const modeToggle = (
+    <div
+      data-view3d-mode-toggle="1"
+      style={{
+        display: "inline-flex",
+        gap: 2,
+        padding: 2,
+        background: "var(--surface-pop)",
+        border: "1px solid var(--ink-faint)",
+        borderRadius: "var(--r-1)",
+      }}
+    >
+      <button type="button" style={pillBtn(mode === "takeoff")} onClick={() => setMode("takeoff")}>
+        {tx("Takeoff 3D")}
+      </button>
+      <button type="button" style={pillBtn(mode === "mep")} onClick={() => setMode("mep")}>
+        {tx("MEP 3D Authoring & BIM")}
+      </button>
+    </div>
+  );
+
+  if (mode === "mep") {
+    return (
+      <Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: Z.modal, background: "var(--scrim)", color: "var(--accent-contrast)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14 }}>{tx("Loading MEP 3D Authoring…")}</div>}>
+        <Mep3DAuthoringView
+          projectId={props.projectId}
+          sheetId={props.sheetId}
+          sheet={props.sheet}
+          sheetLabel={props.sheetLabel}
+          projectName={props.projectName}
+          planSkin={props.planSkin}
+          initialModel={props.initialMepModel}
+          initialSolve={props.initialMepSolve}
+          onModelSaved={props.onMepModelSaved}
+          onClose={props.onClose}
+          viewModeToggle={modeToggle}
+        />
+      </Suspense>
+    );
+  }
+  return <TakeoffView3D {...props} viewModeToggle={modeToggle} />;
+}
+
+function TakeoffView3D({
   shapes, conditions, sheetId, sheet, sheetLabel, projectName, scaleLabel, wallModel, rollPlan, membranePlan, tileLayout,
   planSkin, hiddenConds, initialSelectedId, onSelectShape, onClose,
   levelSheets = [], upperSheetId = null, upperSkin = null, onPickUpperSheet = null,
+  viewModeToggle = null,
 }) {
   const mountRef = useRef(null);
   const engineRef = useRef(null);
@@ -498,6 +557,11 @@ export default function View3D({
             <strong style={{ fontSize: 12.5 }}>{pickInfo.title}</strong>
             {pickInfo.rows.map(([k, v]) => <div key={k} style={{ fontSize: 11.5 }}><span style={{ color: "var(--ink-muted)" }}>{k}:</span> {v}</div>)}
             <div style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>{pickInfo.source}</div>
+          </div>
+        )}
+        {viewModeToggle && (
+          <div style={{ position: "absolute", right: 12, top: 12, zIndex: 2, boxShadow: "var(--shadow-2)" }}>
+            {viewModeToggle}
           </div>
         )}
       </div>

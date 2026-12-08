@@ -1,0 +1,476 @@
+/* MEP Engineering UI — strictly uses OpenTakeoff design tokens from styles/tokens.css
+   (zero undefined CSS vars, zero literal background hex/rgb values). */
+
+.mep-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  color: var(--ink);
+}
+
+.mep-subtabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  border-bottom: var(--rule-soft);
+  padding-bottom: var(--sp-2);
+}
+
+.mep-subtab-list {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+}
+
+.mep-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: var(--fs-s);
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-1);
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+
+.mep-subtab:hover {
+  color: var(--ink);
+  background: var(--paper-shadow);
+}
+
+.mep-subtab[data-active="true"] {
+  color: var(--cobalt);
+  background: var(--tint-08);
+  border-color: var(--cobalt);
+}
+
+.mep-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--r-1);
+  font-family: var(--f-mono);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  line-height: 1.4;
+  background: var(--paper-shadow);
+  color: var(--ink-soft);
+  border: 1px solid var(--ink-faint);
+}
+
+.mep-badge-ok {
+  color: var(--c-positive);
+  background: color-mix(in srgb, var(--c-positive) 14%, transparent);
+  border-color: color-mix(in srgb, var(--c-positive) 40%, transparent);
+}
+
+.mep-badge-warn {
+  color: var(--c-warning);
+  background: color-mix(in srgb, var(--c-warning) 14%, transparent);
+  border-color: color-mix(in srgb, var(--c-warning) 40%, transparent);
+}
+
+.mep-badge-danger {
+  color: var(--c-danger);
+  background: color-mix(in srgb, var(--c-danger) 14%, transparent);
+  border-color: color-mix(in srgb, var(--c-danger) 40%, transparent);
+}
+
+.mep-badge-accent {
+  color: var(--cobalt);
+  background: var(--tint-08);
+  border-color: var(--tint-14);
+}
+
+.mep-card {
+  background: var(--paper-cream);
+  border: var(--rule-soft);
+  border-radius: var(--r-1);
+  padding: var(--sp-3);
+  box-shadow: var(--shadow-1);
+}
+
+.mep-card-title {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-m);
+  font-weight: 700;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.mep-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: var(--sp-3);
+}
+
+.mep-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--sp-3);
+}
+
+.mep-field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+
+.mep-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mep-field label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.mep-input,
+.mep-select {
+  height: var(--ctl-m);
+  padding: 0 8px;
+  font-size: var(--fs-s);
+  color: var(--ink);
+  background: var(--surface-pop);
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--r-1);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.mep-input-sm,
+.mep-select-sm {
+  height: var(--ctl-s);
+  padding: 0 6px;
+  font-size: var(--fs-xs);
+}
+
+.mep-mono {
+  font-family: var(--f-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Layer-Scoped Collapsible Inspector ─────────────────────────────────── */
+.mep-dock {
+  display: flex;
+  flex-direction: row;
+  height: 100%;
+  background: var(--paper-bright);
+  border-left: var(--rule-soft);
+  color: var(--ink);
+  flex-shrink: 0;
+  z-index: 18;
+}
+
+.mep-dock-strip {
+  width: 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: var(--sp-2);
+  background: var(--paper-cream);
+  border-right: var(--rule-soft);
+  cursor: pointer;
+  color: var(--ink-muted);
+}
+
+.mep-dock-strip:hover {
+  color: var(--cobalt);
+  background: var(--paper-shadow);
+}
+
+.mep-dock-body {
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: var(--sp-2);
+  gap: var(--sp-2);
+}
+
+.mep-disc-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  background: var(--paper-shadow);
+  padding: 3px;
+  border-radius: var(--r-1);
+}
+
+.mep-disc-tab {
+  border: none;
+  border-radius: var(--r-1);
+  padding: 5px 4px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.mep-disc-tab[data-active="true"] {
+  background: var(--surface-pop);
+  color: var(--cobalt);
+  box-shadow: var(--shadow-1);
+}
+
+.mep-result-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mep-result-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 8px 10px;
+  background: var(--surface-pop);
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--r-1);
+}
+
+.mep-result-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mep-result-headline {
+  font-family: var(--f-mono);
+  font-size: var(--fs-m);
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mep-result-label {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+
+.mep-disclosure {
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--r-1);
+  background: var(--paper-cream);
+}
+
+.mep-disclosure-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 9px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-s);
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.mep-disclosure-btn:hover {
+  background: var(--paper-shadow);
+}
+
+.mep-disclosure-body {
+  padding: 8px 9px;
+  border-top: 1px solid var(--ink-faint);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--fs-xs);
+}
+
+.mep-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: var(--fs-xs);
+}
+
+.mep-kv-label {
+  color: var(--ink-muted);
+}
+
+.mep-kv-val {
+  font-family: var(--f-mono);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ── 2D Canvas Floating MEP Bar ─────────────────────────────────────────── */
+.mep-canvas-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  background: var(--paper-cream);
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--r-1);
+  box-shadow: var(--shadow-2);
+  flex-wrap: wrap;
+  max-width: calc(100% - 24px);
+}
+
+.mep-canvas-tool {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--r-1);
+  background: var(--surface-pop);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mep-canvas-tool[data-active="true"] {
+  background: var(--cobalt);
+  color: var(--accent-contrast);
+  border-color: var(--cobalt);
+}
+
+.mep-heatmap-legend {
+  position: absolute;
+  right: 14px;
+  bottom: 42px;
+  z-index: 22;
+  padding: 8px 10px;
+  background: var(--paper-cream);
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--r-1);
+  box-shadow: var(--shadow-1);
+  font-size: var(--fs-xs);
+  min-width: 190px;
+}
+
+.mep-heatmap-bar {
+  height: 10px;
+  border-radius: var(--r-1);
+  margin: 5px 0;
+  border: 1px solid var(--ink-faint);
+}
+
+/* ── Building Levels Stack ──────────────────────────────────────────────── */
+.mep-floor-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mep-floor-row {
+  display: grid;
+  grid-template-columns: 54px 1fr 90px 105px auto;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 6px 8px;
+  background: var(--surface-pop);
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--r-1);
+}
+
+.mep-floor-row[data-ground="true"] {
+  border-color: var(--cobalt);
+  background: var(--tint-08);
+}
+
+/* ── Interactive Schematic Viewport (Riser & SLD) ───────────────────────── */
+.mep-svg-viewport {
+  position: relative;
+  width: 100%;
+  height: 540px;
+  background: var(--well);
+  border: var(--rule-soft);
+  border-radius: var(--r-1);
+  overflow: hidden;
+  user-select: none;
+}
+
+.mep-svg-toolbar {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--paper-cream);
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--r-1);
+  box-shadow: var(--shadow-1);
+}
+
+.mep-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+}
+
+.mep-table th,
+.mep-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ink-faint);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.mep-table th {
+  font-weight: 700;
+  color: var(--ink-muted);
+  background: var(--paper-bright);
+}
+
+.mep-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+}
+
+.mep-modal {
+  width: min(720px, 100%);
+  max-height: 86vh;
+  overflow-y: auto;
+  background: var(--paper-cream);
+  border: 1px solid var(--ink-faint);
+  border-radius: var(--r-1);
+  box-shadow: var(--shadow-2);
+  padding: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}

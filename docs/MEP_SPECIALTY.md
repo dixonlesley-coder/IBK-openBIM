@@ -1,0 +1,65 @@
+# MEP Specialty Engineering, Bidirectional IFC4 BIM & 3D Authoring
+
+OpenTakeoff includes an integrated **iSystem MEP Engineering Specialty** spanning pure-Python mechanical, plumbing, fire-protection, HVAC, and electrical solvers, bidirectional **IFC4 BIM** import/export, a **2D/3D CAD authoring suite**, **CSI MasterFormat estimating integration**, **22 MCP/assistant tools**, and **Bahasa Indonesia (`id`)** localization.
+
+## 1. Architecture Overview
+
+| Layer | Location | Responsibility |
+| --- | --- | --- |
+| **Pure-Python Solver Engine** | [`backend/mep_engine/`](../backend/mep_engine/) | Framework-free SI calculation engine (`units`, `hydraulics`, `pressure_field`, `geometry`, `standards`, `network`, 32 `sizing` modules, `electrical`, `orchestrator`, `report`) |
+| **Bidirectional IFC4 & Mesh Cache** | [`backend/mep_ifc/`](../backend/mep_ifc/) | Architectural IFC2x3/IFC4/IFC4x3 import, site/unit normalization, per-storey Y-up `.glb` meshes, 1.2 m floor cut PDFs, swept-solid IFC4 export (`Pset_iSystem_*`), and MEP IFC re-import |
+| **REST & Estimating Bridges** | [`backend/mep_api.py`](../backend/mep_api.py), [`backend/mep_ifc_api.py`](../backend/mep_ifc_api.py), [`backend/mep_estimating_bridge.py`](../backend/mep_estimating_bridge.py) | Crash-safe `mep_model.json` persistence (optimistic `rev` locking), SI scale bridging, BOM-to-Condition `isystem_mep_v1` pending buildup projection, IDR/USD formatting |
+| **Plan Extraction & MCP Tools** | [`backend/mep_plan_bridge.py`](../backend/mep_plan_bridge.py), [`backend/mep_mcp_tools.py`](../backend/mep_mcp_tools.py) | Local vector/grid/riser/symbol extraction into reviewable pencil MEP elements + 22 read/pencil/BIM/solve tools for MCP & in-app assistant |
+| **2D MEP Suite & 4 Views** | [`frontend/src/suites/mep/`](../frontend/src/suites/mep/) | 2D MEP Canvas overlay (`MepCanvasOverlay`), Live Pressure Heatmap (`MepHeatmapOverlay`), Inspector + BOM Push (`MepInspector`), and `#mep` Workspace Stage (Building, Riser SVG, Electrical SLD SVG, Design Issues & `// VERIFY`) |
+| **3D MEP Authoring & BIM** | [`frontend/src/lib/scene3dMep.js`](../frontend/src/lib/scene3dMep.js), [`frontend/src/suites/mep/editor3d/`](../frontend/src/suites/mep/editor3d/) | Three.js WebGL 2.0 3D authoring mode inside `View3D` with work-plane snapping, X/Y/Z axis-locked routing, auto-tee splitting, 6-plane section box, and 4 color modes (`service`, `pressure`, `velocity`, `issues`) |
+| **Offline DWG Converter** | [`backend/dwg_converter.py`](../backend/dwg_converter.py), [`backend/cad_to_pdf.py`](../backend/cad_to_pdf.py) | Offline `ODAFileConverter` auto-detection (`ODA_CONVERTER`, `{app_dir}/oda/`, Windows Program Files, `PATH`) converting `.dwg` to `.dxf` -> calibrated vector PDF |
+
+## 2. Persistence, Units & Coordinate Frames
+
+- **Separate model file:** Engineered MEP topology is stored in `PROJECTS_DIR/<project_id>/mep_model.json` (schema `isystem.mep_model.v1`), never mixed into `annotations.json`, with optimistic concurrency (`expected_rev` -> HTTP `409 mep_model_conflict`).
+- **Strict SI internals:** `backend/mep_engine` operates strictly in SI (`m`, `m/s`, `kPa`, `L/s`, `W`). OpenTakeoff sheet scales (`units_per_px` in ft/px at 2 rendered pixels per PDF point) are bridged at the API boundary via `meters_per_px = units_per_px * 0.3048`.
+- **Ground-relative levels & 3D offsets:** `BuildingLevels` supports basements via `ground_index` (datum `0.00 m` at ground floor). Nodes support `z_offset_m` relative to floor/ceiling datum; `Three.js` renders in Y-up meters `(x_m, z_up_m, y_m)`.
+
+## 3. Pluggable Standards & `// VERIFY` Honesty Contract
+
+Standards parameters live behind [`backend/mep_engine/standards/profile.py`](../backend/mep_engine/standards/profile.py):
+- Default Indonesian profiles (`SniProfile`, `PuilProfile`, `VentilationStandards`, `ProductTables`) cite SNI 03-7065, SNI 03-6572, SNI 03-3989, SNI 8153, and PUIL 2011 / IEC 60364.
+- Every engineering assumption carries `StandardValue(value, unit, citation, verified, status, note)`. Unverified manufacturer or regional values surface explicitly in `verify_checklist`, `design_issues` (`is_verify: true`), calculation reports, and the `#mep/issues` tab, where engineers record auditable acknowledgements (`IssueAck`).
+
+## 4. Bidirectional IFC4 & 3D Clash Engine
+
+- **Architectural IFC Import** (`POST /api/projects/{id}/mep/ifc/import-arch`): Normalizes IFC2x3/IFC4/IFC4x3 units and site/building transforms (`IfcOriginTransform`), populates `BuildingLevels`, `IfcSpace` rooms, and `IfcGrid` axes, caches per-storey Y-up `.glb` shells and `obstacles.json`, and generates calibrated 1.2 m horizontal cut vector PDFs.
+- **MEP IFC Import** (`POST /api/projects/{id}/mep/ifc/import-mep`): Parses `IfcPipeSegment`, `IfcDuctSegment`, equipment, and `IfcElectricDistributionBoard`, snapping endpoints within `50 mm` and marking external elements `reviewed: false` (pencil) for review.
+- **Engineered MEP IFC4 Export** (`GET /api/projects/{id}/mep/ifc/export`): Writes IFC4 swept solids aligned back to the architect's world coordinates with `Pset_iSystem_Hydraulics`, `Pset_iSystem_Fire`, `Pset_iSystem_HVAC`, `Pset_iSystem_Electrical`, `Pset_iSystem_Compliance`, and `Pset_iSystem_Project`.
+- **3D Clash & Clearance** (`POST /api/projects/{id}/mep/clashes`): Uses 3D capsule-segment and 15-axis SAT OBB intersection (`backend/mep_engine/geometry/clash.py`) to catch `clash-mep-structure`, `clash-mep-mep`, and clearance warnings while ignoring incident edges.
+
+## 5. Estimating Bridge & Bilingual Reports
+
+- **Push BOM to Estimate** (`POST /api/projects/{id}/mep/push-estimate`): Aggregates solved piping, ductwork, valves, fixtures, equipment, cables, breakers, panels, and consumables into CSI MasterFormat Conditions (`21 13 00`, `22 11 00`, `22 13 00`, `22 40 00`, `23 31 00`, `26 05 19`, `26 24 16`) as idempotent `isystem_mep_v1` pending `buildup` rows without touching manual estimator rows.
+- **Calculation Reports** (`GET /api/projects/{id}/mep/export/calc-report?format=md|pdf&lang=bilingual|id|en`): Generates unified M+E+P+Fire Markdown and ReportLab PDF reports in English, Bahasa Indonesia, or bilingual format.
+
+## 6. Windows Desktop Packaging Notes
+
+- [`desktop/requirements-desktop.in`](../desktop/requirements-desktop.in) declares `ifcopenshell>=0.8.0` and `trimesh>=4.0` alongside `backend/requirements.txt`. Before building offline desktop installers with `desktop/scripts/assemble-resources.ps1` or `desktop/scripts/assemble-resources.sh`, regenerate `desktop/requirements.lock` via `desktop/scripts/lock-python.sh` so PyPI wheel hashes for Windows `win_amd64`, macOS, and Linux are locked.
+- For `.dwg` CAD uploads on Windows, bundle `ODAFileConverter.exe` under `{app_dir}/oda/` or install ODA File Converter into `Program Files` (no configuration required).
+
+## 7. Verification Gates
+
+```bash
+# 1. Backend MEP, Golden Oracle (5 buildings x 12 sections), IFC4/Clash & MCP/DWG suites
+cd backend
+PYTHONPATH=. python3 -m pytest tests/test_mep_*.py tests/test_suites.py tests/test_project_suite_capabilities.py tests/test_trade_cost_codes.py tests/test_mcp_catalog_snapshot.py -q
+
+# 2. Frontend build + 2D/3D MEP & i18n Node unit suites
+cd ..
+(cd frontend && npm run build)
+node scripts/test_mep_frontend_2d.mjs
+node scripts/test_scene3d_mep.mjs
+node scripts/test_i18n.mjs
+
+# 3. Live Chromium + WebGL 2.0 E2E (MEP stage, 2D canvas/heatmap, 3D WebGL, IFC4, PDF, id locale)
+OTP_PYTHON=/opt/pyenv/versions/3.12.16/bin/python3 node e2e/mep-ifc4-3d-e2e.mjs
+
+# 4. Documentation link integrity
+node scripts/check_doc_links.mjs
+```

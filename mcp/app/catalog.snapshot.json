@@ -10776,7 +10776,1161 @@
    "source": "app",
    "stage": "measure",
    "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read the project's engineered MEP model summary: revision, element counts (nodes, edges, rooms, panels, grids), pending pencil proposal count, building floors, sheet floor assignments, SI calibrations (meters_per_pixel), and engineered MEP suite descriptors.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "include_elements": {
+      "description": "true to include compact node/edge/room/panel/grid listings (default false)",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "mep_get_summary",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List solved MEP engineering & compliance design issues (SNI, PUIL 2011, ASHRAE, NFPA 13/14) for the project, optionally filtered by severity, kind, or sheet_id.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "include_acknowledged": {
+      "description": "default true",
+      "type": "boolean"
+     },
+     "kind": {
+      "description": "filter by issue kind substring",
+      "maxLength": 80,
+      "type": "string"
+     },
+     "limit": {
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "severity": {
+      "enum": [
+       "critical",
+       "warning",
+       "info"
+      ],
+      "type": "string"
+     },
+     "sheet_id": {
+      "maxLength": 200,
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "mep_list_issues",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Run 3D spatial clash & clearance detection across solved MEP pipe/duct runs (MEP-vs-MEP) and cached architectural/structural IFC obstacles (IfcBeam, IfcColumn, IfcSlab, IfcWall, IfcFooting). Returns witness coordinates, overlap_mm, clearance_mm, and DesignIssue items.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "clearance_mm": {
+      "description": "minimum required 3D clearance margin in mm (default 0)",
+      "maximum": 2000,
+      "minimum": 0,
+      "type": "number"
+     },
+     "floor_index": {
+      "maximum": 200,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "include_structure": {
+      "description": "check against cached IFC structural obstacles (default true)",
+      "type": "boolean"
+     },
+     "severity": {
+      "enum": [
+       "critical",
+       "warning"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "mep_list_clashes",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read solved PUIL 2011 electrical panel schedules: connected & demand kW, feeder cables, incomer & branch breakers, cumulative voltage drop %, and short-circuit fault kA per panel and circuit.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "panel_id": {
+      "description": "filter to one panel id",
+      "maxLength": 120,
+      "type": "string"
+     },
+     "sync_duties": {
+      "description": "sync mechanical equipment duties before reading (default false)",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "mep_get_panel_schedule",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read solved MEP equipment & fixture schedule: pumps, booster sets, tanks, AHUs, FCUs, fans, water heaters, and solved duties (head, flow, power kW).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "discipline": {
+      "enum": [
+       "all",
+       "water",
+       "fire",
+       "hvac",
+       "plumbing"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "mep_get_equipment_schedule",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read the grouped solved MEP Bill of Materials (pipes, ducts, fittings, valves, terminals, equipment, consumables, cables, breakers, switchboards) keyed by CSI MasterFormat division and stable iSystem price_key.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "csi_code": {
+      "description": "e.g. '22 11 00', '23 31 00', '26 05 19'",
+      "maxLength": 20,
+      "type": "string"
+     },
+     "limit": {
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "mep_get_bom",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read the computed schematic MEP riser diagram layout (nodes, columns, storey bands, tags, and vertical risers) for water, drainage, HVAC, or fire services.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "riser_system": {
+      "description": "system filter or 'all' (default 'all')",
+      "maxLength": 40,
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "mep_get_riser_layout",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read the computed PUIL 2011 electrical single-line diagram (SLD) schematic layout: source, main distribution boards, subpanels, feeders, and ratings.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "sync_duties": {
+      "description": "sync mechanical duties into SLD (default false)",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "mep_get_electrical_sld",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Stage a reviewable pencil proposal for building storeys (floors, heights in m, ground_index), sheet-to-floor mapping, and mounting heights without silently discarding existing model data.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "ceiling_drop_m": {
+      "maximum": 3,
+      "minimum": 0,
+      "type": "number"
+     },
+     "expected_rev": {
+      "description": "Optimistic MEP model revision from mep_get_summary; conflict returns 409",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "fixture_height_m": {
+      "maximum": 5,
+      "minimum": 0,
+      "type": "number"
+     },
+     "floors": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "height_m": {
+         "exclusiveMinimum": 0,
+         "maximum": 30,
+         "type": "number"
+        },
+        "name": {
+         "maxLength": 80,
+         "minLength": 1,
+         "type": "string"
+        }
+       },
+       "required": [
+        "name",
+        "height_m"
+       ],
+       "type": "object"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "type": "array"
+     },
+     "ground_index": {
+      "maximum": 99,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "sheet_floors": {
+      "additionalProperties": {
+       "maximum": 99,
+       "minimum": 0,
+       "type": "integer"
+      },
+      "description": "map of sheet_id -> 0-based floor index",
+      "type": "object"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "mep_propose_building_levels",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Stage reviewable pencil RoomArea proposals (reviewed=false) on MEP sheets for SNI ventilation & cooling-load sizing. Preserves existing manual and accepted rooms.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_rev": {
+      "description": "Optimistic MEP model revision from mep_get_summary; conflict returns 409",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "replace": {
+      "description": "replace earlier unreviewed mcp_pencil rooms (default false)",
+      "type": "boolean"
+     },
+     "rooms": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "ax": {
+         "type": "number"
+        },
+        "ay": {
+         "type": "number"
+        },
+        "bx": {
+         "type": "number"
+        },
+        "by": {
+         "type": "number"
+        },
+        "ceiling_height_m": {
+         "exclusiveMinimum": 0,
+         "maximum": 30,
+         "type": "number"
+        },
+        "equipment_kind": {
+         "enum": [
+          "ahu",
+          "fcu",
+          "fan"
+         ],
+         "type": "string"
+        },
+        "floor_index": {
+         "maximum": 99,
+         "minimum": 0,
+         "type": "integer"
+        },
+        "id": {
+         "maxLength": 120,
+         "type": "string"
+        },
+        "name": {
+         "maxLength": 120,
+         "type": "string"
+        },
+        "room_type": {
+         "maxLength": 60,
+         "type": "string"
+        },
+        "sheet_id": {
+         "maxLength": 200,
+         "minLength": 1,
+         "type": "string"
+        }
+       },
+       "required": [
+        "sheet_id",
+        "ax",
+        "ay",
+        "bx",
+        "by"
+       ],
+       "type": "object"
+      },
+      "maxItems": 500,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "rooms"
+    ],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "mep_propose_rooms",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Stage reviewable pencil MEP NetNodes and NetEdges (reviewed=false) for plumbing, HVAC, or fire-protection networks. Never overwrites manual or accepted items.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "edges": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "from": {
+         "maxLength": 120,
+         "minLength": 1,
+         "type": "string"
+        },
+        "id": {
+         "maxLength": 120,
+         "minLength": 1,
+         "type": "string"
+        },
+        "kind": {
+         "enum": [
+          "run",
+          "riser"
+         ],
+         "type": "string"
+        },
+        "service": {
+         "enum": [
+          "coldWater",
+          "hotWater",
+          "drainage",
+          "vent",
+          "rainwater",
+          "duct",
+          "returnAir",
+          "exhaust",
+          "fireSprinkler",
+          "fireHydrant"
+         ],
+         "type": "string"
+        },
+        "size_override_mm": {
+         "exclusiveMinimum": 0,
+         "maximum": 3000,
+         "type": "number"
+        },
+        "to": {
+         "maxLength": 120,
+         "minLength": 1,
+         "type": "string"
+        }
+       },
+       "required": [
+        "id",
+        "from",
+        "to",
+        "service"
+       ],
+       "type": "object"
+      },
+      "maxItems": 2000,
+      "type": "array"
+     },
+     "expected_rev": {
+      "description": "Optimistic MEP model revision from mep_get_summary; conflict returns 409",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "nodes": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "airflow_lps": {
+         "minimum": 0,
+         "type": "number"
+        },
+        "component": {
+         "maxLength": 60,
+         "type": "string"
+        },
+        "elec_w": {
+         "minimum": 0,
+         "type": "number"
+        },
+        "fixture": {
+         "maxLength": 60,
+         "type": "string"
+        },
+        "floor": {
+         "maximum": 99,
+         "minimum": 0,
+         "type": "integer"
+        },
+        "id": {
+         "maxLength": 120,
+         "minLength": 1,
+         "type": "string"
+        },
+        "role": {
+         "enum": [
+          "main",
+          "fixture",
+          "plant"
+         ],
+         "type": "string"
+        },
+        "sheet_id": {
+         "maxLength": 200,
+         "minLength": 1,
+         "type": "string"
+        },
+        "x": {
+         "type": "number"
+        },
+        "y": {
+         "type": "number"
+        },
+        "z_offset_m": {
+         "maximum": 50,
+         "minimum": -50,
+         "type": "number"
+        }
+       },
+       "required": [
+        "id",
+        "sheet_id",
+        "x",
+        "y"
+       ],
+       "type": "object"
+      },
+      "maxItems": 2000,
+      "type": "array"
+     },
+     "replace": {
+      "description": "replace earlier unreviewed mcp_pencil runs (default false)",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "mep_propose_network_runs",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Stage a reviewable 3D elevation offset (z_offset_m) proposal on specified MEP nodes (e.g., ducking a pipe under a structural beam to clear a 3D clash), recording previous_z_offset_m in pencil origin metadata.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_rev": {
+      "description": "Optimistic MEP model revision from mep_get_summary; conflict returns 409",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "offsets": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "node_id": {
+         "maxLength": 120,
+         "minLength": 1,
+         "type": "string"
+        },
+        "reason": {
+         "maxLength": 240,
+         "type": "string"
+        },
+        "z_offset_m": {
+         "maximum": 50,
+         "minimum": -50,
+         "type": "number"
+        }
+       },
+       "required": [
+        "node_id",
+        "z_offset_m"
+       ],
+       "type": "object"
+      },
+      "maxItems": 500,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "offsets"
+    ],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "mep_propose_elevation_offset",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Stage reviewable pencil ElectricalPanel and branch/feeder ElectricalCircuit proposals (reviewed=false) without overwriting manual panels or circuits.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_rev": {
+      "description": "Optimistic MEP model revision from mep_get_summary; conflict returns 409",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "panels": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "circuits": {
+         "items": {
+          "additionalProperties": false,
+          "properties": {
+           "feeds_panel_id": {
+            "maxLength": 120,
+            "type": "string"
+           },
+           "id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+           },
+           "length_m": {
+            "maximum": 5000,
+            "minimum": 0,
+            "type": "number"
+           },
+           "load_kind": {
+            "maxLength": 40,
+            "type": "string"
+           },
+           "load_w": {
+            "minimum": 0,
+            "type": "number"
+           },
+           "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "type": "string"
+           },
+           "phases": {
+            "enum": [
+             1,
+             3
+            ],
+            "type": "integer"
+           },
+           "points": {
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+           }
+          },
+          "required": [
+           "id",
+           "name"
+          ],
+          "type": "object"
+         },
+         "maxItems": 200,
+         "type": "array"
+        },
+        "fed_by_circuit_id": {
+         "maxLength": 120,
+         "type": "string"
+        },
+        "floor_index": {
+         "maximum": 99,
+         "minimum": 0,
+         "type": "integer"
+        },
+        "id": {
+         "maxLength": 120,
+         "minLength": 1,
+         "type": "string"
+        },
+        "name": {
+         "maxLength": 120,
+         "minLength": 1,
+         "type": "string"
+        },
+        "system": {
+         "enum": [
+          "singlePhase",
+          "threePhase"
+         ],
+         "type": "string"
+        },
+        "tag": {
+         "maxLength": 40,
+         "type": "string"
+        },
+        "voltage": {
+         "exclusiveMinimum": 0,
+         "maximum": 50000,
+         "type": "number"
+        },
+        "x": {
+         "type": "number"
+        },
+        "y": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "id",
+        "name"
+       ],
+       "type": "object"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "type": "array"
+     },
+     "replace": {
+      "description": "replace earlier unreviewed mcp_pencil panels (default false)",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "panels"
+    ],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "mep_propose_electrical_panels",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Seed reviewable pencil MEP rooms, linear runs, and fixtures/components from existing OpenTakeoff canvas conditions and shapes into mep_model.json. Preserves manual MEP elements.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "component": {
+      "maxLength": 60,
+      "type": "string"
+     },
+     "condition_ids": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 200,
+      "type": "array"
+     },
+     "expected_rev": {
+      "description": "Optimistic MEP model revision from mep_get_summary; conflict returns 409",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "fixture": {
+      "maxLength": 60,
+      "type": "string"
+     },
+     "replace": {
+      "type": "boolean"
+     },
+     "room_type": {
+      "maxLength": 60,
+      "type": "string"
+     },
+     "service": {
+      "enum": [
+       "coldWater",
+       "hotWater",
+       "drainage",
+       "vent",
+       "rainwater",
+       "duct",
+       "returnAir",
+       "exhaust",
+       "fireSprinkler",
+       "fireHydrant"
+      ],
+      "type": "string"
+     },
+     "shape_ids": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 1000,
+      "type": "array"
+     },
+     "sheet_floors": {
+      "additionalProperties": {
+       "maximum": 99,
+       "minimum": 0,
+       "type": "integer"
+      },
+      "type": "object"
+     },
+     "trades": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 20,
+      "type": "array"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "mep_propose_from_takeoff",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Extract reviewable pencil MEP proposals locally (free/offline open-source readers) from a vector PDF sheet: linear pipe/duct networks (CW, HW, SAN, V, ST, SA, RA, EA, SP, FH), column grids (grids.py), riser diagram vertical links & level hints (riser_diagrams.py), and local count markers from annotations.json.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_rev": {
+      "description": "Optimistic MEP model revision from mep_get_summary; conflict returns 409",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "floor_index": {
+      "maximum": 99,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "include_indexed_schedules": {
+      "description": "opt-in to read indexed schedules (requires Plan Indexer feature; default false)",
+      "type": "boolean"
+     },
+     "min_pt": {
+      "maximum": 500,
+      "minimum": 0,
+      "type": "number"
+     },
+     "mode": {
+      "description": "which local readers to run (default 'all')",
+      "enum": [
+       "all",
+       "runs",
+       "grids",
+       "risers",
+       "devices"
+      ],
+      "type": "string"
+     },
+     "replace": {
+      "description": "replace earlier unreviewed bridge proposals for this sheet (default true)",
+      "type": "boolean"
+     },
+     "sheet_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "system_filter": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 20,
+      "type": "array"
+     }
+    },
+    "required": [
+     "sheet_id"
+    ],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "mep_propose_from_plan_vectors",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Push the solved iSystem MEP Bill of Materials into OpenTakeoff's per-discipline conditions (CSI 21/22/23/26) as reviewable pending buildup rows (propose=true) or dry-run preview (propose=false). Never overwrites manual estimator rows.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "propose": {
+      "description": "true (default) writes pending isystem_mep_v1 proposals; false previews dry-run",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "mep_propose_bom_to_estimate",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Run the deterministic iSystem MEP engineering solver (water hydraulics, fire sprinkler/hydrant, HVAC duct/loads, PUIL 2011 electrical, sizing, design issues, BOM, pressure heatmap, riser & SLD layouts).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "heatmap_floor": {
+      "maximum": 99,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "include": {
+      "items": {
+       "enum": [
+        "water",
+        "fire",
+        "hvac",
+        "electrical",
+        "sizing",
+        "design_issues",
+        "bom",
+        "heatmap",
+        "layouts"
+       ],
+       "type": "string"
+      },
+      "maxItems": 12,
+      "type": "array"
+     },
+     "persist_duties": {
+      "type": "boolean"
+     },
+     "riser_system": {
+      "maxLength": 40,
+      "type": "string"
+     },
+     "sync_duties": {
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "mep_solve",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Sync solved mechanical/plumbing/fire equipment duties (pumps, fans, AHUs, FCUs, water heaters) onto electrical panels as motor/heater loads and persist.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_rev": {
+      "description": "Optimistic MEP model revision from mep_get_summary; conflict returns 409",
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "mep_sync_electrical_duties",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Import an iSystem .mechx JSON project into the OpenTakeoff project's mep_model.json and optionally run the engineering solver.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_rev": {
+      "description": "Optimistic MEP model revision from mep_get_summary; conflict returns 409",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "mechx": {
+      "description": "parsed .mechx JSON document object",
+      "type": "object"
+     },
+     "solve": {
+      "description": "run solver after import (default true)",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "mechx"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "mep_import_mechx",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Import an IFC2x3 / IFC4 / IFC4x3 BIM file (base64 or STEP text). kind='arch' imports storeys, IfcSpace rooms, IfcGrid lines, structural obstacles, 3D storey GLBs, and 1.2m floor-cut PDFs; kind='mep' (default) imports pipes, ducts, terminals, equipment, and boards as pencil proposals (reviewed=false).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_rev": {
+      "description": "Optimistic MEP model revision from mep_get_summary; conflict returns 409",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "generate_floor_cuts": {
+      "description": "arch only: generate 2D 1.2m cut PDFs (default true)",
+      "type": "boolean"
+     },
+     "ifc_base64": {
+      "description": "base64-encoded IFC STEP/ZIP payload",
+      "type": "string"
+     },
+     "ifc_text": {
+      "description": "UTF-8 IFC STEP text payload",
+      "type": "string"
+     },
+     "kind": {
+      "description": "default 'mep'",
+      "enum": [
+       "arch",
+       "mep"
+      ],
+      "type": "string"
+     },
+     "merge": {
+      "description": "mep only: merge with existing model (default true)",
+      "type": "boolean"
+     },
+     "meters_per_pixel": {
+      "exclusiveMinimum": 0,
+      "maximum": 10,
+      "type": "number"
+     },
+     "register_sheets": {
+      "description": "arch only: register floor cuts on canvas (default true)",
+      "type": "boolean"
+     },
+     "solve": {
+      "description": "mep only: solve after import (default false)",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "mep_import_ifc",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Export the solved engineered MEP model as an IFC4 BIM file with true 3D swept solids, distribution ports, and Pset_iSystem_* property sets aligned to any imported architectural IFC origin.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "kind": "binary",
+   "name": "mep_export_ifc",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Export the unified M+E+P+Fire engineering calculation report in Markdown ('md') or PDF ('pdf'), supporting bilingual Indonesian/English, Indonesian ('id'), or English ('en').",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "format": {
+      "description": "default 'md'",
+      "enum": [
+       "md",
+       "pdf"
+      ],
+      "type": "string"
+     },
+     "lang": {
+      "description": "default 'bilingual'",
+      "enum": [
+       "bilingual",
+       "id",
+       "en"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "binary",
+   "name": "mep_export_calc_report",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
   }
  ],
- "total": 205
+ "total": 227
 }

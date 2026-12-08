@@ -10,6 +10,7 @@
 | Know what's free and what runs on Kentucky AI | [`KENTUCKY_AI_ACCOUNT.md`](KENTUCKY_AI_ACCOUNT.md), [`PLAN_MODELS.md`](PLAN_MODELS.md) |
 | Check the 1.0 app against the 0.9 open-source app | [`MCP_PARITY.md`](MCP_PARITY.md), [`UI_PARITY.md`](UI_PARITY.md) |
 | Move projects in or out | [`WORKSPACE_EXPORT.md`](WORKSPACE_EXPORT.md) |
+| Work on MEP engineering, IFC4 BIM, 3D authoring & calculation solvers | [`MEP_SPECIALTY.md`](MEP_SPECIALTY.md) |
 | Get help | [`../SUPPORT.md`](../SUPPORT.md) |
 | Open an issue or a pull request | [`../CONTRIBUTING.md`](../CONTRIBUTING.md), the [PR template](../.github/pull_request_template.md) |
 | Know the project's rules | [`../GOVERNANCE.md`](../GOVERNANCE.md), [`../CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md), [`../SECURITY.md`](../SECURITY.md), [`../CLA.md`](../CLA.md) |

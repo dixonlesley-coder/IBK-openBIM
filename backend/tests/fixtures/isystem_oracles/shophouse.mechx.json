@@ -1,0 +1,2994 @@
+{
+  "version": 2,
+  "project": {
+    "name": "Untitled project",
+    "floors": [
+      {
+        "name": "Lantai 1",
+        "height_m": 4.0
+      },
+      {
+        "name": "Lantai 2",
+        "height_m": 4.0
+      },
+      {
+        "name": "Lantai 3",
+        "height_m": 4.0
+      }
+    ],
+    "calibrations": {
+      "s_L1": 0.02,
+      "s_L2": 0.02,
+      "s_L3": 0.02
+    }
+  },
+  "sheets": [
+    {
+      "id": "s_L1",
+      "name": "Lantai 1",
+      "pdfPath": null,
+      "pageIndex": 0,
+      "w": 1684.0,
+      "h": 1190.0
+    },
+    {
+      "id": "s_L2",
+      "name": "Lantai 2",
+      "pdfPath": null,
+      "pageIndex": 0,
+      "w": 1684.0,
+      "h": 1190.0
+    },
+    {
+      "id": "s_L3",
+      "name": "Lantai 3",
+      "pdfPath": null,
+      "pageIndex": 0,
+      "w": 1684.0,
+      "h": 1190.0
+    }
+  ],
+  "viewports": {},
+  "sheetFloors": {
+    "s_L1": 0,
+    "s_L2": 1,
+    "s_L3": 2
+  },
+  "settings": {
+    "occupancy": "private",
+    "upfeed": false,
+    "ductShape": "round",
+    "ductMethod": "velocity",
+    "rainfall_mmhr": 200.0,
+    "runoff_c": 0.9,
+    "fireHazard": "ordinaryHazard1",
+    "brightness": "dark",
+    "locale": "en",
+    "priceList": {},
+    "labourRatePerHour": 150000.0,
+    "overheadPct": 10.0,
+    "contingencyPct": 5.0,
+    "marginPct": 15.0,
+    "fixtureLibrary": [],
+    "coolingLoadMethod": "simple",
+    "drainageSlope": 0.01,
+    "population": 15,
+    "demand_lpd": 100.0,
+    "demand_use": "Ruko / rukan",
+    "hotWaterFlowTempC": 60.0,
+    "hotWaterDeltaTK": 5.0,
+    "aiModel": "claude-sonnet-4-6",
+    "aiProvider": "anthropic"
+  },
+  "measurements": [],
+  "tanks": [],
+  "rooms": [
+    {
+      "id": "r0",
+      "sheetId": "s_L1",
+      "floor": 0,
+      "ax": 400.0,
+      "ay": 200.0,
+      "bx": 650.0,
+      "by": 800.0,
+      "roomType": "retail",
+      "ceiling_m": 3.7,
+      "equipment": "fcu",
+      "name": "Toko A"
+    }
+  ],
+  "referenceLines": [],
+  "electrical": {
+    "id": "ref_shophouse",
+    "name": "Ruko 3 lantai (3 unit)",
+    "earthingSystem": "tnCs",
+    "dualTransformer": false,
+    "externalLps": false,
+    "overheadSupply": false,
+    "supplyCapacityVa": 33000.0,
+    "panels": [
+      {
+        "id": "panel_pp_ruko",
+        "name": "PP Ruko",
+        "system": "threePhase",
+        "voltage": 400.0,
+        "ambientTempC": 30.0,
+        "groundTempC": 20.0,
+        "depthM": 0.5,
+        "installMethod": "conduit",
+        "insulation": "pvc",
+        "material": "copper",
+        "groupingCount": 1,
+        "diversityFactor": 1.0,
+        "sourceType": "utility",
+        "essential": false,
+        "upsBacked": false,
+        "submeter": false,
+        "floorIndex": 0,
+        "circuits": [
+          {
+            "id": "c_feeder_A",
+            "name": "Feeder Panel Ruko A",
+            "role": "branch",
+            "loadW": 0.0,
+            "cosPhi": 0.85,
+            "length": 15.0,
+            "loadKind": "feeder",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "phaseOverride": "l1",
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false,
+            "feedsPanelId": "panel_ruko_A"
+          },
+          {
+            "id": "c_feeder_B",
+            "name": "Feeder Panel Ruko B",
+            "role": "branch",
+            "loadW": 0.0,
+            "cosPhi": 0.85,
+            "length": 20.0,
+            "loadKind": "feeder",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "phaseOverride": "l2",
+            "assignedPhase": "l2",
+            "busbarBreakBefore": false,
+            "feedsPanelId": "panel_ruko_B"
+          },
+          {
+            "id": "c_feeder_C",
+            "name": "Feeder Panel Ruko C",
+            "role": "branch",
+            "loadW": 0.0,
+            "cosPhi": 0.85,
+            "length": 25.0,
+            "loadKind": "feeder",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "phaseOverride": "l3",
+            "assignedPhase": "l3",
+            "busbarBreakBefore": false,
+            "feedsPanelId": "panel_ruko_C"
+          },
+          {
+            "id": "mep-equipment-feeder",
+            "name": "Feeder to MEP Equipment",
+            "role": "branch",
+            "loadW": 0.0,
+            "cosPhi": 0.85,
+            "length": 10.0,
+            "loadKind": "feeder",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "busbarBreakBefore": false,
+            "feedsPanelId": "mep-equipment"
+          }
+        ]
+      },
+      {
+        "id": "panel_ruko_A",
+        "name": "Panel Ruko A",
+        "system": "singlePhase",
+        "voltage": 220.0,
+        "ambientTempC": 30.0,
+        "groundTempC": 20.0,
+        "depthM": 0.5,
+        "installMethod": "conduit",
+        "insulation": "pvc",
+        "material": "copper",
+        "groupingCount": 1,
+        "diversityFactor": 1.0,
+        "sourceType": "feeder",
+        "fedByCircuitId": "c_feeder_A",
+        "essential": false,
+        "upsBacked": false,
+        "submeter": false,
+        "floorIndex": 0,
+        "circuits": [
+          {
+            "id": "c_lampu_lt1_A",
+            "name": "Lampu Lt1",
+            "role": "branch",
+            "loadW": 200.0,
+            "cosPhi": 0.9,
+            "length": 10.0,
+            "loadKind": "lighting",
+            "isLighting": true,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_lampu_lt2_A",
+            "name": "Lampu Lt2",
+            "role": "branch",
+            "loadW": 200.0,
+            "cosPhi": 0.9,
+            "length": 14.0,
+            "loadKind": "lighting",
+            "isLighting": true,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_lampu_lt3_A",
+            "name": "Lampu Lt3",
+            "role": "branch",
+            "loadW": 200.0,
+            "cosPhi": 0.9,
+            "length": 18.0,
+            "loadKind": "lighting",
+            "isLighting": true,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_kk_lt1_A",
+            "name": "Stop kontak Lt1",
+            "role": "branch",
+            "loadW": 1000.0,
+            "cosPhi": 0.9,
+            "length": 12.0,
+            "loadKind": "socket",
+            "isLighting": false,
+            "demandFactor": 0.7,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_kk_lt2_A",
+            "name": "Stop kontak Lt2",
+            "role": "branch",
+            "loadW": 1000.0,
+            "cosPhi": 0.9,
+            "length": 16.0,
+            "loadKind": "socket",
+            "isLighting": false,
+            "demandFactor": 0.7,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_kk_lt3_A",
+            "name": "Stop kontak Lt3",
+            "role": "branch",
+            "loadW": 1000.0,
+            "cosPhi": 0.9,
+            "length": 20.0,
+            "loadKind": "socket",
+            "isLighting": false,
+            "demandFactor": 0.7,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_ac_lt2_A",
+            "name": "AC Lt2",
+            "role": "branch",
+            "loadW": 1100.0,
+            "cosPhi": 0.85,
+            "length": 15.0,
+            "loadKind": "hvac",
+            "isLighting": false,
+            "demandFactor": 0.9,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_ac_lt3_A",
+            "name": "AC Lt3",
+            "role": "branch",
+            "loadW": 1100.0,
+            "cosPhi": 0.85,
+            "length": 19.0,
+            "loadKind": "hvac",
+            "isLighting": false,
+            "demandFactor": 0.9,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          }
+        ]
+      },
+      {
+        "id": "panel_ruko_B",
+        "name": "Panel Ruko B",
+        "system": "singlePhase",
+        "voltage": 220.0,
+        "ambientTempC": 30.0,
+        "groundTempC": 20.0,
+        "depthM": 0.5,
+        "installMethod": "conduit",
+        "insulation": "pvc",
+        "material": "copper",
+        "groupingCount": 1,
+        "diversityFactor": 1.0,
+        "sourceType": "feeder",
+        "fedByCircuitId": "c_feeder_B",
+        "essential": false,
+        "upsBacked": false,
+        "submeter": false,
+        "floorIndex": 0,
+        "circuits": [
+          {
+            "id": "c_lampu_lt1_B",
+            "name": "Lampu Lt1",
+            "role": "branch",
+            "loadW": 200.0,
+            "cosPhi": 0.9,
+            "length": 10.0,
+            "loadKind": "lighting",
+            "isLighting": true,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_lampu_lt2_B",
+            "name": "Lampu Lt2",
+            "role": "branch",
+            "loadW": 200.0,
+            "cosPhi": 0.9,
+            "length": 14.0,
+            "loadKind": "lighting",
+            "isLighting": true,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_lampu_lt3_B",
+            "name": "Lampu Lt3",
+            "role": "branch",
+            "loadW": 200.0,
+            "cosPhi": 0.9,
+            "length": 18.0,
+            "loadKind": "lighting",
+            "isLighting": true,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_kk_lt1_B",
+            "name": "Stop kontak Lt1",
+            "role": "branch",
+            "loadW": 1000.0,
+            "cosPhi": 0.9,
+            "length": 12.0,
+            "loadKind": "socket",
+            "isLighting": false,
+            "demandFactor": 0.7,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_kk_lt2_B",
+            "name": "Stop kontak Lt2",
+            "role": "branch",
+            "loadW": 1000.0,
+            "cosPhi": 0.9,
+            "length": 16.0,
+            "loadKind": "socket",
+            "isLighting": false,
+            "demandFactor": 0.7,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_kk_lt3_B",
+            "name": "Stop kontak Lt3",
+            "role": "branch",
+            "loadW": 1000.0,
+            "cosPhi": 0.9,
+            "length": 20.0,
+            "loadKind": "socket",
+            "isLighting": false,
+            "demandFactor": 0.7,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_ac_lt2_B",
+            "name": "AC Lt2",
+            "role": "branch",
+            "loadW": 1100.0,
+            "cosPhi": 0.85,
+            "length": 15.0,
+            "loadKind": "hvac",
+            "isLighting": false,
+            "demandFactor": 0.9,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_ac_lt3_B",
+            "name": "AC Lt3",
+            "role": "branch",
+            "loadW": 1100.0,
+            "cosPhi": 0.85,
+            "length": 19.0,
+            "loadKind": "hvac",
+            "isLighting": false,
+            "demandFactor": 0.9,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          }
+        ]
+      },
+      {
+        "id": "panel_ruko_C",
+        "name": "Panel Ruko C",
+        "system": "singlePhase",
+        "voltage": 220.0,
+        "ambientTempC": 30.0,
+        "groundTempC": 20.0,
+        "depthM": 0.5,
+        "installMethod": "conduit",
+        "insulation": "pvc",
+        "material": "copper",
+        "groupingCount": 1,
+        "diversityFactor": 1.0,
+        "sourceType": "feeder",
+        "fedByCircuitId": "c_feeder_C",
+        "essential": false,
+        "upsBacked": false,
+        "submeter": false,
+        "floorIndex": 0,
+        "circuits": [
+          {
+            "id": "c_lampu_lt1_C",
+            "name": "Lampu Lt1",
+            "role": "branch",
+            "loadW": 200.0,
+            "cosPhi": 0.9,
+            "length": 10.0,
+            "loadKind": "lighting",
+            "isLighting": true,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_lampu_lt2_C",
+            "name": "Lampu Lt2",
+            "role": "branch",
+            "loadW": 200.0,
+            "cosPhi": 0.9,
+            "length": 14.0,
+            "loadKind": "lighting",
+            "isLighting": true,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_lampu_lt3_C",
+            "name": "Lampu Lt3",
+            "role": "branch",
+            "loadW": 200.0,
+            "cosPhi": 0.9,
+            "length": 18.0,
+            "loadKind": "lighting",
+            "isLighting": true,
+            "demandFactor": 1.0,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_kk_lt1_C",
+            "name": "Stop kontak Lt1",
+            "role": "branch",
+            "loadW": 1000.0,
+            "cosPhi": 0.9,
+            "length": 12.0,
+            "loadKind": "socket",
+            "isLighting": false,
+            "demandFactor": 0.7,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_kk_lt2_C",
+            "name": "Stop kontak Lt2",
+            "role": "branch",
+            "loadW": 1000.0,
+            "cosPhi": 0.9,
+            "length": 16.0,
+            "loadKind": "socket",
+            "isLighting": false,
+            "demandFactor": 0.7,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_kk_lt3_C",
+            "name": "Stop kontak Lt3",
+            "role": "branch",
+            "loadW": 1000.0,
+            "cosPhi": 0.9,
+            "length": 20.0,
+            "loadKind": "socket",
+            "isLighting": false,
+            "demandFactor": 0.7,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_ac_lt2_C",
+            "name": "AC Lt2",
+            "role": "branch",
+            "loadW": 1100.0,
+            "cosPhi": 0.85,
+            "length": 15.0,
+            "loadKind": "hvac",
+            "isLighting": false,
+            "demandFactor": 0.9,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          },
+          {
+            "id": "c_ac_lt3_C",
+            "name": "AC Lt3",
+            "role": "branch",
+            "loadW": 1100.0,
+            "cosPhi": 0.85,
+            "length": 19.0,
+            "loadKind": "hvac",
+            "isLighting": false,
+            "demandFactor": 0.9,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false
+          }
+        ]
+      },
+      {
+        "id": "mep-equipment",
+        "name": "MEP Equipment",
+        "tag": "MEP",
+        "system": "threePhase",
+        "voltage": 400.0,
+        "ambientTempC": 30.0,
+        "groundTempC": 20.0,
+        "depthM": 0.5,
+        "installMethod": "conduit",
+        "insulation": "pvc",
+        "material": "copper",
+        "groupingCount": 1,
+        "diversityFactor": 1.0,
+        "sourceType": "feeder",
+        "fedByCircuitId": "mep-equipment-feeder",
+        "essential": false,
+        "upsBacked": false,
+        "submeter": false,
+        "floorIndex": 0,
+        "circuits": [
+          {
+            "id": "mep-node-TP_A",
+            "name": "Pump P-01",
+            "role": "branch",
+            "loadW": 411.1111111111111,
+            "cosPhi": 0.85,
+            "length": 10.0,
+            "loadKind": "pump",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "motorKw": 0.37,
+            "phases": 3,
+            "lifeSafety": false,
+            "busbarBreakBefore": false,
+            "sourceEquipmentId": "node-TP_A",
+            "flaOverrideA": 0.6981032666671946,
+            "loadPos": {
+              "sheetId": "s_L1",
+              "floorIndex": 0,
+              "x": 440.0,
+              "y": 450.0
+            },
+            "mepProvenance": 1
+          },
+          {
+            "id": "mep-node-BS_A",
+            "name": "Booster set P-02",
+            "role": "branch",
+            "loadW": 411.1111111111111,
+            "cosPhi": 0.85,
+            "length": 10.0,
+            "loadKind": "pump",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "motorKw": 0.37,
+            "phases": 3,
+            "lifeSafety": false,
+            "busbarBreakBefore": false,
+            "sourceEquipmentId": "node-BS_A",
+            "flaOverrideA": 0.6981032666671946,
+            "loadPos": {
+              "sheetId": "s_L3",
+              "floorIndex": 2,
+              "x": 440.0,
+              "y": 250.0
+            },
+            "mepProvenance": 1
+          },
+          {
+            "id": "mep-node-AC0_A",
+            "name": "Cassette AC AC-01",
+            "role": "branch",
+            "loadW": 2344.56856146569,
+            "cosPhi": 0.85,
+            "length": 10.0,
+            "loadKind": "hvac",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "motorKw": 2.34456856146569,
+            "phases": 1,
+            "lifeSafety": false,
+            "assignedPhase": "l1",
+            "busbarBreakBefore": false,
+            "sourceEquipmentId": "node-AC0_A",
+            "flaOverrideA": 11.940761708508735,
+            "loadPos": {
+              "sheetId": "s_L1",
+              "floorIndex": 0,
+              "x": 525.0,
+              "y": 350.0
+            },
+            "mepProvenance": 1
+          },
+          {
+            "id": "mep-node-AC1_A",
+            "name": "Cassette AC AC-02",
+            "role": "branch",
+            "loadW": 2344.56856146569,
+            "cosPhi": 0.85,
+            "length": 10.0,
+            "loadKind": "hvac",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "motorKw": 2.34456856146569,
+            "phases": 1,
+            "lifeSafety": false,
+            "assignedPhase": "l2",
+            "busbarBreakBefore": false,
+            "sourceEquipmentId": "node-AC1_A",
+            "flaOverrideA": 11.940761708508735,
+            "loadPos": {
+              "sheetId": "s_L1",
+              "floorIndex": 0,
+              "x": 525.0,
+              "y": 650.0
+            },
+            "mepProvenance": 1
+          },
+          {
+            "id": "mep-node-TP_B",
+            "name": "Pump P-03",
+            "role": "branch",
+            "loadW": 411.1111111111111,
+            "cosPhi": 0.85,
+            "length": 10.0,
+            "loadKind": "pump",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "motorKw": 0.37,
+            "phases": 3,
+            "lifeSafety": false,
+            "busbarBreakBefore": false,
+            "sourceEquipmentId": "node-TP_B",
+            "flaOverrideA": 0.6981032666671946,
+            "loadPos": {
+              "sheetId": "s_L1",
+              "floorIndex": 0,
+              "x": 740.0,
+              "y": 450.0
+            },
+            "mepProvenance": 1
+          },
+          {
+            "id": "mep-node-BS_B",
+            "name": "Booster set P-04",
+            "role": "branch",
+            "loadW": 411.1111111111111,
+            "cosPhi": 0.85,
+            "length": 10.0,
+            "loadKind": "pump",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "motorKw": 0.37,
+            "phases": 3,
+            "lifeSafety": false,
+            "busbarBreakBefore": false,
+            "sourceEquipmentId": "node-BS_B",
+            "flaOverrideA": 0.6981032666671946,
+            "loadPos": {
+              "sheetId": "s_L3",
+              "floorIndex": 2,
+              "x": 740.0,
+              "y": 250.0
+            },
+            "mepProvenance": 1
+          },
+          {
+            "id": "mep-node-TP_C",
+            "name": "Pump P-05",
+            "role": "branch",
+            "loadW": 411.1111111111111,
+            "cosPhi": 0.85,
+            "length": 10.0,
+            "loadKind": "pump",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "motorKw": 0.37,
+            "phases": 3,
+            "lifeSafety": false,
+            "busbarBreakBefore": false,
+            "sourceEquipmentId": "node-TP_C",
+            "flaOverrideA": 0.6981032666671946,
+            "loadPos": {
+              "sheetId": "s_L1",
+              "floorIndex": 0,
+              "x": 1040.0,
+              "y": 450.0
+            },
+            "mepProvenance": 1
+          },
+          {
+            "id": "mep-node-BS_C",
+            "name": "Booster set P-06",
+            "role": "branch",
+            "loadW": 411.1111111111111,
+            "cosPhi": 0.85,
+            "length": 10.0,
+            "loadKind": "pump",
+            "isLighting": false,
+            "demandFactor": 1.0,
+            "motorKw": 0.37,
+            "phases": 3,
+            "lifeSafety": false,
+            "busbarBreakBefore": false,
+            "sourceEquipmentId": "node-BS_C",
+            "flaOverrideA": 0.6981032666671946,
+            "loadPos": {
+              "sheetId": "s_L3",
+              "floorIndex": 2,
+              "x": 1040.0,
+              "y": 250.0
+            },
+            "mepProvenance": 1
+          }
+        ]
+      }
+    ]
+  },
+  "network": {
+    "nodes": [
+      {
+        "id": "WM_A",
+        "sheetId": "s_L1",
+        "x": 440.0,
+        "y": 650.0,
+        "floor": 0,
+        "role": "main",
+        "component": "waterMeter"
+      },
+      {
+        "id": "GT_A",
+        "sheetId": "s_L1",
+        "x": 440.0,
+        "y": 500.0,
+        "floor": 0,
+        "role": "plant",
+        "component": "groundTank"
+      },
+      {
+        "id": "TP_A",
+        "sheetId": "s_L1",
+        "x": 440.0,
+        "y": 450.0,
+        "floor": 0,
+        "role": "plant",
+        "component": "pump"
+      },
+      {
+        "id": "U0_A",
+        "sheetId": "s_L1",
+        "x": 440.0,
+        "y": 400.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "U1_A",
+        "sheetId": "s_L2",
+        "x": 440.0,
+        "y": 400.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "U2_A",
+        "sheetId": "s_L3",
+        "x": 440.0,
+        "y": 400.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "RT_A",
+        "sheetId": "s_L3",
+        "x": 440.0,
+        "y": 300.0,
+        "floor": 2,
+        "role": "plant",
+        "component": "roofTank"
+      },
+      {
+        "id": "BS_A",
+        "sheetId": "s_L3",
+        "x": 440.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "plant",
+        "component": "boosterSet"
+      },
+      {
+        "id": "A2_A",
+        "sheetId": "s_L3",
+        "x": 490.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "B2_A",
+        "sheetId": "s_L3",
+        "x": 590.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "WC2_A",
+        "sheetId": "s_L3",
+        "x": 615.0,
+        "y": 225.0,
+        "floor": 2,
+        "role": "fixture",
+        "fixture": "waterClosetFlushTank"
+      },
+      {
+        "id": "LAV2_A",
+        "sheetId": "s_L3",
+        "x": 627.5,
+        "y": 287.5,
+        "floor": 2,
+        "role": "fixture",
+        "fixture": "lavatory"
+      },
+      {
+        "id": "D2_A",
+        "sheetId": "s_L3",
+        "x": 665.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "A1_A",
+        "sheetId": "s_L2",
+        "x": 490.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "B1_A",
+        "sheetId": "s_L2",
+        "x": 590.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "WC1_A",
+        "sheetId": "s_L2",
+        "x": 615.0,
+        "y": 225.0,
+        "floor": 1,
+        "role": "fixture",
+        "fixture": "waterClosetFlushTank"
+      },
+      {
+        "id": "LAV1_A",
+        "sheetId": "s_L2",
+        "x": 627.5,
+        "y": 287.5,
+        "floor": 1,
+        "role": "fixture",
+        "fixture": "lavatory"
+      },
+      {
+        "id": "D1_A",
+        "sheetId": "s_L2",
+        "x": 665.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "A0_A",
+        "sheetId": "s_L1",
+        "x": 490.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B0_A",
+        "sheetId": "s_L1",
+        "x": 590.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "WC0_A",
+        "sheetId": "s_L1",
+        "x": 615.0,
+        "y": 225.0,
+        "floor": 0,
+        "role": "fixture",
+        "fixture": "waterClosetFlushTank"
+      },
+      {
+        "id": "LAV0_A",
+        "sheetId": "s_L1",
+        "x": 627.5,
+        "y": 287.5,
+        "floor": 0,
+        "role": "fixture",
+        "fixture": "lavatory"
+      },
+      {
+        "id": "D0_A",
+        "sheetId": "s_L1",
+        "x": 665.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "KS0_A",
+        "sheetId": "s_L1",
+        "x": 707.6776695296635,
+        "y": 167.6776695296635,
+        "floor": 0,
+        "role": "fixture",
+        "fixture": "kitchenSink"
+      },
+      {
+        "id": "OUT_A",
+        "sheetId": "s_L1",
+        "x": 665.0,
+        "y": 650.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "VTR_A",
+        "sheetId": "s_L3",
+        "x": 665.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "RD_A",
+        "sheetId": "s_L3",
+        "x": 620.0,
+        "y": 500.0,
+        "floor": 2,
+        "role": "fixture",
+        "roof_area_m2": 80.0,
+        "component": "roofDrain"
+      },
+      {
+        "id": "RW2_A",
+        "sheetId": "s_L3",
+        "x": 620.0,
+        "y": 550.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "RW1_A",
+        "sheetId": "s_L2",
+        "x": 620.0,
+        "y": 550.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "RW0_A",
+        "sheetId": "s_L1",
+        "x": 620.0,
+        "y": 550.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "RWOUT_A",
+        "sheetId": "s_L1",
+        "x": 620.0,
+        "y": 800.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "AC0_A",
+        "sheetId": "s_L1",
+        "x": 525.0,
+        "y": 350.0,
+        "floor": 0,
+        "role": "plant",
+        "component": "acCassette"
+      },
+      {
+        "id": "AC1_A",
+        "sheetId": "s_L1",
+        "x": 525.0,
+        "y": 650.0,
+        "floor": 0,
+        "role": "plant",
+        "component": "acCassette"
+      },
+      {
+        "id": "WM_B",
+        "sheetId": "s_L1",
+        "x": 740.0,
+        "y": 650.0,
+        "floor": 0,
+        "role": "main",
+        "component": "waterMeter"
+      },
+      {
+        "id": "GT_B",
+        "sheetId": "s_L1",
+        "x": 740.0,
+        "y": 500.0,
+        "floor": 0,
+        "role": "plant",
+        "component": "groundTank"
+      },
+      {
+        "id": "TP_B",
+        "sheetId": "s_L1",
+        "x": 740.0,
+        "y": 450.0,
+        "floor": 0,
+        "role": "plant",
+        "component": "pump"
+      },
+      {
+        "id": "U0_B",
+        "sheetId": "s_L1",
+        "x": 740.0,
+        "y": 400.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "U1_B",
+        "sheetId": "s_L2",
+        "x": 740.0,
+        "y": 400.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "U2_B",
+        "sheetId": "s_L3",
+        "x": 740.0,
+        "y": 400.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "RT_B",
+        "sheetId": "s_L3",
+        "x": 740.0,
+        "y": 300.0,
+        "floor": 2,
+        "role": "plant",
+        "component": "roofTank"
+      },
+      {
+        "id": "BS_B",
+        "sheetId": "s_L3",
+        "x": 740.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "plant",
+        "component": "boosterSet"
+      },
+      {
+        "id": "A2_B",
+        "sheetId": "s_L3",
+        "x": 790.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "B2_B",
+        "sheetId": "s_L3",
+        "x": 890.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "WC2_B",
+        "sheetId": "s_L3",
+        "x": 915.0,
+        "y": 225.0,
+        "floor": 2,
+        "role": "fixture",
+        "fixture": "waterClosetFlushTank"
+      },
+      {
+        "id": "LAV2_B",
+        "sheetId": "s_L3",
+        "x": 927.5,
+        "y": 287.5,
+        "floor": 2,
+        "role": "fixture",
+        "fixture": "lavatory"
+      },
+      {
+        "id": "D2_B",
+        "sheetId": "s_L3",
+        "x": 965.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "A1_B",
+        "sheetId": "s_L2",
+        "x": 790.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "B1_B",
+        "sheetId": "s_L2",
+        "x": 890.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "WC1_B",
+        "sheetId": "s_L2",
+        "x": 915.0,
+        "y": 225.0,
+        "floor": 1,
+        "role": "fixture",
+        "fixture": "waterClosetFlushTank"
+      },
+      {
+        "id": "LAV1_B",
+        "sheetId": "s_L2",
+        "x": 927.5,
+        "y": 287.5,
+        "floor": 1,
+        "role": "fixture",
+        "fixture": "lavatory"
+      },
+      {
+        "id": "D1_B",
+        "sheetId": "s_L2",
+        "x": 965.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "A0_B",
+        "sheetId": "s_L1",
+        "x": 790.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B0_B",
+        "sheetId": "s_L1",
+        "x": 890.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "WC0_B",
+        "sheetId": "s_L1",
+        "x": 915.0,
+        "y": 225.0,
+        "floor": 0,
+        "role": "fixture",
+        "fixture": "waterClosetFlushTank"
+      },
+      {
+        "id": "LAV0_B",
+        "sheetId": "s_L1",
+        "x": 927.5,
+        "y": 287.5,
+        "floor": 0,
+        "role": "fixture",
+        "fixture": "lavatory"
+      },
+      {
+        "id": "D0_B",
+        "sheetId": "s_L1",
+        "x": 965.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "KS0_B",
+        "sheetId": "s_L1",
+        "x": 1007.6776695296635,
+        "y": 167.6776695296635,
+        "floor": 0,
+        "role": "fixture",
+        "fixture": "kitchenSink"
+      },
+      {
+        "id": "OUT_B",
+        "sheetId": "s_L1",
+        "x": 965.0,
+        "y": 650.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "VTR_B",
+        "sheetId": "s_L3",
+        "x": 965.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "RD_B",
+        "sheetId": "s_L3",
+        "x": 920.0,
+        "y": 500.0,
+        "floor": 2,
+        "role": "fixture",
+        "roof_area_m2": 80.0,
+        "component": "roofDrain"
+      },
+      {
+        "id": "RW2_B",
+        "sheetId": "s_L3",
+        "x": 920.0,
+        "y": 550.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "RW1_B",
+        "sheetId": "s_L2",
+        "x": 920.0,
+        "y": 550.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "RW0_B",
+        "sheetId": "s_L1",
+        "x": 920.0,
+        "y": 550.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "RWOUT_B",
+        "sheetId": "s_L1",
+        "x": 920.0,
+        "y": 800.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "WM_C",
+        "sheetId": "s_L1",
+        "x": 1040.0,
+        "y": 650.0,
+        "floor": 0,
+        "role": "main",
+        "component": "waterMeter"
+      },
+      {
+        "id": "GT_C",
+        "sheetId": "s_L1",
+        "x": 1040.0,
+        "y": 500.0,
+        "floor": 0,
+        "role": "plant",
+        "component": "groundTank"
+      },
+      {
+        "id": "TP_C",
+        "sheetId": "s_L1",
+        "x": 1040.0,
+        "y": 450.0,
+        "floor": 0,
+        "role": "plant",
+        "component": "pump"
+      },
+      {
+        "id": "U0_C",
+        "sheetId": "s_L1",
+        "x": 1040.0,
+        "y": 400.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "U1_C",
+        "sheetId": "s_L2",
+        "x": 1040.0,
+        "y": 400.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "U2_C",
+        "sheetId": "s_L3",
+        "x": 1040.0,
+        "y": 400.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "RT_C",
+        "sheetId": "s_L3",
+        "x": 1040.0,
+        "y": 300.0,
+        "floor": 2,
+        "role": "plant",
+        "component": "roofTank"
+      },
+      {
+        "id": "BS_C",
+        "sheetId": "s_L3",
+        "x": 1040.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "plant",
+        "component": "boosterSet"
+      },
+      {
+        "id": "A2_C",
+        "sheetId": "s_L3",
+        "x": 1090.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "B2_C",
+        "sheetId": "s_L3",
+        "x": 1190.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "WC2_C",
+        "sheetId": "s_L3",
+        "x": 1215.0,
+        "y": 225.0,
+        "floor": 2,
+        "role": "fixture",
+        "fixture": "waterClosetFlushTank"
+      },
+      {
+        "id": "LAV2_C",
+        "sheetId": "s_L3",
+        "x": 1227.5,
+        "y": 287.5,
+        "floor": 2,
+        "role": "fixture",
+        "fixture": "lavatory"
+      },
+      {
+        "id": "D2_C",
+        "sheetId": "s_L3",
+        "x": 1265.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "A1_C",
+        "sheetId": "s_L2",
+        "x": 1090.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "B1_C",
+        "sheetId": "s_L2",
+        "x": 1190.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "WC1_C",
+        "sheetId": "s_L2",
+        "x": 1215.0,
+        "y": 225.0,
+        "floor": 1,
+        "role": "fixture",
+        "fixture": "waterClosetFlushTank"
+      },
+      {
+        "id": "LAV1_C",
+        "sheetId": "s_L2",
+        "x": 1227.5,
+        "y": 287.5,
+        "floor": 1,
+        "role": "fixture",
+        "fixture": "lavatory"
+      },
+      {
+        "id": "D1_C",
+        "sheetId": "s_L2",
+        "x": 1265.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "A0_C",
+        "sheetId": "s_L1",
+        "x": 1090.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B0_C",
+        "sheetId": "s_L1",
+        "x": 1190.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "WC0_C",
+        "sheetId": "s_L1",
+        "x": 1215.0,
+        "y": 225.0,
+        "floor": 0,
+        "role": "fixture",
+        "fixture": "waterClosetFlushTank"
+      },
+      {
+        "id": "LAV0_C",
+        "sheetId": "s_L1",
+        "x": 1227.5,
+        "y": 287.5,
+        "floor": 0,
+        "role": "fixture",
+        "fixture": "lavatory"
+      },
+      {
+        "id": "D0_C",
+        "sheetId": "s_L1",
+        "x": 1265.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "KS0_C",
+        "sheetId": "s_L1",
+        "x": 1307.6776695296635,
+        "y": 167.6776695296635,
+        "floor": 0,
+        "role": "fixture",
+        "fixture": "kitchenSink"
+      },
+      {
+        "id": "OUT_C",
+        "sheetId": "s_L1",
+        "x": 1265.0,
+        "y": 650.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "VTR_C",
+        "sheetId": "s_L3",
+        "x": 1265.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "RD_C",
+        "sheetId": "s_L3",
+        "x": 1220.0,
+        "y": 500.0,
+        "floor": 2,
+        "role": "fixture",
+        "roof_area_m2": 80.0,
+        "component": "roofDrain"
+      },
+      {
+        "id": "RW2_C",
+        "sheetId": "s_L3",
+        "x": 1220.0,
+        "y": 550.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "RW1_C",
+        "sheetId": "s_L2",
+        "x": 1220.0,
+        "y": 550.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "RW0_C",
+        "sheetId": "s_L1",
+        "x": 1220.0,
+        "y": 550.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "RWOUT_C",
+        "sheetId": "s_L1",
+        "x": 1220.0,
+        "y": 800.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B2_A_WC2_A_k1",
+        "sheetId": "s_L3",
+        "x": 615.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "B2_A_LAV2_A_k1",
+        "sheetId": "s_L3",
+        "x": 590.0,
+        "y": 287.5,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "B1_A_WC1_A_k1",
+        "sheetId": "s_L2",
+        "x": 615.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "B1_A_LAV1_A_k1",
+        "sheetId": "s_L2",
+        "x": 590.0,
+        "y": 287.5,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "B0_A_WC0_A_k1",
+        "sheetId": "s_L1",
+        "x": 615.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B0_A_LAV0_A_k1",
+        "sheetId": "s_L1",
+        "x": 590.0,
+        "y": 287.5,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B0_A_KS0_A_k1",
+        "sheetId": "s_L1",
+        "x": 590.0,
+        "y": 167.6776695296635,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "WC2_A_D2_A_k1",
+        "sheetId": "s_L3",
+        "x": 665.0,
+        "y": 225.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "LAV2_A_D2_A_k1",
+        "sheetId": "s_L3",
+        "x": 627.5,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "WC1_A_D1_A_k1",
+        "sheetId": "s_L2",
+        "x": 665.0,
+        "y": 225.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "LAV1_A_D1_A_k1",
+        "sheetId": "s_L2",
+        "x": 627.5,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "WC0_A_D0_A_k1",
+        "sheetId": "s_L1",
+        "x": 665.0,
+        "y": 225.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "LAV0_A_D0_A_k1",
+        "sheetId": "s_L1",
+        "x": 627.5,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "KS0_A_D0_A_k1",
+        "sheetId": "s_L1",
+        "x": 707.6776695296635,
+        "y": 207.32233047033657,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B2_B_WC2_B_k1",
+        "sheetId": "s_L3",
+        "x": 915.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "B2_B_LAV2_B_k1",
+        "sheetId": "s_L3",
+        "x": 890.0,
+        "y": 287.5,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "B1_B_WC1_B_k1",
+        "sheetId": "s_L2",
+        "x": 915.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "B1_B_LAV1_B_k1",
+        "sheetId": "s_L2",
+        "x": 890.0,
+        "y": 287.5,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "B0_B_WC0_B_k1",
+        "sheetId": "s_L1",
+        "x": 915.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B0_B_LAV0_B_k1",
+        "sheetId": "s_L1",
+        "x": 890.0,
+        "y": 287.5,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B0_B_KS0_B_k1",
+        "sheetId": "s_L1",
+        "x": 890.0,
+        "y": 167.6776695296635,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "WC2_B_D2_B_k1",
+        "sheetId": "s_L3",
+        "x": 965.0,
+        "y": 225.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "LAV2_B_D2_B_k1",
+        "sheetId": "s_L3",
+        "x": 927.5,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "WC1_B_D1_B_k1",
+        "sheetId": "s_L2",
+        "x": 965.0,
+        "y": 225.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "LAV1_B_D1_B_k1",
+        "sheetId": "s_L2",
+        "x": 927.5,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "WC0_B_D0_B_k1",
+        "sheetId": "s_L1",
+        "x": 965.0,
+        "y": 225.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "LAV0_B_D0_B_k1",
+        "sheetId": "s_L1",
+        "x": 927.5,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "KS0_B_D0_B_k1",
+        "sheetId": "s_L1",
+        "x": 1007.6776695296635,
+        "y": 207.32233047033657,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B2_C_WC2_C_k1",
+        "sheetId": "s_L3",
+        "x": 1215.0,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "B2_C_LAV2_C_k1",
+        "sheetId": "s_L3",
+        "x": 1190.0,
+        "y": 287.5,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "B1_C_WC1_C_k1",
+        "sheetId": "s_L2",
+        "x": 1215.0,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "B1_C_LAV1_C_k1",
+        "sheetId": "s_L2",
+        "x": 1190.0,
+        "y": 287.5,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "B0_C_WC0_C_k1",
+        "sheetId": "s_L1",
+        "x": 1215.0,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B0_C_LAV0_C_k1",
+        "sheetId": "s_L1",
+        "x": 1190.0,
+        "y": 287.5,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "B0_C_KS0_C_k1",
+        "sheetId": "s_L1",
+        "x": 1190.0,
+        "y": 167.6776695296635,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "WC2_C_D2_C_k1",
+        "sheetId": "s_L3",
+        "x": 1265.0,
+        "y": 225.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "LAV2_C_D2_C_k1",
+        "sheetId": "s_L3",
+        "x": 1227.5,
+        "y": 250.0,
+        "floor": 2,
+        "role": "main"
+      },
+      {
+        "id": "WC1_C_D1_C_k1",
+        "sheetId": "s_L2",
+        "x": 1265.0,
+        "y": 225.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "LAV1_C_D1_C_k1",
+        "sheetId": "s_L2",
+        "x": 1227.5,
+        "y": 250.0,
+        "floor": 1,
+        "role": "main"
+      },
+      {
+        "id": "WC0_C_D0_C_k1",
+        "sheetId": "s_L1",
+        "x": 1265.0,
+        "y": 225.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "LAV0_C_D0_C_k1",
+        "sheetId": "s_L1",
+        "x": 1227.5,
+        "y": 250.0,
+        "floor": 0,
+        "role": "main"
+      },
+      {
+        "id": "KS0_C_D0_C_k1",
+        "sheetId": "s_L1",
+        "x": 1307.6776695296635,
+        "y": 207.32233047033657,
+        "floor": 0,
+        "role": "main"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e_cw_WM_A_GT_A",
+        "from": "WM_A",
+        "to": "GT_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_GT_A_TP_A",
+        "from": "GT_A",
+        "to": "TP_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_TP_A_U0_A",
+        "from": "TP_A",
+        "to": "U0_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_U0_A_U1_A",
+        "from": "U0_A",
+        "to": "U1_A",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_U1_A_U2_A",
+        "from": "U1_A",
+        "to": "U2_A",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_U2_A_RT_A",
+        "from": "U2_A",
+        "to": "RT_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_RT_A_BS_A",
+        "from": "RT_A",
+        "to": "BS_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_BS_A_A2_A",
+        "from": "BS_A",
+        "to": "A2_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_A2_A_B2_A",
+        "from": "A2_A",
+        "to": "B2_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_A2_A_A1_A",
+        "from": "A2_A",
+        "to": "A1_A",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_A1_A_A0_A",
+        "from": "A1_A",
+        "to": "A0_A",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_A1_A_B1_A",
+        "from": "A1_A",
+        "to": "B1_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_A0_A_B0_A",
+        "from": "A0_A",
+        "to": "B0_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_A_WC2_A_a",
+        "from": "B2_A",
+        "to": "B2_A_WC2_A_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_A_WC2_A",
+        "from": "B2_A_WC2_A_k1",
+        "to": "WC2_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_A_LAV2_A_a",
+        "from": "B2_A",
+        "to": "B2_A_LAV2_A_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_A_LAV2_A",
+        "from": "B2_A_LAV2_A_k1",
+        "to": "LAV2_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_A_WC1_A_a",
+        "from": "B1_A",
+        "to": "B1_A_WC1_A_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_A_WC1_A",
+        "from": "B1_A_WC1_A_k1",
+        "to": "WC1_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_A_LAV1_A_a",
+        "from": "B1_A",
+        "to": "B1_A_LAV1_A_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_A_LAV1_A",
+        "from": "B1_A_LAV1_A_k1",
+        "to": "LAV1_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_A_WC0_A_a",
+        "from": "B0_A",
+        "to": "B0_A_WC0_A_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_A_WC0_A",
+        "from": "B0_A_WC0_A_k1",
+        "to": "WC0_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_A_LAV0_A_a",
+        "from": "B0_A",
+        "to": "B0_A_LAV0_A_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_A_LAV0_A",
+        "from": "B0_A_LAV0_A_k1",
+        "to": "LAV0_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_A_KS0_A_a",
+        "from": "B0_A",
+        "to": "B0_A_KS0_A_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_A_KS0_A",
+        "from": "B0_A_KS0_A_k1",
+        "to": "KS0_A",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC2_A_D2_A",
+        "from": "WC2_A",
+        "to": "WC2_A_D2_A_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC2_A_D2_A_a",
+        "from": "WC2_A_D2_A_k1",
+        "to": "D2_A",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV2_A_D2_A",
+        "from": "LAV2_A",
+        "to": "LAV2_A_D2_A_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV2_A_D2_A_a",
+        "from": "LAV2_A_D2_A_k1",
+        "to": "D2_A",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC1_A_D1_A",
+        "from": "WC1_A",
+        "to": "WC1_A_D1_A_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC1_A_D1_A_a",
+        "from": "WC1_A_D1_A_k1",
+        "to": "D1_A",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV1_A_D1_A",
+        "from": "LAV1_A",
+        "to": "LAV1_A_D1_A_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV1_A_D1_A_a",
+        "from": "LAV1_A_D1_A_k1",
+        "to": "D1_A",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC0_A_D0_A",
+        "from": "WC0_A",
+        "to": "WC0_A_D0_A_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC0_A_D0_A_a",
+        "from": "WC0_A_D0_A_k1",
+        "to": "D0_A",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV0_A_D0_A",
+        "from": "LAV0_A",
+        "to": "LAV0_A_D0_A_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV0_A_D0_A_a",
+        "from": "LAV0_A_D0_A_k1",
+        "to": "D0_A",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_KS0_A_D0_A",
+        "from": "KS0_A",
+        "to": "KS0_A_D0_A_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_KS0_A_D0_A_a",
+        "from": "KS0_A_D0_A_k1",
+        "to": "D0_A",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_D2_A_D1_A",
+        "from": "D2_A",
+        "to": "D1_A",
+        "service": "drainage",
+        "kind": "riser"
+      },
+      {
+        "id": "e_dr_D1_A_D0_A",
+        "from": "D1_A",
+        "to": "D0_A",
+        "service": "drainage",
+        "kind": "riser"
+      },
+      {
+        "id": "e_dr_D0_A_OUT_A",
+        "from": "D0_A",
+        "to": "OUT_A",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_vt_D2_A_VTR_A",
+        "from": "D2_A",
+        "to": "VTR_A",
+        "service": "vent",
+        "kind": "riser"
+      },
+      {
+        "id": "e_rw_RD_A_RW2_A",
+        "from": "RD_A",
+        "to": "RW2_A",
+        "service": "rainwater",
+        "kind": "run"
+      },
+      {
+        "id": "e_rw_RW2_A_RW1_A",
+        "from": "RW2_A",
+        "to": "RW1_A",
+        "service": "rainwater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_rw_RW1_A_RW0_A",
+        "from": "RW1_A",
+        "to": "RW0_A",
+        "service": "rainwater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_rw_RW0_A_RWOUT_A",
+        "from": "RW0_A",
+        "to": "RWOUT_A",
+        "service": "rainwater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_WM_B_GT_B",
+        "from": "WM_B",
+        "to": "GT_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_GT_B_TP_B",
+        "from": "GT_B",
+        "to": "TP_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_TP_B_U0_B",
+        "from": "TP_B",
+        "to": "U0_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_U0_B_U1_B",
+        "from": "U0_B",
+        "to": "U1_B",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_U1_B_U2_B",
+        "from": "U1_B",
+        "to": "U2_B",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_U2_B_RT_B",
+        "from": "U2_B",
+        "to": "RT_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_RT_B_BS_B",
+        "from": "RT_B",
+        "to": "BS_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_BS_B_A2_B",
+        "from": "BS_B",
+        "to": "A2_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_A2_B_B2_B",
+        "from": "A2_B",
+        "to": "B2_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_A2_B_A1_B",
+        "from": "A2_B",
+        "to": "A1_B",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_A1_B_A0_B",
+        "from": "A1_B",
+        "to": "A0_B",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_A1_B_B1_B",
+        "from": "A1_B",
+        "to": "B1_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_A0_B_B0_B",
+        "from": "A0_B",
+        "to": "B0_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_B_WC2_B_a",
+        "from": "B2_B",
+        "to": "B2_B_WC2_B_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_B_WC2_B",
+        "from": "B2_B_WC2_B_k1",
+        "to": "WC2_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_B_LAV2_B_a",
+        "from": "B2_B",
+        "to": "B2_B_LAV2_B_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_B_LAV2_B",
+        "from": "B2_B_LAV2_B_k1",
+        "to": "LAV2_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_B_WC1_B_a",
+        "from": "B1_B",
+        "to": "B1_B_WC1_B_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_B_WC1_B",
+        "from": "B1_B_WC1_B_k1",
+        "to": "WC1_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_B_LAV1_B_a",
+        "from": "B1_B",
+        "to": "B1_B_LAV1_B_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_B_LAV1_B",
+        "from": "B1_B_LAV1_B_k1",
+        "to": "LAV1_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_B_WC0_B_a",
+        "from": "B0_B",
+        "to": "B0_B_WC0_B_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_B_WC0_B",
+        "from": "B0_B_WC0_B_k1",
+        "to": "WC0_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_B_LAV0_B_a",
+        "from": "B0_B",
+        "to": "B0_B_LAV0_B_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_B_LAV0_B",
+        "from": "B0_B_LAV0_B_k1",
+        "to": "LAV0_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_B_KS0_B_a",
+        "from": "B0_B",
+        "to": "B0_B_KS0_B_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_B_KS0_B",
+        "from": "B0_B_KS0_B_k1",
+        "to": "KS0_B",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC2_B_D2_B",
+        "from": "WC2_B",
+        "to": "WC2_B_D2_B_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC2_B_D2_B_a",
+        "from": "WC2_B_D2_B_k1",
+        "to": "D2_B",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV2_B_D2_B",
+        "from": "LAV2_B",
+        "to": "LAV2_B_D2_B_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV2_B_D2_B_a",
+        "from": "LAV2_B_D2_B_k1",
+        "to": "D2_B",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC1_B_D1_B",
+        "from": "WC1_B",
+        "to": "WC1_B_D1_B_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC1_B_D1_B_a",
+        "from": "WC1_B_D1_B_k1",
+        "to": "D1_B",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV1_B_D1_B",
+        "from": "LAV1_B",
+        "to": "LAV1_B_D1_B_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV1_B_D1_B_a",
+        "from": "LAV1_B_D1_B_k1",
+        "to": "D1_B",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC0_B_D0_B",
+        "from": "WC0_B",
+        "to": "WC0_B_D0_B_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC0_B_D0_B_a",
+        "from": "WC0_B_D0_B_k1",
+        "to": "D0_B",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV0_B_D0_B",
+        "from": "LAV0_B",
+        "to": "LAV0_B_D0_B_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV0_B_D0_B_a",
+        "from": "LAV0_B_D0_B_k1",
+        "to": "D0_B",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_KS0_B_D0_B",
+        "from": "KS0_B",
+        "to": "KS0_B_D0_B_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_KS0_B_D0_B_a",
+        "from": "KS0_B_D0_B_k1",
+        "to": "D0_B",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_D2_B_D1_B",
+        "from": "D2_B",
+        "to": "D1_B",
+        "service": "drainage",
+        "kind": "riser"
+      },
+      {
+        "id": "e_dr_D1_B_D0_B",
+        "from": "D1_B",
+        "to": "D0_B",
+        "service": "drainage",
+        "kind": "riser"
+      },
+      {
+        "id": "e_dr_D0_B_OUT_B",
+        "from": "D0_B",
+        "to": "OUT_B",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_vt_D2_B_VTR_B",
+        "from": "D2_B",
+        "to": "VTR_B",
+        "service": "vent",
+        "kind": "riser"
+      },
+      {
+        "id": "e_rw_RD_B_RW2_B",
+        "from": "RD_B",
+        "to": "RW2_B",
+        "service": "rainwater",
+        "kind": "run"
+      },
+      {
+        "id": "e_rw_RW2_B_RW1_B",
+        "from": "RW2_B",
+        "to": "RW1_B",
+        "service": "rainwater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_rw_RW1_B_RW0_B",
+        "from": "RW1_B",
+        "to": "RW0_B",
+        "service": "rainwater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_rw_RW0_B_RWOUT_B",
+        "from": "RW0_B",
+        "to": "RWOUT_B",
+        "service": "rainwater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_WM_C_GT_C",
+        "from": "WM_C",
+        "to": "GT_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_GT_C_TP_C",
+        "from": "GT_C",
+        "to": "TP_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_TP_C_U0_C",
+        "from": "TP_C",
+        "to": "U0_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_U0_C_U1_C",
+        "from": "U0_C",
+        "to": "U1_C",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_U1_C_U2_C",
+        "from": "U1_C",
+        "to": "U2_C",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_U2_C_RT_C",
+        "from": "U2_C",
+        "to": "RT_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_RT_C_BS_C",
+        "from": "RT_C",
+        "to": "BS_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_BS_C_A2_C",
+        "from": "BS_C",
+        "to": "A2_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_A2_C_B2_C",
+        "from": "A2_C",
+        "to": "B2_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_A2_C_A1_C",
+        "from": "A2_C",
+        "to": "A1_C",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_A1_C_A0_C",
+        "from": "A1_C",
+        "to": "A0_C",
+        "service": "coldWater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_cw_A1_C_B1_C",
+        "from": "A1_C",
+        "to": "B1_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_A0_C_B0_C",
+        "from": "A0_C",
+        "to": "B0_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_C_WC2_C_a",
+        "from": "B2_C",
+        "to": "B2_C_WC2_C_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_C_WC2_C",
+        "from": "B2_C_WC2_C_k1",
+        "to": "WC2_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_C_LAV2_C_a",
+        "from": "B2_C",
+        "to": "B2_C_LAV2_C_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B2_C_LAV2_C",
+        "from": "B2_C_LAV2_C_k1",
+        "to": "LAV2_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_C_WC1_C_a",
+        "from": "B1_C",
+        "to": "B1_C_WC1_C_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_C_WC1_C",
+        "from": "B1_C_WC1_C_k1",
+        "to": "WC1_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_C_LAV1_C_a",
+        "from": "B1_C",
+        "to": "B1_C_LAV1_C_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B1_C_LAV1_C",
+        "from": "B1_C_LAV1_C_k1",
+        "to": "LAV1_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_C_WC0_C_a",
+        "from": "B0_C",
+        "to": "B0_C_WC0_C_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_C_WC0_C",
+        "from": "B0_C_WC0_C_k1",
+        "to": "WC0_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_C_LAV0_C_a",
+        "from": "B0_C",
+        "to": "B0_C_LAV0_C_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_C_LAV0_C",
+        "from": "B0_C_LAV0_C_k1",
+        "to": "LAV0_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_C_KS0_C_a",
+        "from": "B0_C",
+        "to": "B0_C_KS0_C_k1",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_cw_B0_C_KS0_C",
+        "from": "B0_C_KS0_C_k1",
+        "to": "KS0_C",
+        "service": "coldWater",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC2_C_D2_C",
+        "from": "WC2_C",
+        "to": "WC2_C_D2_C_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC2_C_D2_C_a",
+        "from": "WC2_C_D2_C_k1",
+        "to": "D2_C",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV2_C_D2_C",
+        "from": "LAV2_C",
+        "to": "LAV2_C_D2_C_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV2_C_D2_C_a",
+        "from": "LAV2_C_D2_C_k1",
+        "to": "D2_C",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC1_C_D1_C",
+        "from": "WC1_C",
+        "to": "WC1_C_D1_C_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC1_C_D1_C_a",
+        "from": "WC1_C_D1_C_k1",
+        "to": "D1_C",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV1_C_D1_C",
+        "from": "LAV1_C",
+        "to": "LAV1_C_D1_C_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV1_C_D1_C_a",
+        "from": "LAV1_C_D1_C_k1",
+        "to": "D1_C",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC0_C_D0_C",
+        "from": "WC0_C",
+        "to": "WC0_C_D0_C_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_WC0_C_D0_C_a",
+        "from": "WC0_C_D0_C_k1",
+        "to": "D0_C",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV0_C_D0_C",
+        "from": "LAV0_C",
+        "to": "LAV0_C_D0_C_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_LAV0_C_D0_C_a",
+        "from": "LAV0_C_D0_C_k1",
+        "to": "D0_C",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_KS0_C_D0_C",
+        "from": "KS0_C",
+        "to": "KS0_C_D0_C_k1",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_KS0_C_D0_C_a",
+        "from": "KS0_C_D0_C_k1",
+        "to": "D0_C",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_dr_D2_C_D1_C",
+        "from": "D2_C",
+        "to": "D1_C",
+        "service": "drainage",
+        "kind": "riser"
+      },
+      {
+        "id": "e_dr_D1_C_D0_C",
+        "from": "D1_C",
+        "to": "D0_C",
+        "service": "drainage",
+        "kind": "riser"
+      },
+      {
+        "id": "e_dr_D0_C_OUT_C",
+        "from": "D0_C",
+        "to": "OUT_C",
+        "service": "drainage",
+        "kind": "run"
+      },
+      {
+        "id": "e_vt_D2_C_VTR_C",
+        "from": "D2_C",
+        "to": "VTR_C",
+        "service": "vent",
+        "kind": "riser"
+      },
+      {
+        "id": "e_rw_RD_C_RW2_C",
+        "from": "RD_C",
+        "to": "RW2_C",
+        "service": "rainwater",
+        "kind": "run"
+      },
+      {
+        "id": "e_rw_RW2_C_RW1_C",
+        "from": "RW2_C",
+        "to": "RW1_C",
+        "service": "rainwater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_rw_RW1_C_RW0_C",
+        "from": "RW1_C",
+        "to": "RW0_C",
+        "service": "rainwater",
+        "kind": "riser"
+      },
+      {
+        "id": "e_rw_RW0_C_RWOUT_C",
+        "from": "RW0_C",
+        "to": "RWOUT_C",
+        "service": "rainwater",
+        "kind": "run"
+      }
+    ],
+    "tagSeq": {
+      "TK": 7,
+      "P": 7,
+      "AC": 3
+    }
+  }
+}

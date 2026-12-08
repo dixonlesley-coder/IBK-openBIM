@@ -15,6 +15,10 @@ cryptography>=50.0.2 ; sys_platform != 'darwin' or platform_machine != 'x86_64'
 opencv-python==5.0.0.93 ; sys_platform == 'darwin' and python_version < '3.14'
 opencv-python>=5.1.0.95 ; sys_platform != 'darwin'
 #
+# * Bidirectional IFC4 BIM & 3D storey GLB meshes (backend/mep_ifc/): wheels exist for Windows x64, macOS & Linux.
+ifcopenshell>=0.8.0 ; python_version < '3.14'  # LGPL-3.0-or-later; unmodified dynamic library
+trimesh>=4.0                                    # MIT; pure-Python glTF/GLB exporter
+#
 # Each pin has a complement so the other platforms keep the newest release (the resolver would otherwise be free
 # to share the older pin across platforms). (The bundle ships CPython 3.12. The python_version bound only keeps the universal resolve solvable: fastembed
 # needs onnxruntime>=1.24.2 on 3.14.)

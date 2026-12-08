@@ -58,6 +58,15 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Backend dependencies (for the launcher smoke)
         run: python -m pip install -r backend/requirements.txt
+      - name: MEP, IFC4 & Windows DWG converter smoke
+        working-directory: backend
+        run: python -c "import ifcopenshell, trimesh, dwg_converter, mep_engine, mep_ifc; print('ifcopenshell', getattr(ifcopenshell, 'version', 'ok'), 'trimesh', trimesh.__version__, 'oda_exe', dwg_converter.OdaDwgConverter.exe_name())"
+      - name: Windows MEP, IFC4 & ODA DWG compatibility tests
+        if: runner.os == 'Windows'
+        working-directory: backend
+        run: |
+          python -m pip install -q pytest
+          python -m pytest tests/test_mep_ifc_clash.py tests/test_mep_mcp_plan_dwg.py -q
       - name: Unit tests (no window)
         working-directory: desktop/src-tauri
         run: cargo test --no-default-features
@@ -140,7 +149,11 @@ jobs:
             macOS)   cp "$B"/dmg/*.dmg dist/ ;;
           esac
           ls -la dist
-          "$(command -v python3 || command -v python)" desktop/scripts/check_artifacts.py dist
+          PY_BIN="$(command -v python3 || command -v python || true)"
+          if [ "${{ runner.os }}" = "Windows" ] && [ -x desktop/build/resources/python/python.exe ]; then
+            PY_BIN="desktop/build/resources/python/python.exe"
+          fi
+          "$PY_BIN" desktop/scripts/check_artifacts.py dist
       - uses: actions/upload-artifact@v4.6.2
         with:
           name: opentakeoff-desktop-${{ runner.os }}

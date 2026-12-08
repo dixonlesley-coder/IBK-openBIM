@@ -92,6 +92,7 @@ export const LANGUAGE_NAMES = {
   ko: "한국어",
   nl: "Nederlands",
   ms: "Bahasa Melayu",
+  id: "Bahasa Indonesia",
   ta: "தமிழ்",
 };
 

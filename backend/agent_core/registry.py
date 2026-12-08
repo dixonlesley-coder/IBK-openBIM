@@ -37,9 +37,26 @@ _TAKEOFF_ASK = re.compile(r"\b(take ?off|trace|floor|flooring|base|cove|tile|car
 _SCALE_ASK = re.compile(r"\b(scales?|scaled|calibrat\w*|1/\d+\s*(\"|in(ch)?)\s*=)", re.I)
 SCALE_KIT = ("read_printed_scale", "set_scale", "confirm_printed_scales")
 
+_MEP_ASK = re.compile(
+    r"\b(mep|mechx|ifc|clash\w*|riser|sld|single[- ]line|puil|hydraul\w*|sprinkler|hydrant|"
+    r"panelboard|switchboard|duct\w*|calc[- ]report|bom|z_offset)\b",
+    re.I,
+)
+MEP_KIT = (
+    "mep_get_summary", "mep_solve", "mep_list_issues", "mep_list_clashes",
+    "mep_get_panel_schedule", "mep_get_equipment_schedule", "mep_get_bom",
+    "mep_get_riser_layout", "mep_get_electrical_sld", "mep_propose_from_takeoff",
+    "mep_propose_from_plan_vectors", "mep_propose_elevation_offset",
+    "mep_propose_bom_to_estimate", "mep_import_ifc", "mep_export_ifc", "mep_export_calc_report",
+)
+
 
 def scale_ask(message: str) -> bool:
     return bool(_SCALE_ASK.search(message or ""))
+
+
+def mep_ask(message: str) -> bool:
+    return bool(_MEP_ASK.search(message or ""))
 
 
 def takeoff_ask(message: str) -> bool:
@@ -262,6 +279,8 @@ class Registry:
         kit = [n for n in TAKEOFF_KIT if n in self.local] if (takeoff_ask(message) or whole_job_ask(message)) else []
         if scale_ask(message):
             kit += [n for n in SCALE_KIT if n in self.local and n not in kit]
+        if mep_ask(message):
+            kit += [n for n in MEP_KIT if n in self.local and n not in kit]
         return kit + [n for kind, n in self.search(message, PRESELECT, kinds=("tool",)) if n not in CORE and n not in kit]
 
     def named_in(self, text: str, limit: int = 8) -> list[str]:

@@ -21,8 +21,9 @@ export const UTILITIES = Object.freeze([
   { id: "purchasing", label: tx("Purchasing"), purpose: "Vendor quotes before the bid; purchase orders, buyout and change orders after award." },
   { id: "settings", label: tx("Settings"), purpose: "Trades in this bid, the team, this project's markups, and the project record." },
 ]);
-export const STAGE_IDS = Object.freeze([...STAGES, ...UTILITIES].map((s) => s.id));
-export const stageMeta = (id) => [...STAGES, ...UTILITIES].find((s) => s.id === id) || null;
+export const MEP_UTILITY = Object.freeze({ id: "mep", label: tx("MEP Engineering"), purpose: "Building levels, mechanical riser schematic, electrical SLD, design issues, IFC4 & calculation report." });
+export const STAGE_IDS = Object.freeze([...STAGES, ...UTILITIES, MEP_UTILITY].map((s) => s.id));
+export const stageMeta = (id) => [...STAGES, ...UTILITIES, MEP_UTILITY].find((s) => s.id === id) || null;
 // "#canvas" is the takeoff canvas itself (its own full-screen route), never a panel.
 export const CANVAS_TAB = "canvas";
 // The old tab row's hashes → [stage, section]. "#takeoff" used to mean the canvas; it is now the Takeoff stage, whose

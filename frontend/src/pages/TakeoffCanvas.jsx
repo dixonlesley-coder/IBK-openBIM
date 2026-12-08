@@ -379,6 +379,11 @@ import { rollCutNumbers, isRollType, stripCutLenFt, rollColorForType, rollReport
 import RollPanel from "../components/RollPanel.jsx";
 import WallElevationPanel from "../components/WallElevationPanel.jsx";
 import Lazy3D from "../components/Lazy3D.jsx";   // the 3D view: three.js loads only when the 3D button is pressed
+import { useMepCanvas } from "../suites/mep/useMepCanvas.js";
+import { MepCanvasSvg, MepCanvasToolbar } from "../suites/mep/MepCanvasOverlay.jsx";
+import { MepHeatmapSvg, MepHeatmapLegend } from "../suites/mep/MepHeatmapOverlay.jsx";
+import MepInspector from "../suites/mep/MepInspector.jsx";
+import "../suites/mep/mepStyles.css";
 import { wallModelFromDoc, wallModelPayload } from "../lib/wallModel.js";
 // TILE LAYOUT (opt-in per condition): Kevin Murphy's OpenTakeoff tile engine, ported to lib/tile/,
 // laid on floor shapes and the wall model's faces in a worker; its order is the LAYOUT waste rung
@@ -2104,6 +2109,10 @@ export default function TakeoffCanvas() {
   // display name for ANY sheet key in exports/grouped views — the tabs' naming
   // (level prefix + title-block number when known; parseSheetKey fallback)
   const sheetLabel = (k) => tabLabel(String(k));
+  const [mepMode, setMepMode] = useState(() => {
+    try { return new URLSearchParams(window.location.search).get("mep") === "1"; } catch { return false; }
+  });
+  const mep = useMepCanvas({ projectId: id, active: mepMode && view === "canvas", sheetKey, openSheets });
 
   // ── panels: the ONE rendering model — single-sheet mode is a group of one ──
   // Every coordinate on screen lives in "stage space": panel i's image px plus
@@ -4497,6 +4506,7 @@ export default function TakeoffCanvas() {
     const onKey = (e) => {
       const tg = e.target.tagName;
       if (tg === "INPUT" || tg === "SELECT" || tg === "TEXTAREA") return;
+      if (mepMode && mep.handleKeyDown(e)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (menuDepthRef.current > 0) return;
       if(e.key==="Tab"&&poly.length&&["area","rect","linear","surface","deduct","deduct-rect"].includes(tool)&&!curveIdx.length){e.preventDefault();setPrecisionOpen(v=>!v);return;}
@@ -4849,6 +4859,12 @@ export default function TakeoffCanvas() {
     // still reaches the door's own onClick; moving >5px turns it into a pan (onPointerMove)
     if (tool === "select" && !e.shiftKey && e.target.closest?.("[data-door-overlay]")) {
       doorPressRef.current = { cx: e.clientX, cy: e.clientY, id: e.pointerId };
+      return;
+    }
+    if (mepMode) {
+      const qm = toImage(e.clientX, e.clientY);
+      const mp = panelAt(qm[0]);
+      if (mp?.key) mep.handleSheetClick(mp.key, qm[0] - mp.xOffset, qm[1], tfRef.current.scale);
       return;
     }
     if (tool === "select") { selectAt(p, e); return; }
@@ -5679,6 +5695,11 @@ export default function TakeoffCanvas() {
         ? tx("x {{checkLen}} · y {{checkLen2}}", { checkLen: fmtCheckLen((q[0] - sp.xOffset) * u, units), checkLen2: fmtCheckLen(q[1] * u, units) })
         : tx("x {{v12}} · y {{v22}} px", { v12: Math.round(q[0] - sp.xOffset), v22: Math.round(q[1]) });
     }
+    if (mepMode) {
+      const qm = toImage(e.clientX, e.clientY);
+      const mp = panelAt(qm[0]);
+      if (mp?.key) mep.handleSheetMove(mp.key, qm[0] - mp.xOffset, qm[1]);
+    }
     if (tool === "trace" && !traceProposal) traceHoverAt(toImage(e.clientX, e.clientY), e.altKey);
     if (["oneclick", "sweep", "count"].includes(tool)) queueManualHover(toImage(e.clientX, e.clientY), e);
     if (tool === "runpoint" && runPoints.pts.length === 1 && !runProposal) queueRunPreview(toImage(e.clientX, e.clientY));
@@ -5859,6 +5880,7 @@ export default function TakeoffCanvas() {
   }
   function onPointerUp(e) {
     doorPressRef.current = null;
+    if (mepMode) mep.endDragNode();
     if (hlRef.current) {
       const st = hlRef.current;
       hlRef.current = null;
@@ -15019,6 +15041,24 @@ export default function TakeoffCanvas() {
             {tool === "oneclick" && fillControls}
           </div>
         )}
+        {view === "canvas" && mepMode && !show3d && (
+          <MepCanvasToolbar
+            tool={mep.tool} setTool={mep.setTool}
+            service={mep.service} setService={mep.setService}
+            component={mep.component} setComponent={mep.setComponent}
+            fixture={mep.fixture} setFixture={mep.setFixture}
+            ortho={mep.ortho} setOrtho={mep.setOrtho}
+            heatmapOn={mep.heatmapOn} setHeatmapOn={mep.setHeatmapOn}
+            riserTargetFloor={mep.riserTargetFloor} setRiserTargetFloor={mep.setRiserTargetFloor}
+            floors={mep.mechx?.project?.floors || []}
+            canUndo={mep.canUndo} canRedo={mep.canRedo}
+            onUndo={mep.undo} onRedo={mep.redo}
+            onSeedFromTakeoff={mep.seedFromTakeoff}
+            onDuplicateFloor={mep.duplicateFloor}
+            onSolve={mep.solveNow}
+            busy={mep.busy}
+          />
+        )}
         {view === "canvas" && isCutTool(tool) && !precisionOpen && (
           <div className="cv-tool-opts cv-cut-opts" role="group" aria-label={tx("Cut settings")} data-erasure-impact>
             <div className="cv-cut-row">
@@ -15097,7 +15137,7 @@ export default function TakeoffCanvas() {
           lens={authorLens} lensPerson={authorLens?.who != null ? lensPeople(shapes, shapeAuthors.authors, shapeAuthors.people).find(p => p.id === authorLens.who) : null} onLens={setAuthorLens} />}
         <div ref={containerRef} data-presence-canvas onPointerDownCapture={(e) => { releaseForeignFocus(); if (!e.target.closest?.('[data-door-overlay]')) annotations.onPointerDownCapture(e); }} onPointerMoveCapture={annotations.onPointerMoveCapture} onPointerUpCapture={annotations.onPointerUpCapture} onPointerCancelCapture={annotations.onPointerCancelCapture} onDoubleClickCapture={annotations.onDoubleClickCapture} onPointerDown={event=>{setFollowing(null);onPointerDown(event);}} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
           onPointerLeave={()=>{cursorPresenceRef.current=null;publishCanvasPresence();leaveCanvas();}} onContextMenu={(e) => { e.preventDefault(); if ((selectedIds.length || clipRef.current.length) && !poly.length) { const r = containerRef.current.getBoundingClientRect(); setSelCtx({ left: e.clientX - r.left, top: e.clientY - r.top }); } }}
-          onDoubleClick={() => { if (tool === "runpick") { takeRunNow(); return; } if (tool === "oneclick") { if (proposal?.regions.length) createProposal(); } else if (tool === "area" || tool === "deduct" || tool === "linear" || tool === "surface" || tool === "zone") finishShape(); }}
+          onDoubleClick={() => { if (mepMode) { mep.finishDraft(); return; } if (tool === "runpick") { takeRunNow(); return; } if (tool === "oneclick") { if (proposal?.regions.length) createProposal(); } else if (tool === "area" || tool === "deduct" || tool === "linear" || tool === "surface" || tool === "zone") finishShape(); }}
           style={{ position: "absolute", ...splitInset, background: darkMode ? "#0b0e14" : "var(--paper-cream)", cursor: tool === "annotation" ? "crosshair" : tool === "select" ? "default" : "none", touchAction: "none" }}>
           <PresenceCursors people={canvasPresence.people} panels={panels} transform={tf} />
           {view === "canvas" && <AgentActivityChip projectId={id} sheetLabel={sheetLabel} />}
@@ -15733,6 +15773,28 @@ export default function TakeoffCanvas() {
                     {!cvSuite?.open && <DoorOverlay doors={doorSuite} panelKey={p.key} w={p.img.w} h={p.img.h} scale={tf.scale} interactive={tool === "select"} />}
                     <CvSuiteOverlay suite={cvSuite} panelKey={p.key} w={p.img.w} h={p.img.h} scale={tf.scale} darkMode={darkMode} interactive={tool === "select"}
                       onPickRow={(k) => { const it = cvSuite?.view?.items.find((x) => x.mark === k); if (it) cvSuite.setSel(it.id); }} />
+                    {mepMode && mep.heatmapOn && (
+                      <MepHeatmapSvg
+                        grid={mep.solve?.pressure_heatmap?.grids?.find((g) => g.sheet_id === p.key)}
+                        targetKpa={Number(mep.solve?.water?.target_residual_kpa ?? 100)}
+                        scale={tf.scale}
+                      />
+                    )}
+                    {mepMode && (
+                      <MepCanvasSvg
+                        panelKey={p.key}
+                        scale={tf.scale}
+                        darkMode={darkMode}
+                        mechx={mep.mechx}
+                        solve={mep.solve}
+                        selection={mep.selection}
+                        hiddenServices={mep.hiddenServices}
+                        draft={mep.draft}
+                        interactive={mepMode}
+                        onSelect={mep.setSelection}
+                        onStartDragNode={mep.startDragNode}
+                      />
+                    )}
                     {/* approval seals — ink over pencil (lib/approvals.js): the
                         estimator's APPROVED ring, the agent's AGENT diamond. Its
                         own layer above markups and NOT gated on the markup
@@ -16348,12 +16410,24 @@ export default function TakeoffCanvas() {
               <button name="view-3d" aria-label={tx("3D view")} onClick={open3d} title={tx("3D — this sheet's takeoff stood up: floors, roll lanes and seams, wall tile with its openings, niches and trims, membranes. Read-only.")}
                 style={{ width: 34, height: 34, borderRadius: "var(--cv-r, 0)", border: `1px solid ${show3d ? "var(--cobalt)" : "var(--ink-faint)"}`, background: show3d ? "var(--cobalt)" : "var(--paper-bright)", color: show3d ? "#fff" : "var(--ink)", cursor: "pointer", fontSize: 11, fontWeight: 700 }}>3D</button>
             )}
+            {!quick && (
+              <button type="button" name="mep-mode" aria-label={tx("MEP engineering mode")} aria-pressed={mepMode} onClick={() => setMepMode((v) => !v)}
+                title={tx("MEP Engineering 2D Mode — draw pipes/ducts, risers, inspect pressure heatmap & push BOM")}
+                style={{ width: 38, height: 34, borderRadius: "var(--cv-r, 0)", border: `1px solid ${mepMode ? "var(--cobalt)" : "var(--ink-faint)"}`, background: mepMode ? "var(--cobalt)" : "var(--paper-bright)", color: mepMode ? "var(--accent-contrast)" : "var(--ink)", cursor: "pointer", fontSize: 11, fontWeight: 700 }}>{tx("MEP")}</button>
+            )}
             {!quick && flooringOn && rollSheet.length > 0 && (
               <button aria-label={tx("Roll layout")} onClick={() => setRollPanelOpen((v) => !v)} title={tx("Roll layout — to-scale diagram + every cut's dimensions")}
                 style={{ width: 34, height: 34, borderRadius: "var(--cv-r, 0)", border: `1px solid ${rollPanelOpen ? "var(--cobalt)" : "var(--ink-faint)"}`, background: rollPanelOpen ? "var(--cobalt)" : "var(--paper-bright)", color: rollPanelOpen ? "#fff" : "var(--ink)", cursor: "pointer", fontSize: 15 }}>≡</button>
             )}
           </div>
 
+          {view === "canvas" && mepMode && mep.heatmapOn && !show3d && (
+            <MepHeatmapLegend
+              grid={mep.solve?.pressure_heatmap?.grids?.find((g) => g.sheet_id === sheetKey)}
+              targetKpa={Number(mep.solve?.water?.target_residual_kpa ?? 100)}
+              probe={mep.probe}
+            />
+          )}
           {/* focus-mode action float — Finish/Create/Accept live in the top bar,
               which focus mode hides; while it's on they float bottom-center so
               an armed trace or a pending proposal never strands. Same handlers,
@@ -17044,7 +17118,7 @@ export default function TakeoffCanvas() {
           me={authUser?.name || ""}
           wastePrefs={wastePrefs}
           estRules={estRules} onAnswerPatternWaste={answerPatternWaste}
-          open={takeoffsOpen && !quick && !schedulesDocked && !(view === "canvas" && cvSuite?.open && cvSuite.panel)}
+          open={takeoffsOpen && !quick && !mepMode && !schedulesDocked && !(view === "canvas" && cvSuite?.open && cvSuite.panel)}
          width={panelW}
          multiSheet={groupKeys.length > 1}
          units={units}
@@ -17075,6 +17149,25 @@ export default function TakeoffCanvas() {
          projectName={projectName}
          {...panelHandlers}
        />
+        {view === "canvas" && mepMode && !quick && !show3d && (
+          <MepInspector
+            projectId={id}
+            mechx={mep.mechx}
+            solve={mep.solve}
+            selection={mep.selection}
+            onClearSelection={() => mep.setSelection(null)}
+            onMutateMechx={mep.mutateMechx}
+            onDeleteSelection={mep.deleteSelection}
+            onSolve={mep.solveNow}
+            onSeedFromTakeoff={mep.seedFromTakeoff}
+            hiddenServices={mep.hiddenServices}
+            onToggleService={mep.toggleService}
+            heatmapOn={mep.heatmapOn}
+            onToggleHeatmap={() => mep.setHeatmapOn((v) => !v)}
+            onOpenWorkspaceStage={() => window.location.assign(`/projects/${encodeURIComponent(id)}#mep`)}
+            busy={mep.busy}
+          />
+        )}
         <PlanSchedules projectId={id} index={planIndex} doorSuite={doorSuite}
           modelResults={suiteRan ? { label: cvSuite.view?.title || tx("Model results"), open: () => { setSchedulesOpen(false); cvSuite.setPanel(true); } } : null} open={schedulesOn && schedulesOpen && view === "canvas"} labelOf={sheetBaseLabel}
           sheetTitleOf={(k) => { const n = nameOf(k); return n.number && n.title ? `${n.number} · ${n.title}` : n.full; }}
@@ -17298,7 +17391,7 @@ export default function TakeoffCanvas() {
         </ErrorBoundary>
       )}
       {show3d && sheetDims[show3d.sheetId]?.w > 0 && uppFor(show3d.sheetId) > 0 && (
-        <Lazy3D shapes={shapes} conditions={conditions} sheetId={show3d.sheetId}
+        <Lazy3D projectId={id} initialMode={mepMode ? "mep" : undefined} shapes={shapes} conditions={conditions} sheetId={show3d.sheetId}
           sheet={{ widthPx: sheetDims[show3d.sheetId].w, heightPx: sheetDims[show3d.sheetId].h, upp: uppFor(show3d.sheetId) }}
           sheetLabel={sheetBaseLabel(show3d.sheetId)} projectName={wallSources?.projectName || ""}
           scaleLabel={STANDARD_SCALES.find((x) => Math.abs(x.upp - uppFor(show3d.sheetId)) < 1e-9)?.label || ""}
