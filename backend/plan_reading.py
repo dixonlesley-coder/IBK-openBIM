@@ -80,8 +80,21 @@ def is_sample_request(path: str, project_id: str = "") -> bool:
     return f"/projects/{SAMPLE_PROJECT_ID}/" in f"{path}/" or project_id == SAMPLE_PROJECT_ID
 
 
+def _local_indexer_allowed() -> bool:
+    import kentucky_ai
+    if kentucky_ai._off(FEATURE):
+        return False
+    try:
+        import local_plan_indexer
+        return local_plan_indexer.enabled()
+    except Exception:  # noqa: BLE001
+        return os.environ.get("OTP_LOCAL_PLAN_INDEXER", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def allowed() -> bool:
     if os.environ.get(GRANT_ENV) == "1" or _MANUAL.get() or _SAMPLE.get():
+        return True
+    if _local_indexer_allowed():
         return True
     now = time.monotonic()
     with _LOCK:

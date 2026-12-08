@@ -23,6 +23,7 @@ _os.environ.setdefault("OTP_MARKETPLACE_OPEN", "1")   # paid-feature tests run w
 _os.environ.setdefault("OTP_DOOR_DETECT", "off")   # no door model call in every doors test; test_door_detect turns it on
 _os.environ.setdefault("OTP_REQUIRE_SIGN_IN", "0")   # tests of the app sign in where they need to; test_sign_in_required.py turns it on
 _os.environ.setdefault("OTP_QUERY_REWRITE", "0")   # no model call to reword a question in tests
+_os.environ.setdefault("OTP_LOCAL_PLAN_INDEXER", "0")   # upstream paid-gate & recorded-standin tests keep testing cloud lock unless a test turns local indexing on
 # Child processes the tests start themselves (python -c "from backend.reading import ...", -m backend.reading.sidecar.*)
 # import top-level backend modules such as platform_compat, the way the app's own sidecar launcher (reading/sidecar/run.py)
 # puts both the repo root and backend/ on sys.path. Without this they die on import and the test reads a crash.

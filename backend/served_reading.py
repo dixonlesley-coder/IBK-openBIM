@@ -167,6 +167,22 @@ def _job(project_dir: Path, sha: str) -> str:
     return str(ready[-1]["uid"])
 
 
+def _local_uid() -> str:
+    try:
+        import local_plan_indexer
+        return local_plan_indexer.LOCAL_UID
+    except Exception:  # noqa: BLE001
+        return "local-on-device"
+
+
+def _use_local() -> bool:
+    try:
+        import local_plan_indexer
+        return local_plan_indexer.use_local_indexer()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _cache_path(project_dir: Path, sha: str, page_no: int, reader: str, body: dict) -> Path:
     digest = hashlib.sha256(json.dumps([reader, body], sort_keys=True, default=str).encode()).hexdigest()[:24]
     return project_dir / "index" / "served" / sha / f"p{page_no + 1}" / f"{reader}.{digest}.json"
@@ -180,47 +196,74 @@ def query_job(project_dir: Path, reader: str, body: dict | None = None, *, timeo
     if JOB_STANDIN is not None:
         return JOB_STANDIN(project_dir, reader, body, tables)
     kentucky_ai.require(FEATURE)
-    uid = _job(project_dir, "")
-    digest = hashlib.sha256(json.dumps([reader, body], sort_keys=True, default=str).encode()).hexdigest()[:24]
-    cache = project_dir / "index" / "served" / "job" / uid / f"{reader}.{digest}.json"
-    with _LOCK:
-        if str(cache) in _MEM:
-            return _MEM[str(cache)]
+    use_local = _use_local()
     try:
-        got = json.loads(cache.read_text())
-    except (OSError, ValueError):
+        uid = _job(project_dir, "")
+    except NotIndexed:
+        if not use_local:
+            raise
+        uid = _local_uid()
+    is_local = uid == _local_uid() or use_local
+    key_parts: list = [reader, body]
+    set_ready = True
+    if is_local:
+        import plan_indexer_client as pic
+        sets = list((pic.ledger(project_dir).get("sets") or {}).items())
+        ready_sets = [(k, v) for k, v in sets if isinstance(v, dict) and v.get("state") == "ready"]
+        if ready_sets:
+            rk, rv = ready_sets[-1]
+            key_parts.append(f"{rk}:{rv.get('at', '')}")
+        else:
+            set_ready = False
+    digest = hashlib.sha256(json.dumps(key_parts, sort_keys=True, default=str).encode()).hexdigest()[:24]
+    cache = project_dir / "index" / "served" / "job" / uid / f"{reader}.{digest}.json"
+    if set_ready:
+        with _LOCK:
+            if str(cache) in _MEM:
+                return _MEM[str(cache)]
+        try:
+            got = json.loads(cache.read_text())
+        except (OSError, ValueError):
+            got = None
+    else:
         got = None
     if got is None:
-        try:
-            r = kentucky_ai.call(FEATURE, "POST", f"/v1/indexer/jobs/{uid}/query/{reader}", json_body=body,
-                                 timeout=timeout_s or QUERY_TIMEOUT_S)
-        except PaidServiceError as error:
-            raise PaidServiceError(f"Kentucky AI could not be reached to read the plan set: {error}") from error
-        import plan_indexer_client as pic
-        if r.status_code in pic.GONE:
-            pic.mark_gone(project_dir, uid)
-            raise NotIndexed("The Plan Indexer's copy of this plan set expired. Index the set again to read its text.")
-        if r.status_code in (402, 409):
-            raise NotIndexed("The Plan Indexer has not finished indexing this plan set. Try again when it is ready.")
-        if r.status_code != 200:
-            detail = ""
+        if is_local:
+            import local_plan_indexer
+            got = local_plan_indexer.query_job_locally(project_dir, reader, body)
+        else:
             try:
-                detail = str((r.json() or {}).get("detail") or "")[:200]
-            except ValueError:
+                r = kentucky_ai.call(FEATURE, "POST", f"/v1/indexer/jobs/{uid}/query/{reader}", json_body=body,
+                                     timeout=timeout_s or QUERY_TIMEOUT_S)
+            except PaidServiceError as error:
+                raise PaidServiceError(f"Kentucky AI could not be reached to read the plan set: {error}") from error
+            import plan_indexer_client as pic
+            if r.status_code in pic.GONE:
+                pic.mark_gone(project_dir, uid)
+                raise NotIndexed("The Plan Indexer's copy of this plan set expired. Index the set again to read its text.")
+            if r.status_code in (402, 409):
+                raise NotIndexed("The Plan Indexer has not finished indexing this plan set. Try again when it is ready.")
+            if r.status_code != 200:
+                detail = ""
+                try:
+                    detail = str((r.json() or {}).get("detail") or "")[:200]
+                except ValueError:
+                    pass
+                raise PaidServiceError(f"The Plan Indexer answered {r.status_code} to {reader}" + (f": {detail}" if detail else ""))
+            got = r.json()
+        if set_ready:
+            try:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                tmp = cache.with_name(f".{cache.name}.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(got))
+                os.replace(tmp, cache)
+            except OSError:
                 pass
-            raise PaidServiceError(f"The Plan Indexer answered {r.status_code} to {reader}" + (f": {detail}" if detail else ""))
-        got = r.json()
-        try:
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            tmp = cache.with_name(f".{cache.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(got))
-            os.replace(tmp, cache)
-        except OSError:
-            pass
-    with _LOCK:
-        if len(_MEM) > _MEM_MAX:
-            _MEM.clear()
-        _MEM[str(cache)] = got
+    if set_ready:
+        with _LOCK:
+            if len(_MEM) > _MEM_MAX:
+                _MEM.clear()
+            _MEM[str(cache)] = got
     return got
 
 
@@ -241,30 +284,40 @@ def query(path: Path, page_no: int, reader: str, body: dict | None = None, *, ti
         got = None
     if got is None:
         kentucky_ai.require(FEATURE)
-        uid = _job(project_dir, sha)
-        import document_split
-        payload = {"sha256": document_split.indexer_sha(_project_dir(path), sha), "page": page_no + 1, "sheet_id": sheet_id(path, page_no), **body}
+        use_local = _use_local()
         try:
-            r = kentucky_ai.call(FEATURE, "POST", f"/v1/indexer/jobs/{uid}/query/{reader}", json_body=payload,
-                                 timeout=timeout_s or QUERY_TIMEOUT_S)
-        except PaidServiceError as error:
-            raise PaidServiceError(f"Kentucky AI could not be reached to read {sheet_id(path, page_no)}: {error}") \
-                from error
-        import plan_indexer_client as pic
-        if r.status_code in pic.GONE:
-            pic.mark_gone(project_dir, uid)
-            raise NotIndexed("The Plan Indexer's copy of this plan set expired. Index the set again to read its text.")
-        if r.status_code == 402:
-            raise NotIndexed(f"The Plan Indexer has not indexed {sheet_id(path, page_no)}. Index the set again.")
-        if r.status_code != 200:
-            detail = ""
+            uid = _job(project_dir, sha)
+        except NotIndexed:
+            if not use_local:
+                raise
+            uid = _local_uid()
+        if uid == _local_uid() or use_local:
+            import local_plan_indexer
+            got = local_plan_indexer.query_page_locally(path, page_no, reader, body)
+        else:
+            import document_split
+            payload = {"sha256": document_split.indexer_sha(_project_dir(path), sha), "page": page_no + 1, "sheet_id": sheet_id(path, page_no), **body}
             try:
-                detail = str((r.json() or {}).get("detail") or "")[:200]
-            except ValueError:
-                pass
-            raise PaidServiceError(f"The Plan Indexer answered {r.status_code} reading {sheet_id(path, page_no)}"
-                                   + (f": {detail}" if detail else ""))
-        got = r.json()
+                r = kentucky_ai.call(FEATURE, "POST", f"/v1/indexer/jobs/{uid}/query/{reader}", json_body=payload,
+                                     timeout=timeout_s or QUERY_TIMEOUT_S)
+            except PaidServiceError as error:
+                raise PaidServiceError(f"Kentucky AI could not be reached to read {sheet_id(path, page_no)}: {error}") \
+                    from error
+            import plan_indexer_client as pic
+            if r.status_code in pic.GONE:
+                pic.mark_gone(project_dir, uid)
+                raise NotIndexed("The Plan Indexer's copy of this plan set expired. Index the set again to read its text.")
+            if r.status_code == 402:
+                raise NotIndexed(f"The Plan Indexer has not indexed {sheet_id(path, page_no)}. Index the set again.")
+            if r.status_code != 200:
+                detail = ""
+                try:
+                    detail = str((r.json() or {}).get("detail") or "")[:200]
+                except ValueError:
+                    pass
+                raise PaidServiceError(f"The Plan Indexer answered {r.status_code} reading {sheet_id(path, page_no)}"
+                                       + (f": {detail}" if detail else ""))
+            got = r.json()
         try:
             cache.parent.mkdir(parents=True, exist_ok=True)
             tmp = cache.with_name(f".{cache.name}.{os.getpid()}.tmp")
@@ -466,11 +519,26 @@ def _result_blocks(path: Path) -> list:
     import plan_indexer_client as pic
     project_dir = _project_dir(path)
     kentucky_ai.require(FEATURE)
-    uid = _job(project_dir, _sha(path))
+    use_local = _use_local()
+    try:
+        uid = _job(project_dir, _sha(path))
+    except NotIndexed:
+        if not use_local:
+            raise
+        uid = _local_uid()
     pic.fetch_result(project_dir, uid)
     try:
         return json.loads(cache.read_text())
     except (OSError, ValueError):
+        if (uid == _local_uid() or use_local) and Path(path).is_file():
+            import free_reading as free_text
+            pages = free_text.all_blocks(path)
+            try:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps(pages))
+            except OSError:
+                pass
+            return pages
         raise NotIndexed(f"The Plan Indexer has no text blocks for {path.name}. Index the set again.") from None
 
 

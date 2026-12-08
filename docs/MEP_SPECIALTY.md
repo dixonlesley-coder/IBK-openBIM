@@ -13,6 +13,7 @@ OpenTakeoff includes an integrated **iSystem MEP Engineering Specialty** spannin
 | **2D MEP Suite & 4 Views** | [`frontend/src/suites/mep/`](../frontend/src/suites/mep/) | 2D MEP Canvas overlay (`MepCanvasOverlay`), Live Pressure Heatmap (`MepHeatmapOverlay`), Inspector + BOM Push (`MepInspector`), and `#mep` Workspace Stage (Building, Riser SVG, Electrical SLD SVG, Design Issues & `// VERIFY`) |
 | **3D MEP Authoring & BIM** | [`frontend/src/lib/scene3dMep.js`](../frontend/src/lib/scene3dMep.js), [`frontend/src/suites/mep/editor3d/`](../frontend/src/suites/mep/editor3d/) | Three.js WebGL 2.0 3D authoring mode inside `View3D` with work-plane snapping, X/Y/Z axis-locked routing, auto-tee splitting, 6-plane section box, and 4 color modes (`service`, `pressure`, `velocity`, `issues`) |
 | **Offline DWG Converter** | [`backend/dwg_converter.py`](../backend/dwg_converter.py), [`backend/cad_to_pdf.py`](../backend/cad_to_pdf.py) | Offline `ODAFileConverter` auto-detection (`ODA_CONVERTER`, `{app_dir}/oda/`, Windows Program Files, `PATH`) converting `.dwg` to `.dxf` -> calibrated vector PDF |
+| **Local On-Device Plan & Spec Indexer** | [`backend/local_plan_indexer.py`](../backend/local_plan_indexer.py), [`backend/local_spec_indexer.py`](../backend/local_spec_indexer.py) | 100% local, offline drawing & CSI specification book indexer (`OTP_LOCAL_PLAN_INDEXER=1` by default) requiring zero registration or sign-in to `kentucky.ai` |
 
 ## 2. Persistence, Units & Coordinate Frames
 
@@ -24,6 +25,7 @@ OpenTakeoff includes an integrated **iSystem MEP Engineering Specialty** spannin
 
 Standards parameters live behind [`backend/mep_engine/standards/profile.py`](../backend/mep_engine/standards/profile.py):
 - Default Indonesian profiles (`SniProfile`, `PuilProfile`, `VentilationStandards`, `ProductTables`) cite SNI 03-7065, SNI 03-6572, SNI 03-3989, SNI 8153, and PUIL 2011 / IEC 60364.
+- Pluggable US/International profile (`us_ipc_nec` in [`backend/mep_engine/standards/us_ipc_nec.py`](../backend/mep_engine/standards/us_ipc_nec.py)) supports IPC 2021, ASHRAE 62.1-2022, and NEC 2023 / NFPA 70.
 - Every engineering assumption carries `StandardValue(value, unit, citation, verified, status, note)`. Unverified manufacturer or regional values surface explicitly in `verify_checklist`, `design_issues` (`is_verify: true`), calculation reports, and the `#mep/issues` tab, where engineers record auditable acknowledgements (`IssueAck`).
 
 ## 4. Bidirectional IFC4 & 3D Clash Engine
@@ -38,17 +40,23 @@ Standards parameters live behind [`backend/mep_engine/standards/profile.py`](../
 - **Push BOM to Estimate** (`POST /api/projects/{id}/mep/push-estimate`): Aggregates solved piping, ductwork, valves, fixtures, equipment, cables, breakers, panels, and consumables into CSI MasterFormat Conditions (`21 13 00`, `22 11 00`, `22 13 00`, `22 40 00`, `23 31 00`, `26 05 19`, `26 24 16`) as idempotent `isystem_mep_v1` pending `buildup` rows without touching manual estimator rows.
 - **Calculation Reports** (`GET /api/projects/{id}/mep/export/calc-report?format=md|pdf&lang=bilingual|id|en`): Generates unified M+E+P+Fire Markdown and ReportLab PDF reports in English, Bahasa Indonesia, or bilingual format.
 
-## 6. Windows Desktop Packaging Notes
+## 6. 100% Local On-Device Plan & Specification Indexer (No `kentucky.ai` Registration)
+
+- Enabled out-of-the-box (`OTP_LOCAL_PLAN_INDEXER=1` default) so desktop (`OTP_DESKTOP=1`), browser, and MCP connectors run without requiring a `kentucky.ai` account or making outbound calls to `kentucky-ai.com`.
+- **Drawing Sets** ([`backend/local_plan_indexer.py`](../backend/local_plan_indexer.py)): Combines the Node/pdf.js open-source sheet & graph readers (`mcp/scripts/os_read_cli.mjs`), `pypdfium2` + SHX vector stroke lettering, vector door-swing WASM detection, optional on-device ONNX PP-OCRv5 when models exist locally, schedule/legend parsers, search unit indexing, and local `opentakeoff.project_record.v1` entity/link composition (`uid = "local-on-device"`), populating every store consumed by `plan_indexer_client.store_result` and `served_reading` (`query-table`, `page-text`, `page-ocr`, `placed("doors")`).
+- **CSI Specification Books** ([`backend/local_spec_indexer.py`](../backend/local_spec_indexer.py)): Parses native/OCR specification PDFs into validated `specifications.contracts.Generation` evidence trees via `specifications.structure.build` (CSI MasterFormat sections, `PART 1/2/3`, articles, clauses, cross-section references, and ASTM/NFPA/ASHRAE/ANSI standard citations).
+
+## 7. Windows Desktop Packaging Notes
 
 - [`desktop/requirements-desktop.in`](../desktop/requirements-desktop.in) declares `ifcopenshell>=0.8.0` and `trimesh>=4.0` alongside `backend/requirements.txt`. Before building offline desktop installers with `desktop/scripts/assemble-resources.ps1` or `desktop/scripts/assemble-resources.sh`, regenerate `desktop/requirements.lock` via `desktop/scripts/lock-python.sh` so PyPI wheel hashes for Windows `win_amd64`, macOS, and Linux are locked.
 - For `.dwg` CAD uploads on Windows, bundle `ODAFileConverter.exe` under `{app_dir}/oda/` or install ODA File Converter into `Program Files` (no configuration required).
 
-## 7. Verification Gates
+## 8. Verification Gates
 
 ```bash
-# 1. Backend MEP, Golden Oracle (5 buildings x 12 sections), IFC4/Clash & MCP/DWG suites
+# 1. Backend Local Plan/Spec Indexer, MEP, Golden Oracle (5 buildings x 12 sections), IFC4/Clash & MCP/DWG suites
 cd backend
-PYTHONPATH=. python3 -m pytest tests/test_mep_*.py tests/test_suites.py tests/test_project_suite_capabilities.py tests/test_trade_cost_codes.py tests/test_mcp_catalog_snapshot.py -q
+PYTHONPATH=. python3 -m pytest tests/test_local_plan_indexer.py tests/test_mep_*.py tests/test_suites.py tests/test_project_suite_capabilities.py tests/test_trade_cost_codes.py tests/test_mcp_catalog_snapshot.py -q
 
 # 2. Frontend build + 2D/3D MEP & i18n Node unit suites
 cd ..
@@ -60,6 +68,7 @@ node scripts/test_i18n.mjs
 # 3. Live Chromium + WebGL 2.0 E2E (MEP stage, 2D canvas/heatmap, 3D WebGL, IFC4, PDF, id locale)
 OTP_PYTHON=/opt/pyenv/versions/3.12.16/bin/python3 node e2e/mep-ifc4-3d-e2e.mjs
 
-# 4. Documentation link integrity
+# 4. Documentation link integrity & paid-code guard
 node scripts/check_doc_links.mjs
+python3 scripts/check_paid_code.py
 ```

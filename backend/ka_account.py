@@ -56,26 +56,42 @@ def available() -> bool:
     return local_mode.enabled() or os.getenv("OTP_KA_ACCOUNT", "") == "1"
 
 
+def _local_indexer_enabled() -> bool:
+    try:
+        import local_plan_indexer
+        return local_plan_indexer.enabled()
+    except Exception:  # noqa: BLE001
+        return os.getenv("OTP_LOCAL_PLAN_INDEXER", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def sign_in_switched_off() -> bool:
-    """``OTP_REQUIRE_SIGN_IN=0`` stated: no Kentucky AI sign-in is asked for, by the app or by its MCP."""
-    return os.getenv("OTP_REQUIRE_SIGN_IN", "1").strip().lower() in ("0", "false", "no", "off")
+    """``OTP_REQUIRE_SIGN_IN=0`` stated (or local on-device Plan Indexer enabled without an explicit
+    ``OTP_REQUIRE_SIGN_IN=1``): no Kentucky AI sign-in is asked for, by the app or by its MCP."""
+    value = os.getenv("OTP_REQUIRE_SIGN_IN", "").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return True
+    if value in ("1", "true", "yes", "on"):
+        return False
+    if _local_indexer_enabled():
+        return True
+    return False
 
 
 def sign_in_required() -> bool:
     """Whether the app refuses to open past the welcome card until it is signed in.
 
-    On in the desktop app (``OTP_DESKTOP=1``, set by the desktop shell): opening the app asks for a free Kentucky AI account
-    and there is no "Continue without an account" (founder 2026-12-04: "Okay lets start requiring an account"). Off in a
-    browser, developer checkout or self-hosted install unless ``OTP_REQUIRE_SIGN_IN=1`` is stated (a managed install that
-    wants every seat signed in). ``OTP_REQUIRE_SIGN_IN=0`` stated turns it off everywhere, the desktop app included
-    (e2e, a developer running the desktop shell). Free takeoff, estimating and bids stay free; only the account is asked
-    for."""
+    On in the desktop app (``OTP_DESKTOP=1``, set by the desktop shell) when cloud sign-in is required: opening the app asks
+    for a free Kentucky AI account and there is no "Continue without an account" (founder 2026-12-04: "Okay lets start
+    requiring an account"). When the on-device local Plan Indexer is enabled (``OTP_LOCAL_PLAN_INDEXER=1``, the default), no
+    account is required unless ``OTP_REQUIRE_SIGN_IN=1`` is stated. ``OTP_REQUIRE_SIGN_IN=0`` stated turns it off everywhere."""
     if not available():
         return False
     value = os.getenv("OTP_REQUIRE_SIGN_IN", "").strip().lower()
     if value in ("1", "true", "yes", "on"):
         return True
     if value in ("0", "false", "no", "off"):
+        return False
+    if _local_indexer_enabled():
         return False
     return os.getenv("OTP_DESKTOP", "") == "1"
 

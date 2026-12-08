@@ -166,6 +166,14 @@ class UnusableAnswer(PaidServiceError, ValueError):
     gets the service-unavailable answer (503, retry later) instead of a bare 500."""
 
 
+def _local_plan_indexer_on() -> bool:
+    try:
+        import local_plan_indexer
+        return local_plan_indexer.enabled()
+    except Exception:  # noqa: BLE001
+        return os.getenv("OTP_LOCAL_PLAN_INDEXER", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def me(force: bool = False) -> dict:
     """``{"signed_in", "account", "features", "teams", "error"}`` from the credential and the company's extensions."""
     import kentucky_link
@@ -174,6 +182,8 @@ def me(force: bool = False) -> dict:
     ids = set(link.get("extensions") or [])
     features = {name: connected and not _off(name) and (name in FREE_WITH_MODELS or meta["id"] in ids)
                 for name, meta in FEATURES.items()}
+    if _local_plan_indexer_on() and not _off("plan_indexer"):
+        features["plan_indexer"] = True
     account = None
     if connected:
         p = _profile()
@@ -188,6 +198,8 @@ def me(force: bool = False) -> dict:
 def has(feature: str) -> bool:
     if _off(feature):
         return False
+    if feature == "plan_indexer" and _local_plan_indexer_on():
+        return True
     return bool(me()["features"].get(feature))
 
 
@@ -195,6 +207,8 @@ def require(feature: str) -> None:
     """Raise PaidFeatureLocked unless the person's company has ``feature``."""
     if _off(feature):
         raise PaidFeatureLocked(feature, _off_message(feature))
+    if feature == "plan_indexer" and _local_plan_indexer_on():
+        return
     v = me()
     if not v["signed_in"]:
         raise PaidFeatureLocked(feature, signed_in=False)

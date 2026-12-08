@@ -647,8 +647,32 @@ def _unwrap_generation(doc):
     return doc
 
 
+def _local_uid() -> str:
+    try:
+        import local_plan_indexer
+        return local_plan_indexer.LOCAL_UID
+    except Exception:  # noqa: BLE001
+        return "local-on-device"
+
+
+def _use_local() -> bool:
+    try:
+        import local_plan_indexer
+        return local_plan_indexer.use_local_indexer()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def fetch_result(project_dir: Path, uid: str) -> dict:
     """The job's result fetched again and stored (a part the app lacks, such as page_blocks). Returns what was written."""
+    project_dir = Path(project_dir)
+    if uid == _local_uid() or _use_local():
+        kentucky_ai.require(FEATURE)
+        import local_plan_indexer
+        import plan_index
+        files = plan_index.plan_files(project_dir, plan_index._record(project_dir))
+        body = local_plan_indexer.index_drawings_locally(project_dir.name, project_dir, files)
+        return store_result(project_dir.name, project_dir, body)
     r = kentucky_ai.call(FEATURE, "GET", f"/v1/indexer/jobs/{uid}/result", timeout=120)
     if r.status_code in (404, 410):
         raise JobExpired(EXPIRED_MESSAGE)
@@ -760,6 +784,8 @@ def index_plans(project_id: str, project_dir: Path, files: list[dict], pages_pat
             return _sample_job(project_id, project_dir, live, led, key, graph_path, index_version)
         if STANDIN is not None:
             return _standin_job(project_id, project_dir, live, led, key, graph_path, index_version, context)
+        if _use_local():
+            return _local_job(project_id, project_dir, live, led, key, graph_path, index_version, context)
         kentucky_ai.require(FEATURE)
         led.pop("locked", None)
         got = led["sets"].get(key) or {}
@@ -840,6 +866,49 @@ def index_plans(project_id: str, project_dir: Path, files: list[dict], pages_pat
         return None
 
 
+def _local_job(project_id, project_dir, live, led, key, graph_path, index_version, context):
+    """On-device local Plan Indexer pass when no cloud plan-indexer account is active."""
+    import local_plan_indexer
+    kentucky_ai.require(FEATURE)
+    led.pop("locked", None)
+    got = led["sets"].get(key) or {}
+    stored = all(_pages_stored(project_dir, f["sha256"]) for f in live)
+    if got.get("state") == "ready" and Path(graph_path).exists() and stored:
+        return None
+    if got.get("state") == "stopped":
+        return None
+    if blocked(project_dir, live):
+        return None
+    for f in live:
+        _source_bytes(project_dir, f)
+    uid = local_plan_indexer.LOCAL_UID
+    led["sets"] = {key: {"state": "pending", "uid": uid, "at": time.time()}}
+    for f in live:
+        seen = led["files"].get(f["sha256"]) or {}
+        led["files"][f["sha256"]] = {**seen, "name": f["name"], "kinds": sorted({*(seen.get("kinds") or []), "auto"}),
+                                     "at": time.time()}
+    _save_ledger(project_dir, led)
+    body = local_plan_indexer.index_drawings_locally(
+        project_id, project_dir, live, on_progress=_progress_saver(project_dir, context)
+    )
+    if (_read_ledger(project_dir).get("sets", {}).get(key) or {}).get("state") == "stopped":
+        return None
+    wrote = store_result(project_id, project_dir, body, graph_path=Path(graph_path), index_version=index_version)
+    if not wrote.get("graph"):
+        raise PaidServiceError("the Plan Indexer sent no sheet graph")
+    graph = _read_graph(Path(graph_path))
+    key = _key_after(project_dir, key, wrote)
+    specs_active = ((body.get("specifications") or {}).get("active") or {}) if isinstance(body, dict) else {}
+    if wrote.get("specifications") and isinstance(specs_active, dict):
+        for spec_sha in specs_active:
+            led["files"].setdefault(spec_sha, {}).update(specs_uid=uid, specs_published=time.time())
+    led["sets"] = {key: {"state": "ready", "uid": uid, "at": time.time(), "wrote": wrote}}
+    _save_ledger(project_dir, led)
+    import app_events
+    app_events.track("plan_set_indexed")
+    return graph
+
+
 def _progress_saver(project_dir: Path, context: dict | None):
     """The index pass's state (context["st"]) gets the job's progress as ``progress`` {stage: "indexer", done, total,
     step}, saved so GET /plan-index shows it; None when the pass gave no state to write to."""
@@ -868,6 +937,11 @@ def cancel(project_dir: Path, files: list[dict]) -> dict:
     uid = got.get("uid") if got.get("state") == "pending" else None
     if not uid:
         return {"state": "not_running"}
+    if uid == _local_uid():
+        led = ledger(project_dir)
+        led["sets"][key] = {"state": "stopped", "uid": uid, "at": time.time()}
+        _save_ledger(project_dir, led)
+        return {"state": "stopped"}
     r = kentucky_ai.call(FEATURE, "POST", f"/v1/indexer/jobs/{uid}/cancel", json_body={}, timeout=60,
                          passthrough=(403, 404, 409, 410))
     code = str((kentucky_ai._error_of(r) or {}).get("code") or "")
@@ -1024,13 +1098,25 @@ def refresh_record(project_dir: Path, parts: set[str] | None = None, payload: di
     led = ledger(project_dir)
     ready = [(k, v) for k, v in led["sets"].items() if v.get("state") == "ready" and v.get("uid")]
     if not ready:
-        return None
-    key, entry = ready[-1]
+        has_local_specs = _use_local() and any(isinstance(v, dict) and v.get("specs_published") for v in (led.get("files") or {}).values())
+        if not has_local_specs:
+            return None
+        entry = {"uid": _local_uid()}
+    else:
+        key, entry = ready[-1]
     if entry.get("uid") == SAMPLE_UID:
         return None    # the sample's index is the one it ships with: its stored record keeps serving
     body = {k: (payload or {})[k] for k in ("schedule_review", "corrections", "canvas") if k in (payload or {})}
     if REFRESH_STANDIN is not None:
         return _standin_refresh(project_dir, parts, body)
+    if entry.get("uid") == _local_uid() or _use_local():
+        try:
+            kentucky_ai.require(FEATURE)
+            import local_plan_indexer
+            result = local_plan_indexer.refresh_record_locally(project_dir, set(parts or ()), body)
+        except (PaidFeatureLocked, PaidServiceError, ValueError, OSError):
+            return None
+        return _store_refreshed(project_dir, result)
     try:
         r = kentucky_ai.call(FEATURE, "POST", f"/v1/indexer/jobs/{entry['uid']}/refresh", json_body=body, timeout=120)
         if r.status_code in GONE:
@@ -1082,6 +1168,7 @@ def index_specs(project_id: str, project_dir: Path, rows: list[dict]) -> dict:
             plan_reading.require()                 # the access check is the plan-reading gate, as for the drawings job
         else:
             kentucky_ai.require(FEATURE)
+        use_local = SPEC_STANDIN is None and _use_local()
         for f in rows:
             entry = led["files"].get(f["sha256"]) or {}
             if entry.get("specs_published"):
@@ -1090,6 +1177,20 @@ def index_specs(project_id: str, project_dir: Path, rows: list[dict]) -> dict:
                 if not store_result(project_id, project_dir, SPEC_STANDIN(project_id, project_dir, f)).get("specifications"):
                     raise PaidServiceError(f"the Plan Indexer sent no specification generation for {f['name']}")
                 led["files"].setdefault(f["sha256"], {})["specs_published"] = time.time()
+                _save_ledger(project_dir, led)
+                published.append(f["sha256"])
+                continue
+            if use_local:
+                _source_bytes(project_dir, f)
+                import local_plan_indexer
+                import local_spec_indexer
+                body = local_spec_indexer.index_spec_file_locally(project_id, project_dir, f)
+                if not store_result(project_id, project_dir, body).get("specifications"):
+                    raise PaidServiceError(f"the Plan Indexer sent no specification generation for {f['name']}")
+                info = led["files"].setdefault(f["sha256"], {})
+                info["name"] = f.get("name") or info.get("name", "")
+                info["specs_uid"] = local_plan_indexer.LOCAL_UID
+                info["specs_published"] = time.time()
                 _save_ledger(project_dir, led)
                 published.append(f["sha256"])
                 continue
