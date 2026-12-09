@@ -16,7 +16,8 @@ import { useAuth } from "../../auth.jsx";
 import { useProduct } from "../../product.jsx";
 import { api } from "../../api.js";
 import AgentCorrectionPermission from "../AgentCorrectionPermission.jsx";
-import { refreshAccount, startSignIn } from "../../lib/account.js";
+import { openExternal, refreshAccount } from "../../lib/account.js";
+import { shouldShowCodeInput, useBrowserSignIn } from "../../lib/browserSignIn.js";
 import { refreshKentuckyExtensions, usePaidFeatures } from "../../hooks/useKentuckyExtensions.js";
 import { hostedModelsReady } from "../../lib/kaAccess.js";
 import { clampWidth, DEFAULT_W } from "../../lib/assistantFrame.js";
@@ -82,19 +83,14 @@ const floorSignal = (ev, projectId) => {
 
 function GoogleSetupCard({ projectId, ka, launch }) {
   const nav = useNavigate();
-  const [gcfg, setGcfg] = useState(null);
   const [projects, setProjects] = useState([]);
   const [projInput, setProjInput] = useState("");
-  const [clientIdInput, setClientIdInput] = useState("");
-  const [showOauthForm, setShowOauthForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   const loadCfg = useCallback(async () => {
     const cfg = await api.googleConfig().catch(() => null);
     if (!cfg) return;
-    setGcfg(cfg);
-    if (cfg.client_id) setClientIdInput((old) => old || cfg.client_id);
     const detected = cfg.project_id || cfg.local_cli?.detected_project_id || "";
     if (detected) setProjInput((old) => old || detected);
     if (ka.signed_in || cfg.signed_in) {
@@ -108,6 +104,9 @@ function GoogleSetupCard({ projectId, ka, launch }) {
 
   useEffect(() => { loadCfg(); }, [loadCfg]);
 
+  const auth = useBrowserSignIn({ onSignedIn: () => loadCfg() });
+  const busyProvider = auth.busyProvider;
+
   const saveProject = async () => {
     const pid = projInput.trim();
     if (!pid) return;
@@ -120,45 +119,7 @@ function GoogleSetupCard({ projectId, ka, launch }) {
     setBusy(false);
   };
 
-  const localSignIn = async () => {
-    setBusy(true); setErr("");
-    try {
-      await api.googleLocalSignIn();
-      await refreshAccount(true);
-      await refreshKentuckyExtensions();
-    } catch (e) { setErr(e?.message || tx("Could not sign in with local Google credentials.")); }
-    setBusy(false);
-  };
-
-  const googleSignIn = async () => {
-    setErr("");
-    if (gcfg && !gcfg.oauth_configured) {
-      setShowOauthForm((v) => !v);
-      return;
-    }
-    try {
-      await startSignIn("signin");
-    } catch (e) {
-      if (String(e?.detail?.code || "").startsWith("oauth_client_missing")) {
-        setShowOauthForm(true);
-      } else {
-        setErr(e?.message || tx("Could not start Google Sign-In."));
-      }
-    }
-  };
-
-  const saveOauthAndSignIn = async () => {
-    const cid = clientIdInput.trim();
-    const pid = projInput.trim();
-    if (!cid && !pid) return;
-    setBusy(true); setErr("");
-    try {
-      await api.saveGoogleConfig({ ...(cid ? { client_id: cid } : {}), ...(pid ? { project_id: pid } : {}) });
-      await loadCfg();
-      if (cid) await startSignIn("signin");
-    } catch (e) { setErr(e?.message || tx("Could not save Google OAuth settings.")); }
-    setBusy(false);
-  };
+  const shownErr = auth.err || err;
 
   return (
     <div className="as-nokey" data-testid="assistant-google-setup">
@@ -186,35 +147,45 @@ function GoogleSetupCard({ projectId, ka, launch }) {
         </>
       ) : (
         <>
-          <h3>{tx("Sign in with Google")}</h3>
-          <p>{tx("Sign in with your Google Cloud account to use Gemini and Claude (via Vertex AI) for the assistant, AI takeoff, plan reading and bid review — no API keys needed.")}</p>
+          <h3>{tx("Sign in with Google or Claude")}</h3>
+          <p>{tx("Sign in with your Google account (for Gemini) or your Claude account directly in your browser — no API keys or manual OAuth Client ID setup needed.")}</p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            {gcfg?.local_cli?.available && (
-              <button type="button" className="as-btn as-btn-primary" disabled={busy} onClick={localSignIn}>
-                {busy ? tx("Signing in…") : tx("Sign in with local Google / Gemini CLI")}
-              </button>
-            )}
-            <button type="button" className={gcfg?.local_cli?.available ? "as-btn" : "as-btn as-btn-primary"} disabled={busy} onClick={googleSignIn}>
-              {tx("Sign in with Google")}
+            <button type="button" className="as-btn as-btn-primary" data-testid="assistant-signin-google" disabled={!!busyProvider || busy} onClick={() => auth.start("google")}>
+              {busyProvider === "google" ? tx("Signing in with Google…") : tx("Sign in with Google (Gemini)")}
+            </button>
+            <button type="button" className="as-btn as-btn-primary" data-testid="assistant-signin-claude" disabled={!!busyProvider || busy} onClick={() => auth.start("claude")}>
+              {busyProvider === "claude" ? tx("Signing in with Claude…") : tx("Sign in with Claude")}
             </button>
           </div>
-          {showOauthForm && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%", marginTop: 4 }}>
-              <input className="ot-input" type="text" placeholder="xxxx.apps.googleusercontent.com" aria-label={tx("Google OAuth Client ID")}
-                value={clientIdInput} onChange={(e) => setClientIdInput(e.target.value)} />
-              <input className="ot-input" type="text" placeholder={tx("my-gcp-project-id")} aria-label={tx("Google Cloud project ID")}
-                value={projInput} onChange={(e) => setProjInput(e.target.value)} />
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                <button type="button" className="as-btn as-btn-primary" disabled={busy || (!clientIdInput.trim() && !projInput.trim())} onClick={saveOauthAndSignIn}>
-                  {busy ? tx("Saving…") : tx("Save & sign in")}
-                </button>
-                <button type="button" className="as-link-btn" onClick={() => nav("/settings#account-ai")}>{tx("Open Settings › Account & AI")}</button>
+          {auth.activeJob && (
+            <div data-testid="assistant-browser-auth-pending" role="status"
+              style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%", padding: 10, border: "1px solid var(--ink-faint)", borderRadius: 6 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <span>{auth.activeJob.message || tx("Complete sign-in in your browser…")}</span>
+                <button type="button" className="as-btn as-btn-quiet" onClick={() => auth.cancel()}>{tx("Cancel")}</button>
               </div>
+              {auth.activeJob.authorize_url && (
+                <button type="button" className="as-btn" onClick={() => openExternal(auth.activeJob.authorize_url)}>
+                  {tx("Open sign-in page in browser")}
+                </button>
+              )}
+              {shouldShowCodeInput(auth.activeJob) && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <input className="ot-input" type="text" placeholder={tx("Paste verification code from browser (if shown)")}
+                    aria-label={tx("Verification code")} value={auth.codeInput} onChange={(e) => auth.setCodeInput(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter" && auth.codeInput.trim()) auth.submitCode(); }} />
+                  <button type="button" className="as-btn as-btn-primary" disabled={!auth.codeInput.trim()} onClick={() => auth.submitCode()}>
+                    {tx("Submit code")}
+                  </button>
+                </div>
+              )}
             </div>
           )}
+          <button type="button" className="as-link-btn" onClick={() => nav("/settings#account-ai")}>{tx("Open Settings › Account & AI")}</button>
         </>
       )}
-      {err && <p className="as-muted" role="alert" style={{ color: "var(--c-danger)" }}>{err}</p>}
+      {auth.msg && <p className="as-muted" role="status" style={{ color: "var(--c-positive)" }}>{auth.msg}</p>}
+      {shownErr && <p className="as-muted" role="alert" style={{ color: "var(--c-danger)" }}>{shownErr}</p>}
       <p className="as-muted">{tx("Have your own AI subscription? Connect your agent to the MCP server instead.")}</p>
       <p className="as-muted">{tx("Measuring on the canvas, conditions, estimates and exports work without it.")}</p>
       {projectId && <button type="button" className="as-btn as-btn-quiet" onClick={() => launch({})}>{tx("Open AI takeoff")}</button>}

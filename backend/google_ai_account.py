@@ -120,6 +120,33 @@ VERTEX_MODELS: list[dict[str, Any]] = [
     },
 ]
 
+CLI_MODELS: list[dict[str, Any]] = [
+    {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "family": "claude",
+        "publisher": "anthropic",
+        "kind": "llm",
+        "capabilities": {"vision": True},
+    },
+    {
+        "id": "claude-opus-4-5",
+        "name": "Claude Opus 4.5",
+        "family": "claude",
+        "publisher": "anthropic",
+        "kind": "llm",
+        "capabilities": {"vision": True},
+    },
+    {
+        "id": "claude-haiku-4-5",
+        "name": "Claude Haiku 4.5",
+        "family": "claude",
+        "publisher": "anthropic",
+        "kind": "llm",
+        "capabilities": {"vision": True},
+    },
+]
+
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
@@ -373,6 +400,7 @@ def _raw_config() -> dict[str, str]:
 def get_config() -> dict[str, Any]:
     """Return non-secret Google OAuth / Vertex AI configuration plus local CLI credential detection."""
     raw = _raw_config()
+    import cli_auth_bridge
     return {
         "client_id": raw["client_id"],
         "has_client_secret": bool(raw["client_secret"]),
@@ -380,6 +408,7 @@ def get_config() -> dict[str, Any]:
         "project_id": raw["project_id"],
         "location": raw["location"],
         "local_cli": detect_local_credentials(),
+        "cli_tools": cli_auth_bridge.detect_cli_tools(),
     }
 
 
@@ -527,13 +556,23 @@ def list_gcp_projects(token: str) -> list[dict[str, str]]:
     """Best-effort list of active Google Cloud projects accessible by ``token``."""
     if not token:
         return []
+    base_headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    project_id = _raw_config().get("project_id", "").strip()
+    headers = {**base_headers, "x-goog-user-project": project_id} if project_id else base_headers
     try:
         resp = httpx.get(
             PROJECTS_URL,
             params={"filter": "lifecycleState:ACTIVE"},
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            headers=headers,
             timeout=HTTP_TIMEOUT_S,
         )
+        if project_id and resp.status_code in (400, 403):
+            resp = httpx.get(
+                PROJECTS_URL,
+                params={"filter": "lifecycleState:ACTIVE"},
+                headers=base_headers,
+                timeout=HTTP_TIMEOUT_S,
+            )
     except httpx.HTTPError:
         return []
     if resp.status_code != 200:
@@ -796,13 +835,67 @@ def refresh_access_token() -> bool:
     return bool(access_token(force_refresh=True))
 
 
+def sign_in_with_cli_session(source: str, *, email: str = "", name: str = "") -> dict[str, Any]:
+    """Persist a CLI-authenticated browser session (``antigravity_cli`` or ``claude_cli``)."""
+    src = str(source or "").strip()
+    if src not in ("antigravity_cli", "claude_cli"):
+        raise GoogleAuthError("invalid_source", f"Unsupported CLI session source: {src!r}")
+    now = time.time()
+    default_name = "Claude User" if src == "claude_cli" else "Google User"
+    clean_email = str(email or "").strip()
+    clean_name = str(name or clean_email or default_name).strip()
+    session = {
+        "version": 1,
+        "source": src,
+        "cli_authenticated": True,
+        "profile": {
+            "email": clean_email,
+            "name": clean_name,
+            "picture": "",
+            "hd": "",
+        },
+        "projects": [],
+        "signed_in_at": now,
+        "refreshed_at": now,
+    }
+    with _lock:
+        _session_store().save(session)
+        _last_error.clear()
+
+    try:
+        from agent_runtime import provider_settings
+        cur_model = str(provider_settings.selection().get("model") or "").strip()
+        if src == "claude_cli" and cur_model.startswith("gemini-"):
+            provider_settings.set_provider(provider_settings.GOOGLE_PROVIDER, model="claude-sonnet-4-5@20250929")
+        elif src == "antigravity_cli" and cur_model.startswith("claude-"):
+            provider_settings.set_provider(provider_settings.GOOGLE_PROVIDER, model="gemini-2.5-flash")
+    except Exception:  # noqa: BLE001
+        pass
+
+    return status_view()
+
+
+def session_source() -> str:
+    return str((_session_store().load() or {}).get("source") or "")
+
+
 def signed_in() -> bool:
     session = _session_store().load()
-    return bool(session and (session.get("access_token") or session.get("refresh_token")))
+    return bool(
+        session
+        and (
+            session.get("access_token")
+            or session.get("refresh_token")
+            or session.get("cli_authenticated")
+        )
+    )
 
 
 def ready() -> bool:
-    return signed_in() and bool(get_config()["project_id"])
+    return signed_in() and (
+        session_source() in ("antigravity_cli", "claude_cli")
+        or bool(get_config()["project_id"])
+    )
 
 
 def sign_out() -> dict[str, Any]:
@@ -838,24 +931,38 @@ def discover_projects() -> list[dict[str, str]]:
 def account_dict() -> dict[str, Any] | None:
     """Return normalized account metadata when signed in, else None."""
     session = _session_store().load()
-    if not session or not (session.get("access_token") or session.get("refresh_token")):
+    if not session or not (
+        session.get("access_token")
+        or session.get("refresh_token")
+        or session.get("cli_authenticated")
+    ):
         return None
     cfg = get_config()
     profile = session.get("profile") if isinstance(session.get("profile"), dict) else {}
+    source = str(session.get("source") or "google_oauth")
     project_id = cfg["project_id"]
     location = cfg["location"]
     hd = str(profile.get("hd") or "").strip()
     email = str(profile.get("email") or "").strip()
-    name = str(profile.get("name") or email or "Google User").strip()
+    default_name = "Claude User" if source == "claude_cli" else "Google User"
+    name = str(profile.get("name") or email or default_name).strip()
+    if source == "claude_cli":
+        company = "Claude"
+    elif source == "antigravity_cli":
+        company = "Google (Gemini)"
+    else:
+        company = project_id or hd or "Google Cloud"
     return {
         "email": email,
         "name": name,
         "picture": str(profile.get("picture") or "").strip(),
-        "company": project_id or hd or "Google Cloud",
+        "company": company,
         "company_id": project_id,
         "can_add_features": True,
         "owner_name": name,
-        "source": str(session.get("source") or "google_oauth"),
+        "source": source,
+        "auth_provider": "claude" if source == "claude_cli" else "google",
+        "requires_project": source not in ("antigravity_cli", "claude_cli"),
         "project_id": project_id,
         "location": location,
     }
@@ -880,7 +987,8 @@ def status_view(*, refresh: bool = False) -> dict[str, Any]:
 
     session = _session_store().load()
     cfg = get_config()
-    is_signed_in = bool(session and (session.get("access_token") or session.get("refresh_token")))
+    is_signed_in = signed_in()
+    source = session_source() if is_signed_in else ""
     cached_projects = list((session or {}).get("projects") or [])
     profile = account_dict() if is_signed_in else None
     out: dict[str, Any] = {
@@ -892,8 +1000,10 @@ def status_view(*, refresh: bool = False) -> dict[str, Any]:
         "profile": profile,
         "google": {
             **cfg,
-            "ready": is_signed_in and bool(cfg["project_id"]),
+            "ready": ready(),
             "projects": cached_projects,
+            "source": source,
+            "requires_project": source not in ("antigravity_cli", "claude_cli"),
         },
     }
     if not is_signed_in and _last_error.get("message"):

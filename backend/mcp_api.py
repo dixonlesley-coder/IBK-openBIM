@@ -214,18 +214,20 @@ def install_info(url: str, *, local: bool) -> dict:
 
     The top-level claude_code / codex / json_config run the open-source npm package (`npx -y opentakeoff-mcp`): it has
     no premium tools. When the desktop app ships its own copy (`bundled`), that copy is the one to use: `bundled` then
-    carries all three formats on the bundled Node + index.js, and the page shows the npm ones only as a secondary,
+    carries all formats on the bundled Node + index.js, and the page shows the npm ones only as a secondary,
     open-source option. Claude Code commands add `--scope user` so the server is there in every folder, not only the
     one `claude mcp add` ran in."""
+    import platform_compat
     env = {} if local else {"OPENTAKEOFF_URL": url, "OPENTAKEOFF_AGENT_TOKEN": "<the token shown once>"}
     npm = _formats("npx", ["-y", PACKAGE], env)
-    bundled = bundle_entry()
+    raw_bundled = bundle_entry()
+    bundled = platform_compat.clean_os_path(raw_bundled) if raw_bundled else None
     extra = {}
     if bundled and local:
         # the copy shipped inside the desktop app (mcp/scripts/build-package.mjs --out ... --with-deps): it updates with
         # the app, runs with no network and has the premium tools. The shell ships its own Node as OTP_NODE: a person
         # need not have Node on PATH.
-        node = os.getenv("OTP_NODE", "").strip() or "node"
+        node = platform_compat.clean_os_path(os.getenv("OTP_NODE", "").strip()) or "node"
         extra["bundled"] = {
             "entry": bundled,
             "node": node,
@@ -237,14 +239,17 @@ def install_info(url: str, *, local: bool) -> dict:
         "package": PACKAGE,
         **npm,
         "claude_desktop_bundle": f"https://github.com/Kentucky-ai/opentakeoff/releases/latest/download/{PACKAGE}.mcpb",
-        "clients": ["Claude Code", "Claude Desktop", "Codex", "Cursor"],
+        "clients": ["Google Antigravity", "Claude Code", "Claude Desktop", "Codex", "Cursor"],
         "note": ("Runs on your own AI subscription; OpenTakeoff charges nothing for that LLM. Computer-vision models and "
                  "the Plan Indexer are billed per use to your Kentucky AI company, as in the app."),
     }
 
 
 def _formats(command: str, args: list[str], env: dict) -> dict:
-    """The same server (command + args + env) as a Claude Code command line, a Codex TOML table and a JSON config."""
+    """The same server (command + args + env) as Claude Code / Antigravity CLI commands, a Codex TOML table and a JSON config."""
+    import platform_compat
+    command = platform_compat.clean_os_path(command)
+    args = [platform_compat.clean_os_path(a) for a in args]
     flags = "".join(f" -e {k}={v}" for k, v in env.items())
     cmd = " ".join(_quoted(a) for a in [command, *args])
     toml = (f"[mcp_servers.{SERVER_NAME}]\ncommand = {_toml_str(command)}\n"
@@ -253,6 +258,7 @@ def _formats(command: str, args: list[str], env: dict) -> dict:
         toml += f"\n[mcp_servers.{SERVER_NAME}.env]\n" + "".join(f"{k} = {_toml_str(v)}\n" for k, v in env.items())
     return {
         "claude_code": f"claude mcp add --scope user {SERVER_NAME}{flags} -- {cmd}",
+        "antigravity_cli": f"agy mcp add {SERVER_NAME}{flags} -- {cmd}",
         "codex": toml,
         "json_config": {"mcpServers": {SERVER_NAME: {"command": command, "args": list(args), **({"env": env} if env else {})}}},
     }
@@ -283,16 +289,17 @@ def _looks_windows(arg: str) -> bool:
 
 def bundle_entry() -> str | None:
     """index.js of the MCP server the desktop shell ships (OTP_MCP_BUNDLE_DIR), when it is there."""
-    d = os.getenv("OTP_MCP_BUNDLE_DIR", "").strip()
+    import platform_compat
+    d = platform_compat.clean_os_path(os.getenv("OTP_MCP_BUNDLE_DIR", "").strip())
     if d:
         entry = Path(d) / "index.js"
-        return str(entry) if entry.is_file() else None
+        return platform_compat.clean_os_path(entry) if entry.is_file() else None
     # Run from source: the connector in this checkout (mcp/, with its packages installed) is the one that matches this
     # app. The npm package of the same name is the open-source release and cannot reach the app (test 2026-11-21
     # ISSUE-02), so the snippet that works is this one.
     src = Path(__file__).resolve().parent.parent / "mcp"
     entry = src / "index.js"
-    return str(entry) if entry.is_file() and (src / "app").is_dir() and (src / "node_modules").is_dir() else None
+    return platform_compat.clean_os_path(entry) if entry.is_file() and (src / "app").is_dir() and (src / "node_modules").is_dir() else None
 
 
 # ── who may do what ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -445,6 +452,58 @@ def claude_desktop_connect(request: Request, body: ClaudeDesktopBody | None = No
         out["extension_file"] = str(mcpb)
         out["opened"] = claude_desktop.open_with_os(mcpb)
     out["status"] = claude_desktop.status(node, entry)
+    return out
+
+
+# ── one click: Google Antigravity (the desktop app only) ─────────────────────────────────────────────────────────
+
+
+class AntigravityBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    allow_uninstalled: bool = True
+
+
+@router.get("/api/mcp/connect/antigravity")
+def antigravity_status(request: Request) -> dict:
+    import antigravity_connector
+    _desktop_only(request)
+    return antigravity_connector.status(_desktop_node(), bundle_entry())
+
+
+@router.post("/api/mcp/connect/antigravity")
+def antigravity_connect(request: Request, body: AntigravityBody | None = None) -> dict:
+    """Connect (or update) Google Antigravity: ensure this person has an agent token in the discovery file, then merge
+    the OpenTakeoff MCP server into ~/.gemini/config/mcp_config.json (backed up first)."""
+    import agent_tokens
+    import antigravity_connector
+    import platform_compat
+    u = _desktop_only(request)
+    raw_entry = bundle_entry()
+    entry = platform_compat.clean_os_path(raw_entry) if raw_entry else None
+    if not entry:
+        raise HTTPException(409, {"code": "no_bundled_server",
+                                  "message": "This copy of OpenTakeoff has no built-in connector. Use the setup under "
+                                             "Advanced instead."})
+    node = _desktop_node()
+    before = antigravity_connector.status(node, entry)
+    allow_uninstalled = True if body is None else body.allow_uninstalled
+    if not allow_uninstalled and not before["installed"]:
+        raise HTTPException(409, {"code": "antigravity_missing", "download_url": antigravity_connector.DOWNLOAD_URL,
+                                  "message": "Google Antigravity is not installed on this computer. Download it, sign in "
+                                             "once, then click Connect Google Antigravity again."})
+    url = app_url(request)
+    if not any(h["name"] == u["name"] for h in agent_tokens.holders()) or not _discovered_token(url):
+        try:
+            publish_discovery(url, agent_tokens.mint(u["name"]))
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+    out: dict[str, Any] = {"method": "config", "connected": True}
+    try:
+        out.update(antigravity_connector.merge_config(Path(before["config_file"]), node, entry))
+    except (antigravity_connector.ConfigError, OSError) as e:
+        raise HTTPException(409, {"code": "config_unwritable", "message": str(e)}) from e
+    out["restart_needed"] = True
+    out["status"] = antigravity_connector.status(node, entry)
     return out
 
 

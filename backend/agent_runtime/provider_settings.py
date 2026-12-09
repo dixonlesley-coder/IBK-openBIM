@@ -98,7 +98,8 @@ def kentucky_credential():
     if _google_on():
         import google_ai_account
         if google_ai_account.ready():
-            return google_ai_account.access_token(), "google_oauth"
+            src = google_ai_account.session_source()
+            return (google_ai_account.access_token() or f"cli:{src}", src or "google_oauth")
         return "", ""
     try:
         import kentucky_link
@@ -178,16 +179,24 @@ def status():
     if _google_on():
         import google_ai_account
         ready = google_ai_account.ready()
+        src = google_ai_account.session_source()
+        if src == "claude_cli":
+            label = "Claude (Browser Sign-In)"
+        elif src == "antigravity_cli":
+            label = "Google Gemini (Browser Sign-In)"
+        else:
+            label = GOOGLE_LABEL
+        models = google_ai_account.CLI_MODELS if src == "claude_cli" else google_ai_account.VERTEX_MODELS
         return {
             **selected,
-            "label": GOOGLE_LABEL,
+            "label": label,
             "configured": ready,
             "signed_in": google_ai_account.signed_in(),
             "supports_images": True,
             "local": True,
-            "models": google_ai_account.VERTEX_MODELS,
+            "models": models,
             "google": google_ai_account.get_config(),
-            "kentucky": {"source": "google_oauth" if ready else "", "model": selected["model"]},
+            "kentucky": {"source": (src or "google_oauth") if ready else "", "model": selected["model"]},
         }
     _, source = kentucky_credential()
     return {**selected, "label": LABEL, "configured": configured(selected), "supports_images": True, "local": True,

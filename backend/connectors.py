@@ -17,6 +17,8 @@ a deliberate workaround. The tamper-proof step is a key Kentucky AI signs for ea
 """
 from __future__ import annotations
 
+import os
+
 HEADER = "x-otp-connector"
 OFFICIAL = frozenset({"opentakeoff-mcp"})
 PREFIX = "connector:"
@@ -58,15 +60,26 @@ def refusal(header_value: str | None) -> str | None:
 
 
 SIGN_IN = "Sign in to Kentucky AI (free) to connect an AI agent: Settings → Account & AI → Sign in."
+GOOGLE_SIGN_IN = "Sign in to Google to connect an AI agent: Settings → Account & AI → Sign in."
 
 
 def account_refusal() -> str | None:
-    """None when this computer holds a Kentucky AI sign-in, else the sentence to answer with.
+    """None when this computer holds a Kentucky AI sign-in (or Google AI sign-in when OTP_GOOGLE_AI is enabled),
+    else the sentence to answer with.
 
     Local only, on every MCP call (owner 2026-11-21: "check the signed-in token on the computer on each call, not a call to
     our servers every time"): it reads the stored sign-in and never refreshes a token or asks the platform. That keeps
     an agent fast and working offline. The platform still decides: a refresh it refuses (the session was ended, access
     withdrawn, 90 days unused) signs the app out, and from then on this answers "sign in"."""
+    try:
+        import google_ai_account
+        if google_ai_account.enabled():
+            require = os.getenv("OTP_REQUIRE_SIGN_IN", "").strip().lower() in ("1", "true", "yes", "on")
+            if require and not google_ai_account.signed_in():
+                return GOOGLE_SIGN_IN
+            return None
+    except Exception:  # noqa: BLE001 - fall back to ka_account when google_ai_account is unavailable
+        pass
     try:
         import ka_account
         if ka_account.signed_in() or ka_account.sign_in_switched_off():

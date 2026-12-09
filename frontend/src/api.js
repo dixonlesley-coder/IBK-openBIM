@@ -314,6 +314,11 @@ function makeApi(sendRequest = req) {
   saveGoogleConfig: (body) => sendRequest("/account/google/config", { method: "PUT", body: JSON.stringify(body) }),
   googleLocalSignIn: () => sendRequest("/account/google/local-signin", { method: "POST", body: JSON.stringify({}) }),
   googleProjects: () => sendRequest("/account/google/projects"),
+  // 1-click browser sign-in (Google Gemini & Claude) via official CLIs / OAuth (backend ka_account_api.py + cli_auth_bridge.py)
+  browserSignIn: (provider = "google", opts = {}) => sendRequest("/account/browser-signin", { method: "POST", body: JSON.stringify({ provider, ...opts }) }),
+  cliAuthStatus: (jobId) => sendRequest(`/account/cli-auth/status?job_id=${encodeURIComponent(jobId)}`),
+  cliAuthSubmitCode: (jobId, code) => sendRequest("/account/cli-auth/code", { method: "POST", body: JSON.stringify({ job_id: jobId, code }) }),
+  cliAuthCancel: (jobId) => sendRequest("/account/cli-auth/cancel", { method: "POST", body: JSON.stringify({ job_id: jobId }) }),
   // The language, shared with the Kentucky AI platform: saved on the account when signed in, on this computer always.
   setAccountLanguage: (language) => sendRequest("/account/language", { method: "POST", body: JSON.stringify({ language }) }),
   portalInfo: (fresh = false) => sendRequest(`/portal/info${fresh ? "?fresh=true" : ""}`),
@@ -333,7 +338,9 @@ function makeApi(sendRequest = req) {
   mcpConnection: () => sendRequest("/mcp/connect"),
   mcpConnect: () => sendRequest("/mcp/connect", { method: "POST" }),
   mcpDisconnect: () => sendRequest("/mcp/connect", { method: "DELETE" }),
-  // one click into Claude Desktop (desktop app only): status, and install the extension or merge its config file
+  // one click into Google Antigravity or Claude Desktop (desktop app only): status, and install / merge config file
+  antigravityStatus: () => sendRequest("/mcp/connect/antigravity"),
+  antigravityConnect: () => sendRequest("/mcp/connect/antigravity", { method: "POST", body: JSON.stringify({}) }),
   claudeDesktopStatus: () => sendRequest("/mcp/connect/claude-desktop"),
   claudeDesktopConnect: (method = "auto") => sendRequest("/mcp/connect/claude-desktop", { method: "POST", body: JSON.stringify({ method }) }),
   // the company's extensions as the signed-in account sees them, and a forced refresh

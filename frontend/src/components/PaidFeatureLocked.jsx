@@ -14,7 +14,8 @@ import { Link, useNavigate } from "react-router";
 import { Icon } from "../brand/icons.jsx";
 import { usePaidFeatures } from "../hooks/useKentuckyExtensions.js";
 import { addFeatureAction, marketplacePath } from "../lib/kaAccess.js";
-import { refreshNow, startSignIn } from "../lib/account.js";
+import { refreshNow } from "../lib/account.js";
+import { startBrowserSignIn } from "../lib/browserSignIn.js";
 import { indexLockDetail, indexLocked } from "../lib/planContentGate.js";
 import { toast } from "../lib/toast.js";
 import { marketplaceOpenNow, useMarketplaceOpen } from "../lib/marketplace.js";
@@ -23,15 +24,15 @@ import "./paidFeatureLocked.css";
 import "../styles/account.css";
 import { tx } from "../i18n/index.js";
 
-export const SIGNED_OUT_AI = "Sign in with Google to use Gemini & Claude.";
+export const SIGNED_OUT_AI = "Sign in with Google or Claude to use Gemini & Claude.";
 
 export const PAID_FEATURE_INFO = {
   plan_indexer: { name: "Plan Indexer", title: tx("Add Plan Indexer"),
     unlocks: "The Plan Indexer reads the schedules, rooms, tags, callouts and specifications on your drawings so you can take off and check against them." },
-  hosted_models: { name: "Google Cloud Vertex AI (Gemini & Claude)", title: tx("Set up Google Cloud Vertex AI"),
-    unlocks: "The assistant and every AI feature in this app run on Gemini and Claude via your Google Cloud account (Vertex AI). To use your own AI subscription instead, connect your agent to OpenTakeoff's MCP server." },
-  mail_ingestion: { name: "Google Cloud Vertex AI (Gemini & Claude)", title: tx("Sign in with Google"),
-    unlocks: "Sign in with Google and select a Google Cloud project so the app reads your connected mailbox with Gemini or Claude on Vertex AI, filing bid invites, addenda and RFI replies to the right job on its own." },
+  hosted_models: { name: "Google Gemini & Claude", title: tx("Set up Google or Claude AI"),
+    unlocks: "The assistant and every AI feature in this app run on Gemini or Claude via browser sign-in (or Google Cloud Vertex AI). To use your own AI subscription via MCP instead, connect your agent under Settings › Account & AI." },
+  mail_ingestion: { name: "Google Gemini & Claude", title: tx("Sign in with Google"),
+    unlocks: "Sign in with Google or Claude so the app reads your connected mailbox, filing bid invites, addenda and RFI replies to the right job on its own." },
   teams: { name: "Teams", title: tx("Add Teams"),
     unlocks: "Teams lets everyone in your company work on the same projects together, live." },
   cloud_backup: { name: "Cloud Backup", title: tx("Add Cloud Backup"),
@@ -45,13 +46,14 @@ export const paidFeatureOf = (error) => (error && typeof error === "object" && e
 export const indexerLocked = (index) => indexLocked(index);
 export { indexLockDetail };
 
-/** The action for a gated feature: "Sign in with Google" when signed out, Settings › Account & AI for Vertex AI setup,
+/** The action for a gated feature: "Sign in with Google" when signed out, Settings › Account & AI for AI setup,
  *  or the feature link when allowed. */
 export function AddFeatureAction({ feature, view: given = null, label, className = "ot-btn ot-btn-primary", signedIn: hint }) {
   const live = usePaidFeatures();
   const nav = useNavigate();
   const market = useMarketplaceOpen();
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
   const ka = given || live;
   const info = PAID_FEATURE_INFO[feature] || { title: tx("Add {{feature}}", { feature }) };
   const view = typeof hint === "boolean" && !ka.loaded ? { ...ka, signed_in: hint } : ka;
@@ -59,8 +61,16 @@ export function AddFeatureAction({ feature, view: given = null, label, className
   const isGoogleAi = feature === "hosted_models" || feature === "mail_ingestion";
   if (!market && !isGoogleAi) return null;
   if (act.kind === "sign_in") return (
-    <button type="button" className={`${className} locked-cta`} data-locked-feature={feature} title={err || undefined}
-      onClick={() => { setErr(""); startSignIn().catch((e) => { setErr(e?.message || ""); nav("/settings#account-ai"); }); }}>
+    <button type="button" className={`${className} locked-cta`} data-locked-feature={feature} title={err || undefined} disabled={busy}
+      onClick={() => {
+        setErr(""); setBusy(true);
+        startBrowserSignIn("google").then((reply) => {
+          if (reply?.mode === "pending_browser") nav("/settings#account-ai");
+        }).catch((e) => {
+          setErr(e?.message || "");
+          nav("/settings#account-ai");
+        }).finally(() => setBusy(false));
+      }}>
       {label || tx("Sign in with Google")}</button>
   );
   if (isGoogleAi && !act.disabled) {

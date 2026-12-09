@@ -196,8 +196,27 @@ fn venv_python(venv: &Path) -> PathBuf {
     if cfg!(windows) { venv.join("Scripts").join("python.exe") } else { venv.join("bin").join("python") }
 }
 
+/// Strip Windows' `\\?\` extended-length verbatim path prefix (`\\?\C:\...` -> `C:\...`,
+/// `\\?\UNC\server\share\...` -> `\\server\share\...`) so paths work in CLIs and MCP JSON configs.
+pub fn clean_verbatim_path(path: PathBuf) -> PathBuf {
+    let Some(s) = path.to_str() else {
+        return path;
+    };
+    let Some(rest) = s.strip_prefix(r"\\?\") else {
+        return path;
+    };
+    if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(r"UNC\") {
+        return PathBuf::from(format!(r"\\{}", &rest[4..]));
+    }
+    let mut chars = rest.chars();
+    if matches!((chars.next(), chars.next(), chars.next()), (Some(d), Some(':'), Some('\\' | '/')) if d.is_ascii_alphabetic()) {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
 fn env_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(|v| clean_verbatim_path(PathBuf::from(v)))
 }
 
 impl Runtime {
@@ -205,7 +224,7 @@ impl Runtime {
     /// Layout written by `desktop/scripts/assemble-resources.*`.
     pub fn bundled(resources: &Path) -> Option<Runtime> {
         // Absolute (the server runs with cwd = backend/), without Windows' \\?\ verbatim prefix.
-        let resources = &std::path::absolute(resources).ok()?;
+        let resources = &clean_verbatim_path(std::path::absolute(resources).ok()?);
         let python_root = resources.join("python");
         let python = if cfg!(windows) {
             first_existing([python_root.join("python.exe")])
@@ -231,7 +250,7 @@ impl Runtime {
     /// Development: the repository checkout and a local virtualenv. The Python is, in order: `OTP_DESKTOP_PYTHON`,
     /// the active `VIRTUAL_ENV`, `backend/.venv`, `.venv` at the repo root, then `python3`/`python` on PATH.
     pub fn development(repo_root: &Path) -> Option<Runtime> {
-        let repo_root = &std::path::absolute(repo_root).ok()?;
+        let repo_root = &clean_verbatim_path(std::path::absolute(repo_root).ok()?);
         let backend_dir = repo_root.join("backend");
         let entry = repo_root.join("desktop").join("python").join("otp_desktop_entry.py");
         if !backend_dir.join("local_server.py").is_file() || !entry.is_file() {
@@ -366,5 +385,29 @@ mod tests {
         on.sync_install_id();
         assert_ne!(on.install_id.as_deref(), Some(id.as_str()));
         assert_ne!(new_install_id(), new_install_id());
+    }
+
+    #[test]
+    fn clean_verbatim_path_strips_windows_prefixes() {
+        assert_eq!(
+            clean_verbatim_path(PathBuf::from(r"\\?\C:\Users\Dixon Lesley\AppData\Local\OpenTakeoff\resources\node\node.exe")),
+            PathBuf::from(r"C:\Users\Dixon Lesley\AppData\Local\OpenTakeoff\resources\node\node.exe")
+        );
+        assert_eq!(
+            clean_verbatim_path(PathBuf::from(r"\\?\C:/Users/Dixon/node.exe")),
+            PathBuf::from(r"C:/Users/Dixon/node.exe")
+        );
+        assert_eq!(
+            clean_verbatim_path(PathBuf::from(r"\\?\UNC\srv\share\node.exe")),
+            PathBuf::from(r"\\srv\share\node.exe")
+        );
+        assert_eq!(
+            clean_verbatim_path(PathBuf::from(r"\\?\unc\srv\share\node.exe")),
+            PathBuf::from(r"\\srv\share\node.exe")
+        );
+        assert_eq!(
+            clean_verbatim_path(PathBuf::from("/usr/local/bin/node")),
+            PathBuf::from("/usr/local/bin/node")
+        );
     }
 }

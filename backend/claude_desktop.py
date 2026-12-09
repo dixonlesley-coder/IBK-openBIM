@@ -27,6 +27,8 @@ import time
 import zipfile
 from pathlib import Path
 
+import platform_compat
+
 SERVER_NAME = "opentakeoff"
 EXTENSION_NAME = "opentakeoff-mcp"         # the release .mcpb's name too, so ours replaces it in Claude Desktop
 CONFIG_FILE = "claude_desktop_config.json"
@@ -101,10 +103,12 @@ def installed(platform: str | None = None) -> bool:
 
 def server_entry(node: str, entry: str) -> dict:
     """The mcpServers entry that runs this app's server."""
-    return {"command": node, "args": [entry]}
+    return {"command": platform_compat.clean_os_path(node), "args": [platform_compat.clean_os_path(entry)]}
 
 
 def _same_path(a: str, b: str) -> bool:
+    a = platform_compat.clean_os_path(a)
+    b = platform_compat.clean_os_path(b)
     if not a or not b:
         return False
     norm = (lambda p: os.path.normcase(os.path.normpath(p)))
@@ -114,12 +118,17 @@ def _same_path(a: str, b: str) -> bool:
 def classify(entry: dict | None, want_entry: str) -> str:
     """"connected" when an entry runs this app's server (index.js at want_entry, directly or through the extension's
     loader), "outdated" when it is an OpenTakeoff entry that runs something else (npx -y opentakeoff-mcp, another
-    copy), "not_connected" when there is none."""
+    copy, or still carries a Windows \\\\?\\ verbatim prefix), "not_connected" when there is none."""
     if not isinstance(entry, dict):
         return "not_connected"
+    cmd = entry.get("command")
     args = [a for a in (entry.get("args") or []) if isinstance(a, str)]
     env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
-    if any(_same_path(a, want_entry) for a in args) or _same_path(str(env.get(SERVER_ENV) or ""), want_entry):
+    env_server = str(env.get(SERVER_ENV) or "")
+    if (isinstance(cmd, str) and cmd.startswith("\\\\?\\")) or any(a.startswith("\\\\?\\") for a in args) or env_server.startswith("\\\\?\\"):
+        return "outdated"
+    want = platform_compat.clean_os_path(want_entry)
+    if any(_same_path(a, want) for a in args) or _same_path(env_server, want):
         return "connected"
     return "outdated"
 
@@ -189,15 +198,17 @@ def _extensions(platform: str | None = None) -> list[dict]:
 def status(node: str, entry: str | None, platform: str | None = None) -> dict:
     """What the page shows on the Claude Desktop card."""
     platform = platform or _platform()
+    _node = platform_compat.clean_os_path(node)
+    clean_entry = platform_compat.clean_os_path(entry) if entry is not None else None
     path = config_path(platform)
     data = _read_config(path)
-    cfg_state = classify(_config_entry(data or {}, entry or ""), entry or "") if entry else "not_connected"
-    if entry is None and data and _config_entry(data):
+    cfg_state = classify(_config_entry(data or {}, clean_entry or ""), clean_entry or "") if clean_entry else "not_connected"
+    if clean_entry is None and data and _config_entry(data):
         cfg_state = "outdated"
     ext = _extensions(platform)
     ext_state = "not_connected"
     for e in ext:
-        s = classify(e["mcp_config"], entry or "") if entry else "outdated"
+        s = classify(e["mcp_config"], clean_entry or "") if clean_entry else "outdated"
         if s == "connected" or ext_state == "not_connected":
             ext_state = s
     # connected wins (either way works); else outdated (an entry to update); else none
@@ -210,7 +221,7 @@ def status(node: str, entry: str | None, platform: str | None = None) -> dict:
         "via": via if state != "not_connected" else None,
         "config_file": str(path),
         "config_unreadable": data is None,
-        "available": bool(entry),
+        "available": bool(clean_entry),
         "download_url": DOWNLOAD_URL,
     }
 
@@ -226,6 +237,8 @@ def merge_config(path: Path, node: str, entry: str) -> dict:
     """Put this app's server under mcpServers.opentakeoff, keeping everything else. Backs the file up first (next to
     it, ``claude_desktop_config.json.opentakeoff-backup-<time>``); an entry already right is left alone (no write, no
     backup). An outdated OpenTakeoff entry added under another name is replaced in place, not duplicated."""
+    node = platform_compat.clean_os_path(node)
+    entry = platform_compat.clean_os_path(entry)
     data = _read_config(path)
     if data is None:
         raise ConfigError(f"Claude Desktop's settings file is not valid JSON, so it was left as it is: {path}")
@@ -285,6 +298,8 @@ def _version(entry: str) -> str:
 def manifest(node: str, entry: str) -> dict:
     """The MCPB manifest (0.2, as mcp/scripts/build-mcpb.mjs) of a bundle whose loader runs this app's server with the
     app's Node. Same name and author as the release bundle, so Claude Desktop treats it as the same extension."""
+    node = platform_compat.clean_os_path(node)
+    entry = platform_compat.clean_os_path(entry)
     return {
         "manifest_version": "0.2",
         "name": EXTENSION_NAME,
@@ -310,6 +325,8 @@ def manifest(node: str, entry: str) -> dict:
 
 def build_extension(out_dir: Path, node: str, entry: str) -> Path:
     """Write OpenTakeoff.mcpb (a zip: manifest.json + server/index.js) into out_dir and return its path."""
+    node = platform_compat.clean_os_path(node)
+    entry = platform_compat.clean_os_path(entry)
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / "OpenTakeoff.mcpb"
     tmp = out_dir / ".OpenTakeoff.mcpb.tmp"

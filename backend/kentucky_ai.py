@@ -117,6 +117,8 @@ def access_token() -> str:
     """The current credential ('' when there is none)."""
     if _google_on():
         import google_ai_account
+        if google_ai_account.ready():
+            return google_ai_account.access_token() or f"cli:{google_ai_account.session_source()}"
         return google_ai_account.access_token()
     import kentucky_link
     return kentucky_link.api_key()
@@ -152,11 +154,15 @@ def can_add_paid() -> bool:
 
 def _google_locked_copy(feature: str, signed_in: bool) -> tuple[str, str]:
     if feature in ("hosted_models", "mail_ingestion"):
-        title = "Choose a Google Cloud project" if signed_in else "Sign in with Google"
-        msg = "Sign in with Google and choose a Google Cloud project in Settings → Account & AI to use Gemini & Claude."
+        title = "Choose a Google Cloud project" if signed_in else "Sign in with Google or Claude"
+        msg = (
+            "Select a Google Cloud project in Settings → Account & AI to use Gemini & Claude on Vertex AI."
+            if signed_in
+            else "Sign in with Google or Claude in Settings → Account & AI to use Gemini & Claude."
+        )
         return title, msg
-    meta = FEATURES.get(feature, {"title": "Sign in with Google", "message": ""})
-    return (meta["title"] if signed_in else "Sign in with Google"), meta["message"]
+    meta = FEATURES.get(feature, {"title": "Sign in with Google or Claude", "message": ""})
+    return (meta["title"] if signed_in else "Sign in with Google or Claude"), meta["message"]
 
 
 class PaidFeatureLocked(Exception):

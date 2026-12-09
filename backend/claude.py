@@ -177,9 +177,13 @@ def no_ai_message() -> str:
     """What a person reads when no AI can run."""
     if _google_on():
         import google_ai_account
-        if google_ai_account.signed_in() and not (google_ai_account.get_config().get("project_id") or ""):
+        if (
+            google_ai_account.signed_in()
+            and google_ai_account.session_source() not in ("antigravity_cli", "claude_cli")
+            and not (google_ai_account.get_config().get("project_id") or "")
+        ):
             return "Select your Google Cloud project in Settings → Account & AI to use Gemini & Claude on Vertex AI."
-        return "Sign in with Google and select a Google Cloud project in Settings → Account & AI to use Gemini & Claude."
+        return "Sign in with Google or Claude in Settings → Account & AI to use Gemini & Claude."
     return ("Sign in to Kentucky AI to use AI features. To use your own AI subscription, connect your agent to "
             "OpenTakeoff's MCP server.")
 
@@ -195,9 +199,17 @@ def get_client() -> Optional[Any]:
     if _google_on():
         import google_ai_account
         from agent_runtime.provider_settings import selection
+        src = google_ai_account.session_source()
+        model = selection()["model"]
+        if src == "claude_cli":
+            from agent_runtime.cli_provider import CliProviderClient
+            return CliProviderClient(backend="claude", model=model)
+        if src == "antigravity_cli":
+            from agent_runtime.cli_provider import CliProviderClient
+            return CliProviderClient(backend="antigravity", model=model)
         from agent_runtime.vertex_provider import VertexAIClient
         return VertexAIClient(
-            model=selection()["model"],
+            model=model,
             project_id_source=lambda: google_ai_account.get_config()["project_id"],
             location_source=lambda: google_ai_account.get_config()["location"],
             token_source=google_ai_account.access_token,

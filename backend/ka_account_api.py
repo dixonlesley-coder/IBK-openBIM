@@ -191,6 +191,25 @@ class GoogleConfigBody(BaseModel):
     location: str | None = None
 
 
+class BrowserSignInBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: str = "google"
+    next: str = ""
+    install_if_missing: bool = True
+    force_browser: bool = False
+
+
+class CliCodeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    job_id: str
+    code: str
+
+
+class CliCancelBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    job_id: str
+
+
 @router.get("/api/account")
 def account(request: Request, refresh: bool = False):
     current_user(request)
@@ -218,6 +237,64 @@ def start(body: StartBody, request: Request):
                                                   "create" if body.intent == "create" else "signin", body.next)}
     except ka_account.AccountError as e:
         return _error(e)
+
+
+@router.post("/api/account/browser-signin")
+def browser_signin(body: BrowserSignInBody, request: Request):
+    current_user(request)
+    if not _google_on():
+        raise HTTPException(404, "Browser sign-in is only available when Google/CLI AI mode is enabled.")
+    import cli_auth_bridge
+    import google_ai_account
+    try:
+        return cli_auth_bridge.start_browser_signin(
+            body.provider,
+            port=_local_port(request),
+            next_path=body.next,
+            install_if_missing=body.install_if_missing,
+            force_browser=body.force_browser,
+        )
+    except google_ai_account.GoogleAuthError as e:
+        return _google_error(e)
+
+
+@router.get("/api/account/cli-auth/status")
+def cli_auth_status(job_id: str, request: Request):
+    current_user(request)
+    if not _google_on():
+        raise HTTPException(404, "Browser sign-in is only available when Google/CLI AI mode is enabled.")
+    import cli_auth_bridge
+    import google_ai_account
+    try:
+        return cli_auth_bridge.get_job_status(job_id)
+    except google_ai_account.GoogleAuthError as e:
+        return _google_error(e)
+
+
+@router.post("/api/account/cli-auth/code")
+def cli_auth_code(body: CliCodeBody, request: Request):
+    current_user(request)
+    if not _google_on():
+        raise HTTPException(404, "Browser sign-in is only available when Google/CLI AI mode is enabled.")
+    import cli_auth_bridge
+    import google_ai_account
+    try:
+        return cli_auth_bridge.submit_job_code(body.job_id, body.code)
+    except google_ai_account.GoogleAuthError as e:
+        return _google_error(e)
+
+
+@router.post("/api/account/cli-auth/cancel")
+def cli_auth_cancel(body: CliCancelBody, request: Request):
+    current_user(request)
+    if not _google_on():
+        raise HTTPException(404, "Browser sign-in is only available when Google/CLI AI mode is enabled.")
+    import cli_auth_bridge
+    import google_ai_account
+    try:
+        return cli_auth_bridge.cancel_job(body.job_id)
+    except google_ai_account.GoogleAuthError as e:
+        return _google_error(e)
 
 
 @router.get("/auth/start")
@@ -316,9 +393,14 @@ def skip(request: Request):
 def google_config(request: Request):
     current_user(request)
     import google_ai_account
+    models = (
+        google_ai_account.CLI_MODELS
+        if google_ai_account.session_source() == "claude_cli"
+        else google_ai_account.VERTEX_MODELS
+    )
     return {
         **google_ai_account.get_config(),
-        "models": google_ai_account.VERTEX_MODELS,
+        "models": models,
         "locations": list(google_ai_account.VERTEX_LOCATIONS),
         "signed_in": google_ai_account.signed_in(),
         "ready": google_ai_account.ready(),
@@ -532,11 +614,16 @@ def marketplace(request: Request):
     if _google_on():
         import google_ai_account
         from agent_runtime import provider_settings
+        models = (
+            google_ai_account.CLI_MODELS
+            if google_ai_account.session_source() == "claude_cli"
+            else google_ai_account.VERTEX_MODELS
+        )
         return {
             "signed_in": google_ai_account.signed_in(),
             "account": google_ai_account.account_dict(),
             "extensions": [],
-            "models": google_ai_account.VERTEX_MODELS,
+            "models": models,
             "assistant_model": provider_settings.selection()["model"],
             "can_add_paid": True,
             "can_add": True,
