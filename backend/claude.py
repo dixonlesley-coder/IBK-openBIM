@@ -63,9 +63,19 @@ MODEL_EXTRACT_SECONDARY = os.getenv("SPLINE_MODEL_EXTRACT_2", "gemini-3.6-flash"
 EXTRACT_UNION = os.getenv("SPLINE_EXTRACT_UNION", "0") == "1"
 
 
+def _google_on() -> bool:
+    try:
+        import google_ai_account
+        return google_ai_account.enabled()
+    except ImportError:
+        return False
+
+
 def hosted_url() -> str:
     """Kentucky AI's model routes (``{platform}/api/ka/v1/models``): ``/<slug>/predict``, ``/<slug>/jobs`` and
     ``/<slug>/batches`` (platform contract)."""
+    if _google_on():
+        return ""
     import kentucky_link
     return f"{kentucky_link.base_url().rstrip('/')}/v1/models"
 
@@ -76,6 +86,8 @@ def model_slug(kind: str, default: str) -> str:
     env = os.getenv(f"OTP_{kind.upper()}_MODEL_SLUG", "").strip()
     if env:
         return env
+    if _google_on():
+        return default
     try:
         import kentucky_link
         for row in kentucky_link.rows():
@@ -88,12 +100,17 @@ def model_slug(kind: str, default: str) -> str:
 
 def hosted_token() -> str:
     """The signed-in account's Kentucky AI token ('' when signed out)."""
+    if _google_on():
+        return ""
     import kentucky_link
     return kentucky_link.api_key()
 
 
 def hosted_enabled() -> bool:
-    """Every in-app AI task runs on Kentucky AI: true while the account is signed in. There is no other AI in the app."""
+    """Every in-app AI task runs on Google Cloud Vertex AI (or Kentucky AI when OTP_GOOGLE_AI=0)."""
+    if _google_on():
+        import google_ai_account
+        return google_ai_account.ready()
     try:
         from agent_runtime.provider_settings import configured
         return configured()
@@ -102,12 +119,18 @@ def hosted_enabled() -> bool:
 
 
 def reason_model() -> str:
+    if _google_on():
+        from agent_runtime.provider_settings import selection
+        return selection()["model"]
     return GATEWAY_MODEL_REASON if hosted_enabled() else MODEL_REASON
 
 
 def extract_model() -> str:
-    """The Claude extraction model for this deployment. Self-host keeps MODEL_EXTRACT
+    """The extraction model for this deployment. Self-host keeps MODEL_EXTRACT
     (including a SPLINE_MODEL_EXTRACT override, e.g. a Gemini id)."""
+    if _google_on():
+        from agent_runtime.provider_settings import selection
+        return selection()["model"]
     return GATEWAY_MODEL_EXTRACT if hosted_enabled() else MODEL_EXTRACT
 
 
@@ -123,6 +146,9 @@ def is_openrouter(model: str) -> bool:
 def assistant_model() -> str:
     """MODEL_ASSISTANT without hosted models. On hosted models, OTP_ASSISTANT_MODEL may pick another of
     ASSISTANT_MODEL_CHOICES (the service still admits only what the account allows)."""
+    if _google_on():
+        from agent_runtime.provider_settings import selection
+        return selection()["model"]
     if not hosted_enabled():
         return MODEL_ASSISTANT
     forced = os.environ.get("OTP_ASSISTANT_MODEL", "").strip()
@@ -132,18 +158,28 @@ def assistant_model() -> str:
 
 
 def step_up(model: str) -> str | None:
-    """The model a failed Haiku call retries on once; None when there is no step up."""
+    """The model a failed light-tier call retries on once; None when there is no step up."""
+    if _google_on():
+        if model == "gemini-2.5-flash-lite":
+            return "gemini-2.5-flash"
+        if model == "claude-haiku-4-5@20251001":
+            return "claude-sonnet-4-5@20250929"
+        return None
     return MODEL_STEP_UP if model == MODEL_LIGHT else None
 
 
 def account_choice() -> str:
-    """Which AI runs every task: always "kentucky" (the signed-in account, billed to
-    the company; never a user's own AI key)."""
-    return "kentucky"
+    """Which AI runs every task: "google_vertex" when Google AI is enabled, else "kentucky"."""
+    return "google_vertex" if _google_on() else "kentucky"
 
 
 def no_ai_message() -> str:
     """What a person reads when no AI can run."""
+    if _google_on():
+        import google_ai_account
+        if google_ai_account.signed_in() and not (google_ai_account.get_config().get("project_id") or ""):
+            return "Select your Google Cloud project in Settings → Account & AI to use Gemini & Claude on Vertex AI."
+        return "Sign in with Google and select a Google Cloud project in Settings → Account & AI to use Gemini & Claude."
     return ("Sign in to Kentucky AI to use AI features. To use your own AI subscription, connect your agent to "
             "OpenTakeoff's MCP server.")
 
@@ -153,13 +189,20 @@ def is_configured() -> bool:
 
 
 def get_client() -> Optional[Any]:
-    """The model client for this process; None when no Kentucky AI credential is available.
-
-    Kentucky AI through the Chat Completions adapter (``/api/ka/v1``, llm.kentucky_client): the same
-    ``.messages.create`` / ``.stream`` surface and Anthropic-shaped replies, so every extraction caller works unchanged;
-    each call keeps its own model, and the credential is read per request."""
+    """The model client for this process; None when no AI credential is available."""
     if not hosted_enabled():
         return None
+    if _google_on():
+        import google_ai_account
+        from agent_runtime.provider_settings import selection
+        from agent_runtime.vertex_provider import VertexAIClient
+        return VertexAIClient(
+            model=selection()["model"],
+            project_id_source=lambda: google_ai_account.get_config()["project_id"],
+            location_source=lambda: google_ai_account.get_config()["location"],
+            token_source=google_ai_account.access_token,
+            on_token_expired=google_ai_account.refresh_access_token,
+        )
     import llm
     from agent_runtime.provider_settings import selection
     return llm.kentucky_client(selection()["model"])

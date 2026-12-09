@@ -367,7 +367,7 @@ const Composer = forwardRef(function Composer({ busy, disabled: offline, noKey =
           onBlur={() => setTimeout(() => { setToken(null); setOptions([]); }, 120)}
           onKeyDown={onKeys}
           onPaste={onPaste}
-          placeholder={noKey ? (noKey.needsCard ? tx("The assistant runs once a card is on file. Measuring by hand works without it.") : noKey.signedOut ? tx("Sign in to Kentucky AI to use AI features. Measuring by hand works without it.") : tx("The assistant needs Kentucky AI models. Measuring by hand works without them.")) : micState === "listening" || micState === "hands-free" ? tx("Listening…") : micState === "transcribing" ? tx("Transcribing…") : placeholder}
+          placeholder={noKey ? (noKey.signedOut ? tx("Sign in with Google to use Gemini & Claude. Measuring by hand works without it.") : tx("Select a Google Cloud project in Settings › Account & AI to use Gemini & Claude.")) : micState === "listening" || micState === "hands-free" ? tx("Listening…") : micState === "transcribing" ? tx("Transcribing…") : placeholder}
           disabled={disabled} />
         {interim && <span className="as-interim-tag">{tx("hearing…")}</span>}
       </div>
@@ -402,7 +402,7 @@ const Composer = forwardRef(function Composer({ busy, disabled: offline, noKey =
         {noKey?.needsCard ? (
           <CardAction />
         ) : noKey ? (
-          <AddFeatureAction feature="hosted_models" className="as-send-key" label={tx("Add Kentucky AI models")} />
+          <AddFeatureAction feature="hosted_models" className="as-send-key" label={noKey.signedOut ? tx("Sign in with Google") : tx("Choose Google Cloud project")} />
         ) : busy ? (
           <button type="button" className="as-send as-send-stop" onClick={onStop} aria-label={tx("Stop")} title={tx("Stop")}>{Ico.stop(14)}{" "}{tx("Stop")}</button>
         ) : (

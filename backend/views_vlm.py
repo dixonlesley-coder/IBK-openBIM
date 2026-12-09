@@ -33,6 +33,12 @@ TIMEOUT = 90.0
 def settings() -> tuple[str, str, bool]:
     """(base, token, on): the views model on Kentucky AI's hosted models (``{platform}/api/ka/v1/models/<views slug>/predict``) with the
     signed-in account's token, when OTP_VIEWS_VLM is on and the account has hosted models. No key is held here."""
+    try:
+        import google_ai_account
+        if google_ai_account.enabled():
+            return "", "", False
+    except ImportError:
+        pass
     on = os.getenv("OTP_VIEWS_VLM", "0").strip().lower() in ("1", "true", "yes", "on")
     try:
         import kentucky_ai

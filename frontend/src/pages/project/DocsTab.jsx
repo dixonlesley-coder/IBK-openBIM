@@ -204,11 +204,11 @@ export function ReadingChoices({ projectId, planIndex, estimate, claudeReady, is
         <div><Link to={canvasHref(projectId)} className="ot-btn ot-btn-sm">{tx("Open the plans")}</Link></div>
       </section>
       <section className="ot-readmode" aria-labelledby="rm-ai">
-        <h3 id="rm-ai">{tx("AI document read")}{" "}<span className="ot-chip-tag">{cost ? tx("Kentucky AI models · {{text}}", { text: cost.text }) : claudeReady ? tx("Uses AI") : kaIn ? tx("Needs Kentucky AI models") : tx("Sign in to use")}</span></h3>
+        <h3 id="rm-ai">{tx("AI document read")}{" "}<span className="ot-chip-tag">{cost ? tx("Vertex AI · {{text}}", { text: cost.text }) : claudeReady ? tx("Uses AI") : kaIn ? tx("Needs Google Cloud project") : tx("Sign in to use")}</span></h3>
         <p>{tx("On request only. You choose the drawing pages; the AI drafts cited schedules, notes, quantities and scope for your trades. Nothing reaches the estimate until you review it.")}</p>
         {!claudeReady && (
           <p className="ot-help" style={{ margin: 0, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <span>{kaIn ? tx("It runs on Kentucky AI models.") : tx("Sign in to Kentucky AI to use AI features.")}{" "}{tx("Measuring by hand works without it.")}</span>
+            <span>{kaIn ? tx("It runs on Gemini and Claude through Google Cloud Vertex AI.") : tx("Sign in with Google to use Gemini & Claude.")}{" "}{tx("Measuring by hand works without it.")}</span>
             <AddFeatureAction feature="hosted_models" className="ot-btn ot-btn-sm" /></p>
         )}
         <div><button type="button" className="ot-btn ot-btn-sm ot-btn-primary" onClick={onRead} disabled={!canGenerate} title={generateWhy}>

@@ -1,21 +1,31 @@
-// Settings › Account & AI (the first tab): who is signed in to Kentucky AI and the company, Sign out, "No key needed",
-// the AI model (from the company's Marketplace LLMs), connecting your own AI agent through MCP, and the optional note on
-// using Kentucky AI from other software. Tokens never reach this page; the app asks for no provider key of its own.
-import { useEffect, useState } from "react";
+// Settings › Account & AI: Google Sign-In, Google Cloud Project & Vertex AI region, Gemini & Claude model selection,
+// connecting your own AI agent through MCP, and privacy settings. Zero API keys are used.
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../api.js";
 import Notice from "./Notice.jsx";
 import UsageSetting from "./UsageSetting.jsx";
 import { useDesktopUsage } from "../lib/desktopUsage.js";
-import { openExternal, signOut, startSignIn, useAccount } from "../lib/account.js";
-import { companyRole, signedInAs } from "../lib/signedInAs.js";
-import { openPortal } from "../lib/portal.js";
-import { useKentuckyExtensions } from "../hooks/useKentuckyExtensions.js";
+import { openExternal, refreshAccount, signOut, startSignIn, useAccount } from "../lib/account.js";
+import { signedInAs } from "../lib/signedInAs.js";
+import { refreshKentuckyExtensions, useKentuckyExtensions } from "../hooks/useKentuckyExtensions.js";
 import { useHostedWorkspace } from "../lib/hostedWorkspace.js";
-import { needsCard, useBilling } from "../lib/billing.js";
-import { AddCardButton } from "./AddCardCard.jsx";
 import "../styles/account.css";
 import { tx, appLocale } from "../i18n/index.js";
 import { Tx } from "../i18n/Tx.jsx";
+
+const VERTEX_LOCATIONS = ["global", "us-central1", "us-east5", "us-east1", "us-west1", "europe-west1", "europe-west4", "asia-southeast1", "asia-northeast1"];
+
+const VERTEX_MODELS = [
+  { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash (Vertex AI)", family: "gemini" },
+  { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro (Vertex AI)", family: "gemini" },
+  { id: "gemini-2.5-flash-lite", name: "Gemini 2.5 Flash-Lite (Vertex AI)", family: "gemini" },
+  { id: "gemini-3-flash-preview", name: "Gemini 3 Flash Preview (Vertex AI)", family: "gemini" },
+  { id: "gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview (Vertex AI)", family: "gemini" },
+  { id: "claude-sonnet-4-5@20250929", name: "Claude Sonnet 4.5 (Vertex AI)", family: "claude" },
+  { id: "claude-opus-4-5@20251101", name: "Claude Opus 4.5 (Vertex AI)", family: "claude" },
+  { id: "claude-haiku-4-5@20251001", name: "Claude Haiku 4.5 (Vertex AI)", family: "claude" },
+  { id: "claude-3-7-sonnet@20250219", name: "Claude 3.7 Sonnet (Vertex AI)", family: "claude" },
+];
 
 function Section({ id, title, sub, children }) {
   return (
@@ -26,92 +36,287 @@ function Section({ id, title, sub, children }) {
   );
 }
 
+function cliLabel(source) {
+  if (source === "gcloud_adc" || source === "env_adc") return "gcloud ADC";
+  if (source === "gemini_cli") return "Gemini CLI";
+  return source || "local CLI";
+}
+
 function AccountCard({ isAdmin, teams }) {
   const view = useKentuckyExtensions();
-  const hosted = useHostedWorkspace();   // the Teams section: a hosted workspace's only (lib/hostedWorkspace.js)
+  const hosted = useHostedWorkspace();
   const a = useAccount();
+  const [gcfg, setGcfg] = useState(null);
+  const [projects, setProjects] = useState([]);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [projectId, setProjectId] = useState("");
+  const [location, setLocation] = useState("global");
+  const [oauthOpen, setOauthOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const [retry, setRetry] = useState(null);   // "signin" | "create" when sign-in was unavailable
+  const [msg, setMsg] = useState("");
+  const [retry, setRetry] = useState(null);
   const inside = a.state === "signed_in" || a.state === "offline";
   const p = a.profile || {};
+
+  const loadGoogle = useCallback(async () => {
+    const cfg = await api.googleConfig().catch(() => null);
+    if (!cfg) return;
+    setGcfg(cfg);
+    setClientId(cfg.client_id || "");
+    setProjectId(cfg.project_id || cfg.local_cli?.detected_project_id || "");
+    setLocation(cfg.location || "global");
+    if (!cfg.oauth_configured && !cfg.local_cli?.available) setOauthOpen(true);
+    if (inside || cfg.signed_in) {
+      api.googleProjects().then((r) => setProjects(r?.projects || [])).catch(() => {});
+    } else {
+      setProjects([]);
+    }
+  }, [inside]);
+
+  useEffect(() => { loadGoogle(); }, [loadGoogle, a.state]);
+
   const go = async (intent) => {
-    setErr(""); setRetry(null);
-    try { await startSignIn(intent); } catch (e) { setErr(e.message); setRetry(e.retryIntent || null); }
+    setErr(""); setMsg(""); setRetry(null);
+    try { await startSignIn(intent); }
+    catch (e) {
+      setErr(e.message);
+      setRetry(e.retryIntent || null);
+      if (String(e?.detail?.code || "").startsWith("oauth_client_missing")) setOauthOpen(true);
+    }
   };
+
+  const localSignIn = async () => {
+    setBusy(true); setErr(""); setMsg(""); setRetry(null);
+    try {
+      await api.googleLocalSignIn();
+      await refreshAccount(true);
+      await refreshKentuckyExtensions();
+      await loadGoogle();
+      setMsg(tx("Signed in with local Google credentials."));
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  };
+
+  const saveProject = async () => {
+    setBusy(true); setErr(""); setMsg("");
+    try {
+      await api.saveGoogleConfig({ project_id: projectId.trim(), location });
+      await refreshAccount(true);
+      await refreshKentuckyExtensions();
+      await loadGoogle();
+      setMsg(tx("Saved Google Cloud project settings."));
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  };
+
+  const saveOauth = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr(""); setMsg("");
+    try {
+      const body = {
+        client_id: clientId.trim(),
+        project_id: projectId.trim(),
+        location,
+      };
+      if (clientSecret.trim()) body.client_secret = clientSecret.trim();
+      await api.saveGoogleConfig(body);
+      setClientSecret("");
+      await refreshAccount(true);
+      await refreshKentuckyExtensions();
+      await loadGoogle();
+      setMsg(tx("Saved Google OAuth settings."));
+    } catch (e2) { setErr(e2.message); }
+    setBusy(false);
+  };
+
+  const locations = gcfg?.locations?.length ? gcfg.locations : VERTEX_LOCATIONS;
+
   return (
-    <Section id="aa-account" title={tx("Kentucky AI account")}
-      sub={inside ? tx("Your company's Kentucky AI extensions and models work here with no API key.") : tx("Sign in to use what your company added on Kentucky AI. Everything else works without an account.")}>
+    <Section id="aa-account" title={tx("Google Cloud & Vertex AI")}
+      sub={inside
+        ? tx("Signed in with Google. Gemini and Claude run through Google Cloud Vertex AI with no API keys.")
+        : tx("Sign in with Google to use Gemini and Claude (via Vertex AI) for the assistant, AI takeoff, plan reading and bid review — no API keys needed.")}>
       {inside ? (<>
         <dl className="aa-kv" data-testid="aa-who">
           <dt>{tx("Signed in as")}</dt><dd>{signedInAs(p)}</dd>
-          <dt>{tx("Company")}</dt><dd>{p.company || "—"}</dd>
-          <dt>{tx("Role")}</dt><dd>{companyRole(p.role)}{p.can_add_paid ? " " + tx("· can add paid features") : p.owner_name ? " " + tx("· {{owner_name}} adds paid features", { owner_name: p.owner_name }) : ""}</dd>
-          <dt>{tx("API key")}</dt><dd><Tx k={"<0>No key needed</0> — the app uses your sign-in, refreshed automatically, stored encrypted on this computer."} c={[<b />]} /></dd>
+          <dt>{tx("Google Cloud project")}</dt>
+          <dd>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div className="aa-row">
+                {projects.length > 0 && (
+                  <select className="ot-input" aria-label={tx("Google Cloud project")} value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                    <option value="">{tx("Select a discovered project…")}</option>
+                    {projects.map((proj) => (
+                      <option key={proj.project_id} value={proj.project_id}>
+                        {proj.name ? `${proj.name} (${proj.project_id})` : proj.project_id}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input className="ot-input" type="text" placeholder={tx("my-gcp-project-id")} aria-label={tx("Google Cloud project ID")}
+                  value={projectId} onChange={(e) => setProjectId(e.target.value)} />
+                <select className="ot-input" aria-label={tx("Vertex AI region")} value={location} onChange={(e) => setLocation(e.target.value)} style={{ flex: "0 1 160px" }}>
+                  {locations.map((loc) => <option key={loc} value={loc}>{loc}</option>)}
+                </select>
+                <button type="button" className="ot-btn ot-btn-primary" disabled={busy || !projectId.trim()} onClick={saveProject}>
+                  {busy ? tx("Saving…") : tx("Save project")}
+                </button>
+              </div>
+              {!gcfg?.project_id && (
+                <p className="ot-help" style={{ margin: 0 }}>{tx("Enter or select your Google Cloud project ID above to enable Gemini and Claude on Vertex AI.")}</p>
+              )}
+            </div>
+          </dd>
+          <dt>{tx("Authentication")}</dt><dd>{tx("OAuth 2.0 — no API keys stored")}</dd>
         </dl>
-        {a.state === "offline" && <Notice tone="warn">{tx("Kentucky AI can't be reached right now. You keep working on your last known account; it reconnects on its own.")}</Notice>}
+        {a.state === "offline" && <Notice tone="warn">{tx("Google Cloud can't be reached right now. You keep working on your last known session.")}</Notice>}
         <div className="aa-row" style={{ marginTop: 12 }}>
-          <button type="button" className="ot-btn" disabled={busy} onClick={async () => { setBusy(true); try { await signOut(); } catch (e) { setErr(e.message); } setBusy(false); }}>{tx("Sign out")}</button>
+          <button type="button" className="ot-btn" disabled={busy} onClick={async () => {
+            setBusy(true); setErr(""); setMsg("");
+            try { await signOut(); await refreshKentuckyExtensions(); await loadGoogle(); }
+            catch (e) { setErr(e.message); }
+            setBusy(false);
+          }}>{tx("Sign out")}</button>
         </div>
       </>) : (<>
         {a.state === "not_allowed" && <Notice tone="warn"><b>{tx("Your account can't use this app yet.")}</b> {a.message}</Notice>}
-        {a.reason === "session_ended" && <Notice tone="info">{a.message || tx("Your sign-in ended.")}{a.last_name ? " " + tx("Sign in again as {{last_name}}.", { last_name: a.last_name }) : ""}</Notice>}
         <div className="aa-row">
-          <button type="button" className="ot-btn ot-btn-primary" onClick={() => go("signin")}>{tx("Sign in with Kentucky AI")}</button>
-          <button type="button" className="ot-btn" onClick={() => go("create")}>{tx("Create an account")}</button>
+          <button type="button" className="ot-btn ot-btn-primary" disabled={busy} onClick={() => go("signin")}>{tx("Sign in with Google")}</button>
+          {gcfg?.local_cli?.available && (
+            <button type="button" className="ot-btn" disabled={busy} onClick={localSignIn}>
+              {busy ? tx("Signing in…") : tx("Use local Google / Gemini CLI credentials")}
+            </button>
+          )}
         </div>
+        {gcfg?.local_cli?.available && (
+          <p className="ot-help" style={{ margin: "6px 0 0" }}>
+            {tx("Detected local credentials: {{source}}", { source: cliLabel(gcfg.local_cli.source) })}
+            {gcfg.local_cli.detected_project_id ? ` · ${tx("project {{project}}", { project: gcfg.local_cli.detected_project_id })}` : ""}
+          </p>
+        )}
+        <details className="aa-advanced" style={{ marginTop: 12 }} open={oauthOpen} onToggle={(e) => setOauthOpen(e.currentTarget.open)}>
+          <summary>{tx("Google OAuth Client ID & Cloud Project")}</summary>
+          <form onSubmit={saveOauth} style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 10 }}>
+            <div className="ot-field">
+              <label className="ot-label" htmlFor="google-client-id">{tx("Google OAuth Client ID")}</label>
+              <input id="google-client-id" className="ot-input" type="text" placeholder="xxxx.apps.googleusercontent.com"
+                value={clientId} onChange={(e) => setClientId(e.target.value)} />
+              <p className="ot-help">{tx("Desktop App OAuth 2.0 Client ID from Google Cloud Console (no API keys used).")}</p>
+            </div>
+            <div className="ot-field">
+              <label className="ot-label" htmlFor="google-client-secret">{tx("Google OAuth Client Secret")} <span className="ot-opt">{tx("optional")}</span></label>
+              <input id="google-client-secret" className="ot-input" type="password"
+                placeholder={gcfg?.has_client_secret ? tx("Saved (leave blank to keep)") : tx("Optional for Desktop OAuth clients")}
+                value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} />
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 180px", gap: 10 }}>
+              <div className="ot-field">
+                <label className="ot-label" htmlFor="google-project-id">{tx("Default Google Cloud Project ID")}</label>
+                <input id="google-project-id" className="ot-input" type="text" placeholder={tx("my-vertex-project")}
+                  value={projectId} onChange={(e) => setProjectId(e.target.value)} />
+              </div>
+              <div className="ot-field">
+                <label className="ot-label" htmlFor="google-vertex-location">{tx("Vertex AI Region")}</label>
+                <select id="google-vertex-location" className="ot-input" value={location} onChange={(e) => setLocation(e.target.value)}>
+                  {locations.map((loc) => <option key={loc} value={loc}>{loc}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="aa-row">
+              <button type="submit" className="ot-btn ot-btn-primary" disabled={busy}>{busy ? tx("Saving…") : tx("Save Google OAuth settings")}</button>
+            </div>
+          </form>
+        </details>
       </>)}
       {hosted && view.features?.teams && teams}
+      {msg && <Notice tone="positive" onClose={() => setMsg("")}>{msg}</Notice>}
       {err && <Notice tone={retry ? "warn" : "danger"} onClose={() => { setErr(""); setRetry(null); }}>{err}
         {retry && <> <button type="button" className="ot-btn ot-btn-sm" onClick={() => go(retry)}>{tx("Retry")}</button></>}</Notice>}
     </Section>
   );
 }
 
-// Every in-app AI task (the Assistant, reading drawings, extraction) runs through Kentucky AI, billed to the company: the
-// signed-in account. The app asks for no key; the one setting is which of
-// the company's Marketplace LLMs to use.
 function AiModel({ isAdmin }) {
   const a = useAccount();
   const view = useKentuckyExtensions();
   const [s, setS] = useState(null);
-  const [models, setModels] = useState([]);
-  const [model, setModel] = useState("");
+  const [model, setModel] = useState("gemini-2.5-flash");
+  const [customMode, setCustomMode] = useState(false);
+  const [customModel, setCustomModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState({});
+
+  const catalog = s?.models?.length ? s.models : VERTEX_MODELS;
+  const geminiModels = catalog.filter((m) => (m.family || (String(m.id).startsWith("claude-") ? "claude" : "gemini")) === "gemini");
+  const claudeModels = catalog.filter((m) => (m.family || (String(m.id).startsWith("claude-") ? "claude" : "gemini")) === "claude");
+
   useEffect(() => {
-    api.assistantProviderStatus().then((v) => { setS(v); setModel(v.kentucky?.model || v.model || ""); })
-      .catch((e) => setMsg({ tone: "danger", text: e.message }));
-  }, [a.state, view.signed_in]);
-  useEffect(() => {
-    api.marketplace().then((m) => setModels((m.models || []).filter((x) => x.kind === "llm" || x.kind === "chat"))).catch(() => {});
-  }, [a.state, view.signed_in]);
+    api.assistantProviderStatus().then((v) => {
+      setS(v);
+      const current = v.model || v.kentucky?.model || "gemini-2.5-flash";
+      const list = v.models?.length ? v.models : VERTEX_MODELS;
+      const inCatalog = list.some((m) => m.id === current);
+      if (inCatalog) {
+        setModel(current);
+        setCustomMode(false);
+      } else {
+        setModel("__custom__");
+        setCustomMode(true);
+        setCustomModel(current);
+      }
+    }).catch((e) => setMsg({ tone: "danger", text: e.message }));
+  }, [a.state, view.signed_in, view.hosted_models]);
+
   const on = !!s?.configured;
-  const billing = useBilling();
+  const chosenModel = customMode ? customModel.trim() : model;
   const save = async () => {
+    if (!chosenModel) return;
     setBusy(true); setMsg({});
-    try { const v = await api.assistantProviderConfigure({ provider: "kentucky", model }); setS(v); setMsg({ tone: "positive", text: tx("Saved. Every AI task uses this model.") }); }
-    catch (e) { setMsg({ tone: "danger", text: e.message }); }
+    try {
+      const v = await api.assistantProviderConfigure({ provider: "google_vertex", model: chosenModel });
+      setS((old) => ({ ...(old || {}), ...v }));
+      setMsg({ tone: "positive", text: tx("Saved. Every AI task uses this model.") });
+    } catch (e) { setMsg({ tone: "danger", text: e.message }); }
     setBusy(false);
   };
-  const ids = [...new Set([model, ...models.map((x) => x.id)].filter(Boolean))];
+
   return (
-    <Section id="aa-assistant" title="AI" sub={tx("The Assistant, reading drawings and extraction all run on Kentucky AI, billed to your company.")}>
+    <Section id="aa-assistant" title={tx("Gemini & Claude Model (Vertex AI)")}
+      sub={tx("The Assistant, drawing extraction and AI takeoff all run on your chosen Gemini or Claude model via Google Cloud Vertex AI.")}>
       {!s ? <p className="ot-help">…</p> : !on ? (
-        <p data-testid="aa-current" style={{ margin: 0 }}><b>{tx("Sign in to Kentucky AI to use AI features.")}</b></p>
+        <p data-testid="aa-current" style={{ margin: 0 }}><b>{tx("Sign in with Google and select a Google Cloud project above to enable Gemini & Claude.")}</b></p>
       ) : (<>
-        {needsCard(billing)
-          ? <p data-testid="aa-current" data-state="needs_card" style={{ margin: "0 0 10px", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <span><Tx k={"Added — needs a card: <0>Kentucky AI</0>"} c={[<b />]} />{s.model ? <> · <code>{s.model}</code></> : null}</span>
-              <AddCardButton className="ot-btn ot-btn-sm ot-btn-primary" /></p>
-          : <p data-testid="aa-current" style={{ margin: "0 0 10px" }}><Tx k={"On: <0>Kentucky AI</0>"} c={[<b />]} />{s.model ? <> · <code>{s.model}</code></> : null}</p>}
+        <p data-testid="aa-current" style={{ margin: "0 0 10px" }}>
+          <Tx k={"On: <0>Google Cloud Vertex AI</0>"} c={[<b />]} />{s.model ? <> · <code>{s.model}</code></> : null}
+        </p>
         <div className="aa-row">
-          <select className="ot-input" aria-label={tx("Kentucky AI model")} value={model} onChange={(e) => setModel(e.target.value)} disabled={!isAdmin}>
-            {ids.map((id) => <option key={id} value={id}>{models.find((x) => x.id === id)?.name || id}</option>)}
+          <select className="ot-input" aria-label={tx("Gemini & Claude model")}
+            value={customMode ? "__custom__" : model}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "__custom__") { setCustomMode(true); }
+              else { setCustomMode(false); setModel(v); }
+            }}
+            disabled={!isAdmin}>
+            <optgroup label={tx("Google Gemini")}>
+              {geminiModels.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+            </optgroup>
+            <optgroup label={tx("Anthropic Claude (Vertex AI)")}>
+              {claudeModels.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+            </optgroup>
+            <option value="__custom__">{tx("Custom Vertex model ID…")}</option>
           </select>
-          <button type="button" className="ot-btn ot-btn-primary" disabled={busy || !isAdmin || !model} onClick={save}>{tx("Use this model")}</button>
+          {customMode && (
+            <input className="ot-input" type="text" placeholder="gemini-2.5-flash" aria-label={tx("Custom Vertex model ID")}
+              value={customModel} onChange={(e) => setCustomModel(e.target.value)} disabled={!isAdmin} />
+          )}
+          <button type="button" className="ot-btn ot-btn-primary" disabled={busy || !isAdmin || !chosenModel} onClick={save}>{tx("Use this model")}</button>
         </div>
-        <p className="ot-help" style={{ margin: "6px 0 0" }}>{tx("The models come from your company's Marketplace.")}{!isAdmin ? " " + tx("Only an admin changes it.") : ""}</p>
+        <p className="ot-help" style={{ margin: "6px 0 0" }}>
+          {tx("Runs on your Google Cloud project through Vertex AI (global or regional endpoint).")}{!isAdmin ? " " + tx("Only an admin changes it.") : ""}
+        </p>
       </>)}
       <Notice tone={msg.tone || "info"} onClose={() => setMsg({})}>{msg.text}</Notice>
     </Section>
@@ -281,7 +486,7 @@ export function OwnAgent() {
         <details className="aa-advanced" data-testid="aa-agent-advanced" open={s && !s.local ? true : undefined}>
           <summary>{tx("Advanced")}</summary>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 10 }}>
-            <p className="ot-help" style={{ margin: 0 }}><Tx k={"Your own AI agent can read your plans, draft takeoffs and work on estimates here through the <0>opentakeoff</0> MCP server. It runs on your own AI subscription, and we charge nothing for that LLM. What it draws lands as pencil for you to review, and estimate changes wait for your approval here. Kentucky AI vision models and the Plan Indexer are billed per use to your company, as in the app."} c={[<b />]} /></p>
+            <p className="ot-help" style={{ margin: 0 }}><Tx k={"Your own AI agent can read your plans, draft takeoffs and work on estimates here through the <0>opentakeoff</0> MCP server. It runs on your own AI subscription, and we charge nothing for that LLM. What it draws lands as pencil for you to review, and estimate changes wait for your approval here. The local Plan Indexer and drawing tools run right on this computer."} c={[<b />]} /></p>
             {s && (
               <div className="aa-row">
                 {s.connected
@@ -331,15 +536,6 @@ export function OwnAgent() {
   );
 }
 
-function OtherSoftware() {
-  const a = useAccount();
-  return (
-    <Section id="aa-other" title={tx("Use Kentucky AI from other software")} sub={tx("Optional. OpenTakeoff itself never needs a key.")}>
-      <p className="ot-help" style={{ margin: 0 }}><Tx k={"For your own scripts or other tools, make an API key on Kentucky AI under <0>API keys</0>. Calls with it are billed to your company, like the app's."} c={[<a href="/marketplace?next=/ka/api-keys/" onClick={(e) => { e.preventDefault(); openPortal("/ka/api-keys/"); }} />]} /></p>
-    </Section>
-  );
-}
-
 function Privacy() {
   const [usage, change] = useDesktopUsage();
   if (!usage.available) return null;   // only the desktop app has anything to send
@@ -354,12 +550,10 @@ export default function AccountAiTab({ isAdmin, teams }) {
   const a = useAccount();
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }} data-testid="account-ai">
-      {/* everything runs through the signed-in account; a server that can't sign in has no Kentucky AI features */}
       {!a.loaded ? null : a.available ? <AccountCard isAdmin={isAdmin} teams={teams} />
-        : <Section id="aa-account" title={tx("Kentucky AI account")} sub={tx("This copy can't sign in to Kentucky AI, so paid features and AI are off here. Everything else works.")} />}
+        : <Section id="aa-account" title={tx("Google Cloud & Vertex AI")} sub={tx("Google sign-in is disabled in this environment. Manual takeoff, local plan indexing, and estimates still work.")} />}
       <AiModel isAdmin={isAdmin} />
       <OwnAgent />
-      <OtherSoftware />
       <Privacy />
     </div>
   );

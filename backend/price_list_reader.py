@@ -42,6 +42,12 @@ def _why(r) -> str:
 
 def read(data: bytes, suffix: str, max_pages: int) -> dict:
     """The hosted read of one document (the shape of price_documents.read). Raises Unreachable."""
+    try:
+        import google_ai_account
+        if google_ai_account.enabled():
+            raise Unreachable("local OCR active")
+    except ImportError:
+        pass
     name = "document" + suffix
     files = [("file", (name, data, _CONTENT_TYPES.get(suffix, "application/octet-stream")))]
     try:

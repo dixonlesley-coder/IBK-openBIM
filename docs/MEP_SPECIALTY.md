@@ -14,6 +14,7 @@ OpenTakeoff includes an integrated **iSystem MEP Engineering Specialty** spannin
 | **3D MEP Authoring & BIM** | [`frontend/src/lib/scene3dMep.js`](../frontend/src/lib/scene3dMep.js), [`frontend/src/suites/mep/editor3d/`](../frontend/src/suites/mep/editor3d/) | Three.js WebGL 2.0 3D authoring mode inside `View3D` with work-plane snapping, X/Y/Z axis-locked routing, auto-tee splitting, 6-plane section box, and 4 color modes (`service`, `pressure`, `velocity`, `issues`) |
 | **Offline DWG Converter** | [`backend/dwg_converter.py`](../backend/dwg_converter.py), [`backend/cad_to_pdf.py`](../backend/cad_to_pdf.py) | Offline `ODAFileConverter` auto-detection (`ODA_CONVERTER`, `{app_dir}/oda/`, Windows Program Files, `PATH`) converting `.dwg` to `.dxf` -> calibrated vector PDF |
 | **Local On-Device Plan & Spec Indexer** | [`backend/local_plan_indexer.py`](../backend/local_plan_indexer.py), [`backend/local_spec_indexer.py`](../backend/local_spec_indexer.py) | 100% local, offline drawing & CSI specification book indexer (`OTP_LOCAL_PLAN_INDEXER=1` by default) requiring zero registration or sign-in to `kentucky.ai` |
+| **Google Sign-In & Vertex AI (Gemini & Claude)** | [`backend/google_ai_account.py`](../backend/google_ai_account.py), [`backend/agent_runtime/vertex_provider.py`](../backend/agent_runtime/vertex_provider.py) | Google OAuth 2.0 loopback PKCE + 1-click local `gcloud` / Gemini CLI sign-in (`OTP_GOOGLE_AI=1` by default) driving both Gemini `2.5`/`3` and Vertex-hosted Claude `4.5`/`3.7` with zero API keys and zero `kentucky-ai.com` calls |
 
 ## 2. Persistence, Units & Coordinate Frames
 
@@ -46,17 +47,23 @@ Standards parameters live behind [`backend/mep_engine/standards/profile.py`](../
 - **Drawing Sets** ([`backend/local_plan_indexer.py`](../backend/local_plan_indexer.py)): Combines the Node/pdf.js open-source sheet & graph readers (`mcp/scripts/os_read_cli.mjs`), `pypdfium2` + SHX vector stroke lettering, vector door-swing WASM detection, optional on-device ONNX PP-OCRv5 when models exist locally, schedule/legend parsers, search unit indexing, and local `opentakeoff.project_record.v1` entity/link composition (`uid = "local-on-device"`), populating every store consumed by `plan_indexer_client.store_result` and `served_reading` (`query-table`, `page-text`, `page-ocr`, `placed("doors")`).
 - **CSI Specification Books** ([`backend/local_spec_indexer.py`](../backend/local_spec_indexer.py)): Parses native/OCR specification PDFs into validated `specifications.contracts.Generation` evidence trees via `specifications.structure.build` (CSI MasterFormat sections, `PART 1/2/3`, articles, clauses, cross-section references, and ASTM/NFPA/ASHRAE/ANSI standard citations).
 
-## 7. Windows Desktop Packaging Notes
+## 7. Google Sign-In & Google Cloud Vertex AI (Gemini & Claude — Zero API Keys)
+
+- Enabled out-of-the-box (`OTP_GOOGLE_AI=1` default), replacing `kentucky.ai` authentication across the entire application (`Assistant`, AI takeoff, drawing/schedule/pricelist extraction, VLM sheet views, floor/door/plan AI tasks, and mailbox classification).
+- **OAuth 2.0 Sign-In (No API Keys):** [`backend/google_ai_account.py`](../backend/google_ai_account.py) supports both Desktop OAuth 2.0 PKCE S256 browser loopback (`GOOGLE_OAUTH_CLIENT_ID` or configured in `Settings › Account & AI`) and 1-click sign-in from local developer credentials (`GOOGLE_APPLICATION_CREDENTIALS`, `~/.config/gcloud/application_default_credentials.json`, `%APPDATA%\gcloud\application_default_credentials.json`, `~/.gemini/oauth_creds.json`), storing tokens encrypted at rest via `SealedStore`.
+- **Gemini & Claude on Vertex AI:** [`backend/agent_runtime/vertex_provider.py`](../backend/agent_runtime/vertex_provider.py) provides a zero-dependency `httpx` Anthropic-compatible client supporting both **Google Gemini** (`gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-2.5-flash-lite`, `gemini-3-flash-preview`, `gemini-3.1-pro-preview` with thinking `thoughtSignature` replay) and **Vertex-hosted Anthropic Claude** (`claude-sonnet-4-5@20250929`, `claude-opus-4-5@20251101`, `claude-haiku-4-5@20251001`, `claude-3-7-sonnet@20250219`) plus any custom Vertex AI model ID.
+
+## 8. Windows Desktop Packaging Notes
 
 - [`desktop/requirements-desktop.in`](../desktop/requirements-desktop.in) declares `ifcopenshell>=0.8.0` and `trimesh>=4.0` alongside `backend/requirements.txt`. Before building offline desktop installers with `desktop/scripts/assemble-resources.ps1` or `desktop/scripts/assemble-resources.sh`, regenerate `desktop/requirements.lock` via `desktop/scripts/lock-python.sh` so PyPI wheel hashes for Windows `win_amd64`, macOS, and Linux are locked.
 - For `.dwg` CAD uploads on Windows, bundle `ODAFileConverter.exe` under `{app_dir}/oda/` or install ODA File Converter into `Program Files` (no configuration required).
 
-## 8. Verification Gates
+## 9. Verification Gates
 
 ```bash
-# 1. Backend Local Plan/Spec Indexer, MEP, Golden Oracle (5 buildings x 12 sections), IFC4/Clash & MCP/DWG suites
+# 1. Backend Google Vertex AI, Local Plan/Spec Indexer, MEP, Golden Oracle (5 buildings x 12 sections), IFC4/Clash & MCP/DWG suites
 cd backend
-PYTHONPATH=. python3 -m pytest tests/test_local_plan_indexer.py tests/test_mep_*.py tests/test_suites.py tests/test_project_suite_capabilities.py tests/test_trade_cost_codes.py tests/test_mcp_catalog_snapshot.py -q
+PYTHONPATH=. python3 -m pytest tests/test_google_vertex_ai.py tests/test_local_plan_indexer.py tests/test_mep_*.py tests/test_suites.py tests/test_project_suite_capabilities.py tests/test_trade_cost_codes.py tests/test_mcp_catalog_snapshot.py -q
 
 # 2. Frontend build + 2D/3D MEP & i18n Node unit suites
 cd ..

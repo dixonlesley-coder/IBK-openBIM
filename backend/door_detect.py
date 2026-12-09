@@ -71,9 +71,19 @@ def _ka():
         return None
 
 
+def _google_on() -> bool:
+    try:
+        import google_ai_account
+        return google_ai_account.enabled()
+    except ImportError:
+        return False
+
+
 def warm(slug_: str | None = None) -> None:
     """Start waking the door model's service before a run (kentucky_ai.warm_model). Never raises, never waits: a warm-up
     that cannot be sent leaves the run only as slow as a cold start."""
+    if _google_on():
+        return
     try:
         fn = getattr(_ka(), "warm_model", None)
         if fn is not None:
@@ -85,6 +95,8 @@ def warm(slug_: str | None = None) -> None:
 def mode() -> str:
     """'platform' (the door model through the company's Kentucky AI sign-in) or 'off' (OTP_DOOR_DETECT=off, a build
     without the platform client, or signed out)."""
+    if _google_on():
+        return "off"
     if os.getenv("OTP_DOOR_DETECT", "").strip().lower() == "off":
         return "off"
     ka = _ka()
@@ -139,6 +151,9 @@ def catalogue_row() -> dict | None:
 
 def status() -> dict:
     """Whether the door model can run: {available, reason?, message?}. Never raises."""
+    if _google_on():
+        return {"available": False, "reason": "off",
+                "message": "Using local vector and OCR door detection."}
     if mode() == "off":
         return {"available": False, "reason": "signed_out",
                 "message": "The door model runs on your company's Kentucky AI models; sign in to Kentucky AI to use it."}
@@ -237,6 +252,8 @@ def pair_leaves(leaves: list, px_per_ft: float) -> list:
 def predict(png: bytes, px_per_ft: float) -> dict:
     """POST /api/ka/v1/models/<slug>/predict -> {"boxes": [[x0, y0, x1, y1, score, class index]], "classes": [...], ...}
     (the model's doors and openings when it lists them, else its raw boxes). Raises DoorDetectError."""
+    if _google_on():
+        raise DoorDetectError(503, "hosted door detector is disabled when using Google Cloud Vertex AI")
     ka = _ka()
     if ka is None:
         raise DoorDetectError(503, "this build has no Kentucky AI platform client")

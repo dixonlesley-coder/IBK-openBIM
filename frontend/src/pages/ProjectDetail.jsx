@@ -1420,7 +1420,7 @@ export default function ProjectDetail() {
   const parserOn = !!aiSettings.parser;
   const canGenerate = docs.length > 0 && !uploading && claudeReady && parserOn;
   const generateWhy = !docs.length ? tx("Upload the plan set first")
-    : !claudeReady ? (ka.signed_in ? tx("Add Kentucky AI models first") : tx("Sign in to Kentucky AI to use AI features"))
+    : !claudeReady ? (ka.signed_in ? tx("Select a Google Cloud project first") : tx("Sign in with Google to use Gemini & Claude"))
     : !parserOn ? tx("Turn on “Draft scope from the drawings” under Reading options") : undefined;
   const panelTabs = [...STAGES, ...UTILITIES, MEP_UTILITY].map((s) => s.id).filter((key) => key === active || (visited.id === id && visited.tabs.includes(key)));
   const canEdit = ['estimator', 'lead', 'precon_manager'].includes(user?.role) && project.collaboration?.can_edit !== false;

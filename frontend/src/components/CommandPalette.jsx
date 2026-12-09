@@ -77,9 +77,8 @@ export default function CommandPalette({ open, onClose, onStartTour }) {
     }
     cmds.push({ id: "my", group: tx("Account"), icon: "user", label: tx("My settings"), hint: tx("Password, theme, my waste default"), run: () => nav("/settings#account") });
     if (isManager) cmds.push({ id: "company", group: tx("Account"), icon: "building", label: tx("Company settings"), hint: tx("Company details and logo"), run: () => nav("/settings#company") });
-    cmds.push({ id: "ai", group: tx("Account"), icon: "key", label: tx("AI & data"), hint: tx("What Kentucky AI reads, and backups"), run: () => nav("/settings#ai") });
-    cmds.push({ id: "account-ai", group: tx("Account"), icon: "sparkle", label: tx("Account & AI"), hint: tx("Your Kentucky AI account, the AI model and your own AI agent"), run: () => nav("/settings#account-ai") });
-    if (marketplaceOpenNow()) cmds.push({ id: "marketplace", group: tx("Account"), icon: "product", label: tx("Marketplace"), hint: tx("Kentucky AI extensions and models"), run: () => nav("/marketplace") });
+    cmds.push({ id: "ai", group: tx("Account"), icon: "key", label: tx("AI & data"), hint: tx("Google Cloud Vertex AI and backups"), run: () => nav("/settings#ai") });
+    cmds.push({ id: "account-ai", group: tx("Account"), icon: "sparkle", label: tx("Account & AI"), hint: tx("Google account, Vertex AI model and your own AI agent"), run: () => nav("/settings#account-ai") });
     // every look the workspace has, by name
     const look = getAppearance();
     for (const [v, label, icon] of [["light", "Light", "sun"], ["graphite", "Dark", "moon"], ["hud", "Deep dark", "moon"]]) {

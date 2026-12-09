@@ -44,9 +44,9 @@ console.log(`tour: ${steps.length} steps, every tab and spotlight current`);
 // Indexer that reads every sheet first, an AI takeoff run, labels (keep / fix / dismiss what it suggests) and the Assistant.
 // The first two sit on the dashboard, so the tour without a sample project still teaches them.
 const titled = (re) => steps.find((s) => re.test(s.title));
-for (const [re, what] of [[/Marketplace/, "the Marketplace"], [/Plan Indexer/, "the Plan Indexer"], [/AI takeoff/, "an AI takeoff run"], [/^Labels/, "labels"], [/Assistant/, "the Assistant"], [/automated takeoff/, "why the AI pieces matter"]]) {
+for (const [re, what] of [[/Google account & AI/, "Google account & AI"], [/Plan Indexer/, "the Plan Indexer"], [/AI takeoff/, "an AI takeoff run"], [/^Labels/, "labels"], [/Assistant/, "the Assistant"], [/automated takeoff/, "why the AI pieces matter"]]) {
   assert.ok(titled(re), `the tour has a step on ${what}`);
 }
-assert.equal(titled(/Marketplace/).path, '"/"', "the Marketplace step is on the dashboard (it survives the tour without a sample)");
+assert.equal(titled(/Google account & AI/).path, '"/"', "the Google account & AI step is on the dashboard (it survives the tour without a sample)");
 assert.equal(titled(/automated takeoff/).path, '"/"', "the why-step is on the dashboard");
-console.log("tour: teaches the Marketplace, Plan Indexer, AI takeoff, labels and the Assistant");
+console.log("tour: teaches Google account & AI, Plan Indexer, AI takeoff, labels and the Assistant");

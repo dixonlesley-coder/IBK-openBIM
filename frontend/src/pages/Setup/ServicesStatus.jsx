@@ -32,13 +32,13 @@ export default function ServicesStatus({ compact = false }) {
   const noCard = needsCard(useBilling());
   const rows = [
     {
-      id: "ai", label: "AI",
+      id: "ai", label: tx("AI"),
       status: !ka.loaded ? "progress" : models && !noCard ? "done" : "needs",
-      text: !ka.loaded ? tx("Checking…") : models && noCard ? <>{tx("Added — needs a card. It runs on Kentucky AI, billed to your company, once a card is on file.")}{" "}<AddCardButton className="ot-btn ot-btn-sm" /></>
-        : models ? tx("Runs on Kentucky AI, billed to your company. No key needed.")
-        : ka.error && !ka.signed_in ? <><Tx k={"Could not reach Kentucky AI. See <0>Account & AI</0>"} c={[<Link to="/settings#account-ai" className="ot-link" />]} />.</>
-        : !ka.signed_in ? <><Tx k={"Sign in to Kentucky AI to use AI features (<0>Account & AI</0>). Manual takeoff, pricing and bids work without it."} c={[<Link to="/settings#account-ai" className="ot-link" />]} /></>
-        : <>{tx("Your Kentucky AI account has no models yet.")}{" "}<AddFeatureAction feature="hosted_models" className="ot-btn ot-btn-sm" />{" "}{tx("Manual takeoff, pricing and bids work without them.")}</>,
+      text: !ka.loaded ? tx("Checking…") : models && noCard ? <>{tx("Needs setup. Check Google Cloud under Settings › Account & AI.")}{" "}<AddCardButton className="ot-btn ot-btn-sm" /></>
+        : models ? tx("Runs on Gemini and Claude through Google Cloud Vertex AI. No API keys needed.")
+        : ka.error && !ka.signed_in ? <><Tx k={"Could not check Google AI status. See <0>Account & AI</0>"} c={[<Link to="/settings#account-ai" className="ot-link" />]} />.</>
+        : !ka.signed_in ? <><Tx k={"Sign in with Google to use Gemini & Claude (<0>Account & AI</0>). Manual takeoff, pricing and bids work without it."} c={[<Link to="/settings#account-ai" className="ot-link" />]} /></>
+        : <>{tx("Select a Google Cloud project to enable Gemini & Claude.")}{" "}<AddFeatureAction feature="hosted_models" className="ot-btn ot-btn-sm" />{" "}{tx("Manual takeoff, pricing and bids work without them.")}</>,
     },
     {
       id: "indexer", label: tx("Plan Indexer"),

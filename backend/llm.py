@@ -52,9 +52,19 @@ _NO_FORCED_TOOL_MODELS = claude.NO_FORCED_TOOL_MODELS
 NO_AI_MESSAGE = claude.no_ai_message()
 
 
+def _google_on() -> bool:
+    try:
+        import google_ai_account
+        return google_ai_account.enabled()
+    except ImportError:
+        return False
+
+
 def route(task: Task) -> tuple[str, str]:
-    """Return (provider, model_id) for a task kind. Every task runs on Kentucky AI: the Assistant on the company's chosen
-    Marketplace model, every other task on its own model through the same client (claude.get_client)."""
+    """Return (provider, model_id) for a task kind."""
+    if _google_on():
+        from agent_runtime.provider_settings import selection
+        return "google_vertex", selection()["model"]
     if task == Task.ASSISTANT:
         from agent_runtime.provider_settings import selection
         chosen = selection()
@@ -63,8 +73,7 @@ def route(task: Task) -> tuple[str, str]:
 
 
 def assistant_client():
-    """The Assistant's model client: Kentucky AI's Chat Completions on the chosen model (claude.get_client), or None with
-    no credential (no AI in the app)."""
+    """The Assistant's model client (claude.get_client), or None with no credential (no AI in the app)."""
     return claude.get_client()
 
 
@@ -90,13 +99,19 @@ def _kentucky_token_refreshed() -> bool:
 
 
 def _kentucky_models() -> set:
-    """The model slugs in the company's My models (the last /v1/models answer)."""
+    """The model slugs available."""
+    if _google_on():
+        import google_ai_account
+        return {m["id"] for m in google_ai_account.VERTEX_MODELS}
     import kentucky_link
     return {str(r.get("id")) for r in kentucky_link.rows() if r.get("kind") != "extension" and r.get("id")}
 
 
 def _kentucky_vision() -> dict:
-    """{model slug: reads images} from the last /v1/models answer (capabilities.vision), for the models that say."""
+    """{model slug: reads images}."""
+    if _google_on():
+        import google_ai_account
+        return {m["id"]: True for m in google_ai_account.VERTEX_MODELS}
     import kentucky_link
     out = {}
     for r in kentucky_link.rows():
@@ -108,6 +123,8 @@ def _kentucky_vision() -> dict:
 
 def kentucky_client(model: str):
     """Kentucky AI's Chat Completions at ``/api/ka/v1``, billed to the company; None when signed out. Each call's own model= is sent, so extraction and chat keep their models."""
+    if _google_on():
+        return claude.get_client()
     from agent_runtime.provider_settings import kentucky_credential
     token, source = kentucky_credential()
     if not token and source != "account_offline":
@@ -136,19 +153,19 @@ def complete(
 ) -> Any:
     """Run a completion for ``task`` and return the provider response object.
 
-    The Kentucky AI client's Anthropic-shaped reply (``.content`` text / tool-use blocks, ``.stop_reason``,
+    Returns an Anthropic-shaped reply (``.content`` text / tool-use blocks, ``.stop_reason``,
     ``.usage``), whatever the model's family. Always logged via ai_log under ``log_kind`` (defaults to the task value)."""
     provider, model = route(task)
     model = _model or model
     kind = log_kind or task.value
 
-    if provider in ("anthropic", "kentucky"):
+    if provider in ("anthropic", "kentucky", "google_vertex"):
         client = assistant_client() if task == Task.ASSISTANT else claude.get_client()
         if client is None:
             raise RuntimeError(claude.no_ai_message())
         kwargs: dict[str, Any] = {"model": model, "max_tokens": max_tokens,
                                   "system": system, "messages": messages}
-        if thinking_off and (claude.hosted_enabled() or model in claude.NO_FORCED_TOOL_MODELS):
+        if thinking_off and provider != "google_vertex" and (claude.hosted_enabled() or model in claude.NO_FORCED_TOOL_MODELS):
             # 5.x models think by default; older self-host models keep their request as before
             kwargs["extra_body"] = claude.thinking_off(model)
         if tools:
@@ -171,7 +188,7 @@ def complete(
         answered = getattr(resp, "stop_reason", None) != "max_tokens" and any(
             getattr(b, "type", None) == "tool_use" for b in getattr(resp, "content", None) or [])
         if tool_choice and tool_choice.get("type") in ("tool", "any") and not answered and claude.step_up(model):
-            # Haiku could not answer a tool-forced task: Sonnet tries it once
+            # Light tier could not answer a tool-forced task: step up once
             return complete(task, system=system, messages=messages, max_tokens=max_tokens, tools=tools,
                             tool_choice=tool_choice, project_id=project_id, user=user,
                             log_kind=f"{kind}_step_up", thinking_off=thinking_off, _model=claude.step_up(model))

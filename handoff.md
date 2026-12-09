@@ -1,13 +1,13 @@
-# HANDOFF.md — IBK-openBIM: iSystem MEP Specialty + Bidirectional IFC4 + Full 3D Authoring + Local On-Device Plan Indexer
+# HANDOFF.md — IBK-openBIM: iSystem MEP Specialty + Bidirectional IFC4 + Full 3D Authoring + Local Plan Indexer + Google Sign-In (Vertex AI Gemini & Claude)
 
-> **Status: ALL 7 MILESTONES (M1 → M7) COMPLETE & VERIFIED**
+> **Status: ALL 8 MILESTONES (M1 → M8) COMPLETE & VERIFIED**
 > Updated after every milestone so any engineer or coding agent can verify, extend, or package the integrated platform with zero lost context.
 
 ---
 
 ## 1. Executive Summary & Repositories
 
-- **Canonical GitHub Repository:** `https://github.com/dixonlesley-coder/IBK-openBIM` (integrated OpenTakeoff AGPL-3.0 base + iSystem MEP Specialty + Bidirectional IFC4 + Full 3D Authoring + 100% Local On-Device Plan & Spec Indexer: Python 3.12 FastAPI + React 19 / Vite 8 / Three.js 0.186 + Tauri 2 + Node MCP Server)
+- **Canonical GitHub Repository:** `https://github.com/dixonlesley-coder/IBK-openBIM` (integrated OpenTakeoff AGPL-3.0 base + iSystem MEP Specialty + Bidirectional IFC4 + Full 3D Authoring + 100% Local On-Device Plan & Spec Indexer + Google Sign-In for Gemini & Claude via Google Cloud Vertex AI: Python 3.12 FastAPI + React 19 / Vite 8 / Three.js 0.186 + Tauri 2 + Node MCP Server)
 - **Local Checkout:** [`/home/antigravity/opentakeoff`](file:///home/antigravity/opentakeoff)
 - **Developer Architecture Guide:** [`docs/MEP_SPECIALTY.md`](file:///home/antigravity/opentakeoff/docs/MEP_SPECIALTY.md)
 
@@ -24,6 +24,7 @@
 | **M5 — Plan-to-MEP AI Bridge, 22 MCP Tools & Windows Packaging** | `backend/mep_plan_bridge.py` (`linear_networks`, `grids`, `riser_diagrams`, `symbol_sweep` -> idempotent pencil MEP) · `backend/mep_mcp_tools.py` (22 read/pencil/BIM/solve tools in `agent_tools.py` & `mcp/app/catalog.snapshot.json`) · Offline Windows `ODAFileConverter` (`dwg_converter.py` + `cad_to_pdf.py`) · `requirements.txt` & `desktop/requirements-desktop.in` | **DONE** | `10/10` `test_mep_mcp_plan_dwg.py` + `259/259` OpenTakeoff MCP/security/license/CAD/paid-gate pytest suites + `110/110` `mcp/test/unit/*.mjs` + `1/1` `os_parity.e2e.test.mjs` + `12/12` desktop release/lock tests |
 | **M6 — 2D Advanced Actions, US IPC/NEC Profile, Live WebGL E2E & CI Workflows** | `geometry/run_straighten.py` + `orchestrator/mep_actions.py` (`straighten`, `auto-place-terminals`, `duplicate-floor` + 2D Straighten preview bar & Grid tool `A`) · Pluggable US/International `standards/us_ipc_nec.py` (`sni_puil` + `us_ipc_nec`) · Live Chromium + WebGL 2.0 E2E (`e2e/mep-ifc4-3d-e2e.mjs`) · Updated `.github/workflows/{ci,desktop}.yml` & `docs/MEP_SPECIALTY.md` | **DONE** | `16/16` `test_mep_us_profile.py` & `test_mep_actions_straighten.py` + Live Chromium/WebGL 2.0 `e2e/mep-ifc4-3d-e2e.mjs` (`0 pageerrors`) + `check_doc_links.mjs` + `leak_scan.sh` + `check_paid_code.py` |
 | **M7 — 100% Local On-Device Plan & Spec Indexer (Zero `kentucky.ai` Registration)** | `backend/local_plan_indexer.py` (drawing pages, sheet titles/numbers, scales, schedules/tables, rooms, tags, callouts, legends, WASM door swings, optional local ONNX OCR, search units, `opentakeoff.project_record.v1` synthesis & refresh, local `query-table`/`page-text`/`page-ocr` query answering) · `backend/local_spec_indexer.py` (local CSI MasterFormat `Generation` builder) · Seamless default-on `OTP_LOCAL_PLAN_INDEXER=1` routing across `ka_account.py`, `kentucky_ai.py`, `plan_reading.py`, `plan_indexer_client.py`, and `served_reading.py` (desktop `OTP_DESKTOP=1` & MCP require zero Kentucky AI sign-in) | **DONE** | `3/3` full E2E `test_local_plan_indexer.py` (`0` outbound calls to `kentucky-ai.com`) + `110/110` upstream plan-index/served-reading/paid-gate/kentucky-ai/os-free-readers tests + `check_paid_code: 0 problem(s)` |
+| **M8 — Google Sign-In & Google Cloud Vertex AI (Gemini & Claude, Zero Kentucky AI, Zero API Keys)** | `backend/google_ai_account.py` (default-on `OTP_GOOGLE_AI=1`, loopback PKCE OAuth 2.0 + 1-click local `gcloud` ADC / Gemini CLI detection & sign-in, Cloud Resource Manager project discovery, `SealedStore` encrypted config/session, zero API keys) · `backend/agent_runtime/vertex_provider.py` (zero-dependency `httpx` Anthropic-compatible `.messages.create()` & `.messages.stream()` adapter for Vertex AI Gemini `2.5`/`3` w/ `thoughtSignature` replay + Vertex AI Claude `4.5`/`3.7` `:rawPredict`/`:streamRawPredict`) · Wired every AI call (`ka_account_api.py`, `kentucky_ai.py`, `provider_settings.py`, `provider_api.py`, `claude.py`, `llm.py`, `agent_core/loop.py`, `price_list_reader.py`, `views_vlm.py`, `floor_model.py`, `door_detect.py`, `plan_models.py`, `mailboxes/oauth.py`) · Replaced Kentucky AI across React UI (`Assistant.jsx`, `Composer.jsx`, `AccountAiTab.jsx`, `AccountChip.jsx`, `Shell.jsx`, etc.) & all 17 locale catalogs | **DONE** | `9/9` `test_google_vertex_ai.py` + `402/402` backend verification suite + `389/389` Node `scripts/test_*.mjs` suites + `i18n ok` (`10,992` keys, `0` hardcoded strings) + Live Chromium DOM audit (`0` `"Kentucky AI"` strings, `0` `pageerror`s) |
 
 ---
 
@@ -38,7 +39,8 @@ Framework-free, strict SI internal quantities (`units.py`), dual `snake_case` + 
 - **PUIL Electrical Suite (`electrical/`):** `catalog_data/{abb,chint,legrand,ls,mitsubishi,schneider,cables}.json` (534 parts), `catalog.py`, `cable_family.py`, `model.py`, `compute.py`, `sizing.py`, `fault.py`, `sources.py`, `supply_design.py`, `genset_backup.py`, `advanced_study.py`, `power_oneline.py`, `panel_results.py`, `results.py`, `topology.py`, `connectivity.py`, `control/{motor_flc,starting,starter,contactor,vfd,control_gear,pump_control}.py`, `earthing.py`, `electrode.py`, `busbar.py`, `lightning.py`, `spd.py`, `harmonics.py`, `arc_flash.py`, `power_factor.py`, `metering.py`, `containment.py`, `enclosure.py`, `ups.py`, `bom.py`, `advanced_bom.py`, `costing.py`, `quotation.py`, `commercial_export.py`, `mep_sync.py`.
 - **Orchestrator & Reports (`orchestrator/`, `report/`):** `project_solver.py` (`solve_project`), `mep_actions.py`, `design_issues.py`, `_feed.py`, `calc_report.py`, `electrical_calc_report.py`, `pdf_renderer.py` (ReportLab), `riser_tags.py`, `riser_layout.py`, `sld_layout.py`, `report_strings.py`, `report_blocks.py`, `number_format.py`.
 
-### B. Bidirectional IFC4, Local Plan/Spec Indexer & OpenTakeoff Backend Bridges (`backend/`)
+### B. Google Sign-In + Vertex AI, Bidirectional IFC4, Local Plan/Spec Indexer & OpenTakeoff Backend Bridges (`backend/`)
+- `google_ai_account.py` & `agent_runtime/vertex_provider.py` (Google Sign-In OAuth 2.0 loopback PKCE + 1-click local `gcloud` ADC / Gemini CLI detection, Cloud Resource Manager project discovery, `SealedStore` encrypted config & session, and zero-dependency `httpx` Vertex AI Gemini `2.5`/`3` + Anthropic Claude `4.5`/`3.7` adapter; zero API keys and zero `kentucky-ai.com` calls)
 - `local_plan_indexer.py` & `local_spec_indexer.py` (100% local on-device Plan, Project Record & CSI Specification Book Indexer, `OTP_LOCAL_PLAN_INDEXER=1` default, wired into `ka_account.py`, `kentucky_ai.py`, `plan_reading.py`, `plan_indexer_client.py`, and `served_reading.py`)
 - `mep_ifc/arch_import.py`, `mep_ifc/mep_import.py`, `mep_ifc/ifc_export.py`, `mep_ifc/mesh_cache.py`
 - `mep_api.py` (`/api/mep/suites`, `/api/projects/{id}/mep`, `/import-mechx`, `/export-mechx`, `/solve`, `/sync-duties`, `/seed-from-takeoff`, `/push-estimate`, `/import-pricelist`, `/export/calc-report`, `/actions/{straighten,auto-place-terminals,duplicate-floor}`)
@@ -49,8 +51,9 @@ Framework-free, strict SI internal quantities (`units.py`), dual `snake_case` + 
 - `dwg_converter.py` + `cad_to_pdf.py` (offline Windows `ODAFileConverter` auto-detection for `.dwg` uploads)
 - `money.py` (IDR `Rp` & USD `$` formatting), `suites/registry.py` (`MEP_DEFINITIONS`, `mep_catalog()`), `suites/{hvac,fire_protection}/__init__.py`
 
-### C. React 2D MEP Suite, Bahasa Indonesia & Full 3D Authoring Mode (`frontend/src/`)
-- `locales/id.json` + `i18n/index.js` (`Bahasa Indonesia` + 100% `en`/`es`/`fr` key completeness)
+### C. React 2D MEP Suite, Google Cloud / Vertex AI UI, Bahasa Indonesia & Full 3D Authoring Mode (`frontend/src/`)
+- `components/assistant/{Assistant.jsx,Composer.jsx}`, `components/{AccountAiTab.jsx,AccountChip.jsx,FirstRunAccount.jsx,PaidFeatureLocked.jsx,Shell.jsx}` (**Sign in with Google** + 1-click local `gcloud` / Gemini CLI login + Google Cloud project/region selector + Vertex AI Gemini & Claude model selector)
+- `locales/id.json` + `i18n/index.js` (`Bahasa Indonesia` + 100% `en`/`es`/`fr` key completeness across `10,992` keys)
 - `suites/mep/`: `mepApi.js`, `mepGeometry.js`, `useMepCanvas.js`, `mepStyles.css`, `MepCanvasOverlay.jsx` (with Straighten preview & Grid tool `A`), `MepHeatmapOverlay.jsx` (View #1), `MepInspector.jsx` (with `ResultCard`s, Auto-Place Diffusers, and Push BOM to Estimate), `MepWorkspaceStage.jsx`, `MepBuildingTab.jsx`, `MepRiserTab.jsx` (View #2), `MepElectricalSldTab.jsx` (View #3), `MepIssuesTab.jsx` (View #4)
 - `lib/scene3dMep.js` + `suites/mep/editor3d/{Mep3DAuthoringView.jsx,workPlane3d.js,routing3d.js,sectionBox3d.js}` + `components/View3D.jsx` (`Takeoff 3D` | `MEP 3D Authoring & BIM` switcher)
 
@@ -59,9 +62,10 @@ Framework-free, strict SI internal quantities (`units.py`), dual `snake_case` + 
 ## 4. Verification & Packaging Commands
 
 ```bash
-# 1. All Python Local Plan/Spec Indexer, MEP, Golden Oracles (5 buildings x 12 sections), US Profile, Actions, Electrical, IFC4/Clash, MCP & OpenTakeoff Regression Suites
+# 1. All Python Google Sign-In / Vertex AI, Local Plan/Spec Indexer, MEP, Golden Oracles (5 buildings x 12 sections), US Profile, Actions, Electrical, IFC4/Clash, MCP & OpenTakeoff Regression Suites
 cd backend
 PYTHONPATH=. python3 -m pytest \
+  tests/test_google_vertex_ai.py \
   tests/test_local_plan_indexer.py \
   tests/test_mep_*.py \
   tests/test_suites.py \
@@ -69,7 +73,7 @@ PYTHONPATH=. python3 -m pytest \
   tests/test_trade_cost_codes.py \
   tests/test_mcp_catalog_snapshot.py \
   tests/test_paid_code_removed.py \
-  tests/test_license_gate.py -q
+  tests/test_no_server_ai_keys.py -q
 
 # 2. Frontend Vite Build + All 3D/2D/i18n Node Suites + MCP Server Parity + Live Chromium/WebGL E2E
 cd ..

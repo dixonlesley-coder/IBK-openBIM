@@ -10,14 +10,27 @@ from deps import current_user, require_auth
 router = APIRouter()
 
 
+def _google_on() -> bool:
+    try:
+        import google_ai_account
+        return google_ai_account.enabled()
+    except ImportError:
+        return False
+
+
 class ProviderBody(BaseModel):
     model_config = ConfigDict(extra="allow")
-    provider: Literal["kentucky"] | str
+    provider: Literal["kentucky", "google_vertex"] | str
     model: str | None = None
 
 
 def admin(request):
-    if current_user(request).get("role") != "precon_manager":
+    user = current_user(request)
+    if _google_on():
+        import local_mode
+        if local_mode.enabled() or user.get("role") in ("precon_manager", "owner"):
+            return
+    if user.get("role") != "precon_manager":
         raise HTTPException(403, "Only a signed-in account admin can configure the assistant provider")
 
 
@@ -30,6 +43,14 @@ def provider_status(_: None = Depends(require_auth)):
 def configure_provider(body: ProviderBody, request: Request, _: None = Depends(require_auth)):
     admin(request)
     extra = set((body.model_extra or {}).keys())
+    if _google_on():
+        if body.provider not in ("google_vertex", "kentucky") or extra & {"key", "api_key", "token"}:
+            raise HTTPException(
+                409,
+                "No API keys are used: sign in with Google under Settings → Account & AI to run Gemini and Claude on Vertex AI.",
+            )
+        provider_settings.set_provider(body.provider, model=body.model)
+        return provider_settings.status()
     if body.provider != "kentucky" or extra & {"key", "api_key", "token"}:
         raise HTTPException(409, "The app takes no AI key: AI runs through Kentucky AI, billed to your company. "
                                  "Sign in under Settings → Account & AI.")

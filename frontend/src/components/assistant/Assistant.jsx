@@ -16,10 +16,7 @@ import { useAuth } from "../../auth.jsx";
 import { useProduct } from "../../product.jsx";
 import { api } from "../../api.js";
 import AgentCorrectionPermission from "../AgentCorrectionPermission.jsx";
-import { AddFeatureAction } from "../PaidFeatureLocked.jsx";
-import AddCardCard from "../AddCardCard.jsx";
-import { needsCard, useBilling } from "../../lib/billing.js";
-import { useMarketplaceOpen } from "../../lib/marketplace.js";
+import { refreshAccount, startSignIn } from "../../lib/account.js";
 import { refreshKentuckyExtensions, usePaidFeatures } from "../../hooks/useKentuckyExtensions.js";
 import { hostedModelsReady } from "../../lib/kaAccess.js";
 import { clampWidth, DEFAULT_W } from "../../lib/assistantFrame.js";
@@ -83,6 +80,148 @@ const floorSignal = (ev, projectId) => {
     window.dispatchEvent(new CustomEvent("otp:floor-preview", { detail: { projectId } }));
 };
 
+function GoogleSetupCard({ projectId, ka, launch }) {
+  const nav = useNavigate();
+  const [gcfg, setGcfg] = useState(null);
+  const [projects, setProjects] = useState([]);
+  const [projInput, setProjInput] = useState("");
+  const [clientIdInput, setClientIdInput] = useState("");
+  const [showOauthForm, setShowOauthForm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const loadCfg = useCallback(async () => {
+    const cfg = await api.googleConfig().catch(() => null);
+    if (!cfg) return;
+    setGcfg(cfg);
+    if (cfg.client_id) setClientIdInput((old) => old || cfg.client_id);
+    const detected = cfg.project_id || cfg.local_cli?.detected_project_id || "";
+    if (detected) setProjInput((old) => old || detected);
+    if (ka.signed_in || cfg.signed_in) {
+      api.googleProjects().then((r) => {
+        const list = r?.projects || [];
+        setProjects(list);
+        if (!detected && list.length === 1) setProjInput((old) => old || list[0].project_id);
+      }).catch(() => {});
+    }
+  }, [ka.signed_in]);
+
+  useEffect(() => { loadCfg(); }, [loadCfg]);
+
+  const saveProject = async () => {
+    const pid = projInput.trim();
+    if (!pid) return;
+    setBusy(true); setErr("");
+    try {
+      await api.saveGoogleConfig({ project_id: pid });
+      await refreshAccount(true);
+      await refreshKentuckyExtensions();
+    } catch (e) { setErr(e?.message || tx("Could not save Google Cloud project.")); }
+    setBusy(false);
+  };
+
+  const localSignIn = async () => {
+    setBusy(true); setErr("");
+    try {
+      await api.googleLocalSignIn();
+      await refreshAccount(true);
+      await refreshKentuckyExtensions();
+    } catch (e) { setErr(e?.message || tx("Could not sign in with local Google credentials.")); }
+    setBusy(false);
+  };
+
+  const googleSignIn = async () => {
+    setErr("");
+    if (gcfg && !gcfg.oauth_configured) {
+      setShowOauthForm((v) => !v);
+      return;
+    }
+    try {
+      await startSignIn("signin");
+    } catch (e) {
+      if (String(e?.detail?.code || "").startsWith("oauth_client_missing")) {
+        setShowOauthForm(true);
+      } else {
+        setErr(e?.message || tx("Could not start Google Sign-In."));
+      }
+    }
+  };
+
+  const saveOauthAndSignIn = async () => {
+    const cid = clientIdInput.trim();
+    const pid = projInput.trim();
+    if (!cid && !pid) return;
+    setBusy(true); setErr("");
+    try {
+      await api.saveGoogleConfig({ ...(cid ? { client_id: cid } : {}), ...(pid ? { project_id: pid } : {}) });
+      await loadCfg();
+      if (cid) await startSignIn("signin");
+    } catch (e) { setErr(e?.message || tx("Could not save Google OAuth settings.")); }
+    setBusy(false);
+  };
+
+  return (
+    <div className="as-nokey" data-testid="assistant-google-setup">
+      <ScanStar size={40} reach={2.4} rows={15} working className="as-hello-star" title={tx("OpenTakeoff assistant")} />
+      {ka.signed_in ? (
+        <>
+          <h3>{tx("Choose a Google Cloud project")}</h3>
+          <p>{tx("You're signed in with Google. Select or enter your Google Cloud project ID to run Gemini and Claude through Vertex AI.")}</p>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%" }}>
+            {projects.length > 0 && (
+              <select className="ot-input" aria-label={tx("Google Cloud project")} value={projInput} onChange={(e) => setProjInput(e.target.value)}>
+                <option value="">{tx("Select a project…")}</option>
+                {projects.map((p) => (
+                  <option key={p.project_id} value={p.project_id}>{p.name ? `${p.name} (${p.project_id})` : p.project_id}</option>
+                ))}
+              </select>
+            )}
+            <input className="ot-input" type="text" placeholder={tx("my-gcp-project-id")} aria-label={tx("Google Cloud project ID")}
+              value={projInput} onChange={(e) => setProjInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && projInput.trim()) saveProject(); }} />
+            <button type="button" className="as-btn as-btn-primary" disabled={busy || !projInput.trim()} onClick={saveProject}>
+              {busy ? tx("Saving…") : tx("Save & enable AI")}
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <h3>{tx("Sign in with Google")}</h3>
+          <p>{tx("Sign in with your Google Cloud account to use Gemini and Claude (via Vertex AI) for the assistant, AI takeoff, plan reading and bid review — no API keys needed.")}</p>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {gcfg?.local_cli?.available && (
+              <button type="button" className="as-btn as-btn-primary" disabled={busy} onClick={localSignIn}>
+                {busy ? tx("Signing in…") : tx("Sign in with local Google / Gemini CLI")}
+              </button>
+            )}
+            <button type="button" className={gcfg?.local_cli?.available ? "as-btn" : "as-btn as-btn-primary"} disabled={busy} onClick={googleSignIn}>
+              {tx("Sign in with Google")}
+            </button>
+          </div>
+          {showOauthForm && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%", marginTop: 4 }}>
+              <input className="ot-input" type="text" placeholder="xxxx.apps.googleusercontent.com" aria-label={tx("Google OAuth Client ID")}
+                value={clientIdInput} onChange={(e) => setClientIdInput(e.target.value)} />
+              <input className="ot-input" type="text" placeholder={tx("my-gcp-project-id")} aria-label={tx("Google Cloud project ID")}
+                value={projInput} onChange={(e) => setProjInput(e.target.value)} />
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <button type="button" className="as-btn as-btn-primary" disabled={busy || (!clientIdInput.trim() && !projInput.trim())} onClick={saveOauthAndSignIn}>
+                  {busy ? tx("Saving…") : tx("Save & sign in")}
+                </button>
+                <button type="button" className="as-link-btn" onClick={() => nav("/settings#account-ai")}>{tx("Open Settings › Account & AI")}</button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {err && <p className="as-muted" role="alert" style={{ color: "var(--c-danger)" }}>{err}</p>}
+      <p className="as-muted">{tx("Have your own AI subscription? Connect your agent to the MCP server instead.")}</p>
+      <p className="as-muted">{tx("Measuring on the canvas, conditions, estimates and exports work without it.")}</p>
+      {projectId && <button type="button" className="as-btn as-btn-quiet" onClick={() => launch({})}>{tx("Open AI takeoff")}</button>}
+    </div>
+  );
+}
+
 export default function Assistant() {
   const prod = useProduct();
   const { user, isManager } = useAuth();
@@ -102,16 +241,10 @@ export default function Assistant() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(false);   // busy only replaying a saved run: the composer still sends
-  // In-app AI runs on Kentucky AI models only (GET /api/ka/account features.hosted_models). A turn the backend answers
-  // no_key (its code for "no hosted models") marks them missing until the account is read again.
   const ka = usePaidFeatures();
   const [modelsRefused, setModelsRefused] = useState(false);
   useEffect(() => { setModelsRefused(false); }, [ka]);
   const keyState = !ka.loaded ? "unknown" : hostedModelsReady(ka) && !modelsRefused ? "ok" : "missing";   // unknown | ok | missing
-  // models added but no card on file (the platform says so): the "add a card" card instead of an input that would fail
-  const billing = useBilling();
-  const marketOpen = useMarketplaceOpen();
-  const cardMissing = keyState === "ok" && needsCard(billing);
   const [online, setOnline] = useState(() => navigator.onLine !== false);
   const [notice, setNotice] = useState("");
   const [speaking, setSpeaking] = useState(false);
@@ -983,27 +1116,8 @@ export default function Assistant() {
       <div className="as-scroll" ref={scrollRef} onScroll={onScroll} role="log" aria-live="off" aria-label={tx("Conversation")} aria-busy={busy || undefined}>
         {turns.length === 0 && (
           <div className="as-empty">
-            {cardMissing || (noKey && ka.signed_in && marketOpen) ? (
-              <div className="as-nokey as-nocard" data-testid="assistant-needs-card">
-                <AddCardCard kind={cardMissing ? "assistant" : "models"} />
-                <p className="as-muted">{tx("Have your own AI subscription? Connect your agent to OpenTakeoff's MCP server instead.")}</p>
-                {projectId && <button type="button" className="as-btn as-btn-quiet" onClick={() => launch({})}>{tx("Open AI takeoff")}</button>}
-              </div>
-            ) : noKey ? (
-              <div className="as-nokey">
-                <ScanStar size={40} reach={2.4} rows={15} working className="as-hello-star" title={tx("OpenTakeoff assistant")} />
-                {ka.signed_in ? <>
-                  <h3>{tx("Add Kentucky AI models")}</h3>
-                  <p>{tx("The assistant runs on your company's Kentucky AI models. There is no key to add.")}</p>
-                </> : <>
-                  <h3>{tx("Sign in to Kentucky AI")}</h3>
-                  <p>{tx("Sign in to Kentucky AI to use AI features. The assistant runs on your company's Kentucky AI account; there is no key to add.")}</p>
-                </>}
-                <AddFeatureAction feature="hosted_models" className="as-btn as-btn-primary" />
-                <p className="as-muted">{tx("Have your own AI subscription? Connect your agent to OpenTakeoff's MCP server instead.")}</p>
-                <p className="as-muted">{tx("Measuring on the canvas, conditions, estimates and exports work without it.")}</p>
-                {projectId && <button type="button" className="as-btn as-btn-quiet" onClick={() => launch({})}>{tx("Open AI takeoff")}</button>}
-              </div>
+            {noKey ? (
+              <GoogleSetupCard projectId={projectId} ka={ka} launch={launch} />
             ) : (
               <>
                 <div className="as-hello">
@@ -1115,7 +1229,7 @@ export default function Assistant() {
         </div>
       )}
 
-      <Composer ref={composerRef} busy={busy && !restoring} disabled={!online} noKey={noKey ? { signedOut: !ka.signed_in } : cardMissing ? { needsCard: true } : null} speaking={speaking} holdVoice={!open} dropping={dropping}
+      <Composer ref={composerRef} busy={busy && !restoring} disabled={!online} noKey={noKey ? { signedOut: !ka.signed_in } : null} speaking={speaking} holdVoice={!open} dropping={dropping}
         placeholder={projectId ? tx("Ask about this project — / for requests, @ for a sheet") : tx("Ask about rates, imports or assemblies…")}
         onSend={({ text, attachments, mentions }) => send({ text, attachments, mentions })} onStop={stop} onNotice={setNotice}
         getMentionSources={projectId ? getMentionSources : null} onEditLast={editLast} editing={editingLast} onPlanFiles={onComposerPlans}

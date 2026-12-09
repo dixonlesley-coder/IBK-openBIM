@@ -52,6 +52,30 @@ How to work:
 - Reply briefly in plain words: the answer first, with numbers and units, then where it came from (sheet, schedule or spec section)."""
 
 
+def _google_on() -> bool:
+    try:
+        import google_ai_account
+        return google_ai_account.enabled()
+    except ImportError:
+        return False
+
+
+def system_prompt() -> str:
+    if not _google_on():
+        return SYSTEM
+    return (
+        SYSTEM
+        .replace(
+            "- If a tool says a paid feature is locked (for example the Plan Indexer), tell the person plainly which feature is needed and that it is added in the Marketplace. Never guess the answer instead.",
+            "- The Plan Indexer is built in locally; if an AI feature requires Google Sign-In or a Google Cloud project, tell the person plainly to configure it in Settings → Account & AI. Never guess the answer instead.",
+        )
+        .replace(
+            "- Kentucky AI models and the Plan Indexer are billed per use to the company: when you run one on several sheets, say so in one line while the work runs, as a statement, not a question. Only a tool result that actually stops for approval (run_model's needs_confirmation, an awaiting_approval card) is put to the person, once.",
+            "- In-app AI runs on your Google Cloud Vertex AI account (Gemini & Claude), and the Plan Indexer runs locally on your computer. Only a tool result that actually stops for approval (run_model's needs_confirmation, an awaiting_approval card) is put to the person, once.",
+        )
+    )
+
+
 def _client(model_override=None):
     import llm
     client = llm.assistant_client()
@@ -453,7 +477,7 @@ def run(message: str, history, ctx: Context, *, client=None, model: str = "", on
                                  + reg.named_in(recent)))
     from agent_core import vision
     blind = not vision.sees_images(model or getattr(client, "model", ""))     # a text-only model is offered no image tools
-    system = SYSTEM
+    system = system_prompt()
     if reg.models:
         added = [e for e in reg.models.values() if e.access == "use"]
         system += (f"\n\nThe company has {len(added)} AI model(s) in My models"
@@ -636,9 +660,12 @@ def run(message: str, history, ctx: Context, *, client=None, model: str = "", on
     if cards_open:
         reply = _approval_reply(reply, actions, cards=len(cards_open))
     if locked and "plan indexer" not in reply.lower():
-        reply += ("\n\nPart of this read needs the Plan Indexer on your Kentucky AI account (Add Plan Indexer in the "
-                  "Marketplace): scanned sheets, schedule-to-tag linking, rooms, the project record and spec books. "
-                  "The sheets' own text layer and linework are read free.")
+        if _google_on():
+            reply += "\n\nPart of this read requires Google Sign-In and a Google Cloud project in Settings → Account & AI."
+        else:
+            reply += ("\n\nPart of this read needs the Plan Indexer on your Kentucky AI account (Add Plan Indexer in the "
+                      "Marketplace): scanned sheets, schedule-to-tag linking, rooms, the project record and spec books. "
+                      "The sheets' own text layer and linework are read free.")
     return {"reply": reply.strip(), "actions": actions, "stopped": False, "suggestions": [], "usage": usage,
             "project_id": opened, "route": {"name": "agent_core", "rounds": usage["rounds"]}}
 

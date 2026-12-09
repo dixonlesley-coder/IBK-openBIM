@@ -73,6 +73,15 @@ FEATURES: dict[str, dict] = {
 # (its reads are billed as ordinary model use, owner 2026-12-01): on for every company unless it removed it in My models.
 FREE_WITH_MODELS = frozenset({"hosted_models"})
 SIGN_IN_URL = "/marketplace"
+GOOGLE_SIGN_IN_URL = "/settings#account-ai"
+
+
+def _google_on() -> bool:
+    try:
+        import google_ai_account
+        return google_ai_account.enabled()
+    except ImportError:
+        return False
 
 
 def base_url() -> str:
@@ -96,6 +105,8 @@ EXTENSION_PAGES = frozenset({"plan-indexer", "teams", "mail-ingestion", "cloud-b
 
 
 def add_url(feature: str) -> str:
+    if _google_on():
+        return GOOGLE_SIGN_IN_URL
     if feature in FREE_WITH_MODELS:
         return f"{base_url()}/ka/models/"
     ext = FEATURES.get(feature, {}).get("id", feature)
@@ -104,17 +115,26 @@ def add_url(feature: str) -> str:
 
 def access_token() -> str:
     """The current credential ('' when there is none)."""
+    if _google_on():
+        import google_ai_account
+        return google_ai_account.access_token()
     import kentucky_link
     return kentucky_link.api_key()
 
 
 def signed_in_now() -> bool:
+    if _google_on():
+        import google_ai_account
+        return google_ai_account.signed_in()
     import kentucky_link
     key, source = kentucky_link.credential()
     return bool(key) or source == "account_offline"
 
 
 def _profile() -> dict:
+    if _google_on():
+        import google_ai_account
+        return google_ai_account.account_dict() or {}
     try:
         import ka_account
         return dict((ka_account.token_store().load() or {}).get("profile") or {})
@@ -125,23 +145,42 @@ def _profile() -> dict:
 def can_add_paid() -> bool:
     """May this person add or remove paid features (``company.can_add_paid`` on /app/me/)? Every member may USE what
     the company has; only the add actions follow this. Unknown reads as not allowed."""
+    if _google_on():
+        return True
     return bool(_profile().get("can_add_paid"))
+
+
+def _google_locked_copy(feature: str, signed_in: bool) -> tuple[str, str]:
+    if feature in ("hosted_models", "mail_ingestion"):
+        title = "Choose a Google Cloud project" if signed_in else "Sign in with Google"
+        msg = "Sign in with Google and choose a Google Cloud project in Settings → Account & AI to use Gemini & Claude."
+        return title, msg
+    meta = FEATURES.get(feature, {"title": "Sign in with Google", "message": ""})
+    return (meta["title"] if signed_in else "Sign in with Google"), meta["message"]
 
 
 class PaidFeatureLocked(Exception):
     """A paid feature is not available: signed out, or the company does not have it."""
 
     def __init__(self, feature: str, message: str = "", *, signed_in: bool | None = None, code: str = ""):
-        meta = FEATURES.get(feature, {"title": "Add this Kentucky AI feature", "message": ""})
         self.feature = feature
         self.code = code     # the platform's own error code when it refused (spend_limit, payment_required, ...)
         self.signed_in = signed_in_now() if signed_in is None else signed_in
-        self.title = meta["title"] if self.signed_in else "Sign in to Kentucky AI"
-        self.message = message or meta["message"]
+        if _google_on():
+            title, default_msg = _google_locked_copy(feature, self.signed_in)
+            self.title = title
+            self.message = message or default_msg
+        else:
+            meta = FEATURES.get(feature, {"title": "Add this Kentucky AI feature", "message": ""})
+            self.title = meta["title"] if self.signed_in else "Sign in to Kentucky AI"
+            self.message = message or meta["message"]
         super().__init__(self.message)
 
     def detail(self, return_to: str = "") -> dict:
-        sign_in = SIGN_IN_URL + (f"?{urlencode({'return_to': return_to})}" if return_to else "")
+        if _google_on():
+            sign_in = f"/settings?{urlencode({'return_to': return_to})}#account-ai" if return_to else GOOGLE_SIGN_IN_URL
+        else:
+            sign_in = SIGN_IN_URL + (f"?{urlencode({'return_to': return_to})}" if return_to else "")
         return {"code": "paid_feature_locked", "feature": self.feature, "title": self.title, "message": self.message,
                 "signed_in": self.signed_in, "add_url": add_url(self.feature), "sign_in_url": sign_in,
                 "can_add_paid": can_add_paid()}
@@ -176,6 +215,19 @@ def _local_plan_indexer_on() -> bool:
 
 def me(force: bool = False) -> dict:
     """``{"signed_in", "account", "features", "teams", "error"}`` from the credential and the company's extensions."""
+    if _google_on():
+        import google_ai_account
+        signed_in = google_ai_account.signed_in()
+        ai_ready = google_ai_account.ready()
+        features = {
+            "plan_indexer": _local_plan_indexer_on() and not _off("plan_indexer"),
+            "hosted_models": ai_ready and not _off("hosted_models"),
+            "mail_ingestion": ai_ready and not _off("mail_ingestion"),
+            "teams": False,
+            "cloud_backup": False,
+        }
+        return {"signed_in": signed_in, "account": google_ai_account.account_dict(), "features": features, "teams": None,
+                "error": None}
     import kentucky_link
     link = kentucky_link.extensions(force=force)
     connected = bool(link.get("connected")) and link.get("error") != "key_refused"
@@ -219,23 +271,26 @@ def require(feature: str) -> None:
 def view() -> dict:
     """What the locked states read (GET /api/ka/account)."""
     v = me()
+    sign_in = GOOGLE_SIGN_IN_URL if _google_on() else SIGN_IN_URL
+    can_add = True if _google_on() else bool((v["account"] or {}).get("can_add_features"))
     return {"signed_in": v["signed_in"], "account": v["account"], "features": v["features"], "error": v["error"],
-            "can_add_features": bool((v["account"] or {}).get("can_add_features")),
-            "teams": v.get("teams"), "sign_in_url": SIGN_IN_URL,
+            "can_add_features": can_add,
+            "teams": v.get("teams"), "sign_in_url": sign_in,
             "add_urls": {name: add_url(name) for name in FEATURES}}
 
 
 def forget() -> None:
-    try:
-        import kentucky_link
-        kentucky_link.forget()
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        import ka_account
-        ka_account.forget_billing()     # a refusal (402/403) may mean the card changed: ask again next time
-    except Exception:  # noqa: BLE001
-        pass
+    if not _google_on():
+        try:
+            import kentucky_link
+            kentucky_link.forget()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            import ka_account
+            ka_account.forget_billing()     # a refusal (402/403) may mean the card changed: ask again next time
+        except Exception:  # noqa: BLE001
+            pass
     import plan_reading
     plan_reading.forget()
 
@@ -508,6 +563,8 @@ def flush_usage() -> dict:
     A message the platform refuses for money (payment_required, spend_limit) stays unsent and is offered again after
     USAGE_RETRY_S. A call refused as a whole (signed out, the extension not added or not offered, a malformed batch,
     too many calls) stops the flush with everything kept for the next one."""
+    if _google_on():
+        return {"pending": 0, "sent": 0, "refused": 0}
     import time
     if not _FLUSHING.acquire(blocking=False):
         return {"pending": len([e for e in usage_events() if not e.get("sent")]), "sent": 0, "refused": 0, "busy": True}
@@ -590,6 +647,8 @@ def warm_model(slug: str) -> bool:
     run of it, so a cold GPU boots while the person reads the quote rather than after they say yes (live 2026-12-02: a
     first door run waited 214 s on a cold service, the next 6.5 s). Runs and bills nothing; in the background, at most once
     a minute per model; never raises. Returns whether a request was started."""
+    if _google_on():
+        return False
     slug = str(slug or "").strip()
     if not slug or "/" in slug:
         return False

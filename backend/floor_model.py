@@ -51,6 +51,12 @@ class FloorModelError(Exception):
 def mode() -> str:
     """'gateway' (Kentucky AI hosted models on the signed-in account) or 'off'."""
     try:
+        import google_ai_account
+        if google_ai_account.enabled():
+            return "off"
+    except ImportError:
+        pass
+    try:
         import kentucky_ai
         return "gateway" if kentucky_ai.has("hosted_models") else "off"
     except Exception:   # noqa: BLE001 - an unreadable account reads as off
@@ -223,6 +229,13 @@ def health(transport=None) -> dict:
     m = mode()
     out = {"mode": m, "model": None, "status": "off" if m == "off" else "unreachable"}
     if m == "off":
+        try:
+            import google_ai_account
+            if google_ai_account.enabled():
+                out["reason"] = "rooms are traced locally from the wall lines"
+                return out
+        except ImportError:
+            pass
         out["reason"] = "the floor model needs Kentucky AI hosted models on the signed-in account; rooms are traced from the wall lines"
         return out
     if not_on_account():

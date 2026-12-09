@@ -308,7 +308,7 @@ export default function Inbox() {
 
   async function retriage() {
     setBusy((b) => ({ ...b, triage: true }));
-    try { const r = await api.triageInbox(msg.id); setMsg((m) => ({ ...m, triage: r.triage })); if (!r.triage) toast.warn(tx("The assistant couldn't read this one. Check that Kentucky AI is set up under Settings → Account & AI."), { key: "inbox-triage", action: { label: tx("Open Account & AI"), onClick: () => { window.location.assign("/settings#account-ai"); } } }); }
+    try { const r = await api.triageInbox(msg.id); setMsg((m) => ({ ...m, triage: r.triage })); if (!r.triage) toast.warn(tx("The assistant couldn't read this one. Check that Google Cloud AI is set up under Settings → Account & AI."), { key: "inbox-triage", action: { label: tx("Open Account & AI"), onClick: () => { window.location.assign("/settings#account-ai"); } } }); }
     catch (e) { lockedOr(e, (x) => toast.error(x.message, { key: "inbox-triage" })); }
     setBusy((b) => ({ ...b, triage: false }));
   }

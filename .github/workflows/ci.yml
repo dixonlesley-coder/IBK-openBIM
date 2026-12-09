@@ -72,9 +72,9 @@ jobs:
       # Premium only: it audits this code's origins against the public repository's history, which in the public
       # repository is this code itself (the paid-code check below runs in both).
       - name: Clone public OpenTakeoff history
-        if: github.repository != 'Kentucky-ai/opentakeoff'
+        if: github.repository == 'Kentucky-ai/opentakeoff-premium'
         run: git clone --quiet https://github.com/Kentucky-ai/opentakeoff.git "$RUNNER_TEMP/opentakeoff"
-      - if: github.repository != 'Kentucky-ai/opentakeoff'
+      - if: github.repository == 'Kentucky-ai/opentakeoff-premium'
         run: python scripts/check_provenance.py --opentakeoff "$RUNNER_TEMP/opentakeoff"
       # The Plan Indexer's own code stays out of this repository: the app reaches it only through its API
       # (scripts/paid_code_removed.txt lists what was removed; any of it tracked again, or imported, fails here)
@@ -339,7 +339,7 @@ jobs:
     needs: changes
     # Premium only: it compares this app on a free account with the open-source app, which in the public repository
     # is this app itself
-    if: needs.changes.outputs.ready == 'true' && github.repository != 'Kentucky-ai/opentakeoff'
+    if: needs.changes.outputs.ready == 'true' && github.repository == 'Kentucky-ai/opentakeoff-premium'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:

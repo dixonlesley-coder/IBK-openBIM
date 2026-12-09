@@ -306,6 +306,11 @@ function makeApi(sendRequest = req) {
   accountStart: (intent = "signin", next = "") => sendRequest("/account/start", { method: "POST", body: JSON.stringify(next ? { intent, next } : { intent }) }),
   accountSignOut: () => sendRequest("/account/signout", { method: "POST" }),
   accountSkip: () => sendRequest("/account/skip", { method: "POST" }),
+  // Google Sign-In & Google Cloud Vertex AI configuration (backend ka_account_api.py + google_ai_account.py)
+  googleConfig: () => sendRequest("/account/google/config"),
+  saveGoogleConfig: (body) => sendRequest("/account/google/config", { method: "PUT", body: JSON.stringify(body) }),
+  googleLocalSignIn: () => sendRequest("/account/google/local-signin", { method: "POST", body: JSON.stringify({}) }),
+  googleProjects: () => sendRequest("/account/google/projects"),
   // The language, shared with the Kentucky AI platform: saved on the account when signed in, on this computer always.
   setAccountLanguage: (language) => sendRequest("/account/language", { method: "POST", body: JSON.stringify({ language }) }),
   portalInfo: (fresh = false) => sendRequest(`/portal/info${fresh ? "?fresh=true" : ""}`),

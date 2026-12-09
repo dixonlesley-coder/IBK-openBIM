@@ -1,26 +1,25 @@
-// Opening the local app: create a free Kentucky AI account or sign in (both on the platform, in the system browser).
-// The desktop app requires the account (founder 2026-12-04: "Okay lets start requiring an account"; backend
-// ka_account.sign_in_required): the card has no "Continue without an account" and stays until the app is signed in.
-// It is asked once: the sign-in is kept on this computer, counts offline, and is refreshed as the app is used (unused for
-// 90 days, the platform asks again). A browser, developer or self-hosted install asks once and offers "Continue without
-// an account" (or Escape) unless OTP_REQUIRE_SIGN_IN=1; OTP_REQUIRE_SIGN_IN=0 turns the card off everywhere.
+// Opening the local app: sign in with Google (Google Cloud / Vertex AI) or continue without an account.
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { OpenTakeoffMark } from "../brand/marks.jsx";
 import UsageSetting from "./UsageSetting.jsx";
 import { useDesktopUsage } from "../lib/desktopUsage.js";
-import { continueWithoutAccount, openExternal, startSignIn, useAccount } from "../lib/account.js";
+import { api } from "../api.js";
+import { continueWithoutAccount, openExternal, refreshAccount, startSignIn, useAccount } from "../lib/account.js";
+import { refreshKentuckyExtensions } from "../hooks/useKentuckyExtensions.js";
 import "../styles/account.css";
 import { tx } from "../i18n/index.js";
 
 // Pages a person lands on from a link their own AI agent handed them: a task with one decision to make. The welcome
 // waits for the next ordinary page instead of covering it (it is asked once, and still is).
-export const TASK_PAGE = /^\/(approvals|marketplace)(\/|$)/;   // and the portal pane, where signing in happens
+export const TASK_PAGE = /^\/(approvals|marketplace)(\/|$)/;
 
 export default function FirstRunAccount() {
   const a = useAccount();
+  const nav = useNavigate();
   const { pathname } = useLocation();
   const [waiting, setWaiting] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [stuckUrl, setStuckUrl] = useState("");   // set after a wait with nothing to show for it: a manual way out
   const [err, setErr] = useState("");
   const [retry, setRetry] = useState(null);   // "signin" | "create" when sign-in was unavailable
@@ -67,26 +66,37 @@ export default function FirstRunAccount() {
   const go = async (intent) => {
     setErr(""); setRetry(null); setStuckUrl("");
     clearTimeout(stuckTimer.current);
+    if (a.google?.oauth_configured === false) {
+      await continueWithoutAccount().catch(() => {});
+      nav("/settings#account-ai");
+      return;
+    }
     try {
       const url = await startSignIn(intent);
       setWaiting(true);
-      // The system browser didn't open, or didn't answer (seen on some Linux desktops: builds before this fix sent
-      // window.open a "noopener" flag that, on WebKitGTK, could make the intercepted request unreadable and drop it
-      // silently). Offer a manual way to open the same page instead of waiting forever with nothing to show for it.
       stuckTimer.current = setTimeout(() => setStuckUrl(url), 12_000);
     } catch (e) { setErr(e.message); setRetry(e.retryIntent || null); }
+  };
+  const localSignIn = async () => {
+    setBusy(true); setErr(""); setRetry(null);
+    try {
+      await api.googleLocalSignIn();
+      await refreshAccount(true);
+      await refreshKentuckyExtensions();
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
   };
   return (
     <div className="ka-firstrun-backdrop" role="presentation">
       <div className="ka-firstrun" role="dialog" aria-modal="true" aria-labelledby="ka-fr-h" aria-describedby="ka-fr-d" data-testid="first-run" ref={box}>
         <OpenTakeoffMark size={34} />
         <h2 id="ka-fr-h">{tx("Welcome to OpenTakeoff")}</h2>
-        <p id="ka-fr-d">{tx("Create a free Kentucky AI account, or sign in. The same account connects your own AI agent and unlocks Kentucky AI features when you want them.")}</p>
+        <p id="ka-fr-d">{tx("Sign in with Google to use Gemini and Claude on Vertex AI — no API keys needed. You can also connect your own AI agent via MCP.")}</p>
         <ul><li>{tx("Your plans and projects stay on this computer.")}</li>
           <li>{required ? tx("Takeoff, estimating and bids are free.") : tx("Takeoff, estimating and bids work without an account.")}</li></ul>
         <UsageSetting usage={usage} change={changeUsage} compact />
         {a.state === "not_allowed" && <p role="alert" style={{ color: "var(--danger, #a33a2b)" }}><b>{tx("Your account can't use this app yet.")}</b> {a.message}</p>}
-        {waiting && <p role="status">{tx("Opening Kentucky AI…")}</p>}
+        {waiting && <p role="status">{tx("Opening Google Sign-In…")}</p>}
         {stuckUrl && <p role="status">
           {tx("Nothing opened yet.")}{" "}
           <button type="button" className="ot-link" style={{ background: "none", border: 0, padding: 0, font: "inherit", color: "var(--accent, #2b6cb0)", cursor: "pointer" }}
@@ -95,9 +105,15 @@ export default function FirstRunAccount() {
         {err && <p role="alert" style={{ color: "var(--danger, #a33a2b)" }}>{err}
           {retry && <> <button type="button" className="ot-btn ot-btn-sm" onClick={() => go(retry)}>{tx("Retry")}</button></>}</p>}
         <div className="ka-actions">
-          <button type="button" className="ot-btn ot-btn-primary ot-btn-block" data-testid="first-run-create" onClick={() => go("create")}>{tx("Create a free account")}</button>
-          <button type="button" className="ot-btn ot-btn-block" data-testid="first-run-signin" onClick={() => go("signin")}>{tx("Sign in")}</button>
-          {!required && <button type="button" className="ot-btn ot-btn-ghost ot-btn-block ka-firstrun-skip" data-testid="first-run-skip" onClick={() => continueWithoutAccount().catch((e) => setErr(e.message))}>{tx("Continue without an account")}</button>}
+          {a.google?.local_cli?.available && (
+            <button type="button" className="ot-btn ot-btn-primary ot-btn-block" disabled={busy} data-testid="first-run-local-cli" onClick={localSignIn}>
+              {busy ? tx("Signing in…") : tx("Sign in with local Google / Gemini CLI")}
+            </button>
+          )}
+          <button type="button" className={`ot-btn ${a.google?.local_cli?.available ? "" : "ot-btn-primary "}ot-btn-block`} disabled={busy} data-testid="first-run-signin" onClick={() => go("signin")}>
+            {tx("Sign in with Google")}
+          </button>
+          {!required && <button type="button" className="ot-btn ot-btn-ghost ot-btn-block ka-firstrun-skip" disabled={busy} data-testid="first-run-skip" onClick={() => continueWithoutAccount().catch((e) => setErr(e.message))}>{tx("Continue without an account")}</button>}
         </div>
       </div>
     </div>

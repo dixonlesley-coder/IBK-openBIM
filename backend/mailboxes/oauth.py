@@ -65,6 +65,12 @@ def own_client(provider: str) -> bool:
 
 def brokered(provider: str) -> bool:
     """Whether Kentucky AI offers this provider's sign-in (asked at most every 5 minutes)."""
+    try:
+        import google_ai_account
+        if google_ai_account.enabled():
+            return False
+    except ImportError:
+        pass
     if own_client(provider) or os.getenv("MAILBOX_OAUTH_BROKER", "1").strip() == "0":
         return False
     now = time.time()

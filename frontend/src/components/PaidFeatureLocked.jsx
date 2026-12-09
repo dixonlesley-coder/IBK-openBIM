@@ -23,19 +23,19 @@ import "./paidFeatureLocked.css";
 import "../styles/account.css";
 import { tx } from "../i18n/index.js";
 
-export const SIGNED_OUT_AI = "Sign in to Kentucky AI to use AI features.";
+export const SIGNED_OUT_AI = "Sign in with Google to use Gemini & Claude.";
 
 export const PAID_FEATURE_INFO = {
   plan_indexer: { name: "Plan Indexer", title: tx("Add Plan Indexer"),
     unlocks: "The Plan Indexer reads the schedules, rooms, tags, callouts and specifications on your drawings so you can take off and check against them." },
-  hosted_models: { name: "Kentucky AI models", title: tx("Add Kentucky AI models"),
-    unlocks: "The assistant and every AI feature in this app run on Kentucky AI models. To use your own AI subscription instead, connect your agent to OpenTakeoff's MCP server." },
-  mail_ingestion: { name: "Kentucky AI models", title: tx("Sign in to Kentucky AI"),
-    unlocks: "Sign in to Kentucky AI and the app reads your connected mailbox with your company's AI models, filing bid invites, addenda and RFI replies to the right job on its own. It costs only the AI use." },
+  hosted_models: { name: "Google Cloud Vertex AI (Gemini & Claude)", title: tx("Set up Google Cloud Vertex AI"),
+    unlocks: "The assistant and every AI feature in this app run on Gemini and Claude via your Google Cloud account (Vertex AI). To use your own AI subscription instead, connect your agent to OpenTakeoff's MCP server." },
+  mail_ingestion: { name: "Google Cloud Vertex AI (Gemini & Claude)", title: tx("Sign in with Google"),
+    unlocks: "Sign in with Google and select a Google Cloud project so the app reads your connected mailbox with Gemini or Claude on Vertex AI, filing bid invites, addenda and RFI replies to the right job on its own." },
   teams: { name: "Teams", title: tx("Add Teams"),
     unlocks: "Teams lets everyone in your company work on the same projects together, live." },
   cloud_backup: { name: "Cloud Backup", title: tx("Add Cloud Backup"),
-    unlocks: "Cloud Backup is a paid add-on: every night your whole workspace is copied, checked and kept on your Kentucky AI account, and you can restore from it here. Without it nothing leaves this computer." },
+    unlocks: "Cloud Backup is not active in local Google Cloud mode. Use Back up to my own folder or Download everything under Settings instead." },
 };
 
 /** The 402 paid_feature_locked detail an API error carries, or null. */
@@ -45,8 +45,8 @@ export const paidFeatureOf = (error) => (error && typeof error === "object" && e
 export const indexerLocked = (index) => indexLocked(index);
 export { indexLockDetail };
 
-/** The "Add <feature>" action on its own: "Sign in to Kentucky AI" when signed out, the Marketplace at the item when
- *  allowed, and a greyed-out button with "Ask your company owner to add this" when not. */
+/** The action for a gated feature: "Sign in with Google" when signed out, Settings › Account & AI for Vertex AI setup,
+ *  or the feature link when allowed. */
 export function AddFeatureAction({ feature, view: given = null, label, className = "ot-btn ot-btn-primary", signedIn: hint }) {
   const live = usePaidFeatures();
   const nav = useNavigate();
@@ -56,12 +56,17 @@ export function AddFeatureAction({ feature, view: given = null, label, className
   const info = PAID_FEATURE_INFO[feature] || { title: tx("Add {{feature}}", { feature }) };
   const view = typeof hint === "boolean" && !ka.loaded ? { ...ka, signed_in: hint } : ka;
   const act = addFeatureAction(view, feature);
-  if (!market) return null;   // Marketplace closed until it opens: no add or sign-in upsell (lib/marketplace.js)
+  const isGoogleAi = feature === "hosted_models" || feature === "mail_ingestion";
+  if (!market && !isGoogleAi) return null;
   if (act.kind === "sign_in") return (
     <button type="button" className={`${className} locked-cta`} data-locked-feature={feature} title={err || undefined}
       onClick={() => { setErr(""); startSignIn().catch((e) => { setErr(e?.message || ""); nav("/settings#account-ai"); }); }}>
-      {tx("Sign in to Kentucky AI")}</button>
+      {label || tx("Sign in with Google")}</button>
   );
+  if (isGoogleAi && !act.disabled) {
+    const text = label || (feature === "hosted_models" ? tx("Choose Google Cloud project") : tx("Set up Google Cloud AI"));
+    return <Link className={`${className} locked-cta`} data-locked-feature={feature} to="/settings#account-ai"><Icon name="sparkle" size={14} />{text}</Link>;
+  }
   const text = label || info.title;
   if (act.disabled) return <span className="pf-add-off" title={act.title} data-locked-feature={feature}><button type="button" className={className} disabled>{text}</button><span className="ot-sr">{act.title}</span></span>;
   return <Link className={`${className} locked-cta`} data-locked-feature={feature} to={act.href}><Icon name="lock" size={14} />{text}</Link>;
@@ -101,21 +106,19 @@ export default function PaidFeatureLocked({ feature, detail = null, compact = fa
   const market = useMarketplaceOpen();
   const [checking, setChecking] = useState(false);
   const key = detail?.feature || feature || "plan_indexer";
-  if (!market) {
-    // Marketplace closed until it opens: the Indexer leaves no trace; anything else says one plain line, no upsell
+  const isGoogleAi = key === "hosted_models" || key === "mail_ingestion";
+  if (!market && !isGoogleAi) {
     if (key === "plan_indexer") return null;
     return <p className={`pf-inline${className ? ` ${className}` : ""}`} role="status" data-paid-feature-locked={key}>
-      <span>{key === "hosted_models" ? tx("Kentucky AI models aren't available yet. Connect your own AI agent under Settings › Account & AI.") : tx("This isn't available yet.")}</span>
+      <span>{tx("This isn't available yet.")}</span>
       {onClose && <button type="button" className="pf-locked-x" aria-label={tx("Close")} onClick={onClose}>×</button>}</p>;
   }
-  // added, but no card on file (backend plan_index._card_detail): this set's price and "Add a card", never an error
   if (detail?.code === "card_required") return <AddCardCard kind="indexer" quote={detail.quote} compact={compact} className={className} />;
   const info = PAID_FEATURE_INFO[key] || { name: key, title: tx("Add {{key}}", { key }), unlocks: "" };
   const signedIn = typeof detail?.signed_in === "boolean" && !ka.loaded ? detail.signed_in : ka.signed_in;
-  // AI signed out says one thing everywhere: sign in to Kentucky AI (there is no key to add)
   const aiOut = key === "hosted_models" && !signedIn;
-  const title = aiOut ? tx("Sign in to Kentucky AI") : detail?.title || info.title;
-  const message = aiOut ? SIGNED_OUT_AI : detail?.message || info.unlocks;
+  const title = aiOut ? tx("Sign in with Google") : detail?.title || info.title;
+  const message = aiOut ? tx("Sign in with Google to use Gemini & Claude.") : detail?.message || tx(info.unlocks);
   const check = async () => {
     setChecking(true);
     try { await refreshNow(); } finally { setChecking(false); }
@@ -129,7 +132,7 @@ export default function PaidFeatureLocked({ feature, detail = null, compact = fa
         {onClose && <button type="button" className="pf-locked-x" aria-label={tx("Close")} onClick={onClose}>×</button>}
       </div>
       {message && <p>{message}</p>}
-      {ka.error === "unreachable" && <p className="pf-locked-note" role="status">{tx("Kentucky AI can't be reached right now. Check again in a moment.")}</p>}
+      {ka.error === "unreachable" && <p className="pf-locked-note" role="status">{tx("Google AI status can't be reached right now. Check again in a moment.")}</p>}
       <div className="pf-locked-actions">
         <AddFeatureAction feature={key} signedIn={signedIn} />
         <button type="button" className="ot-btn" onClick={check} disabled={checking}>{checking ? tx("Checking…") : tx("Check again")}</button>

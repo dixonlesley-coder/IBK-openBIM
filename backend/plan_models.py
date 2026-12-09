@@ -193,10 +193,20 @@ def _known_slugs() -> set[str]:
     return {DOOR_MODEL["slug"], *(slug(k) for k in MODELS), *(m["slug"] for m in NOT_OFFERED.values())}
 
 
+def _google_on() -> bool:
+    try:
+        import google_ai_account
+        return google_ai_account.enabled()
+    except ImportError:
+        return False
+
+
 def catalogue_models(fresh: bool = False) -> dict[str, dict]:
     """{slug: {slug, noun, title, classes, out_shape: box|outline, px_per_ft, price_usd, words, description}}: every
     drawing model in the company's My models that has no code of its own here. {} signed out, unreachable or on a
     build without the platform client. Never raises."""
+    if _google_on():
+        return {}
     now = time.monotonic()
     with _cat_lock:
         if not fresh and now - _cat["at"] < CATALOGUE_TTL_S:
@@ -327,6 +337,9 @@ def _not_added(ka, kind: str) -> dict:
 def status(kind: str, fresh: bool = False) -> dict:
     """{available, reason?, message?, model}. Never raises. Signed out, or a company without Kentucky AI models, reads
     as ``signed_out`` / ``locked``: the panel then stays out of the way (no upsell on a free account)."""
+    if _google_on():
+        return {"available": False, "reason": "off", "model": slug(kind),
+                "message": "Hosted plan detector models are off; use the Assistant or local takeoff tools."}
     ka = _ka()
     if ka is None:
         return {"available": False, "reason": "off", "model": slug(kind), "message": "This build has no Kentucky AI client."}
@@ -358,6 +371,8 @@ def status(kind: str, fresh: bool = False) -> dict:
 
 def warm(slug_: str) -> None:
     """Start waking a plan model's service before a run (kentucky_ai.warm_model). Never raises, never waits."""
+    if _google_on():
+        return
     try:
         fn = getattr(_ka(), "warm_model", None)
         if fn is not None:
@@ -1361,6 +1376,8 @@ def page_pdf(source, page: int) -> bytes:
 
 def predict(kind: str, png: bytes, px_per_ft: float, pdf: bytes | None = None) -> dict:
     """POST /api/ka/v1/models/<slug>/predict -> the platform's JSON answer. Raises ModelError (402 when locked)."""
+    if _google_on():
+        raise ModelError(503, "hosted plan detector models are disabled when using Google Cloud Vertex AI")
     ka = _ka()
     if ka is None:
         raise ModelError(503, "this build has no Kentucky AI platform client")

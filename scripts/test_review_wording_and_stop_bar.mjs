@@ -45,6 +45,6 @@ assert.match(canvasSrc, /<summary>\{tx\("More settings"\)\}<\/summary>/);
 //    it says the account is free and the takeoff work is free
 assert.doesNotMatch(src("components/FirstRunAccount.jsx"), /Plan Indexer reads your sheets/);
 // (founder 2026-11-30: creating the free account leads, and the free work needs none)
-assert.match(src("components/FirstRunAccount.jsx"), /Create a free Kentucky AI account, or sign in\. The same account connects your own AI agent/);
+assert.match(src("components/FirstRunAccount.jsx"), /Sign in with Google to use Gemini and Claude on Vertex AI/);
 assert.match(src("components/FirstRunAccount.jsx"), /Takeoff, estimating and bids work without an account\./);
 console.log("novice decisions: ok");

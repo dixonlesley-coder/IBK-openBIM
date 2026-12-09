@@ -152,6 +152,21 @@ def _error(e: ka_account.AccountError) -> JSONResponse:
     return JSONResponse({"detail": {"code": e.code, "message": str(e)}}, status_code=status)
 
 
+def _google_on() -> bool:
+    try:
+        import google_ai_account
+        return google_ai_account.enabled()
+    except ImportError:
+        return False
+
+
+def _google_error(e: Exception) -> JSONResponse:
+    code = getattr(e, "code", "auth_error")
+    status = {"not_allowed": 403, "ask_owner": 403, "offline": 503, "unavailable": 503,
+              "signed_out": 401, "session_ended": 401}.get(code, 400)
+    return JSONResponse({"detail": {"code": code, "message": str(e)}}, status_code=status)
+
+
 class StartBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     intent: str = "signin"
@@ -168,9 +183,20 @@ class LinkBody(BaseModel):
     next: str
 
 
+class GoogleConfigBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: str | None = None
+    client_secret: str | None = None
+    project_id: str | None = None
+    location: str | None = None
+
+
 @router.get("/api/account")
 def account(request: Request, refresh: bool = False):
     current_user(request)
+    if _google_on():
+        import google_ai_account
+        return google_ai_account.status_view(refresh=refresh)
     try:
         return ka_account.status_view(refresh=refresh)
     except ka_account.AccountError as e:
@@ -180,6 +206,13 @@ def account(request: Request, refresh: bool = False):
 @router.post("/api/account/start")
 def start(body: StartBody, request: Request):
     current_user(request)
+    if _google_on():
+        import google_ai_account
+        try:
+            flow = google_ai_account.start_oauth(port=_local_port(request), next_path=body.next)
+            return {"authorize_url": flow["authorize_url"]}
+        except google_ai_account.GoogleAuthError as e:
+            return _google_error(e)
     try:
         return {"authorize_url": ka_account.begin(ka_account.loopback_redirect(_local_port(request)),
                                                   "create" if body.intent == "create" else "signin", body.next)}
@@ -190,6 +223,17 @@ def start(body: StartBody, request: Request):
 @router.get("/auth/start")
 def start_redirect(request: Request, intent: str = "signin"):
     current_user(request)
+    if _google_on():
+        import google_ai_account
+        try:
+            flow = google_ai_account.start_oauth(port=_local_port(request), next_path="")
+            return RedirectResponse(flow["authorize_url"], status_code=302)
+        except google_ai_account.GoogleAuthError as e:
+            if getattr(e, "code", "") in ("offline", "unavailable"):
+                return _page("Google sign-in isn't available right now",
+                             f"<p>{html.escape(str(e))}</p><p><a href=\"/auth/start\">Retry</a> · "
+                             "<a href=\"/\">Back to OpenTakeoff</a></p>", False, status=503)
+            return _google_error(e)
     intent = "create" if intent == "create" else "signin"
     try:
         return RedirectResponse(ka_account.begin(ka_account.loopback_redirect(_local_port(request)), intent), status_code=302)
@@ -214,6 +258,23 @@ h1{{font-size:20px;margin:0 0 8px;color:{tone}}}p{{margin:0 0 12px}}a{{color:#1d
 
 @router.get("/auth/callback")
 def callback(state: str = "", code: str = "", error: str = "", error_description: str = ""):
+    if _google_on():
+        import google_ai_account
+        try:
+            view = google_ai_account.finish_oauth(
+                code=code, state=state, error=error, error_description=error_description
+            )
+        except google_ai_account.GoogleAuthError as e:
+            status = 503 if getattr(e, "code", "") == "offline" else 400
+            return _page("Google Sign-In didn't finish", f"<p>{html.escape(str(e))}</p>", False, status=status)
+        who = (view.get("profile") or {}).get("email") or (view.get("profile") or {}).get("name") or "your Google account"
+        next_path = ka_account._safe_next(view.get("next")) or "/"
+        return _page(
+            "Signed in with Google",
+            f"<p>Signed in as {html.escape(who)}. Signed in with Google. You can return to IBK-openBIM and close this tab.</p>"
+            f"<p><a href=\"{html.escape(next_path)}\">Open OpenTakeoff here</a></p>",
+            True,
+        )
     try:
         view = ka_account.complete(state, code, error, error_description)
     except ka_account.AccountError as e:
@@ -232,6 +293,9 @@ def callback(state: str = "", code: str = "", error: str = "", error_description
 @router.post("/api/account/signout")
 def sign_out(request: Request):
     current_user(request)
+    if _google_on():
+        import google_ai_account
+        return google_ai_account.sign_out()
     view = ka_account.sign_out()
     kentucky_link.forget()
     return view
@@ -240,9 +304,63 @@ def sign_out(request: Request):
 @router.post("/api/account/skip")
 def skip(request: Request):
     current_user(request)
+    if _google_on():
+        import google_ai_account
+        return google_ai_account.status_view()
     if ka_account.sign_in_required():
         raise HTTPException(409, "OpenTakeoff needs a free Kentucky AI account: sign in or create one.")
     return ka_account.skip()
+
+
+@router.get("/api/account/google/config")
+def google_config(request: Request):
+    current_user(request)
+    import google_ai_account
+    return {
+        **google_ai_account.get_config(),
+        "models": google_ai_account.VERTEX_MODELS,
+        "locations": list(google_ai_account.VERTEX_LOCATIONS),
+        "signed_in": google_ai_account.signed_in(),
+        "ready": google_ai_account.ready(),
+    }
+
+
+@router.put("/api/account/google/config")
+def save_google_config(body: GoogleConfigBody, request: Request):
+    current_user(request)
+    import google_ai_account
+    google_ai_account.save_config(
+        client_id=body.client_id,
+        client_secret=body.client_secret,
+        project_id=body.project_id,
+        location=body.location,
+    )
+    try:
+        import llm
+        llm._kentucky_client.cache_clear()
+    except Exception:  # noqa: BLE001
+        pass
+    return google_ai_account.status_view()
+
+
+@router.post("/api/account/google/local-signin")
+def google_local_signin(request: Request):
+    current_user(request)
+    import google_ai_account
+    try:
+        return google_ai_account.sign_in_from_local_cli()
+    except google_ai_account.GoogleAuthError as e:
+        return _google_error(e)
+
+
+@router.get("/api/account/google/projects")
+def google_projects(request: Request):
+    current_user(request)
+    import google_ai_account
+    try:
+        return {"projects": google_ai_account.discover_projects()}
+    except google_ai_account.GoogleAuthError as e:
+        return _google_error(e)
 
 
 @router.post("/api/account/language")
@@ -258,6 +376,8 @@ def language(body: LanguageBody, request: Request):
 @router.post("/api/account/web-link")
 def web_link(body: LinkBody, request: Request):
     current_user(request)
+    if _google_on():
+        return {"url": "/settings#account-ai"}
     try:
         return {"url": ka_account.web_link(body.next)}
     except ka_account.AccountError as e:
@@ -315,6 +435,8 @@ def portal_open(body: PortalOpenBody, request: Request):
     token swapped for a short-lived portal login). Signed out: the portal's own page, which shows its own sign-in. (Signing
     in or creating an account in the pane uses ``POST /api/account/start``: the app's own OAuth page, one login for both.)"""
     current_user(request)
+    if _google_on():
+        return {"url": "/settings#account-ai", "origin": "", "signed_in": False}
     path = _portal_path(body.next)
     if path is None:
         return JSONResponse({"detail": {"code": "bad_state", "message": "That is not a Kentucky AI page."}}, status_code=400)
@@ -377,6 +499,8 @@ def _probe_portal(port: int | None = None) -> dict:
 @router.get("/api/portal/info")
 def portal_info(request: Request, fresh: bool = False):
     current_user(request)
+    if _google_on():
+        return {"origin": "", "reachable": False, "frameable": False, "desktop": os.getenv("OTP_DESKTOP") == "1", "available": False}
     if fresh:
         _PORTAL_PROBE["value"] = None
     return {**_probe_portal(request.url.port), "desktop": os.getenv("OTP_DESKTOP") == "1", "available": ka_account.available()}
@@ -385,6 +509,9 @@ def portal_info(request: Request, fresh: bool = False):
 @router.post("/api/kentucky/refresh")
 def kentucky_refresh(request: Request):
     current_user(request)
+    if _google_on():
+        import google_ai_account
+        return google_ai_account.status_view(refresh=True)
     return kentucky_link.refresh()
 
 
@@ -402,6 +529,20 @@ def _assistant() -> dict:
 def marketplace(request: Request):
     """My stack. Signed out (or no account at all): what each extension does and costs, with a sign-in button."""
     current_user(request)
+    if _google_on():
+        import google_ai_account
+        from agent_runtime import provider_settings
+        return {
+            "signed_in": google_ai_account.signed_in(),
+            "account": google_ai_account.account_dict(),
+            "extensions": [],
+            "models": google_ai_account.VERTEX_MODELS,
+            "assistant_model": provider_settings.selection()["model"],
+            "can_add_paid": True,
+            "can_add": True,
+            "connected": google_ai_account.ready(),
+            "assistant": _assistant(),
+        }
     acct = ka_account.status_view()
     link = kentucky_link.view()
     rows = kentucky_link.rows()
@@ -451,6 +592,8 @@ def marketplace_stacks(request: Request):
     is ``{card_on_file, problem}`` or null when the platform did not say. Never an error page: signed out, offline or an older
     platform all answer the built-in list."""
     current_user(request)
+    if _google_on():
+        return {"stacks": [], "billing": None, "job": None, "can_add": True, "source": "google_vertex"}
     shelf, source = None, "builtin"
     if ka_account.signed_in():
         try:

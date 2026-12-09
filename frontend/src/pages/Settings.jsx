@@ -83,7 +83,7 @@ function TeamsSection() {
   if (!t) return null;
   if (!t.on) {
     if (t.storage?.text && ["read_only", "deleted"].includes(t.storage.state)) return <Notice tone="warning">{storageText(t.storage)}</Notice>;
-    return <p className="ot-help">{tx("Teams is not on for this account yet. Check again once it is added on Kentucky AI.")}</p>;
+    return <p className="ot-help">{tx("Teams is not active in local Google Cloud mode.")}</p>;
   }
   const join = async (p) => {
     setBusy(p.project); setMsg({});
@@ -206,7 +206,7 @@ function FolderBackupCard() {
   };
   return (
     <Card id="set-folder-backup" icon="archive" title={tx("Back up to my own folder")}
-      sub={tx("Free. A full copy every night to a folder you choose: Dropbox, OneDrive, iCloud, a network drive or an external disk. Nothing goes through Kentucky AI.")}>
+      sub={tx("Free. A full copy every night to a folder you choose: Dropbox, OneDrive, iCloud, a network drive or an external disk. Nothing leaves this computer.")}>
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <Field id="fb-folder" label={tx("Folder")}>
           <input id="fb-folder" className="ot-input" placeholder="/Users/you/Dropbox/OpenTakeoff backups" value={folder} onChange={(e) => setFolder(e.target.value)} />
@@ -244,7 +244,7 @@ function CloudBackupCard() {
   }
   if (!s) return err ? <Card id="set-cloud-backup" icon="archive" title={tx("Cloud Backup")}><Notice tone="danger" onClose={() => setErr("")}>{err}</Notice></Card> : null;
   if (s.available === false) return null;           // a hosted workspace: its operator keeps the backups
-  const sub = tx("Every night your whole workspace is copied, checked and kept on your Kentucky AI account. Restore from it below.");
+  const sub = tx("Every night your whole workspace is copied, checked and kept off-device. Restore from it below.");
   if ((!s.active && s.mode !== "read_only") || locked) {
     return (
       <Card id="set-cloud-backup" icon="archive" title={tx("Cloud Backup")} sub={sub}>
@@ -439,8 +439,8 @@ function AiTab({ isAdmin, canExport }) {
   useEffect(() => { api.assistantProviderStatus().then(setAi).catch(() => setAi({ configured: false })); }, []);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-      <Card id="set-ai" icon="sparkle" title="AI" sub={tx("The Assistant, reading drawings and extraction run on Kentucky AI, billed to your company. There is no key to add.")}>
-        <p className="ot-help" style={{ margin: 0 }}>{!ai ? tx("Checking…") : ai.configured ? tx("On.") : tx("Sign in to Kentucky AI to use AI features.")}{" "}
+      <Card id="set-ai" icon="sparkle" title={tx("AI")} sub={tx("The Assistant, reading drawings and extraction run on Gemini and Claude through Google Cloud Vertex AI — no API keys needed.")}>
+        <p className="ot-help" style={{ margin: 0 }}>{!ai ? tx("Checking…") : ai.configured ? tx("On.") : tx("Sign in with Google and select a Google Cloud project to use Gemini & Claude.")}{" "}
           <Link className="ot-link" to="/settings#account-ai">{tx("Account & AI")}</Link></p>
       </Card>
       {isAdmin && backup && (
@@ -511,7 +511,7 @@ function AccountTab() {
         <span className="ot-avatar" style={{ width: 52, height: 52, fontSize: 18 }} aria-hidden="true">{initials(user?.name)}</span>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ font: "600 17px var(--f-body)" }}>{user?.name}</div>
-          <div style={{ font: "13.5px var(--f-body)", color: "var(--ink-muted)", marginTop: 2 }}>{ROLE_LABEL[user?.role] || tx("Member")}{user?.role === "precon_manager" ? " " + tx("· manages seats, company settings and the Kentucky AI account", {  }) : ""}</div>
+          <div style={{ font: "13.5px var(--f-body)", color: "var(--ink-muted)", marginTop: 2 }}>{ROLE_LABEL[user?.role] || tx("Member")}{user?.role === "precon_manager" ? " " + tx("· manages seats, company settings and Google Cloud AI") : ""}</div>
         </div>
         <button type="button" className="ot-btn" onClick={logout}><Icon name="logout" size={16} />{tx("Sign out")}</button>
       </section>
@@ -536,7 +536,7 @@ function AccountTab() {
         </div>
       </Card>
 
-      <Card id="set-language" icon="spec" title={tx("Language")} sub={tx("The app's words, dates and numbers. Applies here and on the Kentucky AI platform.")}>
+      <Card id="set-language" icon="spec" title={tx("Language")} sub={tx("The app's words, dates and numbers.")}>
         <LanguagePicker />
       </Card>
 
