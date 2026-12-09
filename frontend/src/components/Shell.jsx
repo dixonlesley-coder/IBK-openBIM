@@ -24,6 +24,7 @@ import AccountChip from "./AccountChip.jsx";
 import FirstRunAccount from "./FirstRunAccount.jsx";
 import NotificationBell from "./NotificationBell.jsx";
 import LanguageMenu from "./LanguageMenu.jsx";
+import AppUpdateButton from "./AppUpdateButton.jsx";
 import Login from "../pages/Login.jsx";
 import { useAuth } from "../auth.jsx";
 import { getShellSlot, subscribeShellSlot } from "../lib/shellSlot.js";
@@ -481,15 +482,11 @@ export default function Shell() {
 
   // the look controls — on the canvas route they portal into the canvas's panel row
   // (same nodes, same handlers); elsewhere the theme lives in the account menu
-  const updateChip = updateReady && (
-    <button type="button" className="ot-update-chip" onClick={() => window.location.reload()} title={tx("A newer version is live — reload to pick it up")}>
-      <Icon name="sparkle" size={14} />{" "}{tx("New version — refresh")}
-    </button>
-  );
+  const updateChip = <AppUpdateButton signedIn={!!signedIn} bundleStale={updateReady} />;
   const lookControls = (<>
+    {updateChip}
     <LanguageMenu />
     <NotificationBell />
-    {updateChip}
   </>);
 
   const roleText = person.account && person.kaRole ? companyRole(person.kaRole) : ROLE_LABEL[user?.role] || tx("Member");
@@ -620,10 +617,8 @@ export default function Shell() {
       <main className="ot-main" id="ot-main" tabIndex={-1}>
         {/* focus mode hides the topbar, but a live deploy must still surface —
             the refresh chip floats over the canvas instead of vanishing */}
-        {hideTopbar && !shellSlot && updateReady && (
-          <button type="button" className="ot-update-chip is-floating" onClick={() => window.location.reload()} title={tx("A newer version is live — reload to pick it up")}>
-            <Icon name="sparkle" size={14} />{" "}{tx("New version — refresh")}
-          </button>
+        {hideTopbar && !shellSlot && (
+          <AppUpdateButton floating signedIn={!!signedIn} bundleStale={updateReady} />
         )}
         {hideTopbar && shellSlot && createPortal(lookControls, shellSlot)}
         {!hideTopbar && (

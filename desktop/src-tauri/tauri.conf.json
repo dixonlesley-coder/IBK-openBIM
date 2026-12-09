@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "OpenTakeoff",
   "mainBinaryName": "opentakeoff",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "identifier": "ai.kentucky.opentakeoff",
   "build": {
     "frontendDist": "../splash"
@@ -47,7 +47,7 @@
       "endpoints": [
         "https://github.com/dixonlesley-coder/IBK-openBIM/releases/latest/download/latest.json"
       ],
-      "pubkey": "REPLACE_WITH_UPDATER_PUBLIC_KEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYzMjgyRTFEODI3QkM0MEUKUldRT3hIdUNIUzRvOHhxZVNYZnhVZXVMSXEwY2tBR1ZudUpXTWVlYTROYW1oYWFaclBFdkQ3cy8K",
       "windows": { "installMode": "passive" }
     }
   }

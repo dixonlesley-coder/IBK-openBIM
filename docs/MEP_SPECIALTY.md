@@ -15,6 +15,7 @@ OpenTakeoff includes an integrated **iSystem MEP Engineering Specialty** spannin
 | **Offline DWG Converter** | [`backend/dwg_converter.py`](../backend/dwg_converter.py), [`backend/cad_to_pdf.py`](../backend/cad_to_pdf.py) | Offline `ODAFileConverter` auto-detection (`ODA_CONVERTER`, `{app_dir}/oda/`, Windows Program Files, `PATH`) converting `.dwg` to `.dxf` -> calibrated vector PDF |
 | **Local On-Device Plan & Spec Indexer** | [`backend/local_plan_indexer.py`](../backend/local_plan_indexer.py), [`backend/local_spec_indexer.py`](../backend/local_spec_indexer.py) | 100% local, offline drawing & CSI specification book indexer (`OTP_LOCAL_PLAN_INDEXER=1` by default) requiring zero registration or sign-in to `kentucky.ai` |
 | **Google Sign-In & Vertex AI (Gemini & Claude)** | [`backend/google_ai_account.py`](../backend/google_ai_account.py), [`backend/agent_runtime/vertex_provider.py`](../backend/agent_runtime/vertex_provider.py) | Google OAuth 2.0 loopback PKCE + 1-click local `gcloud` / Gemini CLI sign-in (`OTP_GOOGLE_AI=1` by default) driving both Gemini `2.5`/`3` and Vertex-hosted Claude `4.5`/`3.7` with zero API keys and zero `kentucky-ai.com` calls |
+| **GitHub Releases Auto-Updater & Top-Bar Update Button** | [`backend/github_updater.py`](../backend/github_updater.py), [`desktop/src-tauri/src/updates.rs`](../desktop/src-tauri/src/updates.rs), [`frontend/src/components/AppUpdateButton.jsx`](../frontend/src/components/AppUpdateButton.jsx) | Startup GitHub Releases version checker, signed Tauri `latest.json` in-place updater, SHA-256-verified installer downloader (`/__otp_desktop/install-downloaded-update`), and top-bar **`Update to vX.Y.Z`** manual update button across workspace & canvas views |
 
 ## 2. Persistence, Units & Coordinate Frames
 
@@ -53,21 +54,27 @@ Standards parameters live behind [`backend/mep_engine/standards/profile.py`](../
 - **OAuth 2.0 Sign-In (No API Keys):** [`backend/google_ai_account.py`](../backend/google_ai_account.py) supports both Desktop OAuth 2.0 PKCE S256 browser loopback (`GOOGLE_OAUTH_CLIENT_ID` or configured in `Settings › Account & AI`) and 1-click sign-in from local developer credentials (`GOOGLE_APPLICATION_CREDENTIALS`, `~/.config/gcloud/application_default_credentials.json`, `%APPDATA%\gcloud\application_default_credentials.json`, `~/.gemini/oauth_creds.json`), storing tokens encrypted at rest via `SealedStore`.
 - **Gemini & Claude on Vertex AI:** [`backend/agent_runtime/vertex_provider.py`](../backend/agent_runtime/vertex_provider.py) provides a zero-dependency `httpx` Anthropic-compatible client supporting both **Google Gemini** (`gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-2.5-flash-lite`, `gemini-3-flash-preview`, `gemini-3.1-pro-preview` with thinking `thoughtSignature` replay) and **Vertex-hosted Anthropic Claude** (`claude-sonnet-4-5@20250929`, `claude-opus-4-5@20251101`, `claude-haiku-4-5@20251001`, `claude-3-7-sonnet@20250219`) plus any custom Vertex AI model ID.
 
-## 8. Windows Desktop Packaging Notes
+## 8. GitHub Releases Auto-Updater & Top-Bar Update Button
+
+- **Startup Check & Top-Bar Manual Update Button:** On launch, both the Tauri desktop shell (`OTP_UPDATE_FIRST_CHECK_S=3` in [`desktop/src-tauri/src/shell.rs`](../desktop/src-tauri/src/shell.rs), checking `latest.json` on GitHub Releases directly with zero calls to `kentucky-ai.com`) and the local server ([`backend/github_updater.py`](../backend/github_updater.py) `/api/app/update/status`) check `dixonlesley-coder/IBK-openBIM` GitHub Releases.
+- Whenever a newer version is published on GitHub, [`AppUpdateButton.jsx`](../frontend/src/components/AppUpdateButton.jsx) surfaces an **`Update to vX.Y.Z`** pill button at the top of every workspace page and the Takeoff/MEP Canvas toolbar. Clicking it either applies Tauri's cryptographically signed update (`/__otp_desktop/restart-to-update`) or streams the SHA-256-verified platform installer with live progress (`Updating vX.Y.Z (N%)`) and hands off to `/__otp_desktop/install-downloaded-update` (flushing canvas saves, stopping the backend cleanly, and running the installer). Users can also check manually at any time under **About** (`/about`).
+
+## 9. Windows Desktop Packaging Notes
 
 - [`desktop/requirements-desktop.in`](../desktop/requirements-desktop.in) declares `ifcopenshell>=0.8.0` and `trimesh>=4.0` alongside `backend/requirements.txt`. Before building offline desktop installers with `desktop/scripts/assemble-resources.ps1` or `desktop/scripts/assemble-resources.sh`, regenerate `desktop/requirements.lock` via `desktop/scripts/lock-python.sh` so PyPI wheel hashes for Windows `win_amd64`, macOS, and Linux are locked.
 - For `.dwg` CAD uploads on Windows, bundle `ODAFileConverter.exe` under `{app_dir}/oda/` or install ODA File Converter into `Program Files` (no configuration required).
 
-## 9. Verification Gates
+## 10. Verification Gates
 
 ```bash
-# 1. Backend Google Vertex AI, Local Plan/Spec Indexer, MEP, Golden Oracle (5 buildings x 12 sections), IFC4/Clash & MCP/DWG suites
+# 1. Backend GitHub Updater, Google Vertex AI, Local Plan/Spec Indexer, MEP, Golden Oracle (5 buildings x 12 sections), IFC4/Clash & MCP/DWG suites
 cd backend
-PYTHONPATH=. python3 -m pytest tests/test_google_vertex_ai.py tests/test_local_plan_indexer.py tests/test_mep_*.py tests/test_suites.py tests/test_project_suite_capabilities.py tests/test_trade_cost_codes.py tests/test_mcp_catalog_snapshot.py -q
+PYTHONPATH=. python3 -m pytest tests/test_github_updater.py tests/test_google_vertex_ai.py tests/test_local_plan_indexer.py tests/test_mep_*.py tests/test_suites.py tests/test_project_suite_capabilities.py tests/test_trade_cost_codes.py tests/test_mcp_catalog_snapshot.py -q
 
-# 2. Frontend build + 2D/3D MEP & i18n Node unit suites
+# 2. Frontend build + Updater, 2D/3D MEP & i18n Node unit suites
 cd ..
 (cd frontend && npm run build)
+node scripts/test_app_updater.mjs
 node scripts/test_mep_frontend_2d.mjs
 node scripts/test_scene3d_mep.mjs
 node scripts/test_i18n.mjs

@@ -964,6 +964,13 @@ from ka_account_api import router as _ka_account_router  # noqa: E402  (Kentucky
 app.include_router(_ka_account_router)
 from desktop_usage_api import router as _desktop_usage_router  # noqa: E402  ("Help improve OpenTakeoff": the shell's install-ID choice)
 app.include_router(_desktop_usage_router)
+from github_updater import router as _github_updater_router, start_startup_check as _start_github_update_check  # noqa: E402
+app.include_router(_github_updater_router)
+
+
+@app.on_event("startup")
+def _github_update_check() -> None:
+    _start_github_update_check()
 from mep_api import router as _mep_router  # noqa: E402  (engineered MEP: iSystem solve, seed, estimate bridge)
 app.include_router(_mep_router)
 from mep_ifc_api import router as _mep_ifc_router  # noqa: E402  (bidirectional IFC4, storey GLBs, 3D clashes)

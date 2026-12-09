@@ -188,8 +188,8 @@ fn prepare(app: &AppHandle) -> Result<LaunchSpec, (String, Option<PathBuf>, Stri
     if inner.lock.is_none() {
         inner.lock = Some(WorkspaceLock::acquire(&paths.workspace).map_err(|e| (e.to_string(), None, String::new()))?);
     }
-    #[cfg_attr(not(feature = "updater"), allow(unused_mut))]
     let mut spec = LaunchSpec::new(inner.runtime.clone().unwrap(), &paths, inner.secrets.clone().unwrap());
+    spec.extra_env.push(("OTP_APP_VERSION".into(), app.package_info().version.to_string()));
     // Builds that check for updates keep an anonymous install ID (made on the first launch, deleted when the person
     // turns "Help improve OpenTakeoff" off) in the settings file; the page's Settings reaches it through the server.
     #[cfg(feature = "updater")]
@@ -387,6 +387,74 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: DownloadEvent<'
 const POPUP_PREFIX: &str = "popup-";
 static POPUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+fn install_downloaded_update(app: AppHandle) {
+    let Some(paths) = current_paths(&app).or_else(|| DesktopPaths::for_current_user().ok()) else {
+        log_line(&app, "install-downloaded-update: could not resolve desktop paths");
+        return;
+    };
+    let (pending, file) = match crate::updates::resolve_pending_installer(&paths.cache) {
+        Ok(found) => found,
+        Err(e) => {
+            log_line(&app, &format!("install-downloaded-update refused: {e}"));
+            app.dialog()
+                .message(format!("Could not install the downloaded update: {e}"))
+                .kind(MessageDialogKind::Error)
+                .show(|_| {});
+            return;
+        }
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let ext = file.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+        if matches!(ext.as_deref(), Some("exe") | Some("msi")) {
+            log_line(&app, &format!("installing downloaded update {}: flushing the page, stopping the server", pending.version));
+            if let Some(w) = window(&app) {
+                let _ = w.eval(crate::updates::FLUSH_JS);
+            }
+            for (label, w) in app.webview_windows() {
+                if label.starts_with(POPUP_PREFIX) {
+                    let _ = w.close();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1500));
+            show_splash(&app, "updating");
+            if let Ok(mut inner) = app.state::<Desktop>().inner.lock() {
+                inner.shutting_down = true;
+            }
+            stop(&app);
+            let spawn_result = if ext.as_deref() == Some("msi") {
+                std::process::Command::new("msiexec").arg("/i").arg(&file).spawn()
+            } else {
+                std::process::Command::new(&file).spawn()
+            };
+            match spawn_result {
+                Ok(_) => {
+                    log_line(&app, &format!("spawned installer for update {}; exiting", pending.version));
+                    app.exit(0);
+                }
+                Err(e) => {
+                    log_line(&app, &format!("failed to start installer {}: {e}", file.display()));
+                    app.dialog()
+                        .message(format!("Could not start the installer: {e}"))
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                    if let Ok(mut inner) = app.state::<Desktop>().inner.lock() {
+                        inner.shutting_down = false;
+                    }
+                    show_splash(&app, "starting");
+                    start(&app);
+                }
+            }
+            return;
+        }
+    }
+    log_line(&app, &format!("opening downloaded update {} ({})", pending.version, file.display()));
+    if let Err(e) = app.opener().open_path(file.display().to_string(), None::<&str>) {
+        log_line(&app, &format!("could not open {}, revealing in folder: {e}", file.display()));
+        reveal_path(&app, Some(&file));
+    }
+}
+
 /// The same guards and handlers for the main window and every popup: navigation stays on the app (other sites go
 /// to the browser), new windows follow [`new_window_policy`], downloads go through [`on_download`].
 macro_rules! wire {
@@ -401,6 +469,18 @@ macro_rules! wire {
             #[cfg(feature = "updater")]
             if url.path() == crate::updates::APPLY_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
                 updater::apply_in_background(nav_app.clone());
+                return false;
+            }
+            if url.path() == crate::updates::INSTALL_DOWNLOADED_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
+                #[cfg(feature = "updater")]
+                if nav_app.state::<Desktop>().updates.ready.lock().unwrap().is_some() {
+                    updater::apply_in_background(nav_app.clone());
+                    return false;
+                }
+                std::thread::spawn({
+                    let app = nav_app.clone();
+                    move || install_downloaded_update(app)
+                });
                 return false;
             }
             if url.path() == portal::COMMAND_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
@@ -1123,7 +1203,7 @@ mod updater {
     pub fn spawn_loop(app: AppHandle) {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(
-                std::env::var("OTP_UPDATE_FIRST_CHECK_S").ok().and_then(|v| v.parse().ok()).unwrap_or(30),
+                std::env::var("OTP_UPDATE_FIRST_CHECK_S").ok().and_then(|v| v.parse().ok()).unwrap_or(3),
             ));
             loop {
                 check(&app, false);

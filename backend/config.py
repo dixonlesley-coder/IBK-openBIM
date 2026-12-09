@@ -1,6 +1,7 @@
 """Runtime configuration, loaded from environment / .env."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -168,5 +169,20 @@ WHISPER_BIN   = os.getenv("SPLINE_MLX_WHISPER", "").strip() or str(Path.home() /
 WHISPER_MODEL = os.getenv("SPLINE_WHISPER_MODEL", "").strip() or "mlx-community/whisper-large-v3-turbo"
 
 
-VERSION = "0.1.0"
+def _resolve_version() -> str:
+    env_ver = os.getenv("OTP_APP_VERSION", "").strip()
+    if env_ver:
+        return env_ver
+    try:
+        raw = json.loads((APP_DIR / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            ver = str(raw.get("version") or "").strip()
+            if ver:
+                return ver
+    except (OSError, ValueError, TypeError):
+        pass
+    return "1.2.0"
+
+
+VERSION = _resolve_version()
 APP_NAME = "OpenTakeoff"

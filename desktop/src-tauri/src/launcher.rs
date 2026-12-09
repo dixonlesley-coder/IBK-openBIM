@@ -141,6 +141,22 @@ impl LaunchSpec {
             ("OTP_CACHE_DIR".into(), self.cache.clone().into_os_string()),
             ("OTP_BACKEND_DIR".into(), self.runtime.backend_dir.clone().into_os_string()),
             ("OTP_DESKTOP".into(), "1".into()),
+            (
+                "OTP_APP_VERSION".into(),
+                std::env::var("OTP_APP_VERSION")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+                    .into(),
+            ),
+            (
+                "OTP_UPDATE_REPO".into(),
+                std::env::var("OTP_UPDATE_REPO")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| option_env!("OTP_UPDATE_REPO").unwrap_or(crate::updates::DEFAULT_REPO).to_string())
+                    .into(),
+            ),
             ("PYTHONUNBUFFERED".into(), "1".into()),
             ("PYTHONUTF8".into(), "1".into()),
             ("PYTHONDONTWRITEBYTECODE".into(), if self.runtime.bundled { "1" } else { "0" }.into()),
@@ -581,6 +597,8 @@ mod tests {
         assert_eq!(env[&OsString::from("OTP_LOCAL")], OsString::from("1"));
         assert_eq!(env[&OsString::from("SPLINE_WORKSPACE")], dir.path().join("workspace").into_os_string());
         assert_eq!(env[&OsString::from("OTP_SECRET_KEY")], OsString::from(&spec.secrets.secret_key));
+        assert!(!env[&OsString::from("OTP_APP_VERSION")].is_empty());
+        assert!(!env[&OsString::from("OTP_UPDATE_REPO")].is_empty());
         let shown = format!("{spec:?}");
         assert!(!shown.contains(&spec.secrets.secret_key) && !shown.contains(&spec.secrets.local_token));
         assert!(!env.contains_key(&OsString::from("OTP_MCP_BUNDLE_DIR")), "no bundled MCP server, no variable");

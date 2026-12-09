@@ -63,15 +63,10 @@ pub const INSTALL_HEADER: &str = "X-OT-Install";
 /// The platform is asked at most this often (seconds); the rest of the time updates come from GitHub directly.
 pub const PLATFORM_EVERY_S: u64 = 24 * 60 * 60;
 
-/// Where the platform endpoint is: `OTP_UPDATE_PLATFORM_URL` (tests) wins; a test that points the updater at its own
-/// server with `OTP_UPDATE_BASE_URL` alone never reaches the real platform; otherwise the real one.
-pub fn platform_base(env_platform: Option<&str>, env_base: Option<&str>) -> Option<String> {
-    let set = |v: Option<&str>| v.map(|v| v.trim().trim_end_matches('/')).filter(|v| !v.is_empty()).map(str::to_owned);
-    match (set(env_platform), set(env_base)) {
-        (Some(platform), _) => Some(platform),
-        (None, Some(_)) => None,
-        (None, None) => Some(PLATFORM_UPDATES_URL.to_string()),
-    }
+/// Where the platform endpoint is: only used when `OTP_UPDATE_PLATFORM_URL` is explicitly set (non-empty);
+/// production builds go straight to GitHub Releases with zero third-party platform traffic.
+pub fn platform_base(env_platform: Option<&str>, _env_base: Option<&str>) -> Option<String> {
+    env_platform.map(|v| v.trim().trim_end_matches('/')).filter(|v| !v.is_empty()).map(str::to_owned)
 }
 
 pub fn platform_url(platform_base: &str, channel: Channel) -> String {
@@ -152,12 +147,16 @@ pub fn no_update_message(current: &str, failed_channels: &[&str]) -> String {
 /// The "Update available" banner the shell injects into the app page. Its button is a link to
 /// [`APPLY_PATH`], which the window's navigation guard turns into "restart to update" (the page has no IPC).
 pub const APPLY_PATH: &str = "/__otp_desktop/restart-to-update";
+/// Navigation trigger used by the frontend when a release installer was downloaded to `<cache>/github-updates`.
+pub const INSTALL_DOWNLOADED_PATH: &str = "/__otp_desktop/install-downloaded-update";
 
 pub fn banner_js(version: &str) -> String {
     let version: String = version.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')).collect();
     format!(
         r#"(function(){{
-  if (document.getElementById('otp-desktop-update')) return;
+  window.__OTP_DESKTOP_UPDATE_READY = '{version}';
+  try {{ window.dispatchEvent(new CustomEvent('otp:desktop-update-ready', {{ detail: {{ version: '{version}' }} }})); }} catch(e) {{}}
+  if (document.getElementById('otp-desktop-update') || document.querySelector('[data-testid="top-update-btn"]')) return;
   var bar = document.createElement('div');
   bar.id = 'otp-desktop-update';
   bar.setAttribute('role', 'status');
@@ -184,6 +183,159 @@ pub fn banner_js(version: &str) -> String {
 /// Before installing: leave the current page inside the app (React unmounts the canvas, which flushes a pending
 /// save), so the next navigation does not interrupt a save in flight.
 pub const FLUSH_JS: &str = "try{history.pushState(null,'','/');window.dispatchEvent(new PopStateEvent('popstate'));}catch(e){}";
+
+#[derive(Debug, Clone, serde::Deserialize, PartialEq, Eq)]
+pub struct PendingUpdate {
+    #[serde(default)]
+    pub version: String,
+    pub filename: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+/// Compute lowercase hex SHA-256 of a byte reader (FIPS 180-4, zero external crates).
+pub fn sha256_reader<R: std::io::Read>(mut reader: R) -> std::io::Result<String> {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let compress = |state: &mut [u32; 8], block: &[u8; 64]| {
+        let mut w = [0u32; 64];
+        for (i, chunk) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *s = s.wrapping_add(v);
+        }
+    };
+
+    let mut buf = [0u8; 64 * 1024];
+    let mut rem = [0u8; 64];
+    let mut rem_len = 0usize;
+    let mut total_bytes: u64 = 0;
+
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(n as u64);
+        let mut slice = &buf[..n];
+        if rem_len > 0 {
+            let take = (64 - rem_len).min(slice.len());
+            rem[rem_len..rem_len + take].copy_from_slice(&slice[..take]);
+            rem_len += take;
+            slice = &slice[take..];
+            if rem_len == 64 {
+                compress(&mut state, &rem);
+                rem_len = 0;
+            }
+        }
+        for chunk in slice.chunks_exact(64) {
+            let block: &[u8; 64] = chunk.try_into().expect("64-byte chunk");
+            compress(&mut state, block);
+        }
+        let tail = slice.chunks_exact(64).remainder();
+        if !tail.is_empty() {
+            rem[..tail.len()].copy_from_slice(tail);
+            rem_len = tail.len();
+        }
+    }
+
+    rem[rem_len] = 0x80;
+    rem_len += 1;
+    if rem_len > 56 {
+        rem[rem_len..].fill(0);
+        compress(&mut state, &rem);
+        rem.fill(0);
+        rem_len = 0;
+    }
+    rem[rem_len..56].fill(0);
+    rem[56..64].copy_from_slice(&(total_bytes * 8).to_be_bytes());
+    compress(&mut state, &rem);
+
+    let mut out = String::with_capacity(64);
+    for w in state {
+        out.push_str(&format!("{w:08x}"));
+    }
+    Ok(out)
+}
+
+/// Locate `<cache>/github-updates/pending.json`, validate its fields and confined file path, and verify its
+/// size / SHA-256 (when provided) before handing the installer path to the shell.
+pub fn resolve_pending_installer(cache_dir: &std::path::Path) -> Result<(PendingUpdate, std::path::PathBuf), String> {
+    let updates_dir = cache_dir.join("github-updates");
+    let pending_path = updates_dir.join("pending.json");
+    let raw = std::fs::read(&pending_path).map_err(|e| format!("could not read {}: {e}", pending_path.display()))?;
+    let pending: PendingUpdate = serde_json::from_slice(&raw).map_err(|e| format!("invalid pending.json: {e}"))?;
+    let name = pending.filename.trim();
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains('\0')
+        || std::path::Path::new(name).file_name().and_then(|s| s.to_str()) != Some(name)
+    {
+        return Err("invalid installer filename in pending.json".to_string());
+    }
+    let canon_dir = updates_dir.canonicalize().map_err(|e| format!("updates directory missing: {e}"))?;
+    let file = updates_dir.join(name);
+    let canon_file = file.canonicalize().map_err(|e| format!("downloaded installer missing: {e}"))?;
+    if canon_file.parent() != Some(canon_dir.as_path()) {
+        return Err("downloaded installer escapes updates directory".to_string());
+    }
+    let meta = std::fs::metadata(&canon_file).map_err(|e| format!("cannot inspect installer: {e}"))?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err("downloaded installer is not a non-empty regular file".to_string());
+    }
+    if let Some(expected_size) = pending.size {
+        if expected_size == 0 || meta.len() != expected_size {
+            return Err(format!("installer size mismatch (expected {expected_size}, got {})", meta.len()));
+        }
+    }
+    let expected_sha = pending.sha256.trim();
+    if !expected_sha.is_empty() {
+        let fh = std::fs::File::open(&canon_file).map_err(|e| format!("cannot open installer for verification: {e}"))?;
+        let actual_sha = sha256_reader(fh).map_err(|e| format!("cannot hash installer: {e}"))?;
+        if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+            return Err("installer sha256 mismatch".to_string());
+        }
+    }
+    Ok((pending, canon_file))
+}
 
 #[cfg(test)]
 mod tests {
@@ -233,6 +385,9 @@ mod tests {
     fn banner_links_to_the_apply_path_and_cannot_be_injected_into() {
         let js = banner_js("0.2.1-beta.3");
         assert!(js.contains(APPLY_PATH) && js.contains("OpenTakeoff 0.2.1-beta.3") && js.contains("Restart to update"));
+        assert!(js.contains("window.__OTP_DESKTOP_UPDATE_READY = '0.2.1-beta.3';"));
+        assert!(js.contains("otp:desktop-update-ready"));
+        assert!(js.contains("[data-testid=\"top-update-btn\"]"));
         let hostile = banner_js("1.0.0'</script><script>alert(1)//");
         assert!(!hostile.contains('\'') || !hostile.contains("alert(1)//'"), "{hostile}");
         assert!(hostile.contains("OpenTakeoff 1.0.0scriptscriptalert1"));
@@ -263,10 +418,11 @@ mod tests {
         // beta keeps its own manifest and slug
         let beta = endpoints(Channel::Beta, repo, None, plat, Some("id-1"), true);
         assert!(beta[0].url.contains("/beta.json?") && beta[1].url.ends_with("/updater-beta/beta.json"));
-        // a test base without a platform override never reaches the real platform
+        // platform is only contacted when explicitly configured
         assert_eq!(platform_base(None, Some("http://127.0.0.1:9")), None);
         assert_eq!(platform_base(Some("http://127.0.0.1:8/"), Some("http://127.0.0.1:9")).as_deref(), Some("http://127.0.0.1:8"));
-        assert_eq!(platform_base(None, None).as_deref(), Some(PLATFORM_UPDATES_URL));
+        assert_eq!(platform_base(None, None), None);
+        assert_eq!(platform_base(Some("  "), None), None);
     }
 
     #[test]
@@ -275,5 +431,73 @@ mod tests {
         assert!(!platform_due(Some(1_000), 1_000 + PLATFORM_EVERY_S - 1));
         assert!(platform_due(Some(1_000), 1_000 + PLATFORM_EVERY_S));
         assert!(platform_due(Some(5_000), 1_000), "a clock that went backwards asks again");
+    }
+
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        assert_eq!(
+            sha256_reader(std::io::Cursor::new(b"")).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_reader(std::io::Cursor::new(b"abc")).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_reader(std::io::Cursor::new(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")).unwrap(),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn resolve_pending_installer_verifies_filename_confinement_size_and_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let updates = dir.path().join("github-updates");
+        std::fs::create_dir_all(&updates).unwrap();
+        let payload = b"installer-bytes";
+        let installer = updates.join("OpenTakeoff_1.2.0.exe");
+        std::fs::write(&installer, payload).unwrap();
+        let digest = sha256_reader(std::io::Cursor::new(payload)).unwrap();
+
+        std::fs::write(
+            updates.join("pending.json"),
+            serde_json::json!({
+                "version": "1.2.0",
+                "filename": "OpenTakeoff_1.2.0.exe",
+                "sha256": digest,
+                "size": payload.len(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (pending, path) = resolve_pending_installer(dir.path()).expect("valid pending update");
+        assert_eq!(pending.version, "1.2.0");
+        assert_eq!(path, installer.canonicalize().unwrap());
+
+        // Traversal rejected
+        for bad in ["../evil.exe", "sub/file.exe", "a\\b.exe", "", ".."] {
+            std::fs::write(
+                updates.join("pending.json"),
+                serde_json::json!({ "version": "1.2.0", "filename": bad, "sha256": "" }).to_string(),
+            )
+            .unwrap();
+            assert!(resolve_pending_installer(dir.path()).is_err(), "expected rejection for {bad:?}");
+        }
+
+        // SHA-256 mismatch rejected
+        std::fs::write(
+            updates.join("pending.json"),
+            serde_json::json!({ "version": "1.2.0", "filename": "OpenTakeoff_1.2.0.exe", "sha256": "0000" }).to_string(),
+        )
+        .unwrap();
+        assert!(resolve_pending_installer(dir.path()).is_err());
+
+        // Size mismatch rejected
+        std::fs::write(
+            updates.join("pending.json"),
+            serde_json::json!({ "version": "1.2.0", "filename": "OpenTakeoff_1.2.0.exe", "size": 999 }).to_string(),
+        )
+        .unwrap();
+        assert!(resolve_pending_installer(dir.path()).is_err());
     }
 }

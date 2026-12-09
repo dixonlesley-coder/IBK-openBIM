@@ -11,6 +11,7 @@ import { Icon } from "../brand/icons.jsx";
 import TILE_NOTICE from "../suites/flooring/tile/NOTICE?raw";
 import { tx } from "../i18n/index.js";
 import { Tx } from "../i18n/Tx.jsx";
+import { useAppUpdater } from "../lib/appUpdater.js";
 
 const CREDITS = [
   {
@@ -36,7 +37,11 @@ const CREDITS = [
 export default function About() {
   const prod = useProduct();
   const [ver, setVer] = useState(null);
+  const updater = useAppUpdater(true);
   useEffect(() => { api.health().then(setVer).catch(() => setVer(null)); }, []);
+  const isRestart = updater.mode === "tauri_ready" || updater.mode === "ready_to_install";
+  const isDownloading = updater.mode === "downloading";
+  const currentVersion = updater.status?.current_version || ver?.version || "";
   return (
     <div className="ot-page is-narrow">
       <h1 className="ot-sr">{tx("About OpenTakeoff")}</h1>
@@ -56,6 +61,86 @@ export default function About() {
         <Link to="/guide" className="ot-btn"><Icon name="help" size={16} />{tx("User guide & shortcuts")}</Link>
         <a href={prod.terms_url || "/terms"} target="_blank" rel="noreferrer" className="ot-btn"><Icon name="document" size={16} />{tx("Terms of Service")}<Icon name="external" size={14} /></a>
       </div>
+
+      <section className="ot-card" aria-labelledby="updates-heading">
+        <div className="ot-card-head" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
+          <div>
+            <h2 id="updates-heading">{tx("Updates")}</h2>
+            <p>
+              {updater.visible
+                ? tx("Version {{version}} is available.", { version: updater.version })
+                : updater.checking
+                  ? tx("Checking for updates…")
+                  : updater.error
+                    ? updater.error
+                    : updater.status?.enabled === false
+                      ? tx("Update checks are disabled.")
+                      : updater.checkedOnce
+                        ? tx("Up to date")
+                        : tx("Check for the latest OpenTakeoff release.")}
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <button
+              type="button"
+              data-testid="about-check-updates"
+              className="ot-btn ot-btn-sm"
+              onClick={updater.checkNow}
+              disabled={updater.checking || isDownloading}
+            >
+              <Icon name="refresh" size={14} />
+              {updater.checking ? tx("Checking…") : tx("Check for updates")}
+            </button>
+            {updater.visible && (
+              <button
+                type="button"
+                className="ot-btn ot-btn-primary ot-btn-sm"
+                onClick={updater.installUpdate}
+                disabled={isDownloading}
+              >
+                <Icon name={isRestart ? "refresh" : "download"} size={14} />
+                {isRestart
+                  ? tx("Restart to update · v{{version}}", { version: updater.version })
+                  : isDownloading
+                    ? tx("Updating v{{version}} ({{percent}}%)", { version: updater.version, percent: updater.percent })
+                    : tx("Update to v{{version}}", { version: updater.version })}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="ot-card-body" style={{ paddingTop: 12, gap: 10 }}>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+            <span className="ot-badge no-dot">
+              {updater.visible
+                ? tx("Update available")
+                : updater.checkedOnce && !updater.error
+                  ? tx("Up to date")
+                  : tx("Version status")}
+            </span>
+            {currentVersion && (
+              <span className="ot-help">{tx("Installed: v{{version}}", { version: currentVersion })}</span>
+            )}
+            {updater.releaseUrl && (
+              <a
+                href={updater.releaseUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="ot-link"
+                style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 13 }}
+              >
+                {tx("View release notes on GitHub")}
+                <Icon name="external" size={13} />
+              </a>
+            )}
+          </div>
+          {updater.visible && updater.status?.release_name && (
+            <div style={{ font: "600 13.5px var(--f-body)", color: "var(--ink)" }}>{updater.status.release_name}</div>
+          )}
+          {updater.visible && updater.status?.release_notes && (
+            <p className="ot-help" style={{ whiteSpace: "pre-wrap", color: "var(--ink-soft)" }}>{updater.status.release_notes}</p>
+          )}
+        </div>
+      </section>
 
       <section className="ot-card" aria-labelledby="credits">
         <div className="ot-card-head"><div><h2 id="credits">{tx("Credits")}</h2><p>{tx("Parts of OpenTakeoff are built on open-source work.")}</p></div></div>

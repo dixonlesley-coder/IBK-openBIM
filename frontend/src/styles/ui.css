@@ -385,8 +385,31 @@ a.ot-workspace:hover { border-color: color-mix(in srgb, var(--ink-faint) 50%, va
   display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 11px; border-radius: var(--ot-r);
   border: 1px solid color-mix(in srgb, var(--cobalt) 45%, transparent); background: var(--tint-08); color: var(--cobalt);
   font: 700 10.5px/1 var(--f-mono); letter-spacing: .1em; text-transform: uppercase; cursor: pointer;
+  white-space: nowrap; flex-shrink: 0;
 }
 .ot-update-chip.is-floating { position: fixed; top: 8px; right: 12px; z-index: 90; box-shadow: var(--shadow-pop); background: var(--paper-cream); }
+.ot-update-chip.is-release-update {
+  border-radius: 999px;
+  padding: 0 12px;
+  border-color: color-mix(in srgb, var(--cobalt) 55%, transparent);
+  background: color-mix(in srgb, var(--cobalt) 12%, var(--paper-cream));
+  color: var(--cobalt);
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.ot-update-chip.is-release-update:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cobalt) 18%, var(--paper-cream));
+  border-color: var(--cobalt);
+  box-shadow: var(--shadow-1);
+  transform: translateY(-1px);
+}
+.ot-update-chip.is-release-update:active:not(:disabled) { transform: translateY(0); }
+.ot-update-chip.is-release-update:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
+.ot-update-chip.is-release-update:disabled { opacity: 0.78; cursor: progress; transform: none; box-shadow: none; }
+.ot-update-chip.is-release-update.is-floating {
+  background: color-mix(in srgb, var(--cobalt) 12%, var(--paper-cream));
+  box-shadow: var(--shadow-pop);
+}
 .ot-content { flex: 1; overflow: auto; min-height: 0; }
 
 .ot-scrim { display: none; }
