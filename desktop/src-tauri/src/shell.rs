@@ -473,7 +473,7 @@ macro_rules! wire {
             }
             if url.path() == crate::updates::INSTALL_DOWNLOADED_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
                 #[cfg(feature = "updater")]
-                if nav_app.state::<Desktop>().updates.ready.lock().unwrap().is_some() {
+                if updater::is_ready(&nav_app) {
                     updater::apply_in_background(nav_app.clone());
                     return false;
                 }
@@ -1149,6 +1149,10 @@ mod updater {
         beta_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
         checking: std::sync::atomic::AtomicBool,
         applying: std::sync::atomic::AtomicBool,
+    }
+
+    pub fn is_ready(app: &AppHandle) -> bool {
+        app.state::<Desktop>().updates.ready.lock().map(|r| r.is_some()).unwrap_or(false)
     }
 
     fn settings_file(app: &AppHandle) -> Option<PathBuf> {
