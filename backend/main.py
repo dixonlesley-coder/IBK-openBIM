@@ -6442,14 +6442,19 @@ def reading_compare_takeoffs(project_id: str, before: str, after: str, include_p
 
 
 @app.post("/api/projects/{project_id}/plan-index/rebuild")
-def rebuild_plan_index(project_id: str, _: None = Depends(require_auth)) -> dict:
+def rebuild_plan_index(project_id: str, force: bool = False, _: None = Depends(require_auth)) -> dict:
     """Read the set again (an index is a pure function of the plans, so this
-    only re-reads what changed — or everything, after a reader upgrade)."""
+    only re-reads what changed — or everything when ``force=true``)."""
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
+    import local_plan_indexer
     import plan_indexer_client
-    plan_indexer_client.clear_stopped(store.PROJECTS_DIR / project_id)   # "Index again" after Stop indexing
-    plan_indexer_client.clear_wait(store.PROJECTS_DIR / project_id)   # a person asked: a refused set is asked again now
+    project_dir = store.PROJECTS_DIR / project_id
+    plan_indexer_client.clear_stopped(project_dir)   # "Index again" after Stop indexing
+    plan_indexer_client.clear_wait(project_dir)   # a person asked: a refused set is asked again now
+    if force:
+        plan_indexer_client.forget_set(project_dir)
+        local_plan_indexer.clear_vision_cache(project_dir)
     if not plan_index.schedule(project_id):
         raise HTTPException(status_code=503, detail="this host can't index plans (needs Node and the frontend "
                                                     "packages) — search still walks the set page by page")

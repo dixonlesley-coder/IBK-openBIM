@@ -818,7 +818,9 @@ def reread(project_id: str, shas: list[str] | None = None) -> list[str]:
             if f["name"] in queued:
                 st.setdefault("files", {}).pop(f["sha256"], None)
         _save_state(project_dir, st)
+        import local_plan_indexer
         import plan_indexer_client
+        local_plan_indexer.clear_vision_cache(project_dir)
         plan_indexer_client.forget_set(project_dir)     # the Plan Indexer reads the set again
         schedule(project_id)
     return queued

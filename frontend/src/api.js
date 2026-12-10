@@ -942,7 +942,7 @@ function makeApi(sendRequest = req) {
   planIndex: (id, sheets = true) => sendRequest(`/projects/${id}/plan-index?sheets=${sheets ? "true" : "false"}`),
   // "Re-read these pages": read the named plan files (sha256) again from their originals; [] = every troubled file
   planIndexReread: (id, files = []) => sendRequest(`/projects/${id}/plan-index/reread`, { method: "POST", body: JSON.stringify({ files }) }),
-  planIndexRebuild: (id) => sendRequest(`/projects/${id}/plan-index/rebuild`, { method: "POST" }),
+  planIndexRebuild: (id, { force = false } = {}) => sendRequest(`/projects/${id}/plan-index/rebuild${force ? "?force=true" : ""}`, { method: "POST" }),
   // Stop indexing: cancels the set's queued or running Plan Indexer job; 403 cancel_not_allowed names who can
   planIndexStop: (id) => sendRequest(`/projects/${id}/plan-index/stop`, { method: "POST" }),
   // the set-wide sheet graph: schedules, rooms, tags, callouts — part=summary|tables|rooms|tags|…

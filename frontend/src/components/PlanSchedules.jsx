@@ -371,6 +371,36 @@ export default function PlanSchedules({ projectId, index, open, onClose, onFocus
   const [rooms, setRooms] = useState(null);   // the plan index's rooms (number, name, sheet, tag box), for the cross-check
   const setOnlyReview = v => { setOnlyReviewRaw(v); try { localStorage.setItem('otp.schedules.onlyReview.v2', v ? '1' : '0'); } catch { /* private mode */ } };
   const [saving, setSaving] = useState(false), [notice, setNotice] = useState('');
+  const [reindexing, setReindexing] = useState(false);
+  const reindexTimer = useRef(null);
+  useEffect(() => () => { if (reindexTimer.current) clearTimeout(reindexTimer.current); }, []);
+  const reindexDrawings = useCallback(async () => {
+    if (reindexing) return;
+    setReindexing(true);
+    setNotice('');
+    try {
+      await api.planIndexRebuild(projectId, { force: true });
+      let attempts = 0;
+      const poll = async () => {
+        attempts += 1;
+        try {
+          const st = await api.planIndex(projectId, false);
+          if (st?.state === 'ready' || st?.state === 'error' || st?.state === 'stopped' || attempts >= 80) {
+            setReindexing(false);
+            setRetry(n => n + 1);
+            return;
+          }
+        } catch {
+          if (attempts >= 80) { setReindexing(false); setRetry(n => n + 1); return; }
+        }
+        reindexTimer.current = setTimeout(poll, 1500);
+      };
+      reindexTimer.current = setTimeout(poll, 1200);
+    } catch (e) {
+      setReindexing(false);
+      setNotice(e.message || tx("Could not start plan re-indexing."));
+    }
+  }, [projectId, reindexing]);
   const [focusRow, setFocusRow] = useState(null);
   const [tradePick, setTradePickRaw] = useState(() => readTradePick(projectId));
   const setTradePick = v => { setTradePickRaw(v); try { localStorage.setItem(TRADE_KEY(projectId), JSON.stringify(v)); } catch { /* private mode */ } };
@@ -522,6 +552,8 @@ export default function PlanSchedules({ projectId, index, open, onClose, onFocus
         <button type="button" className="ot-icon-btn ps-head-btn" aria-label={tx("More schedule options")} aria-haspopup="menu" aria-expanded={menu.open} title={tx("More")}
           onClick={() => menu.setOpen(v => !v)}><MoreIcon /></button>
         {menu.open && <div className="ot-menu ot-menu-modern" role="menu" aria-label={tx("Schedule options")}>
+          <button type="button" role="menuitem" className="ot-menu-item" disabled={reindexing} onClick={() => { menu.setOpen(false); reindexDrawings(); }}
+            title={tx("Re-read every drawing sheet using the AI Vision model to extract schedules and tables")}><Icon name="refresh" size={15} /><span>{reindexing ? tx("Re-indexing with AI Vision…") : tx("Re-index with AI Vision")}</span></button>
           <button type="button" role="menuitem" className="ot-menu-item" disabled={!picked.length} onClick={() => { menu.setOpen(false); exportCsv(picked); }}
             title={tx("The schedules ticked in the index, with corrections, status, trade and source sheet")}><Icon name="document" size={15} /><span>{tx("Export selected (")}{picked.length})</span></button>
           <button type="button" role="menuitem" className="ot-menu-item" disabled={!visible.length} onClick={() => { menu.setOpen(false); exportCsv(); }}
@@ -551,9 +583,9 @@ export default function PlanSchedules({ projectId, index, open, onClose, onFocus
     <div className="ps-content">
       {locked ? <PaidFeatureLocked feature="plan_indexer" detail={lockDetail} />
         : error ? <div className="ps-empty" role="alert"><h3>{tx("Schedules could not be read")}</h3><p>{error}</p><button type="button" className="ot-btn" onClick={() => setRetry(n => n + 1)}>{tx("Retry schedules")}</button></div>
-        : loading || index?.state === 'indexing' || index?.state === 'stale' ? <p role="status">{tx("Reading schedules… They appear when indexing finishes.")}</p>
+        : reindexing || loading || index?.state === 'indexing' || index?.state === 'stale' ? <p role="status">{reindexing ? tx("Re-indexing drawings with AI Vision… Schedules appear when indexing finishes.") : tx("Reading schedules… They appear when indexing finishes.")}</p>
         : index?.state === 'error' ? <p role="alert">{tx("Plan indexing failed. Reopen the plan set index for details.")}</p>
-        : !tables.length ? <p>{tx("No schedules found in the indexed drawing text. Inspect scanned or unread pages on the plan.")}</p>
+        : !tables.length ? <div className="ps-empty"><h3>{tx("No schedules found yet")}</h3><p>{tx("If these sheets use CAD vector fonts, scans, or non-English headings, re-index with AI Vision to extract every schedule and drawing list.")}</p><button type="button" className="ot-btn" disabled={reindexing} onClick={reindexDrawings}>{tx("Re-index with AI Vision")}</button></div>
         : !visible.length ? (tradeSel && !inTrades.length
           ? <div className="ps-empty"><h3>{tx("No schedules for the trades picked")}</h3><p>{tradeSel.size ? tx("None of the schedules here belong to those trades.") : tx("Pick at least one trade.")}</p>
             <button type="button" className="ot-btn ot-btn-sm" onClick={() => setTradePick({ mode: 'all' })}>{tx("Show all trades")}</button></div>

@@ -7,6 +7,7 @@ user's computer without any external indexing service.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 import hashlib
 import json
@@ -15,6 +16,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import time
 from typing import Any
 
@@ -25,24 +27,29 @@ log = logging.getLogger("spline.local_plan_indexer")
 
 LOCAL_UID = "local-on-device"
 ENV_VAR = "OTP_LOCAL_PLAN_INDEXER"
+VISION_INDEX_ENV = "OTP_VISION_INDEX"
+VISION_MAX_PAGES_ENV = "OTP_VISION_INDEX_MAX_PAGES"
+VISION_CACHE_DIRNAME = "plan_index_vision_cache"
+VISION_CACHE_VERSION = 1
 RESULT_SCHEMA = "opentakeoff.indexer.result.v1"
 
 _DISABLED_VALUES = ("0", "false", "no", "off")
 _SHEET_NO_RE = re.compile(
-    r"^(?:\d{1,4}[-. ])?[A-Z]{1,3}[-. ]?\d{1,4}(?:[.\-]\d{1,3}){0,2}[A-Z]{0,2}$"
+    r"^(?:\d{1,4}[-. ])?[A-Z]{1,3}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:[.\-]\d{1,3}){0,2}[A-Z]{0,2}$"
 )
 _LABELED_SHEET_NO_RE = re.compile(
-    r"^(?:SHEET(?:\s+NO\.?|\s+NUMBER|\s*#)?|DWG\.?(?:\s+NO\.?|\s*#)?|DRAWING(?:\s+NO\.?|\s+NUMBER)?)\s*[:.]?\s*"
-    r"((?:\d{1,4}[-. ])?[A-Z]{1,3}[-. ]?\d{1,4}(?:[.\-]\d{1,3}){0,2}[A-Z]{0,2})\s*$",
+    r"^(?:SHEET(?:\s+NO\.?|\s+NUMBER|\s*#)?|DWG\.?(?:\s+NO\.?|\s*#)?|DRAWING(?:\s+NO\.?|\s+NUMBER)?|"
+    r"NO\.?\s*GAMBAR|NOMOR\s+GAMBAR)\s*[:.]?\s*"
+    r"((?:\d{1,4}[-. ])?[A-Z]{1,3}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:[.\-]\d{1,3}){0,2}[A-Z]{0,2})\s*$",
     re.I,
 )
 _TB_TITLE_LABEL_RE = re.compile(
-    r"^(?:SHEET\s+TITLE|DRAWING\s+TITLE|SHEET\s+NAME|DRAWING\s+NAME|TITLE)\s*[:.]?\s*(.*)$",
+    r"^(?:SHEET\s+TITLE|DRAWING\s+TITLE|SHEET\s+NAME|DRAWING\s+NAME|JUDUL\s+GAMBAR|NAMA\s+GAMBAR|TITLE)\s*[:.]?\s*(.*)$",
     re.I,
 )
 _TB_SKIP_RE = re.compile(
-    r"^(?:SCALE\b|DATE\b|DRAWN\b|CHECKED\b|APPROVED\b|PROJECT\s*(?:NO|NUMBER|#)\b|JOB\s*(?:NO|#)\b|"
-    r"ISSUE[D]?\b|REV(?:ISION)?S?\b|ARCHITECT\b|OWNER\b|CLIENT\b|ENGINEER\b|CONSULTANT\b|"
+    r"^(?:SCALE\b|SKALA\b|DATE\b|TANGGAL\b|DRAWN\b|CHECKED\b|APPROVED\b|PROJECT\s*(?:NO|NUMBER|#)\b|JOB\s*(?:NO|#)\b|"
+    r"ISSUE[D]?\b|REV(?:ISION|ISI)?S?\b|ARCHITECT\b|OWNER\b|CLIENT\b|ENGINEER\b|CONSULTANT\b|"
     r"SHEET\b|DWG\b|OF\s+\d+\b|NORTH\b|KEY\s*PLAN\b|SEAL\b|COPYRIGHT\b)",
     re.I,
 )
@@ -402,9 +409,9 @@ def _extract_sheet_title(
 
 
 def _drawing_index_tables_on_page(words: list, w: float, h: float, sheet: str) -> list[dict]:
-    """Extract SHEET INDEX / DRAWING INDEX / DRAWING LIST tables missed by SCHEDULE/LEGEND regex."""
+    """Extract SHEET INDEX / DRAWING INDEX / DRAWING LIST / DAFTAR GAMBAR tables."""
     from reading import sheet_set
-    from reading.text_tables import _lines as tt_lines, _segments
+    from reading.text_tables import _collapse_spaced_letters, _lines as tt_lines, _segments
 
     lines = tt_lines(words, w, h)
     if not lines:
@@ -412,15 +419,25 @@ def _drawing_index_tables_on_page(words: list, w: float, h: float, sheet: str) -
     med_h = sorted(l["y1"] - l["y0"] for l in lines)[len(lines) // 2] or 6.0
     out: list[dict] = []
     for i, line in enumerate(lines):
-        for seg in _segments(line, med_h * 6):
-            txt = seg["text"].strip()
+        line_segs = _segments(line, med_h * 6)
+        for si, seg in enumerate(line_segs):
+            txt = _collapse_spaced_letters(seg["text"]).strip()
             if not sheet_set.is_drawing_index_title(txt):
                 continue
-            x_lo, x_hi = seg["x0"] - med_h * 4, max(seg["x1"], seg["x0"]) + w * 0.48
+            prev_right = line_segs[si - 1]["x1"] + med_h * 2 if si > 0 else 0.0
+            next_left = line_segs[si + 1]["x0"] - med_h * 2 if si + 1 < len(line_segs) else w
+            x_lo, x_hi = max(prev_right, seg["x0"] - med_h * 4), min(next_left, max(seg["x1"], seg["x0"]) + w * 0.65)
+            if i + 1 < len(lines) and lines[i + 1]["y0"] - seg["y1"] <= med_h * 4.5:
+                hdr_words = [wd for wd in lines[i + 1]["words"] if prev_right <= wd[0] <= next_left]
+                if len(hdr_words) >= 2:
+                    hx0, hx1 = min(wd[0] for wd in hdr_words), max(wd[2] for wd in hdr_words)
+                    if hx0 < seg["x1"] and hx1 > seg["x0"]:
+                        x_lo = max(prev_right, min(x_lo, hx0 - med_h * 4))
+                        x_hi = min(next_left, max(x_hi, hx1 + med_h * 6))
             body = []
             last_y = seg["y1"]
             for nxt in lines[i + 1 :]:
-                if nxt["y0"] - last_y > med_h * 3.0:
+                if nxt["y0"] - last_y > med_h * 3.5:
                     break
                 parts = [s for s in _segments(nxt, med_h * 6) if s["x1"] > x_lo and s["x0"] < x_hi]
                 words_in = [wd for s in parts for wd in s["words"] if x_lo <= wd[0] <= x_hi]
@@ -434,16 +451,27 @@ def _drawing_index_tables_on_page(words: list, w: float, h: float, sheet: str) -
                 continue
             rows = []
             start_idx = 0
-            first_text = " ".join(wd[4] for wd in body[0]).upper()
-            if re.search(r"\b(?:SHEET|NUMBER|NO\.?|TITLE|DESCRIPTION)\b", first_text) and not _SHEET_NO_RE.match(body[0][0][4]):
+            first_text = _collapse_spaced_letters(" ".join(wd[4] for wd in body[0])).upper()
+            if (
+                re.search(r"\b(?:SHEET|NUMBER|NO\.?|GAMBAR|TITLE|JUDUL|DESCRIPTION|SKALA|KETERANGAN)\b", first_text)
+                and not _SHEET_NO_RE.match(body[0][0][4].strip())
+            ):
                 start_idx = 1
             for rwords in body[start_idx:]:
                 first_w = rwords[0]
-                cand_no = first_w[4].strip()
+                cand_no = _collapse_spaced_letters(first_w[4]).strip()
+                rest = rwords[1:]
+                # Handle leading ordinal column ("1.", "2.", "3.") followed by sheet number ("S-00", "S-TY-01").
+                if re.fullmatch(r"\d{1,4}\.?", cand_no) and len(rwords) >= 2:
+                    second_w = rwords[1]
+                    second_no = _collapse_spaced_letters(second_w[4]).strip()
+                    if _SHEET_NO_RE.match(second_no) and any(c.isdigit() for c in second_no):
+                        first_w = second_w
+                        cand_no = second_no
+                        rest = rwords[2:]
                 if not (_SHEET_NO_RE.match(cand_no) and any(c.isdigit() for c in cand_no)):
                     continue
-                rest = rwords[1:]
-                title_txt = " ".join(wd[4] for wd in rest).strip(" -–—:")
+                title_txt = _collapse_spaced_letters(" ".join(wd[4] for wd in rest)).strip(" -–—:")
                 no_box = _norm_box(first_w[0], first_w[1], first_w[2], first_w[3], w, h)
                 cells = {"SHEET": {"text": cand_no, "bbox": no_box}}
                 if rest and title_txt:
@@ -2056,6 +2084,379 @@ def _build_project_record(
             "scanned_sheets": scanned_sheets,
         },
     }
+_VISION_ORDINAL_HEADER_RE = re.compile(
+    r"^\s*(?:NO\.?|#|ITEM|SR\.?\s*NO\.?|SL\.?\s*NO\.?|URUT)\s*$",
+    re.I,
+)
+_VISION_ORDINAL_VALUE_RE = re.compile(r"^\s*\d{1,4}\.?\s*$")
+_VISION_SCHEDULE_HINT_RE = re.compile(
+    r"\b(?:SCHEDULE|LEGEND|LEGENDA|DAFTAR|JADWAL|TABEL|REKAPITULASI|"
+    r"DRAWING\s+(?:LIST|INDEX)|SHEET\s+(?:LIST|INDEX)|KOLOM|BALOK|PONDASI|PINTU|JENDELA|PANEL)\b",
+    re.I,
+)
+_VISION_INDEX_PROMPT = """Analyze this construction / architectural / structural / MEP drawing sheet image.
+Read EVERY schedule, table, drawing index / sheet list, legend table, and specification/rebar/equipment table in ANY language
+(including English, Indonesian such as DAFTAR GAMBAR, DAFTAR KOLOM, DAFTAR BALOK, DAFTAR PONDASI, DAFTAR PINTU, DAFTAR JENDELA, TABEL, JADWAL, LEGENDA, etc.),
+including AutoCAD single-stroke SHX fonts and scanned drawings.
+
+Return ONLY a valid JSON object with this exact shape:
+{
+  "sheet_no": "Sheet number from title block (e.g. S-00, A-101, M-101) or null",
+  "sheet_title": "Sheet title from title block or main heading (e.g. DAFTAR GAMBAR STRUKTUR, FIRST FLOOR PLAN) or null",
+  "scale": "Primary printed scale (e.g. 1:100, 1/4\\" = 1'-0\\", NTS) or null",
+  "tables": [
+    {
+      "title": "Exact printed heading/title of the schedule or table",
+      "kind": "drawing-index | door | window | room-finish | structural | mechanical-equipment | electrical-equipment | plumbing-fixture | lighting-fixture | panel | wall-type | material | legend | schedule",
+      "bbox": [x0, y0, x1, y1],
+      "headers": ["COL1", "COL2", "..."],
+      "rows": [
+        ["cell1", "cell2", "..."]
+      ]
+    }
+  ],
+  "rooms": [
+    {"tag": "101", "name": "OFFICE", "bbox": [x0, y0, x1, y1]}
+  ],
+  "legends": [
+    {"code": "CPT-1", "description": "Modular carpet tile"}
+  ]
+}
+
+Rules:
+- bbox coordinates MUST be normalized page fractions in [0.0, 1.0] with top-left origin [x0, y0, x1, y1].
+- Extract EVERY row of every schedule/table completely; never omit or abbreviate rows with "...".
+- Preserve exact printed column headers, codes, sheet numbers, and metric dimensions.
+- Use kind "drawing-index" for drawing lists / sheet indexes (e.g. DAFTAR GAMBAR STRUKTUR, SHEET INDEX, DRAWING LIST).
+- Do NOT include the sheet border title block as a schedule table (unless there is a standalone revision table).
+- If a field has no entries on this sheet, return an empty list [] (or null for scalar fields).
+"""
+
+
+def _vision_indexing_enabled() -> bool:
+    """Default to AI Vision plan indexing whenever a Claude/Gemini vision model is signed in and available."""
+    raw = os.environ.get(VISION_INDEX_ENV, "").strip().lower()
+    if raw in _DISABLED_VALUES:
+        return False
+    try:
+        import ai_features
+        return bool(ai_features.vision_available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _vision_cache_dir(project_dir: Path) -> Path:
+    return Path(project_dir) / "index" / VISION_CACHE_DIRNAME
+
+
+def clear_vision_cache(project_dir: Path) -> None:
+    """Remove cached AI Vision per-sheet indexing JSON so a forced re-index reads every page fresh."""
+    cdir = _vision_cache_dir(project_dir)
+    if cdir.is_dir():
+        shutil.rmtree(cdir, ignore_errors=True)
+
+
+def _clamp_bbox_norm(box: Any, fallback: list[float] | None = None) -> list[float] | None:
+    if isinstance(box, (list, tuple)) and len(box) == 4:
+        try:
+            vals = [float(v) for v in box]
+        except (TypeError, ValueError):
+            return fallback
+        if all(math.isfinite(v) for v in vals):
+            # Tolerate 0..100 or 0..1000 normalized boxes if a model returns them.
+            mx = max(abs(v) for v in vals)
+            if 1.0 < mx <= 100.0:
+                vals = [v / 100.0 for v in vals]
+            elif 100.0 < mx <= 1000.0:
+                vals = [v / 1000.0 for v in vals]
+            x0, y0, x1, y1 = (
+                _clamp01(min(vals[0], vals[2])),
+                _clamp01(min(vals[1], vals[3])),
+                _clamp01(max(vals[0], vals[2])),
+                _clamp01(max(vals[1], vals[3])),
+            )
+            if x1 - x0 >= 0.002 and y1 - y0 >= 0.002:
+                return [round(x0, 5), round(y0, 5), round(x1, 5), round(y1, 5)]
+    return fallback
+
+
+def _vision_index_sheet(
+    pdf_path: Path,
+    page_1based: int,
+    w: float,
+    h: float,
+    skey: str,
+    sha: str,
+    cache_dir: Path,
+) -> dict[str, Any] | None:
+    """Read a single drawing sheet via the signed-in Claude/Gemini AI Vision model, with disk caching."""
+    cache_file = cache_dir / f"{sha}_p{page_1based}.v{VISION_CACHE_VERSION}.json"
+    if cache_file.is_file():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and cached.get("version") == VISION_CACHE_VERSION:
+                return cached
+        except (OSError, ValueError):
+            pass
+
+    import ai_features
+
+    long_edge = max(1.0, float(w), float(h))
+    # Target ~1800px on the long edge so dense 30+ row CAD tables (including SHX fonts) remain crisp.
+    render_scale = min(2.0, max(0.75, 1800.0 / long_edge))
+    png = pdfdoc.render_png(pdf_path, page=page_1based, scale=render_scale)
+    raw = ai_features.vision_json(
+        "plan_indexer",
+        png,
+        "image/png",
+        _VISION_INDEX_PROMPT,
+        max_tokens=4096,
+    )
+    if not isinstance(raw, dict):
+        return None
+
+    cleaned: dict[str, Any] = {
+        "version": VISION_CACHE_VERSION,
+        "sheet": skey,
+        "sheet_no": str(raw.get("sheet_no") or "").strip() or None,
+        "sheet_title": str(raw.get("sheet_title") or "").strip() or None,
+        "scale": str(raw.get("scale") or "").strip() or None,
+        "tables": raw.get("tables") if isinstance(raw.get("tables"), list) else [],
+        "rooms": raw.get("rooms") if isinstance(raw.get("rooms"), list) else [],
+        "legends": raw.get("legends") if isinstance(raw.get("legends"), list) else [],
+    }
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = cache_file.with_name(f".{cache_file.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, cache_file)
+    except OSError:
+        log.debug("vision index cache write skipped for %s", skey, exc_info=True)
+    return cleaned
+
+
+def _match_word_box_in_band(
+    text: str,
+    v_words: list,
+    w: float,
+    h: float,
+    region: list[float],
+    y_lo: float,
+    y_hi: float,
+) -> list[float] | None:
+    """Snap a vision-extracted cell to its exact PDF word bbox when underlying text exists in that band."""
+    if not v_words or not text:
+        return None
+    want = _canonical(text)
+    if len(want) < 2:
+        return None
+    rx0, _, rx1, _ = region
+    pad_y = max(0.015, (y_hi - y_lo) * 0.75)
+    hits = []
+    for wd in v_words:
+        wx0, wy0, wx1, wy1 = float(wd[0]) / w, float(wd[1]) / h, float(wd[2]) / w, float(wd[3]) / h
+        if wx1 < rx0 - 0.02 or wx0 > rx1 + 0.02:
+            continue
+        cy = (wy0 + wy1) * 0.5
+        if cy < y_lo - pad_y or cy > y_hi + pad_y:
+            continue
+        cw = _canonical(wd[4])
+        if cw and (cw == want or (len(cw) >= 3 and cw in want)):
+            hits.append((wx0, wy0, wx1, wy1))
+    if not hits:
+        return None
+    return [
+        round(_clamp01(min(b[0] for b in hits)), 5),
+        round(_clamp01(min(b[1] for b in hits)), 5),
+        round(_clamp01(max(b[2] for b in hits)), 5),
+        round(_clamp01(max(b[3] for b in hits)), 5),
+    ]
+
+
+def _vision_table_to_graph_table(
+    vt: dict[str, Any],
+    skey: str,
+    v_words: list,
+    w: float,
+    h: float,
+    sheet_no_by_key: dict[str, str | None],
+) -> dict[str, Any] | None:
+    """Convert one AI Vision table object into the canonical sheet-graph table schema."""
+    from reading import sheet_set
+    from reading.text_tables import _kind as tt_kind
+
+    if not isinstance(vt, dict):
+        return None
+    raw_headers = vt.get("headers") or vt.get("columns") or []
+    raw_rows = vt.get("rows") or []
+    if not isinstance(raw_rows, list) or not raw_rows:
+        return None
+
+    headers: list[str] = []
+    if isinstance(raw_headers, list) and raw_headers:
+        seen_h: Counter[str] = Counter()
+        for idx, col in enumerate(raw_headers):
+            cname = str(col or "").strip() or f"COL {idx + 1}"
+            seen_h[cname] += 1
+            if seen_h[cname] > 1:
+                cname = f"{cname} ({seen_h[cname]})"
+            headers.append(cname)
+    elif isinstance(raw_rows[0], dict):
+        headers = [str(k).strip() for k in raw_rows[0].keys() if str(k).strip()]
+    elif isinstance(raw_rows[0], (list, tuple)):
+        headers = [f"COL {i + 1}" for i in range(len(raw_rows[0]))]
+    if not headers:
+        return None
+
+    # Convert rows (accept both list-of-lists and list-of-dicts).
+    matrix_rows: list[list[str]] = []
+    for r in raw_rows:
+        if isinstance(r, dict):
+            vals = [str(r.get(col) if col in r else "").strip() for col in headers]
+            if not any(vals):
+                # Case-insensitive key lookup fallback
+                lower_map = {str(k).strip().lower(): str(v or "").strip() for k, v in r.items()}
+                vals = [lower_map.get(col.lower(), "") for col in headers]
+        elif isinstance(r, (list, tuple)):
+            vals = [str(r[i] if i < len(r) and r[i] is not None else "").strip() for i in range(len(headers))]
+        else:
+            continue
+        if any(vals):
+            matrix_rows.append(vals)
+    if not matrix_rows:
+        return None
+
+    title_text = str(vt.get("title") or "").strip()
+    region = _clamp_bbox_norm(vt.get("bbox") or vt.get("region"), fallback=[0.05, 0.05, 0.95, 0.95])
+    rx0, ry0, rx1, ry1 = region
+    reg_w = max(0.01, rx1 - rx0)
+    reg_h = max(0.01, ry1 - ry0)
+
+    # Estimate horizontal column spans proportional to average character lengths.
+    col_weights = []
+    for ci, col in enumerate(headers):
+        sample_lens = [len(col)] + [len(row[ci]) for row in matrix_rows[:30]]
+        col_weights.append(max(4.0, min(42.0, sum(sample_lens) / max(1, len(sample_lens)))))
+    total_w = sum(col_weights) or float(len(headers))
+    col_spans: list[tuple[float, float]] = []
+    cx = rx0
+    for cw in col_weights:
+        nx = min(rx1, cx + reg_w * (cw / total_w))
+        col_spans.append((round(cx, 5), round(nx, 5)))
+        cx = nx
+    if col_spans:
+        col_spans[-1] = (col_spans[-1][0], round(rx1, 5))
+
+    # Reserve top slice for title + header row, then distribute data rows evenly inside region.
+    total_bands = len(matrix_rows) + (2 if title_text else 1)
+    band_h = reg_h / max(1, total_bands)
+    title_box = [round(rx0, 5), round(ry0, 5), round(rx1, 5), round(min(ry1, ry0 + band_h), 5)]
+    data_y0 = ry0 + band_h * (2 if title_text else 1)
+    row_h = max(0.002, (ry1 - data_y0) / max(1, len(matrix_rows)))
+
+    # Choose smart row key column: skip leading ordinal column ("NO.", "#", "ITEM") when col 2 holds the mark/sheet no.
+    ordinal_first = len(headers) >= 2 and bool(_VISION_ORDINAL_HEADER_RE.match(headers[0]))
+    if not ordinal_first and len(headers) >= 2:
+        ord_hits = sum(1 for row in matrix_rows if _VISION_ORDINAL_VALUE_RE.match(row[0]))
+        if ord_hits >= max(2, int(len(matrix_rows) * 0.7)):
+            ordinal_first = True
+
+    out_rows: list[dict[str, Any]] = []
+    for ri, vals in enumerate(matrix_rows):
+        y0 = round(_clamp01(data_y0 + ri * row_h), 5)
+        y1 = round(_clamp01(data_y0 + (ri + 1) * row_h), 5)
+        cells: dict[str, dict[str, Any]] = {}
+        for ci, col in enumerate(headers):
+            txt = vals[ci]
+            x0, x1 = col_spans[ci]
+            snapped = _match_word_box_in_band(txt, v_words, w, h, region, y0, y1) if txt else None
+            cells[col] = {
+                "text": txt,
+                "bbox": snapped or [x0, y0, x1, y1],
+            }
+        key = ""
+        if ordinal_first and vals[1]:
+            key = vals[1]
+        else:
+            key = next((v for v in vals if v), "")
+        if key:
+            out_rows.append({"key": key, "sheet": skey, "cells": cells})
+
+    if not out_rows:
+        return None
+
+    raw_kind = str(vt.get("kind") or "").strip().lower().replace("_", "-")
+    is_drawing_idx = raw_kind in ("drawing-index", "sheet-index", "drawing-list") or sheet_set.is_drawing_index_title(title_text)
+    if is_drawing_idx:
+        kind = "reference"
+        schedule_type = "drawing-index"
+    else:
+        inferred = tt_kind(title_text) if title_text else "schedule"
+        kind = raw_kind if raw_kind and raw_kind not in ("table", "other", "unknown") else inferred
+        schedule_type = kind if kind not in ("schedule", "reference") else ""
+
+    raw_tbl: dict[str, Any] = {
+        "sheet": skey,
+        "title": {"sheet": skey, "text": title_text or "Schedule", "bbox": title_box},
+        "kind": kind,
+        **({"schedule_type": schedule_type} if schedule_type else {}),
+        "headers": headers,
+        "columns": headers,
+        "region": region,
+        "rows": out_rows,
+        "source": "ai_vision",
+    }
+    return _normalize_table(raw_tbl, sheet_no_by_key)
+
+
+def _select_vision_pages(
+    resolved_files: list[dict],
+    pages_out: dict[str, dict],
+    lines_by_sheet: dict[str, list[dict]],
+    img_frac_by_sheet: dict[str, float],
+) -> list[dict[str, Any]]:
+    """Order drawing sheets for AI Vision indexing (cover/index & SHX/scanned/schedule pages first)."""
+    try:
+        max_pages = max(1, int(os.environ.get(VISION_MAX_PAGES_ENV, "40")))
+    except ValueError:
+        max_pages = 40
+
+    candidates: list[tuple[int, int, dict[str, Any]]] = []
+    seq = 0
+    for rf in resolved_files:
+        fname, sha, pdf_path = rf["name"], rf["sha256"], rf["path"]
+        p_rows = (pages_out.get(sha) or {}).get("pages") or []
+        for pr in p_rows:
+            p_1based = int(pr["page"])
+            skey = _sheet_key(fname, p_1based)
+            items = pr.get("items") or []
+            img_frac = img_frac_by_sheet.get(skey, 0.0)
+            joined_txt = " ".join(str(ld.get("text") or "") for ld in (lines_by_sheet.get(skey) or []))
+            if p_1based <= 3:
+                prio = 0  # Cover / drawing index / general notes & legends
+            elif len(items) < 25 or img_frac >= 0.35:
+                prio = 1  # Vector AutoCAD SHX or scanned image sheets
+            elif _VISION_SCHEDULE_HINT_RE.search(joined_txt):
+                prio = 2  # Schedule / table / legend sheets
+            else:
+                prio = 3  # Plan / detail / remaining sheets
+            candidates.append((
+                prio,
+                seq,
+                {
+                    "pdf_path": pdf_path,
+                    "page": p_1based,
+                    "w": float(pr["w"]),
+                    "h": float(pr["h"]),
+                    "skey": skey,
+                    "sha": sha,
+                    "page_row": pr,
+                },
+            ))
+            seq += 1
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in candidates[:max_pages]]
 
 
 def index_drawings_locally(
@@ -2065,7 +2466,7 @@ def index_drawings_locally(
     *,
     on_progress=None,
 ) -> dict:
-    """Index a plan set (and any unsplit specification PDFs) 100% locally into ``opentakeoff.indexer.result.v1``."""
+    """Index a plan set (and any unsplit specification PDFs) into ``opentakeoff.indexer.result.v1`` (AI Vision by default when signed in, with local fallback)."""
     import free_reading
     import legend_index
     import os_reading
@@ -2402,7 +2803,76 @@ def index_drawings_locally(
             except Exception:  # noqa: BLE001
                 log.warning("local spec generation inside drawings pass failed for %s", fname, exc_info=True)
 
-    # 3. Enrich sheet graph: tables (text_tables + drawing index tables), sheets, rooms, tags, callouts, source_links.
+    # 2.5. AI Vision indexing (default whenever signed into Google/Claude AI; opt-out via OTP_VISION_INDEX=0).
+    vision_by_sheet: dict[str, dict[str, Any]] = {}
+    vision_titles_by_sheet: dict[str, str] = {}
+    if resolved_files and _vision_indexing_enabled():
+        vision_targets = _select_vision_pages(resolved_files, pages_out, lines_by_sheet, img_frac_by_sheet)
+        if vision_targets:
+            _report_progress(on_progress, len(resolved_files), total_steps, "ai_vision_indexing")
+            cache_dir = _vision_cache_dir(project_dir)
+            max_workers = min(4, len(vision_targets))
+
+            def _run_one(target: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+                try:
+                    data = _vision_index_sheet(
+                        target["pdf_path"],
+                        target["page"],
+                        target["w"],
+                        target["h"],
+                        target["skey"],
+                        target["sha"],
+                        cache_dir,
+                    )
+                    return target["skey"], data
+                except Exception:  # noqa: BLE001
+                    log.warning("AI vision plan indexing failed for %s; keeping local read", target["skey"], exc_info=True)
+                    return target["skey"], None
+
+            with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="vision-plan-idx") as pool:
+                futures = [pool.submit(_run_one, t) for t in vision_targets]
+                for fut in as_completed(futures):
+                    skey_v, vdata = fut.result()
+                    if isinstance(vdata, dict):
+                        vision_by_sheet[skey_v] = vdata
+
+            # Merge AI Vision sheet numbers, titles, scales, and reading status back into page records.
+            for skey_v, vdata in vision_by_sheet.items():
+                pr = pages_by_sheet.get(skey_v)
+                if not pr:
+                    continue
+                sha_v = sha_by_sheet.get(skey_v, "")
+                p_1based = int(pr.get("page") or 1)
+                v_sno = str(vdata.get("sheet_no") or "").strip()
+                if v_sno and not pr.get("sheet_no"):
+                    pr["sheet_no"] = v_sno
+                    sheet_no_by_key[skey_v] = v_sno
+                v_title = str(vdata.get("sheet_title") or "").strip()
+                if v_title:
+                    vision_titles_by_sheet[skey_v] = v_title
+                v_scale = str(vdata.get("scale") or "").strip()
+                if v_scale and not pr.get("scale"):
+                    upp = scale_labels.label_upp(v_scale)
+                    if upp:
+                        pr["scale"] = {"label": v_scale, "upp": upp, "source": "ai_vision"}
+                        scale_reads_map[f"{sha_v}:{p_1based - 1}"] = {
+                            "label": v_scale,
+                            "source": "ai_vision",
+                            "why": "AI Vision title-block scale read",
+                            "ft_per_pt": scale_labels.NOTE_SCALES.get(v_scale),
+                            "upp": upp,
+                            "dims": {"measured": 0, "agree": 0},
+                            "verified": False,
+                            "printed": True,
+                        }
+                engines = (pr.setdefault("reading", {})).setdefault("engines", [])
+                engines.append({"engine": "ai_vision", "version": "1.0", "mode": "on", "status": "read"})
+                if not pr.get("has_text") and (vdata.get("tables") or v_sno or v_title):
+                    pr["has_text"] = True
+                    if skey_v in not_searched_sheets:
+                        not_searched_sheets.remove(skey_v)
+
+    # 3. Enrich sheet graph: tables (text_tables + drawing index tables + AI Vision tables), sheets, rooms, tags, callouts, source_links.
     _report_progress(on_progress, len(resolved_files) + 1, total_steps, "extracting_schedules")
 
     existing_tables: list[dict] = [
@@ -2482,8 +2952,37 @@ def index_drawings_locally(
             if not dup:
                 existing_tables.append(norm_cand)
 
+    # Merge AI Vision tables: prefer vision extraction over overlapping/same-title local tables when equal or richer.
+    for skey_v, vdata in vision_by_sheet.items():
+        v_words, w, h = visual_words_by_sheet.get(skey_v, ([], 1.0, 1.0))
+        for raw_vt in vdata.get("tables") or []:
+            norm_vt = _vision_table_to_graph_table(raw_vt, skey_v, v_words, w, h, sheet_no_by_key)
+            if not norm_vt:
+                continue
+            vt_title = _canonical(_table_title_str(norm_vt))
+            dup = False
+            for idx_et, et in enumerate(existing_tables):
+                if et["sheet"] != norm_vt["sheet"]:
+                    continue
+                et_title = _canonical(_table_title_str(et))
+                titles_conflict = bool(vt_title and et_title and vt_title != et_title)
+                if not titles_conflict and (
+                    (vt_title and vt_title == et_title) or _boxes_overlap(et.get("region"), norm_vt.get("region"))
+                ):
+                    if (
+                        len(norm_vt.get("rows") or []) >= len(et.get("rows") or [])
+                        or len(norm_vt.get("headers") or []) > len(et.get("headers") or [])
+                    ):
+                        existing_tables[idx_et] = norm_vt
+                    dup = True
+                    break
+            if not dup:
+                existing_tables.append(norm_vt)
+
     graph["tables"] = existing_tables
     graph["available"] = True
+    graph["vision_used"] = bool(vision_by_sheet)
+    graph["vision_indexed_sheets"] = len(vision_by_sheet)
 
     # Collect drawing-index titles so sheet_index & record have accurate titles from cover sheet indexes.
     drawing_index_titles: dict[str, str] = {}
@@ -2494,7 +2993,7 @@ def index_drawings_locally(
                 if not rk:
                     continue
                 for hname, cell in (r.get("cells") or {}).items():
-                    if re.search(r"TITLE|DESCRIPTION|NAME|COL2", str(hname), re.I) and isinstance(cell, dict) and cell.get("text"):
+                    if re.search(r"TITLE|DESCRIPTION|JUDUL|NAME|COL2", str(hname), re.I) and isinstance(cell, dict) and cell.get("text"):
                         drawing_index_titles.setdefault(rk, str(cell["text"]).strip())
                         break
 
@@ -2522,16 +3021,21 @@ def index_drawings_locally(
                 lines_by_sheet.get(skey) or [],
                 drawing_index_titles,
                 tables_by_sheet.get(skey) or [],
-            )
+            ) or vision_titles_by_sheet.get(skey)
             used_ocr = used_ocr_by_sheet.get(skey, False)
+            used_vision = skey in vision_by_sheet
             has_text = bool(pr.get("has_text"))
+            read_by = (
+                "ai_vision" if used_vision
+                else (("ocr" if used_ocr else "text") if (pr.get("sheet_no") or has_text) else None)
+            )
             srow = {
                 "page": p_1based,
                 "sheet_no": pr.get("sheet_no"),
                 "title": title,
                 "page_pt": [pr["w"], pr["h"]],
                 "rotation": pr["rotation"],
-                "read_by": ("ocr" if used_ocr else "text") if (pr.get("sheet_no") or has_text) else None,
+                "read_by": read_by,
                 "has_text": has_text,
                 "image_frac": round(img_frac_by_sheet.get(skey, 0.0), 4),
                 "rev_notes": [],
@@ -2539,13 +3043,37 @@ def index_drawings_locally(
             sidx_rows.append(srow)
             sheet_index_by_sheet[skey] = srow
 
+            seen_leg_codes: set[str] = set()
             if p_1based in cand_leg_pages or any(
-                re.search(r"\bLEGEND\b", _table_title_str(t), re.I) for t in (tables_by_sheet.get(skey) or [])
+                re.search(r"\b(?:LEGEND|LEGENDA)\b", _table_title_str(t), re.I) for t in (tables_by_sheet.get(skey) or [])
             ):
                 ents, lmeta = _extract_legends_for_sheet(skey, lines_by_sheet.get(skey) or [], tables_by_sheet.get(skey) or [])
+                for ent in ents:
+                    seen_leg_codes.add(_canonical(ent.get("code")))
                 file_leg_entries.extend(ents)
                 file_leg_titles.extend(lmeta)
                 all_legend_entries.extend(ents)
+
+            # Supplement legends extracted by AI Vision.
+            v_legs = (vision_by_sheet.get(skey) or {}).get("legends") or []
+            for vl in v_legs:
+                if not isinstance(vl, dict):
+                    continue
+                code = str(vl.get("code") or vl.get("symbol") or "").strip()
+                desc = str(vl.get("description") or vl.get("meaning") or vl.get("label") or "").strip()
+                ck = _canonical(code)
+                if not code or not desc or ck in seen_leg_codes:
+                    continue
+                seen_leg_codes.add(ck)
+                ent = {
+                    "code": code,
+                    "description": desc,
+                    "sheet": skey,
+                    "legend": "AI Vision Legend",
+                    "source": "ai_vision",
+                }
+                file_leg_entries.append(ent)
+                all_legend_entries.append(ent)
 
         sheet_index_out[sha] = sidx_rows
         legends_files_out[sha] = {
@@ -2588,6 +3116,27 @@ def index_drawings_locally(
         if isinstance(r, dict) and r.get("sheet")
     ]
     have_room_keys = {(r["sheet"], _canonical(r.get("tag") or r.get("number"))) for r in existing_rooms}
+    for skey_v, vdata in vision_by_sheet.items():
+        for vr in vdata.get("rooms") or []:
+            if not isinstance(vr, dict):
+                continue
+            rtag = str(vr.get("tag") or vr.get("number") or "").strip()
+            rname = str(vr.get("name") or "").strip()
+            if not (rtag or rname):
+                continue
+            rk = (skey_v, _canonical(rtag or rname))
+            if rk in have_room_keys:
+                continue
+            have_room_keys.add(rk)
+            rbox = _clamp_bbox_norm(vr.get("bbox"))
+            existing_rooms.append({
+                "sheet": skey_v,
+                "tag": rtag or rname,
+                "number": rtag,
+                "name": rname,
+                **({"bbox": rbox} if rbox else {}),
+                "source": "ai_vision",
+            })
     graph_tags: list[dict] = [
         {**t, "sheet": _norm_key(t.get("sheet") or "")}
         for t in (graph.get("tags") or [])
