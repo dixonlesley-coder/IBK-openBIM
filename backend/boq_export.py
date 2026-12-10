@@ -1,0 +1,1643 @@
+"""Standardized Contractor Bill of Quantities (BOQ / RAB) Excel (.xlsx) exporter.
+
+Produces a multi-tab, print-ready workbook with:
+  1. ``SUMMARY`` — Executive recapitulation tab with 2 editable Gross Margin input
+     cells (``$C$8`` Material Margin %, ``$C$9`` Labor Margin %), live cross-sheet links
+     to every populated discipline tab, VAT input cell, and GRAND TOTAL.
+  2. One worksheet per non-empty project discipline in standard engineering order:
+       01_STRUCTURAL, 02_ARCHITECTURAL, 03_PLUMBING, 04_FIRE_PROTECTION, 05_HVAC,
+       06_ELECTRICAL (LV + MV + HV), 07_ELECTRONICS (Networking, Sound, Fire Alarm,
+       Automation, CCTV, BAS), 08_SITE_CIVIL, 09_GENERAL.
+     Each discipline tab is sectioned vertically by Area (A., B., C., ...) with rolled-up
+     items, Material + Install rate split, live Excel formulas reactive to the two SUMMARY
+     margin cells, and collapsed Base Material Cost / Base Labor Cost input columns at the
+     end (``K:L``), excluded from ``print_area`` (``A1:J<end>``).
+  3. Optional ``Measurement_Audit`` tab (when ``include_audit=True``) tracing every
+     underlying canvas shape and solved MEP item back to its sheet, room, and area.
+"""
+from __future__ import annotations
+
+import io
+import logging
+import math
+import re
+
+log = logging.getLogger("spline.boq_export")
+from datetime import date
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from fastapi import HTTPException
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.pagebreak import Break
+
+import bid_freeze
+import costbook
+import csv_export
+import display_format
+import export_units
+import main as _main
+import pricing as pricing_mod
+import room_export
+import settings as app_settings
+import store
+import trade_catalog
+import watermark
+from modules.estimator_guide import pipeline
+from project_lock import project_write_lock
+
+# ── Standard ordered disciplines ──────────────────────────────────────────────
+
+DISCIPLINES: tuple[tuple[str, str, str], ...] = (
+    ("structural", "01_STRUCTURAL", "Structural Works"),
+    ("architectural", "02_ARCHITECTURAL", "Architectural Works"),
+    ("plumbing", "03_PLUMBING", "Plumbing Works"),
+    ("fire_protection", "04_FIRE_PROTECTION", "Fire Protection Works"),
+    ("hvac", "05_HVAC", "HVAC Works"),
+    ("electrical", "06_ELECTRICAL", "Electrical Works (LV / MV / HV)"),
+    ("electronics", "07_ELECTRONICS", "Electronics & ELV Works"),
+    ("site_civil", "08_SITE_CIVIL", "Site & Civil Works"),
+    ("general", "09_GENERAL", "General & Preliminaries"),
+)
+
+_DISC_MAP: dict[str, tuple[str, str]] = {k: (tab, title) for k, tab, title in DISCIPLINES}
+_DISC_ORDER: dict[str, int] = {k: i for i, (k, _tab, _title) in enumerate(DISCIPLINES)}
+
+# Canonical trade IDs mapped directly to BOQ disciplines.
+_TRADE_TO_DISC: dict[str, str] = {
+    "concrete": "structural",
+    "structural steel": "structural",
+    "masonry": "structural",
+    "carpentry": "structural",
+    "flooring": "architectural",
+    "drywall": "architectural",
+    "paint": "architectural",
+    "acoustical ceiling": "architectural",
+    "wall covering": "architectural",
+    "doors": "architectural",
+    "windows": "architectural",
+    "doors and windows": "architectural",
+    "casework": "architectural",
+    "wood base": "architectural",
+    "roofing": "architectural",
+    "waterproofing": "architectural",
+    "insulation": "architectural",
+    "glazing": "architectural",
+    "siding": "architectural",
+    "specialties": "architectural",
+    "plumbing": "plumbing",
+    "fire sprinkler": "fire_protection",
+    "mechanical": "hvac",
+    "electrical": "electrical",
+    "low voltage": "electronics",
+    "fire alarm": "electronics",
+    "sitework": "site_civil",
+    "landscaping": "site_civil",
+    "general": "general",
+}
+
+_ELECTRONICS_TRADE_WORDS = (
+    "electronics", "elv", "low voltage", "fire alarm", "networking", "network",
+    "lan", "fiber", "wifi", "sound system", "public address", "pa", "av",
+    "audio visual", "automation", "cctv", "access control", "security",
+    "bas", "bms", "building automation", "telecom", "telecommunications",
+    "structured cabling", "data", "intercom", "matv", "nurse call", "arus lemah",
+)
+_ELECTRICAL_TRADE_WORDS = (
+    "electrical", "electric", "medium voltage", "high voltage", "mv", "hv",
+    "mv/hv", "switchgear", "transformer", "transformers", "genset", "generator",
+    "power", "lighting", "earthing", "grounding", "lightning", "arus kuat",
+)
+_FIRE_TRADE_WORDS = ("fire sprinkler", "fire protection", "sprinkler", "hydrant", "fire suppression")
+_PLUMBING_TRADE_WORDS = ("plumbing", "sanitary", "water", "drainage", "sewer", "plambing")
+_HVAC_TRADE_WORDS = ("mechanical", "hvac", "ductwork", "ventilation", "chilled water", "air conditioning", "ac", "exhaust")
+_STRUCTURAL_TRADE_WORDS = ("structural", "struktur", "concrete", "rebar", "masonry", "steel", "carpentry", "foundation", "pondasi")
+_ARCH_TRADE_WORDS = (
+    "architectural", "arsitektur", "flooring", "drywall", "gypsum", "paint",
+    "ceiling", "wall covering", "door", "window", "casework", "millwork",
+    "roofing", "waterproofing", "insulation", "glazing", "siding", "specialties", "finishes",
+)
+_SITE_TRADE_WORDS = ("sitework", "site", "civil", "landscaping", "earthwork", "paving", "grading", "utilities")
+
+_ELECTRONICS_KW = (
+    "fire alarm", "smoke detector", "heat detector", "facp", "mcfa", "manual call point", "alarm bell", "strobe",
+    "cctv", "ip camera", "ptz camera", "nvr", "dvr", "surveillance",
+    "access control", "card reader", "maglock", "door controller",
+    "networking", "data outlet", "rj45", "cat6", "cat6a", "cat5e", "fiber optic", "patch panel", "network switch",
+    "server rack", "rack server", "wifi", "access point", "structured cabling",
+    "sound system", "speaker", "ceiling speaker", "horn speaker", "amplifier", "public address", "pa system", "av ",
+    "bas", "bms", "ddc", "building automation", "automation", "plc", "intercom", "matv", "iptv", "nurse call", "elv",
+)
+_ELECTRICAL_KW = (
+    "medium voltage", "high voltage", "20kv", "20 kv", "11kv", "11 kv", "33kv", "33 kv", "150kv", "150 kv",
+    "mv cable", "hv cable", "cubicle", "rmu", "ring main unit", "transformer", "trafo", "switchgear",
+    "genset", "generator", "ats", "amf", "lvmdp", "mdp", "sdp", "panelboard", "switchboard", "distribution board",
+    "breaker", "mcb", "mccb", "acb", "vcb", "sf6", "rcd", "rcbo", "busbar", "busduct",
+    "nyy", "nym", "nyfgby", "n2xsy", "xlpe", "frc", "cable tray", "cable ladder", "conduit",
+    "lighting", "luminaire", "downlight", "led", "floodlight", "socket", "receptacle", "switch",
+    "earthing", "grounding", "lightning", "surge arrester", "spd",
+)
+_FIRE_KW = (
+    "sprinkler", "hydrant", "standpipe", "fire pump", "jockey pump", "siamese", "pillar hydrant",
+    "hydrant box", "hose reel", "fm200", "fm-200", "novec", "fire extinguisher", "apar", "flow switch", "alarm valve",
+)
+_PLUMBING_KW = (
+    "water closet", "toilet", "wc", "urinal", "lavatory", "washbasin", "basin", "sink", "shower", "bidet",
+    "floor drain", "roof drain", "cleanout", "grease trap", "septic", "stp", "ppr", "pvc", "hdpe",
+    "cold water", "hot water", "potable water", "drainage", "sanitary", "sewage", "rainwater", "storm drain",
+    "booster pump", "transfer pump", "submersible pump", "water tank", "ground tank", "roof tank", "water heater",
+    "gate valve", "check valve", "ball valve", "prv", "water meter",
+)
+_HVAC_KW = (
+    "ahu", "fcu", "vrf", "vrv", "chiller", "cooling tower", "diffuser", "grille", "louver", "damper",
+    "duct", "ductwork", "rectangular duct", "round duct", "exhaust fan", "fresh air", "pressurization fan",
+    "split ac", "cassette ac", "ducted split", "refrigerant pipe", "duct sealant", "insulation duct",
+)
+_STRUCTURAL_KW = (
+    "concrete", "beton", "rebar", "reinforcing", "reinforcement", "tulangan", "besi beton", "wiremesh", "formwork", "bekisting",
+    "pile", "bored pile", "spun pile", "footing", "pile cap", "pondasi", "tie beam", "sloof",
+    "column", "kolom", "beam", "balok", "slab", "plat lantai", "shear wall",
+    "structural steel", "h beam", "wf beam", "i beam", "base plate", "anchor bolt", "masonry", "cmu", "brick", "bata",
+)
+_ARCH_KW = (
+    "tile", "keramik", "granit", "homogeneous", "marble", "marmer", "vinyl", "lvt", "vct", "carpet", "terrazzo", "epoxy",
+    "gypsum", "drywall", "partition", "partisi", "ceiling", "plafon", "acoustical", "paint", "cat",
+    "door", "pintu", "window", "jendela", "curtain wall", "glazing", "aluminum frame", "kusen",
+    "roof", "atap", "waterproofing", "membrane", "insulation", "rockwool", "glasswool", "casework", "millwork", "vanity cabinet", "kitchen cabinet",
+)
+_SITE_KW = (
+    "earthwork", "excavation", "galian", "backfill", "urugan", "compaction", "asphalt", "aspal",
+    "paving", "paving block", "curb", "kanstin", "landscape", "taman", "planting", "irrigation", "fence", "pagar",
+)
+
+
+def _norm(text: Any) -> str:
+    return " ".join(re.sub(r"[&/_-]+", " ", str(text or "").lower()).split())
+
+
+def _compile_kw(words: tuple[str, ...]) -> re.Pattern[str]:
+    ordered = sorted({_norm(w) for w in words if _norm(w)}, key=len, reverse=True)
+    return re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(w) for w in ordered) + r")(?![a-z0-9])")
+
+
+_ELECTRONICS_TRADE_RX = _compile_kw(_ELECTRONICS_TRADE_WORDS)
+_ELECTRICAL_TRADE_RX = _compile_kw(_ELECTRICAL_TRADE_WORDS)
+_FIRE_TRADE_RX = _compile_kw(_FIRE_TRADE_WORDS)
+_PLUMBING_TRADE_RX = _compile_kw(_PLUMBING_TRADE_WORDS)
+_HVAC_TRADE_RX = _compile_kw(_HVAC_TRADE_WORDS)
+_STRUCTURAL_TRADE_RX = _compile_kw(_STRUCTURAL_TRADE_WORDS)
+_ARCH_TRADE_RX = _compile_kw(_ARCH_TRADE_WORDS)
+_SITE_TRADE_RX = _compile_kw(_SITE_TRADE_WORDS)
+
+_ELECTRONICS_KW_RX = _compile_kw(_ELECTRONICS_KW)
+_ELECTRICAL_KW_RX = _compile_kw(tuple(w for w in _ELECTRICAL_KW if w != "switch") + ("light switch", "transfer switch", "disconnect switch"))
+_FIRE_KW_RX = _compile_kw(_FIRE_KW)
+_PLUMBING_KW_RX = _compile_kw(_PLUMBING_KW)
+_HVAC_KW_RX = _compile_kw(_HVAC_KW)
+_STRUCTURAL_KW_RX = _compile_kw(_STRUCTURAL_KW)
+_ARCH_KW_RX = _compile_kw(_ARCH_KW)
+_SITE_KW_RX = _compile_kw(_SITE_KW)
+
+
+def _sheet_prefix(sheet_no: str) -> str:
+    m = re.match(r"^\s*([A-Za-z]{1,4})", str(sheet_no or "").strip())
+    return m.group(1).upper() if m else ""
+
+
+def _csi_discipline(csi_code: str) -> str | None:
+    digits = re.sub(r"\D+", "", str(csi_code or ""))
+    if len(digits) < 2:
+        return None
+    div = digits[:2]
+    if div == "21":
+        return "fire_protection"
+    if div == "22":
+        return "plumbing"
+    if div == "23":
+        return "hvac"
+    if div in ("25", "27", "28"):
+        return "electronics"
+    if div == "26":
+        return "electrical"
+    if digits.startswith("337"):  # Division 33 Electrical Utilities (MV/HV substations & distribution)
+        return "electrical"
+    if div in ("03", "04", "05"):
+        return "structural"
+    if digits.startswith("061"):
+        return "structural"
+    if div in ("06", "07", "08", "09", "10", "11", "12"):
+        return "architectural"
+    if div in ("31", "32", "33"):
+        return "site_civil"
+    if div in ("01", "02"):
+        return "general"
+    return None
+
+
+def classify_discipline(
+    *,
+    trade: str = "",
+    csi_code: str = "",
+    tag: str = "",
+    description: str = "",
+    sheet_no: str = "",
+) -> str:
+    """Classify any takeoff/estimate/MEP row into one of the 9 standard BOQ disciplines."""
+    # 1. Explicit CSI MasterFormat code
+    from_csi = _csi_discipline(csi_code)
+    if from_csi:
+        return from_csi
+
+    # 2. Trade catalog / whole-word trade tokens (canonical trade matches first; specific electronics before electrical)
+    tnorm = _norm(trade)
+    if tnorm and tnorm != "general":
+        known = trade_catalog.find(trade)
+        if known is not None and known.id in _TRADE_TO_DISC:
+            return _TRADE_TO_DISC[known.id]
+        if _ELECTRONICS_TRADE_RX.search(tnorm):
+            return "electronics"
+        if _ELECTRICAL_TRADE_RX.search(tnorm):
+            return "electrical"
+        if _FIRE_TRADE_RX.search(tnorm):
+            return "fire_protection"
+        if _PLUMBING_TRADE_RX.search(tnorm):
+            return "plumbing"
+        if _HVAC_TRADE_RX.search(tnorm):
+            return "hvac"
+        if _STRUCTURAL_TRADE_RX.search(tnorm):
+            return "structural"
+        if _ARCH_TRADE_RX.search(tnorm):
+            return "architectural"
+        if _SITE_TRADE_RX.search(tnorm):
+            return "site_civil"
+
+    # 3. Description, spec/tag, and sheet prefix heuristics (whole-word matching)
+    blob = _norm(f"{tag} {description}")
+    pfx = _sheet_prefix(sheet_no)
+
+    if _ELECTRONICS_KW_RX.search(blob) or pfx in ("ELV", "FA", "IT", "DATA", "SEC", "AV", "BAS", "BMS"):
+        return "electronics"
+    if _ELECTRICAL_KW_RX.search(blob) or pfx in ("E", "EL", "EP", "EE", "MV", "HV"):
+        return "electrical"
+    if _FIRE_KW_RX.search(blob) or pfx in ("FP", "FS", "FF"):
+        return "fire_protection"
+    if _PLUMBING_KW_RX.search(blob) or pfx in ("P", "PL", "PD"):
+        return "plumbing"
+    if _HVAC_KW_RX.search(blob) or pfx in ("M", "MC", "MH", "AC", "HV"):
+        return "hvac"
+    if _STRUCTURAL_KW_RX.search(blob) or pfx in ("S", "ST", "STR"):
+        return "structural"
+    if _ARCH_KW_RX.search(blob) or pfx in ("A", "AR", "ID", "AF"):
+        return "architectural"
+    if _SITE_KW_RX.search(blob) or pfx in ("C", "CV", "L", "LD", "SP"):
+        return "site_civil"
+    return "general"
+
+
+# ── Area extraction & natural building ordering ───────────────────────────────
+
+_FLOOR_PATTERNS: tuple[tuple[re.Pattern[str], Any], ...] = (
+    (re.compile(r"\b(?:SEMI[-\s]*BASEMENT|LOWER\s+BASEMENT)\b", re.I), lambda m: "Semi Basement"),
+    (re.compile(r"\b(?:SUB[-\s]*BASEMENT|BASEMENT)\s*[-#]?\s*(\d+)\b", re.I), lambda m: f"Basement {m.group(1)}"),
+    (re.compile(r"\bBASEMENT\b", re.I), lambda m: "Basement"),
+    (re.compile(r"\bB(\d)\b", re.I), lambda m: f"Basement {m.group(1)}"),
+    (re.compile(r"\b(?:GROUND\s+FLOOR|LANTAI\s+DASAR|LT\.?\s*DASAR|GF)\b", re.I), lambda m: "Ground Floor"),
+    (re.compile(r"\b(?:MEZZANINE|LANTAI\s+MEZZANINE|MEZZ)\b", re.I), lambda m: "Mezzanine"),
+    (re.compile(r"\b(?:PONDASI|FOUNDATION|TIE\s+BEAM|SLOOF|SUBSTRUCTURE)\b", re.I), lambda m: "Foundation / Substructure"),
+    (re.compile(r"\b(?:ROOF\s*DECK|ROOF\s*TOP|ROOF|ATAP|DAK\s*ATAP|DAK)\b", re.I), lambda m: "Roof"),
+    (re.compile(r"\bTYPICAL\s+(?:FLOOR|LEVEL|LANTAI)\b", re.I), lambda m: "Typical Floor"),
+    (re.compile(r"\bPODIUM\s*(\d+)?\b", re.I), lambda m: f"Podium {m.group(1)}" if m.group(1) else "Podium"),
+    (re.compile(r"\b(?:FLOOR|LEVEL|LANTAI|LT\.?)\s*[-#]?\s*(\d+)\b", re.I), lambda m: f"Level {m.group(1)}"),
+    (re.compile(r"\b(\d+)(?:ST|ND|RD|TH)\s+FLOOR\b", re.I), lambda m: f"Level {m.group(1)}"),
+    (re.compile(r"\b(?:L|FL)\s*[-.]?\s*(\d{1,2})\b"), lambda m: f"Level {m.group(1)}"),
+)
+
+
+def extract_floor_from_title(title: str) -> str:
+    """Extract a canonical floor/level label from a drawing sheet title or MEP floor name."""
+    raw = str(title or "").strip()
+    if not raw:
+        return ""
+    for pat, builder in _FLOOR_PATTERNS:
+        m = pat.search(raw)
+        if m:
+            return builder(m)
+    return ""
+
+
+def normalize_area_name(name: str) -> str:
+    raw = " ".join(str(name or "").split()).strip()
+    if not raw or raw.lower() in ("unassigned", "none", "-"):
+        return ""
+    if raw.lower() in ("general / unassigned", "general"):
+        return "General / Unassigned"
+    if raw.lower() in ("main equipment / common", "common"):
+        return "Main Equipment / Common"
+    # Canonicalize obvious floor tokens (e.g. "LT. 2" -> "Level 2") while keeping explicit zone names intact
+    fl = extract_floor_from_title(raw)
+    if fl and re.fullmatch(r"(?:basement\s*\d*|semi\s*basement|ground\s*floor|lantai\s*dasar|gf|mezzanine|mezz|roof|atap|dak|floor\s*\d+|level\s*\d+|lantai\s*\d+|lt\.?\s*\d+|\d+(?:st|nd|rd|th)\s+floor|b\d|l\d{1,2})", raw, re.I):
+        return fl
+    return raw
+
+
+def area_sort_key(area: str) -> tuple[int, float, str]:
+    a = str(area or "").strip()
+    low = a.lower()
+    if not a or low == "general / unassigned":
+        return (900, 0.0, low)
+    if low == "main equipment / common":
+        return (800, 0.0, low)
+    if "foundation" in low or "substructure" in low or "pondasi" in low:
+        return (10, -200.0, low)
+    m_b = re.search(r"basement\s*(\d+)?", low)
+    if m_b:
+        n = int(m_b.group(1)) if m_b.group(1) else 1
+        return (20, float(-100 - n), low)
+    if "ground floor" in low or "dasar" in low:
+        return (30, 0.0, low)
+    if "mezzanine" in low:
+        return (40, 0.5, low)
+    if "podium" in low:
+        m_p = re.search(r"(\d+)", low)
+        return (45, float(m_p.group(1)) if m_p else 0.0, low)
+    m_l = re.search(r"(?:level|floor|lantai)\s*(\d+)", low)
+    if m_l:
+        return (50, float(m_l.group(1)), low)
+    if "typical" in low:
+        return (60, 0.0, low)
+    if "roof" in low or "atap" in low:
+        return (70, 200.0, low)
+    return (300, 0.0, low)
+
+
+def _resolve_shape_area_room(
+    shape: Mapping[str, Any],
+    cond: Mapping[str, Any],
+    sheet_levels: Mapping[str, str],
+    sheet_titles: Mapping[str, str],
+    vocab: set[str],
+) -> tuple[str, str]:
+    """Return ``(area, room)`` using Area/Zone label -> variant/sheet level -> fallback."""
+    sid = str(shape.get("sheet_id") or "")
+    origin = shape.get("origin") if isinstance(shape.get("origin"), Mapping) else {}
+    origin_room = str(origin.get("room") or "").strip()
+    raw_label = str(shape.get("label") or "").strip()
+
+    floor_hint = normalize_area_name(
+        str(cond.get("variant_label") or "")
+        or str(sheet_levels.get(sid) or "")
+        or extract_floor_from_title(sheet_titles.get(sid, ""))
+    )
+
+    if " — " in raw_label:
+        left, right = raw_label.split(" — ", 1)
+        left_n = normalize_area_name(left)
+        return (left_n or floor_hint or "General / Unassigned", right.strip() or origin_room)
+
+    if raw_label:
+        if raw_label in vocab or raw_label != origin_room:
+            # Explicit Area/Zone chip or user label
+            area = normalize_area_name(raw_label) or floor_hint or "General / Unassigned"
+            return (area, origin_room)
+        # raw_label equals the auto-detected room name -> section by floor if known, keep room
+        return (floor_hint or normalize_area_name(raw_label) or "General / Unassigned", origin_room)
+
+    return (floor_hint or "General / Unassigned", origin_room)
+
+
+# ── Quantity & Cost Helpers ───────────────────────────────────────────────────
+
+def _finite(val: Any) -> float | None:
+    if isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_labor_line(role: str, category: str) -> bool:
+    r = str(role or "").strip().lower()
+    c = str(category or "").strip().lower()
+    return r == "labor" or c == "labor"
+
+
+def _nice_unit(unit: Any, units_system: str) -> str:
+    raw = str(unit or "").strip()
+    if not raw:
+        return "EA"
+    converted = export_units.unit_label(raw, units_system)
+    if converted != raw:
+        return str(converted)
+    up = raw.upper()
+    if up in ("EA", "PCS", "PC", "NO", "NOS"):
+        return "EA"
+    if up in ("LS", "LUMP SUM", "LOT"):
+        return "LS"
+    if up in ("HR", "HRS", "HOUR", "HOURS"):
+        return "HR"
+    if up in ("M", "M²", "M2", "M³", "M3", "KG", "TON", "TONS", "KW", "KVA"):
+        return up.replace("M2", "m²").replace("M3", "m³") if "M2" in up or "M3" in up else ("m" if up == "M" else raw)
+    return raw
+
+
+def _display_sheet(sheet_id: str, sheet_info: Mapping[str, tuple[str, str]]) -> str:
+    sid = str(sheet_id or "").strip()
+    if not sid:
+        return ""
+    no, _title = sheet_info.get(sid, ("", ""))
+    if no:
+        return no
+    return sid.replace("#", " p.")
+
+
+def _shape_qty(
+    shape: Mapping[str, Any],
+    cond: Mapping[str, Any],
+    source_dir: Path,
+    upp_by_sheet: Mapping[str, float],
+    frames: dict[str, tuple[float, float]],
+    units_system: str,
+) -> tuple[float, str, str]:
+    """Compute ``(bill_qty, display_unit, measure_label)`` for one shape using canvas/vertex geometry."""
+    role = str(shape.get("measure_role") or "floor_area")
+    computed = dict(shape.get("computed") or {})
+    sid = str(shape.get("sheet_id") or "")
+    if not computed and role != "count":
+        computed = room_export._measured(shape, *room_export._frame(source_dir, sid, upp_by_sheet.get(sid, 0.0), frames))
+
+    mult = _finite(cond.get("multiplier")) or 1.0
+    if mult <= 0:
+        mult = 1.0
+    waste = _finite(cond.get("waste_pct")) or 0.0
+    if waste < 0:
+        waste = 0.0
+
+    raw_qty: float | None = None
+    imp_unit = "EA"
+    if role == "floor_area":
+        raw_qty = _finite(computed.get("area_sf"))
+        imp_unit = "SF"
+    elif role == "deduct":
+        if shape.get("cuts_shape_id"):
+            return 0.0, ("m²" if units_system == "metric" else "SF"), role
+        raw_qty = -(_finite(computed.get("area_sf")) or 0.0)
+        imp_unit = "SF"
+    elif role == "surface_area":
+        raw_qty = _finite(computed.get("area_sf"))
+        imp_unit = "SF"
+    elif role == "linear":
+        perim = _finite(computed.get("perimeter_lf")) or 0.0
+        openings = _finite(((shape.get("origin") or {}).get("derived") or {}).get("openings_lf")) or 0.0
+        raw_qty = max(0.0, perim - openings)
+        imp_unit = "LF"
+    elif role == "volume":
+        raw_qty = _finite(computed.get("volume_cy")) or _finite(computed.get("area_sf"))
+        imp_unit = "CY" if computed.get("volume_cy") is not None else "SF"
+    elif role == "count":
+        raw_qty = _finite(computed.get("count")) or 1.0
+        imp_unit = "EA"
+
+    if raw_qty is None:
+        raw_qty = 0.0
+    total_imp = raw_qty * mult * (1.0 + waste)
+    q_val, u_label = export_units.qty(total_imp, imp_unit, units_system, 4)
+    return round(float(q_val or 0.0), 4), _nice_unit(u_label, units_system), role
+
+
+def _costbook_unit_cost(
+    cost_item_ref: str | None,
+    book_by_key: Mapping[str, Mapping[str, Any]],
+    *,
+    units_system: str,
+    target_unit: str,
+) -> tuple[float | None, float | None]:
+    """Return optional ``(base_mat, base_lab)`` from costbook row when referenced."""
+    if not cost_item_ref:
+        return (None, None)
+    row = book_by_key.get(str(cost_item_ref).strip())
+    if not isinstance(row, Mapping):
+        return (None, None)
+    unit_cost = _finite(row.get("unit_cost"))
+    if unit_cost is None:
+        return (None, None)
+    cat = str(row.get("category") or "").strip().lower()
+    src_unit = str(row.get("unit") or target_unit)
+    # Convert costbook price per source unit if units differ on metric projects
+    if units_system == "metric" and export_units.factor(src_unit) is not None and target_unit in ("m", "m²", "m³"):
+        unit_cost = float(export_units.price(unit_cost, src_unit, "metric", 4) or unit_cost)
+    if cat == "labor":
+        return (None, round(unit_cost, 4))
+    return (round(unit_cost, 4), None)
+
+
+def _index_costbook(book: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    items = book.get("items") or {}
+    if isinstance(items, Mapping):
+        for iid, row in items.items():
+            if not isinstance(row, Mapping):
+                continue
+            d = dict(row)
+            out[str(iid)] = d
+            code = str(d.get("code") or "").strip()
+            if code:
+                out.setdefault(code, d)
+            for alias in d.get("aliases") or []:
+                a = str(alias or "").strip()
+                if a:
+                    out.setdefault(a, d)
+    return out
+
+
+# ── Unified Build Entry Point ─────────────────────────────────────────────────
+
+def build(
+    project_id: str,
+    *,
+    units: str | None = None,
+    include_audit: bool = False,
+) -> dict[str, Any]:
+    """Build normalized discipline-grouped, area-sectioned BOQ data across Canvas + Estimate + iSystem MEP."""
+    if not store.is_safe_id(project_id):
+        raise HTTPException(404, "project not found")
+    record = store.get_project(project_id)
+    if record is None:
+        raise HTTPException(404, "project not found")
+
+    with project_write_lock(project_id), _main._ANN_LOCK:
+        raw_ann = _main._read_annotations(project_id)
+    import voided
+    ann = {
+        **raw_ann,
+        "shapes": voided.counting(raw_ann.get("shapes") or [], voided.voided_map(record)),
+    }
+
+    sheet_info: dict[str, tuple[str, str]] = {}
+    try:
+        import plan_index
+        for sh in plan_index.summary(project_id).get("sheets") or []:
+            sid = str(sh.get("sheet_id") or sh.get("key") or "")
+            if sid:
+                sheet_info[sid] = (str(sh.get("sheet_no") or "").strip(), str(sh.get("title") or "").strip())
+    except Exception:  # noqa: BLE001
+        sheet_info = {}
+
+    sheet_levels = ann.get("sheet_levels") if isinstance(ann.get("sheet_levels"), dict) else {}
+    sheet_titles = {sid: info[1] for sid, info in sheet_info.items()}
+    vocab = {str(x).strip() for x in (ann.get("shape_labels") or []) if isinstance(x, str) and x.strip()}
+    conds_raw = {str(c.get("id")): c for c in (ann.get("conditions") or []) if isinstance(c, dict) and c.get("id")}
+    upp_by_sheet = {
+        str(s.get("sheet_id")): float(s.get("units_per_px") or 0)
+        for s in (ann.get("sheets") or [])
+        if isinstance(s, dict) and s.get("sheet_id")
+    }
+
+    model = None
+    priced = None
+    try:
+        model = pipeline.load_model(project_id)
+        if model is not None:
+            try:
+                priced = bid_freeze.priced_for(project_id, model=model)
+            except HTTPException:
+                priced = None
+    except Exception as exc:  # noqa: BLE001
+        log.warning("boq_export: could not load estimate model/pricing for %s: %s", project_id, exc)
+        model = None
+        priced = None
+
+    comp_settings = app_settings.get_settings()
+    resolved_units = units or export_units.project_system(project_id, model, comp_settings)
+    if resolved_units not in ("metric", "imperial"):
+        resolved_units = "metric"
+
+    currency = str(
+        (priced or {}).get("currency")
+        or getattr(model, "currency", "")
+        or record.get("currency")
+        or comp_settings.get("currency")
+        or "USD"
+    ).strip().upper() or "USD"
+
+    mat_margin_pct = _finite(getattr(model, "material_margin_pct", None))
+    if mat_margin_pct is None:
+        mat_margin_pct = _finite(comp_settings.get("default_material_margin_pct"))
+    if mat_margin_pct is None:
+        mat_margin_pct = 0.0
+
+    lab_margin_pct = _finite(getattr(model, "labor_margin_pct", None))
+    if lab_margin_pct is None:
+        lab_margin_pct = _finite(comp_settings.get("default_labor_margin_pct"))
+    if lab_margin_pct is None:
+        lab_margin_pct = 0.0
+
+    vat_pct = _finite(getattr(model, "tax_rate_pct", None))
+    if vat_pct is None:
+        vat_pct = _finite(comp_settings.get("default_tax_rate_pct"))
+    if (vat_pct is None or vat_pct == 0.0) and currency == "IDR":
+        # Indonesian construction BOQ standard PPN default when tax rate is unset
+        vat_pct = 11.0 if vat_pct is None else vat_pct
+    if vat_pct is None:
+        vat_pct = 0.0
+
+    book = costbook.load_for_pricing()
+    book_by_key = _index_costbook(book)
+    cost_code_names = {
+        str(cid): str(row.get("code") or "")
+        for cid, row in (book.get("cost_codes") or {}).items()
+        if isinstance(row, Mapping)
+    }
+
+    pkg_trades = {
+        str(p.get("id")): str(p.get("trade") or p.get("label") or "")
+        for p in (record.get("work_packages") or [])
+        if isinstance(p, Mapping) and p.get("id")
+    }
+
+    # Pre-group accepted canvas shapes by condition_id and record Measurement Audit entries
+    source_dir = store.PROJECTS_DIR / project_id / "source"
+    frames: dict[str, tuple[float, float]] = {}
+    shapes_by_cond: dict[str, list[dict[str, Any]]] = {}
+    audit_rows: list[dict[str, Any]] = []
+
+    for sh in ann.get("shapes") or []:
+        if not isinstance(sh, Mapping):
+            continue
+        origin = sh.get("origin") if isinstance(sh.get("origin"), Mapping) else {}
+        if origin.get("rejected") or origin.get("reviewed") is False:
+            continue
+        cid = str(sh.get("condition_id") or "")
+        cond = conds_raw.get(cid, {})
+        sid = str(sh.get("sheet_id") or "")
+        area, room = _resolve_shape_area_room(sh, cond, sheet_levels, sheet_titles, vocab)
+        qty_val, unit_str, role_str = _shape_qty(sh, cond, source_dir, upp_by_sheet, frames, resolved_units)
+        sh_no, _sh_title = sheet_info.get(sid, ("", ""))
+        trade = str(cond.get("trade") or pkg_trades.get(str(cond.get("work_package_id") or ""), "") or "")
+        desc = str(cond.get("name") or cond.get("description") or cond.get("finish_tag") or cid or "Takeoff item")
+        tag = str(cond.get("finish_tag") or cond.get("tag") or "")
+        csi = str(cond.get("mep_csi_code") or "")
+        disc = classify_discipline(trade=trade, csi_code=csi, tag=tag, description=desc, sheet_no=sh_no)
+
+        info_entry = {
+            "shape": sh,
+            "cond": cond,
+            "sheet_id": sid,
+            "sheet_label": _display_sheet(sid, sheet_info),
+            "sheet_no": sh_no,
+            "area": area,
+            "room": room,
+            "qty": qty_val,
+            "unit": unit_str,
+            "role": role_str,
+            "disc": disc,
+        }
+        shapes_by_cond.setdefault(cid, []).append(info_entry)
+        audit_rows.append({
+            "discipline": _DISC_MAP[disc][1],
+            "area": area,
+            "room": room,
+            "sheet": _display_sheet(sid, sheet_info),
+            "tag": tag,
+            "description": desc,
+            "measure": role_str.replace("_", " "),
+            "qty": qty_val,
+            "unit": unit_str,
+            "source": "canvas",
+            "ref_id": str(sh.get("id") or cid),
+        })
+
+    # Track already-covered conditions and MEP BOM keys to prevent double-counting
+    covered_cond_ids: set[str] = set()
+    covered_tags: set[str] = set()
+    covered_mep_keys: set[str] = set()
+
+    for cond in conds_raw.values():
+        for b in cond.get("buildup") or []:
+            if isinstance(b, Mapping):
+                src = b.get("source")
+                if isinstance(src, Mapping) and src.get("method") == "isystem_mep_v1" and src.get("row"):
+                    covered_mep_keys.add(str(src["row"]))
+
+    raw_items: list[dict[str, Any]] = []
+
+    def _emit_item(
+        *,
+        disc: str,
+        area: str,
+        description: str,
+        tag: str,
+        qty: float,
+        unit: str,
+        base_mat: float | None,
+        base_lab: float | None,
+        sheets: Iterable[str] = (),
+        rooms: Iterable[str] = (),
+        note: str = "",
+        pair_key: str = "",
+    ) -> None:
+        if not description or (qty == 0 and base_mat is None and base_lab is None):
+            return
+        raw_items.append({
+            "disc": disc if disc in _DISC_MAP else "general",
+            "area": normalize_area_name(area) or "General / Unassigned",
+            "description": " ".join(str(description).split()),
+            "tag": str(tag or "").strip(),
+            "qty": float(qty),
+            "unit": unit or "EA",
+            "base_mat": base_mat,
+            "base_lab": base_lab,
+            "sheets": [s for s in sheets if s],
+            "rooms": [r for r in rooms if r],
+            "note": str(note or "").strip(),
+            "pair_key": pair_key,
+        })
+
+    # ── Source 1: Committed Estimate Lines & Direct Pricing ────────────────────
+    if model is not None and priced is not None:
+        scopes = {s.id: s for s in model.scope_items if not s.excluded}
+        est_lines = {ln.id: ln for ln in model.estimate_lines}
+        # Map finish_tag -> canvas condition(s) for fallback area lookup
+        cond_by_tag: dict[str, str] = {
+            str(c.get("finish_tag") or "").strip(): cid
+            for cid, c in conds_raw.items()
+            if str(c.get("finish_tag") or "").strip()
+        }
+
+        for src_line in priced.get("lines") or []:
+            line_id = str(src_line.get("id") or "")
+            est = est_lines.get(line_id)
+            scope_ref = str(src_line.get("scope_item_ref") or getattr(est, "scope_item_ref", "") or "")
+            scope = scopes.get(scope_ref)
+            if scope is None and scope_ref and any(s.id == scope_ref and s.excluded for s in model.scope_items):
+                continue
+
+            tag = str(src_line.get("finish_tag") or getattr(scope, "finish_tag", "") or "").strip()
+            if tag:
+                covered_tags.add(tag)
+
+            # Match canvas condition
+            matched_cid = ""
+            if est and getattr(est, "source", None) and isinstance(est.source, dict):
+                if est.source.get("method") == "isystem_mep_v1" and est.source.get("row"):
+                    covered_mep_keys.add(str(est.source["row"]))
+            if scope_ref in conds_raw:
+                matched_cid = scope_ref
+            elif tag and tag in cond_by_tag:
+                matched_cid = cond_by_tag[tag]
+            if matched_cid:
+                covered_cond_ids.add(matched_cid)
+
+            qty_imp = _finite(src_line.get("qty"))
+            if qty_imp is None or qty_imp == 0:
+                continue
+            raw_unit = str(src_line.get("unit") or "EA")
+            q_val, u_label = export_units.qty(qty_imp, raw_unit, resolved_units, 4)
+            qty_out = float(q_val or 0.0)
+            unit_out = _nice_unit(u_label, resolved_units)
+
+            direct_price = _finite(src_line.get("unit_price"))
+            if src_line.get("matched_by") == "stub":
+                # Keep stub lines unpriced in editable BOQ unless real pricing exists
+                direct_price = None
+            if direct_price is not None and resolved_units == "metric":
+                direct_price = _finite(export_units.price(direct_price, raw_unit, "metric", 4))
+
+            role = str(src_line.get("role") or "")
+            cat = str(src_line.get("cost_category") or "")
+            is_lab = _is_labor_line(role, cat)
+            base_mat = None if is_lab else direct_price
+            base_lab = direct_price if is_lab else None
+
+            raw_code = str(src_line.get("cost_code") or "")
+            csi_code = cost_code_names.get(raw_code, raw_code)
+            trade = str(
+                getattr(scope, "trade", "")
+                or pkg_trades.get(str(src_line.get("work_package_id") or ""), "")
+                or (conds_raw.get(matched_cid, {}).get("trade") if matched_cid else "")
+                or ""
+            )
+            desc = str(src_line.get("item") or getattr(scope, "description", "") or tag or "BOQ Item")
+            cond_shapes = shapes_by_cond.get(matched_cid, [])
+            sample_sh_no = cond_shapes[0]["sheet_no"] if cond_shapes else ""
+            spec_tag = csi_code if (csi_code and re.match(r"^\d{2}\s+\d{2}", csi_code)) else (tag or csi_code)
+            disc = classify_discipline(trade=trade, csi_code=csi_code, tag=tag, description=desc, sheet_no=sample_sh_no)
+
+            # Allocate quantity proportionally across Areas from MeasureBucket -> canvas shapes -> General
+            buckets = list(getattr(scope, "measure_by", None) or []) if scope is not None else []
+            area_slices: list[dict[str, Any]] = []
+            if buckets:
+                basis = str(src_line.get("basis") or getattr(est, "basis", "") or "area_sf")
+                weights: list[tuple[str, float, str]] = []
+                for b in buckets:
+                    w = None
+                    for field in (basis, "area_sf", "perimeter_lf", "wall_sf", "count", "volume_cy"):
+                        val = _finite(getattr(b, field, None))
+                        if val is not None and val > 0:
+                            w = val
+                            break
+                    b_floor = normalize_area_name(getattr(b, "floor", ""))
+                    b_room = str(getattr(b, "room", "") or "").strip()
+                    area_name = b_floor or (cond_shapes[0]["area"] if cond_shapes else "") or "General / Unassigned"
+                    weights.append((area_name, w or 1.0, "" if b_room == "Unassigned" else b_room))
+                total_w = sum(w for _a, w, _r in weights) or float(len(weights))
+                merged_slices: dict[str, dict[str, Any]] = {}
+                for area_name, w, rm in weights:
+                    sl = merged_slices.setdefault(area_name, {"area": area_name, "weight": 0.0, "rooms": set(), "sheets": set()})
+                    sl["weight"] += w / total_w
+                    if rm:
+                        sl["rooms"].add(rm)
+                for cs in cond_shapes:
+                    if cs["area"] in merged_slices and cs["sheet_label"]:
+                        merged_slices[cs["area"]]["sheets"].add(cs["sheet_label"])
+                area_slices = [
+                    {"area": a, "frac": sl["weight"], "rooms": sorted(sl["rooms"]), "sheets": sorted(sl["sheets"])}
+                    for a, sl in merged_slices.items()
+                ]
+            elif cond_shapes:
+                weights_sh: dict[str, dict[str, Any]] = {}
+                total_w = 0.0
+                for cs in cond_shapes:
+                    w = abs(float(cs["qty"] or 0.0)) or 1.0
+                    total_w += w
+                    sl = weights_sh.setdefault(cs["area"], {"weight": 0.0, "rooms": set(), "sheets": set()})
+                    sl["weight"] += w
+                    if cs["room"]:
+                        sl["rooms"].add(cs["room"])
+                    if cs["sheet_label"]:
+                        sl["sheets"].add(cs["sheet_label"])
+                area_slices = [
+                    {"area": a, "frac": sl["weight"] / (total_w or 1.0), "rooms": sorted(sl["rooms"]), "sheets": sorted(sl["sheets"])}
+                    for a, sl in weights_sh.items()
+                ]
+            else:
+                area_slices = [{"area": "General / Unassigned", "frac": 1.0, "rooms": [], "sheets": []}]
+
+            # Pair primary material and primary labor for same scope_item + unit when clearly paired
+            pair_k = f"{scope_ref}:{unit_out}:{tag}" if scope_ref else ""
+            note_txt = str(src_line.get("qty_note") or getattr(est, "qty_note", "") or "")
+            for sl in area_slices:
+                sl_qty = round(qty_out * sl["frac"], 4)
+                _emit_item(
+                    disc=disc,
+                    area=sl["area"],
+                    description=desc,
+                    tag=spec_tag,
+                    qty=sl_qty,
+                    unit=unit_out,
+                    base_mat=base_mat,
+                    base_lab=base_lab,
+                    sheets=sl["sheets"],
+                    rooms=sl["rooms"],
+                    note=note_txt,
+                    pair_key=pair_k,
+                )
+
+    # ── Source 2: Uncommitted Takeoff Canvas Conditions & Shapes ───────────────
+    for cid, cond in conds_raw.items():
+        tag = str(cond.get("finish_tag") or cond.get("tag") or "").strip()
+        if cid in covered_cond_ids or (tag and tag in covered_tags):
+            continue
+        cond_shapes = shapes_by_cond.get(cid) or []
+        if not cond_shapes:
+            continue
+
+        trade = str(cond.get("trade") or pkg_trades.get(str(cond.get("work_package_id") or ""), "") or "")
+        csi = str(cond.get("mep_csi_code") or "")
+        desc = str(cond.get("name") or cond.get("description") or tag or "Takeoff item")
+
+        # If the condition has explicit buildup rows (such as pushed MEP items or custom assemblies), emit them per area share
+        buildups = [b for b in (cond.get("buildup") or []) if isinstance(b, Mapping)]
+        if buildups:
+            total_area_qty = sum(abs(float(cs["qty"] or 0.0)) for cs in cond_shapes) or float(len(cond_shapes))
+            by_area_sh: dict[str, dict[str, Any]] = {}
+            for cs in cond_shapes:
+                sl = by_area_sh.setdefault(cs["area"], {"qty": 0.0, "sheets": set(), "rooms": set(), "sheet_no": cs["sheet_no"]})
+                sl["qty"] += float(cs["qty"] or 0.0)
+                if cs["sheet_label"]:
+                    sl["sheets"].add(cs["sheet_label"])
+                if cs["room"]:
+                    sl["rooms"].add(cs["room"])
+            for b in buildups:
+                b_desc = str(b.get("item") or desc)
+                b_role = str(b.get("role") or "material")
+                b_cat = str(b.get("cost_category") or "")
+                is_lab = _is_labor_line(b_role, b_cat)
+                b_unit = _nice_unit(str(b.get("unit") or cond_shapes[0]["unit"]), resolved_units)
+                explicit_qty = _finite(b.get("qty"))
+                b_mat, b_lab = _costbook_unit_cost(b.get("cost_item_ref"), book_by_key, units_system=resolved_units, target_unit=b_unit)
+                disc = classify_discipline(trade=trade, csi_code=csi, tag=tag, description=b_desc, sheet_no=cond_shapes[0]["sheet_no"])
+                for area, sl in by_area_sh.items():
+                    frac = (abs(sl["qty"]) / total_area_qty) if total_area_qty else (1.0 / len(by_area_sh))
+                    item_qty = round((explicit_qty * frac) if explicit_qty else sl["qty"], 4)
+                    _emit_item(
+                        disc=disc,
+                        area=area,
+                        description=b_desc,
+                        tag=csi or tag,
+                        qty=item_qty,
+                        unit=b_unit,
+                        base_mat=(None if is_lab else b_mat),
+                        base_lab=(b_lab if is_lab else None),
+                        sheets=sorted(sl["sheets"]),
+                        rooms=sorted(sl["rooms"]),
+                        note=str(b.get("qty_note") or ""),
+                    )
+            continue
+
+        # Direct geometry takeoff condition (1 condition -> 1 BOQ line per area)
+        b_mat, b_lab = _costbook_unit_cost(cond.get("cost_item_ref"), book_by_key, units_system=resolved_units, target_unit=cond_shapes[0]["unit"])
+        for cs in cond_shapes:
+            if cs["qty"] == 0:
+                continue
+            _emit_item(
+                disc=cs["disc"],
+                area=cs["area"],
+                description=desc,
+                tag=csi or tag,
+                qty=cs["qty"],
+                unit=cs["unit"],
+                base_mat=b_mat,
+                base_lab=b_lab,
+                sheets=[cs["sheet_label"]] if cs["sheet_label"] else (),
+                rooms=[cs["room"]] if cs["room"] else (),
+            )
+
+    # ── Source 3: Solved iSystem MEP Model (deduplicated against Source 1/2) ─
+    try:
+        import mep_api
+        import mep_estimating_bridge as bridge
+
+        mep_rec = mep_api._read_model(project_id)
+        if mep_rec is not None:
+            mechx = mep_rec.get("mechx") or {}
+            has_content = bool(
+                (mechx.get("network") or {}).get("edges")
+                or (mechx.get("network") or {}).get("nodes")
+                or (mechx.get("tanks"))
+                or (mechx.get("electrical") or {}).get("panels")
+                or (mechx.get("electrical") or {}).get("circuits")
+            )
+            if has_content:
+                doc = mep_api._document(project_id, mep_rec)
+                solve_result = mep_api._solve_doc(doc)
+                bom_rows = bridge.extract_bom_rows(solve_result)
+                mep_costbook = bridge._costbook_lookup_by_price_key()
+                floors_list = [str(getattr(f, "name", "") or "").strip() for f in (getattr(doc, "floors", None) or [])]
+                single_floor = normalize_area_name(floors_list[0]) if len(floors_list) == 1 and floors_list[0] else ""
+
+                for row in bom_rows:
+                    pkey = str(row.get("price_key") or "")
+                    if pkey and pkey in covered_mep_keys:
+                        continue
+                    csi_code = str(row.get("csi_code") or "")
+                    item_desc = str(row.get("item") or pkey)
+                    unit = _nice_unit(str(row.get("unit") or "EA"), resolved_units)
+                    qty = float(row.get("qty") or 0.0)
+                    prov = row.get("provenance") if isinstance(row.get("provenance"), Mapping) else {}
+                    spec_obj = bridge.DISCIPLINES.get(csi_code)
+                    trade_hint = spec_obj.trade if spec_obj else ""
+                    disc = classify_discipline(trade=trade_hint, csi_code=csi_code, tag=pkey, description=item_desc)
+
+                    # Area inference for MEP BOM lines
+                    prov_floor = normalize_area_name(str(prov.get("floor") or prov.get("variant") or ""))
+                    cat_str = str(prov.get("category") or "").lower()
+                    is_central_plant = (
+                        cat_str in ("equipment", "electrical_switchboard", "electrical_panel")
+                        or any(k in item_desc.lower() for k in ("switchboard", "panelboard", "mdp", "lvmdp", "transformer", "genset", "pump", "tank", "ahu", "chiller", "cooling tower", "facp"))
+                    )
+                    area = prov_floor or single_floor or ("Main Equipment / Common" if is_central_plant else "General / Unassigned")
+
+                    cb_row = mep_costbook.get(pkey)
+                    base_mat = _finite(cb_row.get("unit_cost")) if isinstance(cb_row, Mapping) and str(cb_row.get("category") or "").lower() != "labor" else None
+                    base_lab = _finite(cb_row.get("unit_cost")) if isinstance(cb_row, Mapping) and str(cb_row.get("category") or "").lower() == "labor" else None
+
+                    _emit_item(
+                        disc=disc,
+                        area=area,
+                        description=item_desc,
+                        tag=csi_code or pkey,
+                        qty=qty,
+                        unit=unit,
+                        base_mat=base_mat,
+                        base_lab=base_lab,
+                        note=str(row.get("how") or ""),
+                    )
+                    audit_rows.append({
+                        "discipline": _DISC_MAP[disc][1],
+                        "area": area,
+                        "room": "",
+                        "sheet": "",
+                        "tag": csi_code or pkey,
+                        "description": item_desc,
+                        "measure": "mep solved bom",
+                        "qty": qty,
+                        "unit": unit,
+                        "source": "isystem_mep",
+                        "ref_id": pkey,
+                    })
+    except Exception as exc:  # noqa: BLE001 — broken/partial MEP model must never block takeoff BOQ export
+        log.warning("boq_export: could not extract MEP model BOM for %s: %s", project_id, exc)
+
+    # ── Pair matching material + labor lines & Rollup within (disc, area) ───
+    # Step A: Pair Estimate material & labor rows sharing non-empty pair_key within the same (disc, area)
+    paired_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    unpaired: list[dict[str, Any]] = []
+    for it in raw_items:
+        pk = it.get("pair_key") or ""
+        if pk:
+            paired_groups.setdefault((it["disc"], it["area"], pk), []).append(it)
+        else:
+            unpaired.append(it)
+
+    merged_stage: list[dict[str, Any]] = list(unpaired)
+    for (_d, _a, _pk), grp in paired_groups.items():
+        if len(grp) == 2:
+            mats = [g for g in grp if g["base_lab"] is None and g["base_mat"] is not None]
+            labs = [g for g in grp if g["base_mat"] is None and g["base_lab"] is not None]
+            if len(mats) == 1 and len(labs) == 1 and abs(mats[0]["qty"] - labs[0]["qty"]) <= max(0.01, 0.02 * abs(mats[0]["qty"])):
+                m_row, l_row = dict(mats[0]), labs[0]
+                m_row["base_lab"] = l_row["base_lab"]
+                m_row["sheets"] = list(dict.fromkeys([*m_row["sheets"], *l_row["sheets"]]))
+                m_row["rooms"] = list(dict.fromkeys([*m_row["rooms"], *l_row["rooms"]]))
+                if l_row["note"] and l_row["note"] not in m_row["note"]:
+                    m_row["note"] = "; ".join(x for x in (m_row["note"], l_row["note"]) if x)
+                merged_stage.append(m_row)
+                continue
+        merged_stage.extend(grp)
+
+    # Step B: Roll up identical items within the same (disc, area)
+    disciplines_out: dict[str, dict[str, Any]] = {}
+    for it in merged_stage:
+        disc = it["disc"]
+        area = it["area"]
+        d_bucket = disciplines_out.setdefault(disc, {
+            "key": disc,
+            "sheet_name": _DISC_MAP[disc][0],
+            "title": _DISC_MAP[disc][1],
+            "areas": {},
+        })
+        a_bucket = d_bucket["areas"].setdefault(area, {})
+        rkey = (it["description"].lower(), it["tag"].lower(), it["unit"].lower())
+        existing = a_bucket.get(rkey)
+        if existing is None:
+            a_bucket[rkey] = {
+                "description": it["description"],
+                "tag": it["tag"],
+                "qty": float(it["qty"]),
+                "unit": it["unit"],
+                "base_mat": it["base_mat"],
+                "base_lab": it["base_lab"],
+                "_mat_w": float(it["qty"]) if it["base_mat"] is not None else 0.0,
+                "_lab_w": float(it["qty"]) if it["base_lab"] is not None else 0.0,
+                "sheets": list(dict.fromkeys(it["sheets"])),
+                "rooms": list(dict.fromkeys(it["rooms"])),
+                "notes": [it["note"]] if it["note"] else [],
+            }
+        else:
+            add_q = float(it["qty"])
+            new_q = existing["qty"] + add_q
+            if it["base_mat"] is not None:
+                if existing["base_mat"] is None:
+                    existing["base_mat"] = it["base_mat"]
+                    existing["_mat_w"] = add_q
+                else:
+                    w0, w1 = existing["_mat_w"], add_q
+                    if (w0 + w1) > 0:
+                        existing["base_mat"] = round((existing["base_mat"] * w0 + it["base_mat"] * w1) / (w0 + w1), 4)
+                    existing["_mat_w"] = w0 + w1
+            if it["base_lab"] is not None:
+                if existing["base_lab"] is None:
+                    existing["base_lab"] = it["base_lab"]
+                    existing["_lab_w"] = add_q
+                else:
+                    w0, w1 = existing["_lab_w"], add_q
+                    if (w0 + w1) > 0:
+                        existing["base_lab"] = round((existing["base_lab"] * w0 + it["base_lab"] * w1) / (w0 + w1), 4)
+                    existing["_lab_w"] = w0 + w1
+            existing["qty"] = new_q
+            for s in it["sheets"]:
+                if s and s not in existing["sheets"]:
+                    existing["sheets"].append(s)
+            for r in it["rooms"]:
+                if r and r not in existing["rooms"]:
+                    existing["rooms"].append(r)
+            if it["note"] and it["note"] not in existing["notes"]:
+                existing["notes"].append(it["note"])
+
+    # Sort disciplines, areas, and build final Remarks string
+    ordered_disciplines: list[dict[str, Any]] = []
+    for disc_key, _tab, _title in DISCIPLINES:
+        d_bucket = disciplines_out.get(disc_key)
+        if not d_bucket:
+            continue
+        sorted_areas: list[dict[str, Any]] = []
+        for area_name in sorted(d_bucket["areas"].keys(), key=area_sort_key):
+            rows_dict = d_bucket["areas"][area_name]
+            area_items: list[dict[str, Any]] = []
+            for row in rows_dict.values():
+                if round(row["qty"], 4) == 0 and row["base_mat"] is None and row["base_lab"] is None:
+                    continue
+                remarks_parts: list[str] = []
+                if row["sheets"]:
+                    remarks_parts.append("Sheet: " + ", ".join(row["sheets"][:6]) + ("…" if len(row["sheets"]) > 6 else ""))
+                if row["rooms"]:
+                    remarks_parts.append("Room: " + ", ".join(row["rooms"][:6]) + ("…" if len(row["rooms"]) > 6 else ""))
+                if row["notes"]:
+                    remarks_parts.append("; ".join(row["notes"][:2]))
+                area_items.append({
+                    "description": row["description"],
+                    "tag": row["tag"],
+                    "qty": round(float(row["qty"]), 4),
+                    "unit": row["unit"],
+                    "base_mat": round(float(row["base_mat"]), 4) if row["base_mat"] is not None else None,
+                    "base_lab": round(float(row["base_lab"]), 4) if row["base_lab"] is not None else None,
+                    "remarks": " · ".join(remarks_parts),
+                })
+            if area_items:
+                sorted_areas.append({"name": area_name, "items": area_items})
+        if sorted_areas:
+            ordered_disciplines.append({
+                "key": disc_key,
+                "sheet_name": d_bucket["sheet_name"],
+                "title": d_bucket["title"],
+                "areas": sorted_areas,
+            })
+
+    audit_rows.sort(key=lambda r: (r["discipline"], area_sort_key(r["area"]), r["sheet"], r["description"]))
+
+    return {
+        "schema": "ibk.boq_export.v1",
+        "project_id": project_id,
+        "project_name": str(record.get("name") or project_id),
+        "project_address": str(record.get("address") or ""),
+        "client_name": str(record.get("client") or record.get("gc_name") or ""),
+        "prepared_by": str(comp_settings.get("company_name") or "IBK-openBIM"),
+        "date": date.today().isoformat(),
+        "currency": currency,
+        "units": resolved_units,
+        "material_margin_pct": float(mat_margin_pct),
+        "labor_margin_pct": float(lab_margin_pct),
+        "vat_pct": float(vat_pct),
+        "disciplines": ordered_disciplines,
+        "audit_rows": audit_rows if include_audit else [],
+    }
+
+
+def empty_reason(data: Mapping[str, Any]) -> str:
+    if any(d.get("areas") for d in (data.get("disciplines") or [])):
+        return ""
+    return "the project has no takeoff shapes, estimate lines, or MEP items yet"
+
+
+# ── Excel Workbook Rendering ──────────────────────────────────────────────────
+
+def _text_cell(ws, row: int, col: int, value: Any) -> Any:
+    text = csv_export.xml_safe("" if value is None else str(value))
+    cell = ws.cell(row=row, column=col, value=text)
+    cell.data_type = "s"
+    return cell
+
+
+def _money_format(currency: str) -> str:
+    sym = display_format.currency_symbol(currency).replace('"', "'")
+    return f'"{sym}"#,##0.00;[Red]-"{sym}"#,##0.00;"-"'
+
+
+def _print_setup(ws, *, print_area: str, title_rows: str | None = None, landscape: bool = True) -> None:
+    ws.print_area = print_area
+    ws.page_setup.orientation = "landscape" if landscape else "portrait"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_options.horizontalCentered = True
+    ws.page_margins.left = ws.page_margins.right = 0.4
+    ws.page_margins.top = ws.page_margins.bottom = 0.5
+    if title_rows:
+        ws.print_title_rows = title_rows
+
+
+def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
+    """Render standardized multi-tab BOQ workbook as ``.xlsx`` bytes."""
+    wb = Workbook()
+    ws_sum = wb.active
+    ws_sum.title = "SUMMARY"
+    ws_sum.views.sheetView[0].showGridLines = True
+
+    currency = str(data.get("currency") or "USD")
+    money_fmt = _money_format(currency)
+    qty_fmt = "#,##0.00"
+    pct_fmt = "0.0%"
+
+    navy = "1B365D"
+    slate = "334E68"
+    sec_fill = PatternFill("solid", fgColor="DCE6F2")
+    hdr_fill = PatternFill("solid", fgColor=navy)
+    sub_fill = PatternFill("solid", fgColor="EEF2F8")
+    tot_fill = PatternFill("solid", fgColor="D0DEEE")
+    input_fill = PatternFill("solid", fgColor="FFF3B0")
+
+    thin = Side(style="thin", color="CBD5E1")
+    med_navy = Side(style="medium", color=navy)
+    double_navy = Side(style="double", color=navy)
+
+    border_data = Border(left=thin, right=thin, top=thin, bottom=thin)
+    border_sub = Border(top=thin, bottom=med_navy, left=thin, right=thin)
+    border_tot = Border(top=med_navy, bottom=double_navy, left=thin, right=thin)
+    border_hdr = Border(left=thin, right=thin, top=med_navy, bottom=med_navy)
+
+    f_banner = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+    f_hdr = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    f_lbl = Font(name="Calibri", size=10, bold=True, color=slate)
+    f_val = Font(name="Calibri", size=10, color="0F172A")
+    f_sec = Font(name="Calibri", size=10, bold=True, color=navy)
+    f_sub = Font(name="Calibri", size=10, bold=True, color="0F172A")
+    f_tot = Font(name="Calibri", size=11, bold=True, color=navy)
+    f_note = Font(name="Calibri", size=8, italic=True, color="475569")
+
+    # ── Render Discipline Tabs First to Know Each Sheet's Total Row ───────────
+    summary_links: list[dict[str, Any]] = []
+    disciplines = list(data.get("disciplines") or [])
+
+    for idx, disc in enumerate(disciplines, start=1):
+        tab_name = str(disc["sheet_name"])[:31]
+        ws = wb.create_sheet(title=tab_name)
+        ws.sheet_properties.outlinePr.summaryBelow = True
+        ws.sheet_properties.outlinePr.summaryRight = True
+
+        # Row 1: Banner (A1:J1 merged so it stays inside client print area)
+        ws.merge_cells("A1:J1")
+        _text_cell(ws, 1, 1, f"{idx:02d}. {str(disc['title']).upper()}").font = f_banner
+        for c in range(1, 11):
+            ws.cell(row=1, column=c).fill = hdr_fill
+        ws.row_dimensions[1].height = 26
+
+        # Row 2: Project metadata + live references to SUMMARY margins
+        _text_cell(ws, 2, 1, "Project:").font = f_lbl
+        ws.merge_cells("B2:E2")
+        _text_cell(ws, 2, 2, data.get("project_name") or "").font = f_val
+        _text_cell(ws, 2, 6, "Material Margin:").font = f_lbl
+        c_m = ws.cell(row=2, column=7, value="=SUMMARY!$C$8")
+        c_m.number_format = pct_fmt
+        c_m.font = f_sub
+        _text_cell(ws, 2, 8, "Labor Margin:").font = f_lbl
+        c_l = ws.cell(row=2, column=9, value="=SUMMARY!$C$9")
+        c_l.number_format = pct_fmt
+        c_l.font = f_sub
+        c_cur = ws.cell(row=2, column=10, value="=SUMMARY!$F$3")
+        c_cur.font = f_lbl
+        c_cur.alignment = Alignment(horizontal="right")
+
+        # Row 3: Guidance note
+        ws.merge_cells("A3:J3")
+        _text_cell(
+            ws,
+            3,
+            1,
+            "Rates pull dynamically from SUMMARY margins (Material Rate = K/(1-Mat%), Install Rate = L/(1-Lab%)). Expand columns K:L to enter/edit base costs.",
+        ).font = f_note
+
+        # Row 5: Column headers A5:L5 (12 columns; K:L at end collapsed)
+        headers = (
+            "No.", "Description", "Spec / Tag", "Qty", "Unit",
+            "Material Rate", "Install Rate", "Unit Rate", "Total Price",
+            "Remarks", "Base Material Cost", "Base Labor Cost",
+        )
+        ws.row_dimensions[5].height = 24
+        for c, title in enumerate(headers, start=1):
+            cell = _text_cell(ws, 5, c, title)
+            cell.font = f_hdr
+            cell.fill = hdr_fill
+            cell.border = border_hdr
+            cell.alignment = Alignment(
+                horizontal="center" if c in (1, 5) else ("right" if c in (4, 6, 7, 8, 9, 11, 12) else "left"),
+                vertical="center",
+                wrap_text=True,
+            )
+
+        widths = {
+            "A": 8, "B": 42, "C": 15, "D": 12, "E": 8,
+            "F": 16, "G": 16, "H": 16, "I": 18, "J": 28,
+            "K": 17, "L": 17,
+        }
+        for col_letter, w in widths.items():
+            ws.column_dimensions[col_letter].width = w
+
+        # Collapse Base Material Cost (K) & Base Labor Cost (L) at the end
+        ws.column_dimensions.group("K", "L", outline_level=1, hidden=True)
+        for col_letter in ("K", "L"):
+            ws.column_dimensions[col_letter].outlineLevel = 1
+            ws.column_dimensions[col_letter].hidden = True
+
+        ws.freeze_panes = "A6"
+
+        r = 6
+        subtotal_rows: list[int] = []
+
+        for a_idx, area in enumerate(disc.get("areas") or []):
+            sec_letter = get_column_letter(a_idx + 1) if a_idx < 26 else str(a_idx + 1)
+            # Area section header row
+            _text_cell(ws, r, 1, f"{sec_letter}.").font = f_sec
+            _text_cell(ws, r, 2, str(area["name"]).upper()).font = f_sec
+            for c in range(1, 13):
+                cell = ws.cell(row=r, column=c)
+                cell.fill = sec_fill
+                cell.border = border_data
+            ws.cell(row=r, column=1).alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[r].height = 20
+            r += 1
+
+            first_item_row = r
+            for i_idx, item in enumerate(area.get("items") or [], start=1):
+                _text_cell(ws, r, 1, f"{sec_letter}.{i_idx}").alignment = Alignment(horizontal="center", vertical="top")
+                c_desc = _text_cell(ws, r, 2, item["description"])
+                c_desc.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+                _text_cell(ws, r, 3, item["tag"]).alignment = Alignment(horizontal="left", vertical="top")
+
+                c_qty = ws.cell(row=r, column=4, value=float(item["qty"]))
+                c_qty.number_format = qty_fmt
+                c_qty.alignment = Alignment(horizontal="right", vertical="top")
+
+                _text_cell(ws, r, 5, item["unit"]).alignment = Alignment(horizontal="center", vertical="top")
+
+                # Client-facing sold rates computed from editable SUMMARY margins & K/L base costs
+                c_mr = ws.cell(row=r, column=6, value=f"=IF(ISNUMBER(K{r}),IF(SUMMARY!$C$8<1,ROUND(K{r}/(1-SUMMARY!$C$8),2),0),0)")
+                c_mr.number_format = money_fmt
+                c_mr.alignment = Alignment(horizontal="right", vertical="top")
+
+                c_lr = ws.cell(row=r, column=7, value=f"=IF(ISNUMBER(L{r}),IF(SUMMARY!$C$9<1,ROUND(L{r}/(1-SUMMARY!$C$9),2),0),0)")
+                c_lr.number_format = money_fmt
+                c_lr.alignment = Alignment(horizontal="right", vertical="top")
+
+                c_ur = ws.cell(row=r, column=8, value=f"=F{r}+G{r}")
+                c_ur.number_format = money_fmt
+                c_ur.alignment = Alignment(horizontal="right", vertical="top")
+
+                c_tot = ws.cell(row=r, column=9, value=f"=ROUND(D{r}*H{r},2)")
+                c_tot.number_format = money_fmt
+                c_tot.alignment = Alignment(horizontal="right", vertical="top")
+
+                c_rem = _text_cell(ws, r, 10, item["remarks"])
+                c_rem.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+
+                # Collapsed yellow base cost input cells at columns K & L
+                c_bm = ws.cell(row=r, column=11, value=item["base_mat"])
+                c_bm.number_format = money_fmt
+                c_bm.fill = input_fill
+                c_bm.alignment = Alignment(horizontal="right", vertical="top")
+
+                c_bl = ws.cell(row=r, column=12, value=item["base_lab"])
+                c_bl.number_format = money_fmt
+                c_bl.fill = input_fill
+                c_bl.alignment = Alignment(horizontal="right", vertical="top")
+
+                for c in range(1, 13):
+                    cell = ws.cell(row=r, column=c)
+                    cell.font = f_val
+                    cell.border = border_data
+                r += 1
+
+            last_item_row = r - 1
+            if last_item_row >= first_item_row:
+                _text_cell(ws, r, 2, f"Subtotal — {area['name']}").font = f_sub
+                c_sm = ws.cell(row=r, column=6, value=f"=ROUND(SUMPRODUCT(D{first_item_row}:D{last_item_row},F{first_item_row}:F{last_item_row}),2)")
+                c_sm.number_format = money_fmt
+                c_sl = ws.cell(row=r, column=7, value=f"=ROUND(SUMPRODUCT(D{first_item_row}:D{last_item_row},G{first_item_row}:G{last_item_row}),2)")
+                c_sl.number_format = money_fmt
+                c_st = ws.cell(row=r, column=9, value=f"=SUM(I{first_item_row}:I{last_item_row})")
+                c_st.number_format = money_fmt
+                for c in range(1, 13):
+                    cell = ws.cell(row=r, column=c)
+                    cell.font = f_sub
+                    cell.fill = sub_fill
+                    cell.border = border_sub
+                ws.row_dimensions[r].height = 20
+                subtotal_rows.append(r)
+                r += 1
+
+        # Discipline Total Row
+        disc_total_row = r
+        _text_cell(ws, disc_total_row, 2, f"TOTAL — {str(disc['title']).upper()}").font = f_tot
+        if subtotal_rows:
+            mat_refs = ",".join(f"F{sr}" for sr in subtotal_rows)
+            lab_refs = ",".join(f"G{sr}" for sr in subtotal_rows)
+            tot_refs = ",".join(f"I{sr}" for sr in subtotal_rows)
+            c_tm = ws.cell(row=disc_total_row, column=6, value=f"=SUM({mat_refs})")
+            c_tl = ws.cell(row=disc_total_row, column=7, value=f"=SUM({lab_refs})")
+            c_tt = ws.cell(row=disc_total_row, column=9, value=f"=SUM({tot_refs})")
+        else:
+            c_tm = ws.cell(row=disc_total_row, column=6, value=0)
+            c_tl = ws.cell(row=disc_total_row, column=7, value=0)
+            c_tt = ws.cell(row=disc_total_row, column=9, value=0)
+        for cell in (c_tm, c_tl, c_tt):
+            cell.number_format = money_fmt
+        for c in range(1, 13):
+            cell = ws.cell(row=disc_total_row, column=c)
+            cell.font = f_tot
+            cell.fill = tot_fill
+            cell.border = border_tot
+        ws.row_dimensions[disc_total_row].height = 22
+
+        # Print Area locked strictly to A1:J<end> (never prints base cost columns K:L)
+        _print_setup(ws, print_area=f"A1:J{disc_total_row}", title_rows="5:5", landscape=True)
+
+        summary_links.append({
+            "no": idx,
+            "title": disc["title"],
+            "sheet_name": tab_name,
+            "total_row": disc_total_row,
+        })
+
+    # ── Render Executive SUMMARY Sheet ────────────────────────────────────────
+    sum_widths = {"A": 8, "B": 36, "C": 22, "D": 20, "E": 20, "F": 22, "G": 14}
+    for col_letter, w in sum_widths.items():
+        ws_sum.column_dimensions[col_letter].width = w
+
+    ws_sum.merge_cells("A1:G1")
+    _text_cell(ws_sum, 1, 1, "BILL OF QUANTITIES — EXECUTIVE SUMMARY").font = f_banner
+    for c in range(1, 8):
+        ws_sum.cell(row=1, column=c).fill = hdr_fill
+    ws_sum.row_dimensions[1].height = 28
+
+    meta_left = [
+        ("Project Name:", data.get("project_name") or ""),
+        ("Project Address:", data.get("project_address") or ""),
+        ("Client / Owner:", data.get("client_name") or ""),
+        ("Prepared By:", data.get("prepared_by") or ""),
+    ]
+    meta_right = [
+        ("Date:", data.get("date") or ""),
+        ("Currency:", currency),
+        ("Units:", "Metric (m, m², m³)" if data.get("units") == "metric" else "Imperial (LF, SF, CY)"),
+        ("Source:", "IBK-openBIM Standardized BOQ"),
+    ]
+    for offset, ((l_lbl, l_val), (r_lbl, r_val)) in enumerate(zip(meta_left, meta_right), start=2):
+        _text_cell(ws_sum, offset, 1, l_lbl).font = f_lbl
+        ws_sum.merge_cells(start_row=offset, start_column=2, end_row=offset, end_column=4)
+        _text_cell(ws_sum, offset, 2, l_val).font = f_val
+        _text_cell(ws_sum, offset, 5, r_lbl).font = f_lbl
+        ws_sum.merge_cells(start_row=offset, start_column=6, end_row=offset, end_column=7)
+        _text_cell(ws_sum, offset, 6, r_val).font = f_val
+
+    # Row 7-9: 2 Editable Gross Margin Input Cells ($C$8 & $C$9)
+    ws_sum.merge_cells("A7:G7")
+    c_m_hdr = _text_cell(ws_sum, 7, 1, "PRICING MARGINS (GROSS MARGIN — EDIT YELLOW CELLS TO UPDATE ALL DISCIPLINE SHEETS)")
+    c_m_hdr.font = f_sec
+    for c in range(1, 8):
+        ws_sum.cell(row=7, column=c).fill = sec_fill
+        ws_sum.cell(row=7, column=c).border = border_data
+
+    mat_frac = float(data.get("material_margin_pct") or 0.0) / 100.0
+    lab_frac = float(data.get("labor_margin_pct") or 0.0) / 100.0
+
+    for row_idx, label, frac, hint in (
+        (8, "Material Margin (%)", mat_frac, "Applies to Base Material Cost across all sheets: Rate = Base / (1 - Margin%)"),
+        (9, "Labor / Install Margin (%)", lab_frac, "Applies to Base Labor Cost across all sheets: Rate = Base / (1 - Margin%)"),
+    ):
+        ws_sum.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=2)
+        _text_cell(ws_sum, row_idx, 1, label).font = f_sub
+        inp = ws_sum.cell(row=row_idx, column=3, value=round(frac, 6))
+        inp.number_format = pct_fmt
+        inp.fill = input_fill
+        inp.font = f_tot
+        inp.alignment = Alignment(horizontal="right", vertical="center")
+        inp.border = border_data
+        ws_sum.merge_cells(start_row=row_idx, start_column=4, end_row=row_idx, end_column=7)
+        _text_cell(ws_sum, row_idx, 4, hint).font = f_note
+
+    # Row 11: Summary Recapitulation Headers
+    sum_headers = ("No.", "Discipline", "Sheet", "Material Total", "Install Total", "Total Price", "% of Total")
+    ws_sum.row_dimensions[11].height = 24
+    for c, h in enumerate(sum_headers, start=1):
+        cell = _text_cell(ws_sum, 11, c, h)
+        cell.font = f_hdr
+        cell.fill = hdr_fill
+        cell.border = border_hdr
+        cell.alignment = Alignment(horizontal="center" if c in (1, 3) else ("right" if c >= 4 else "left"), vertical="center")
+
+    first_disc_row = 12
+    n_disc = len(summary_links)
+    sub_row = first_disc_row + max(1, n_disc)
+    vat_row = sub_row + 1
+    grand_row = sub_row + 2
+
+    if summary_links:
+        for i, link in enumerate(summary_links):
+            rr = first_disc_row + i
+            tr = link["total_row"]
+            sn = link["sheet_name"]
+            ws_sum.cell(row=rr, column=1, value=link["no"]).alignment = Alignment(horizontal="center")
+            _text_cell(ws_sum, rr, 2, link["title"])
+            _text_cell(ws_sum, rr, 3, sn).alignment = Alignment(horizontal="center")
+
+            c_dm = ws_sum.cell(row=rr, column=4, value=f"='{sn}'!F{tr}")
+            c_dl = ws_sum.cell(row=rr, column=5, value=f"='{sn}'!G{tr}")
+            c_dt = ws_sum.cell(row=rr, column=6, value=f"='{sn}'!I{tr}")
+            c_dp = ws_sum.cell(row=rr, column=7, value=f"=IF($F${sub_row}>0,F{rr}/$F${sub_row},0)")
+            for c_num in (c_dm, c_dl, c_dt):
+                c_num.number_format = money_fmt
+                c_num.alignment = Alignment(horizontal="right")
+            c_dp.number_format = pct_fmt
+            c_dp.alignment = Alignment(horizontal="right")
+            for c in range(1, 8):
+                ws_sum.cell(row=rr, column=c).font = f_val
+                ws_sum.cell(row=rr, column=c).border = border_data
+    else:
+        _text_cell(ws_sum, first_disc_row, 2, "No takeoff / BOQ items recorded yet").font = f_note
+        for c in range(1, 8):
+            ws_sum.cell(row=first_disc_row, column=c).border = border_data
+
+    # Subtotal row
+    _text_cell(ws_sum, sub_row, 2, "SUBTOTAL (BEFORE VAT)")
+    if summary_links:
+        last_disc_row = first_disc_row + len(summary_links) - 1
+        ws_sum.cell(row=sub_row, column=4, value=f"=SUM(D{first_disc_row}:D{last_disc_row})").number_format = money_fmt
+        ws_sum.cell(row=sub_row, column=5, value=f"=SUM(E{first_disc_row}:E{last_disc_row})").number_format = money_fmt
+        ws_sum.cell(row=sub_row, column=6, value=f"=SUM(F{first_disc_row}:F{last_disc_row})").number_format = money_fmt
+    else:
+        for col_i in (4, 5, 6):
+            ws_sum.cell(row=sub_row, column=col_i, value=0).number_format = money_fmt
+    c_spct = ws_sum.cell(row=sub_row, column=7, value=f"=IF(F{sub_row}>0,1,0)")
+    c_spct.number_format = pct_fmt
+    for c in range(1, 8):
+        cell = ws_sum.cell(row=sub_row, column=c)
+        cell.font = f_sub
+        cell.fill = sub_fill
+        cell.border = border_sub
+
+    # VAT row
+    vat_frac = float(data.get("vat_pct") or 0.0) / 100.0
+    _text_cell(ws_sum, vat_row, 2, "VAT (%)")
+    c_vr = ws_sum.cell(row=vat_row, column=5, value=round(vat_frac, 6))
+    c_vr.number_format = pct_fmt
+    c_vr.fill = input_fill
+    c_vr.alignment = Alignment(horizontal="right")
+    c_va = ws_sum.cell(row=vat_row, column=6, value=f"=ROUND(F{sub_row}*E{vat_row},2)")
+    c_va.number_format = money_fmt
+    c_va.alignment = Alignment(horizontal="right")
+    for c in range(1, 8):
+        ws_sum.cell(row=vat_row, column=c).font = f_sub
+        ws_sum.cell(row=vat_row, column=c).border = border_data
+
+    # Grand Total row
+    _text_cell(ws_sum, grand_row, 2, "GRAND TOTAL")
+    c_gt = ws_sum.cell(row=grand_row, column=6, value=f"=F{sub_row}+F{vat_row}")
+    c_gt.number_format = money_fmt
+    c_gt.alignment = Alignment(horizontal="right")
+    for c in range(1, 8):
+        cell = ws_sum.cell(row=grand_row, column=c)
+        cell.font = f_tot
+        cell.fill = tot_fill
+        cell.border = border_tot
+    ws_sum.row_dimensions[grand_row].height = 24
+
+    ws_sum.freeze_panes = "A12"
+    _print_setup(ws_sum, print_area=f"A1:G{grand_row + 1}", title_rows="11:11", landscape=True)
+
+    # ── Optional Trailing Measurement Audit Tab ───────────────────────────────
+    if include_audit:
+        ws_aud = wb.create_sheet(title="Measurement_Audit")
+        audit_headers = (
+            "Discipline", "Area", "Room", "Sheet", "Spec / Tag",
+            "Description", "Measure", "Net Qty", "Unit", "Source", "Ref ID",
+        )
+        for c, title in enumerate(audit_headers, start=1):
+            cell = _text_cell(ws_aud, 1, c, title)
+            cell.font = f_hdr
+            cell.fill = hdr_fill
+            cell.border = border_hdr
+        aud_widths = {"A": 26, "B": 20, "C": 18, "D": 14, "E": 15, "F": 38, "G": 14, "H": 12, "I": 8, "J": 13, "K": 24}
+        for col_letter, w in aud_widths.items():
+            ws_aud.column_dimensions[col_letter].width = w
+
+        a_rows = list(data.get("audit_rows") or [])
+        for r_i, ar in enumerate(a_rows, start=2):
+            _text_cell(ws_aud, r_i, 1, ar.get("discipline"))
+            _text_cell(ws_aud, r_i, 2, ar.get("area"))
+            _text_cell(ws_aud, r_i, 3, ar.get("room"))
+            _text_cell(ws_aud, r_i, 4, ar.get("sheet"))
+            _text_cell(ws_aud, r_i, 5, ar.get("tag"))
+            _text_cell(ws_aud, r_i, 6, ar.get("description"))
+            _text_cell(ws_aud, r_i, 7, ar.get("measure"))
+            c_aq = ws_aud.cell(row=r_i, column=8, value=float(ar.get("qty") or 0.0))
+            c_aq.number_format = qty_fmt
+            _text_cell(ws_aud, r_i, 9, ar.get("unit"))
+            _text_cell(ws_aud, r_i, 10, ar.get("source"))
+            _text_cell(ws_aud, r_i, 11, ar.get("ref_id"))
+            for c in range(1, 12):
+                ws_aud.cell(row=r_i, column=c).border = border_data
+                ws_aud.cell(row=r_i, column=c).font = f_val
+
+        ws_aud.freeze_panes = "A2"
+        ws_aud.auto_filter.ref = f"A1:K{max(1, 1 + len(a_rows))}"
+        _print_setup(ws_aud, print_area=f"A1:K{max(1, 1 + len(a_rows))}", title_rows="1:1", landscape=True)
+
+    # Stamp footer watermark in-memory directly on Workbook (never re-loads bytes, preserving column outline grouping)
+    watermark.stamp_xlsx(wb)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

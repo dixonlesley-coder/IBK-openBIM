@@ -73,14 +73,15 @@ export function useOutputActions(projectId, exportWithReadiness) {
   const proposal = (format) => client(`proposal-${format}`, "proposal", ({ internal, open }) => api.exportProposal(projectId, format, { draft: internal, open }),
     format === "pdf" ? { htmlFallback: ({ internal, open } = {}) => api.exportProposalHtml(projectId, { draft: internal, open }) } : undefined);
   const estimate = (format) => client(`estimate-${format}`, "estimate", ({ internal }) => api.exportTakeoff(projectId, format, "bid", { view: "estimate", ...draftOpts(internal) }));
+  const boq = (audit = false) => direct(audit ? "boq-audit" : "boq", () => api.exportBoq(projectId, { audit }));
   const bidSheet = () => client("bidsheet", "bid_sheet", ({ internal }) => api.exportBidSheet(projectId, draftOpts(internal)));
   const markedSet = () => direct("marked", () => api.downloadMarkedSet(projectId));
-  return { busy, error, setError, direct, client, proposal, estimate, bidSheet, markedSet };
+  return { busy, error, setError, direct, client, proposal, estimate, boq, bidSheet, markedSet };
 }
 
 /**
  * Export ▾ — the main files in one button on the Estimate and the Proposal:
- * Proposal PDF / Word, Estimate XLSX / CSV, Bid sheet, Marked set, and "Every format…" to the Files box.
+ * Proposal PDF / Word, BOQ XLSX, Estimate XLSX / CSV, Bid sheet, Marked set, and "Every format…" to the Files box.
  */
 export function ExportMenu({ projectId, exportWithReadiness, onMore }) {
   const out = useOutputActions(projectId, exportWithReadiness);
@@ -88,6 +89,9 @@ export function ExportMenu({ projectId, exportWithReadiness, onMore }) {
   const items = [
     { label: tx("Proposal · PDF"), icon: "document", run: () => out.proposal("pdf") },
     { label: tx("Proposal · Word"), icon: "document", run: () => out.proposal("docx") },
+    "sep",
+    { label: tx("BOQ · Excel (XLSX)"), icon: "takeoffs", run: () => out.boq(false) },
+    { label: tx("BOQ + Audit · Excel (XLSX)"), icon: "takeoffs", run: () => out.boq(true) },
     "sep",
     { label: tx("Estimate · Excel (XLSX)"), icon: "list", run: () => out.estimate("xlsx") },
     { label: tx("Estimate · CSV"), icon: "list", run: () => out.estimate("csv") },
@@ -98,11 +102,11 @@ export function ExportMenu({ projectId, exportWithReadiness, onMore }) {
     onMore && { label: tx("Every format…"), icon: "external", run: onMore },   // accounting, CAD, by room, purchase orders
   ];
   return <ProjectMenu items={items} trigger={{ label: out.busy ? tx("Building…") : tx("Export"), icon: "download", testid: "export-menu",
-    title: tx("Download the proposal, estimate, bid sheet or marked set") }} />;
+    title: tx("Download the proposal, BOQ, estimate, bid sheet or marked set") }} />;
 }
 
 export function OutputsPanel({ projectId, isManager = false, exportWithReadiness, bare = false, extra = null }) {
-  const { busy, error, setError, direct, client, proposal } = useOutputActions(projectId, exportWithReadiness);
+  const { busy, error, setError, direct, client, proposal, boq } = useOutputActions(projectId, exportWithReadiness);
   const [prices, setPrices] = useState("none"), [profile, setProfile] = useState("generic"), [preset, setPreset] = useState(null);
   const [accounts, setAccounts] = useState(""), [types, setTypes] = useState("");
   const [savedPreset, setSavedPreset] = useState(null);
@@ -121,6 +125,7 @@ export function OutputsPanel({ projectId, isManager = false, exportWithReadiness
   const primary = bare ? (
     <ul className="out-lines">
       <li><span>{tx("Proposal")}</span>{button("proposal-pdf", "PDF", () => proposal("pdf"), { title: tx("What the GC reads: price, scope, inclusions and exclusions, terms and signature") })}{button("proposal-docx", "Word", () => proposal("docx"), { title: tx("An editable Word copy of the same proposal") })}</li>
+      <li><span>{tx("Bill of Quantities")}</span>{button("boq", tx("BOQ XLSX"), () => boq(false), { title: tx("Standardized discipline-per-sheet BOQ sectioned by area with editable margins") })}{button("boq-audit", tx("BOQ + Audit XLSX"), () => boq(true), { title: tx("Same standardized BOQ plus a trailing Measurement Audit tab") })}</li>
       <li><span>{tx("Bid sheet")}</span>{button("bidsheet", "XLSX", () => client("bidsheet", "bid_sheet", ({ internal }) => api.exportBidSheet(projectId, draftOpts(internal))), { title: tx("Your company's bid-sheet template (Library), filled from this bid") })}</li>
       <li><span>{tx("Marked set")}</span>{button("marked", "PDF", () => direct("marked", () => api.downloadMarkedSet(projectId)), { title: tx("The drawings with the takeoff drawn on them and a legend per sheet") })}</li>
       <li><span>{tx("Estimate")}</span>{button("estimate-xlsx", "XLSX", () => client("estimate-xlsx", "estimate", ({ internal }) => api.exportTakeoff(projectId, "xlsx", "bid", { view: "estimate", ...draftOpts(internal) })), { title: tx("Every line with its quantity, unit price, extension and status, and the bid totals") })}
@@ -145,6 +150,14 @@ export function OutputsPanel({ projectId, isManager = false, exportWithReadiness
             <div className="out-row">
               {button("proposal-pdf", <><Icon name="document" size={14} />{tx("Proposal PDF")}</>, () => proposal("pdf"), { primary: true })}
               {button("proposal-docx", "Word", () => proposal("docx"), { title: tx("An editable Word copy of the same proposal") })}
+            </div>
+          </article>
+          <article className="out-doc" aria-labelledby="out-boq">
+            <h3 id="out-boq">{tx("Bill of Quantities (BOQ)")}</h3>
+            <p>{tx("Discipline-per-sheet BOQ sectioned by area with editable Material & Labor margins.")}</p>
+            <div className="out-row">
+              {button("boq", <><Icon name="takeoffs" size={14} />{tx("BOQ XLSX")}</>, () => boq(false))}
+              {button("boq-audit", tx("BOQ + Audit XLSX"), () => boq(true), { title: tx("Includes a trailing Measurement Audit sheet for drawing traceability") })}
             </div>
           </article>
           <article className="out-doc" aria-labelledby="out-bidsheet">

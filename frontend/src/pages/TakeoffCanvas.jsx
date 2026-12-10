@@ -10668,6 +10668,20 @@ export default function TakeoffCanvas() {
       setExporting(false);
     }
   }
+  // Standardized Contractor BOQ (.xlsx) — SUMMARY cover (with 2 editable Gross Margin
+  // cells) + one worksheet per discipline sectioned by Area + optional Measurement_Audit tab.
+  async function exportBoq(audit = false) {
+    setExportingXlsx(true); setCommitMsg("");
+    try {
+      const payload = buildPayload();
+      await saveAnnotations(payload);
+      await api.exportBoq(id, { audit });
+    } catch (e) {
+      setCommitMsg(tx("Excel export failed: {{v1}}", { v1: e.message || e }));
+    } finally {
+      setExportingXlsx(false);
+    }
+  }
   // Excel workbook — Summary / By sheet / Materials / Shapes tabs, same numbers
   // as the Takeoffs panel (lib/totals.js). Client-built (lib/xlsx.js, lazy-loaded
   // with fflate at click time); no server round-trip.
@@ -14317,7 +14331,9 @@ export default function TakeoffCanvas() {
             ...(view === "canvas" ? [] : panelTools.filter(p => p.annotate).map(p => ({ id: p.label, icon: p.icon, label: p.label, count: p.count, checked: !!p.on, onSelect: p.click }))),
             { section: "Export" },
             { id: "marked", icon: "document", label: exporting ? tx("Exporting…") : tx("Export marked set (PDF)"), disabled: exporting, onSelect: exportMarkedSet },
-            { id: "xlsx", icon: "takeoffs", label: exportingXlsx ? tx("Exporting…") : tx("Export Excel (.xlsx)"), disabled: exportingXlsx, onSelect: exportExcel },
+            { id: "boq", icon: "takeoffs", label: exportingXlsx ? tx("Exporting…") : tx("Export BOQ (Excel)"), disabled: exportingXlsx, onSelect: () => exportBoq(false) },
+            { id: "boq-audit", icon: "takeoffs", label: exportingXlsx ? tx("Exporting…") : tx("Export BOQ + Audit (Excel)"), disabled: exportingXlsx, onSelect: () => exportBoq(true) },
+            { id: "xlsx", icon: "audit", label: exportingXlsx ? tx("Exporting…") : tx("Export flat takeoff (.xlsx)"), disabled: exportingXlsx, onSelect: exportExcel },
             { id: "csv", icon: "audit", label: tx("Export CSV"), onSelect: exportCsv },
             { id: "json", icon: "database", label: tx("Export report (JSON)"), onSelect: exportJson },
             { id: "dxf", icon: "area", label: exportingDxf ? tx("Exporting…") : tx("Export DXF (CAD)"), disabled: exportingDxf,

@@ -12,6 +12,7 @@ import accounting_export
 import app_events
 import bid_freeze
 import bid_summary
+import boq_export
 import change_orders
 import store
 import takeoff_export
@@ -98,6 +99,31 @@ def export_rooms(project_id: str, format: Literal["csv", "xlsx"], include: Liter
         content = watermark.stamp_xlsx_bytes(content)
     return Response(content, media_type=XLSX if format == "xlsx" else "text/csv",
                     headers={"Content-Disposition": content_disposition(f"Takeoff by room.{format}", plain_ok=True)})
+
+
+@router.get("/api/projects/{project_id}/exports/boq.xlsx")
+@app_events.counts_as("estimate_exported")
+def export_boq(project_id: str, audit: bool = False, _: None = Depends(require_auth)):
+    """Standardized Contractor BOQ (.xlsx): SUMMARY cover + per-discipline tabs sectioned by Area,
+    with Material/Install split, editable Margin inputs ($C$8/$C$9), collapsed Base Cost columns (K:L),
+    and optional Measurement_Audit traceability sheet."""
+    if not store.is_safe_id(project_id):
+        raise HTTPException(404, "project not found")
+    record = store.get_project(project_id)
+    if record is None:
+        raise HTTPException(404, "project not found")
+    data = boq_export.build(project_id, include_audit=audit)
+    content = boq_export.xlsx(data, include_audit=audit)
+    name = _filename(record, "BOQ (with Audit)" if audit else "BOQ", "xlsx")
+    empty = boq_export.empty_reason(data)
+    return Response(
+        content,
+        media_type=XLSX,
+        headers={
+            "Content-Disposition": content_disposition(name, plain_ok=True),
+            **({"X-OTP-Empty": empty} if empty else {}),
+        },
+    )
 
 
 @router.get("/api/projects/{project_id}/exports/bid-summary")

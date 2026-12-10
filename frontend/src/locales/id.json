@@ -658,5 +658,19 @@
   "· SHA-256 verified.": "· Terverifikasi SHA-256.",
   "· manages seats, company settings and Google Cloud AI": "· mengelola kursi, pengaturan perusahaan, dan Google Cloud AI",
   "ΔZ m": "ΔZ m",
-  "● Compliant (dim)": "● Memenuhi (redup)"
+  "● Compliant (dim)": "● Memenuhi (redup)",
+  "BOQ + Audit XLSX": "BOQ + Audit XLSX",
+  "BOQ + Audit · Excel (XLSX)": "BOQ + Audit · Excel (XLSX)",
+  "BOQ XLSX": "BOQ XLSX",
+  "BOQ · Excel (XLSX)": "BOQ · Excel (XLSX)",
+  "Bill of Quantities": "Rencana Anggaran Biaya (BOQ)",
+  "Bill of Quantities (BOQ)": "Rencana Anggaran Biaya (BOQ)",
+  "Discipline-per-sheet BOQ sectioned by area with editable Material & Labor margins.": "BOQ per disiplin per lembar yang dikelompokkan per area dengan margin Material & Tenaga Kerja yang dapat diedit.",
+  "Download the proposal, BOQ, estimate, bid sheet or marked set": "Unduh proposal, BOQ, estimasi, lembar penawaran, atau gambar bertanda",
+  "Export BOQ (Excel)": "Ekspor BOQ (Excel)",
+  "Export BOQ + Audit (Excel)": "Ekspor BOQ + Audit (Excel)",
+  "Export flat takeoff (.xlsx)": "Ekspor kuantitas datar (.xlsx)",
+  "Includes a trailing Measurement Audit sheet for drawing traceability": "Menyertakan lembar Measurement Audit di akhir untuk penelusuran gambar",
+  "Same standardized BOQ plus a trailing Measurement Audit tab": "BOQ standar yang sama ditambah tab Measurement Audit di akhir",
+  "Standardized discipline-per-sheet BOQ sectioned by area with editable margins": "BOQ standar dengan satu disiplin per lembar dikelompokkan per area dan margin yang dapat diedit"
 }

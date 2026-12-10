@@ -611,6 +611,7 @@ function makeApi(sendRequest = req) {
   exportProposal: (id, format = "pdf", { draft = false, open = [] } = {}) => download(`/projects/${id}/proposal?format=${format}${draft ? "&draft=1" : ""}${openParam(draft, open)}`, `Proposal.${format}`),
   // view "estimate": the Estimate spreadsheet (estimator columns); "data": every field, for integrations
   exportTakeoff: (id, format = "xlsx", prices = "none", { view = "data", ...opts } = {}) => download(`/projects/${id}/exports/takeoff.${format}?prices=${prices}&view=${view}`, view === "estimate" ? `Estimate.${format}` : `Takeoff data.${format}`, opts),
+  exportBoq: (id, { audit = false, ...opts } = {}) => download(`/projects/${id}/exports/boq.xlsx?audit=${audit ? "true" : "false"}`, audit ? "BOQ (with Audit).xlsx" : "BOQ.xlsx", opts),
   exportBidSummary: (id, format = "pdf", opts) => download(`/projects/${id}/exports/bid-summary?format=${format}`, `Bid summary.${format}`, opts),
   exportAccounting: (id, profile = "generic", format = "csv", opts) => download(`/projects/${id}/exports/accounting?profile=${profile}&format=${format}`, `Budget-${profile}.${format}`, opts),
   // client readiness (backend bid_gate.py): the open items every client document and Send run
