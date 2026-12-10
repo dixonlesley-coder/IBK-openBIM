@@ -1195,7 +1195,7 @@ def _h_mep_propose_from_plan_vectors(project_id: str, args: dict, base_url: str,
         except FileNotFoundError as exc:
             raise agent_tools.ToolError(f"mep_propose_from_plan_vectors: {exc}") from exc
         except Exception as exc:
-            if type(exc).__name__ == "PaidFeatureLocked":
+            if type(exc).__name__ in {"AiSignInRequired", "PaidFeatureLocked"}:
                 raise agent_tools.ToolError(f"mep_propose_from_plan_vectors: {exc}") from exc
             raise
 

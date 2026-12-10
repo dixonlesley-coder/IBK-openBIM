@@ -1,11 +1,11 @@
-"""Run the real Teams relay (Kentuck-AI-Train relay/relay.py) locally for tests, with a stub Kentucky AI platform in front of it.
+"""Run an optional external Teams relay locally for tests, with a stub auth server in front of it.
 
 Set TEAMS_RELAY_DIR to the folder holding relay.py (and `pip install -r relay/requirements.txt`). The relay is started with its own
-uvicorn settings (--ws-max-size 300000, as its Dockerfile) and ENTITLEMENT_TTL shortened to one second so a seat or Teams change shows
-within a connection's next message instead of after a minute (the only change to its behavior).
+uvicorn settings (--ws-max-size 300000) and ENTITLEMENT_TTL shortened to one second so a seat or Teams change shows
+within a connection's next message instead of after a minute.
 
 ``RealRelay`` offers what the tests need: ``start()/kill()`` (the process; its SQLite file and blob folder survive), ``tokens`` and
-``seats`` and ``teams_paid`` (what the stub platform answers), ``log`` (the stored edits), ``forget_before(seq)`` (the 30-day prune),
+``seats`` and ``teams_paid`` (what the stub answers), ``log`` (the stored edits), ``forget_before(seq)`` (the 30-day prune),
 ``upload_blob`` and ``snapshot``. Fictional data only."""
 from __future__ import annotations
 
@@ -147,7 +147,7 @@ class RealRelay:
 
     def http(self, method: str, path: str, key: str, member: str, body: bytes | None = None) -> bytes:
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=body, method=method,
-                                     headers={"Authorization": f"Bearer {key}", "X-KA-Member": member})
+                                     headers={"Authorization": f"Bearer {key}", "X-OTP-Member": member})
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.read()
 

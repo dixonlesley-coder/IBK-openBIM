@@ -1,7 +1,7 @@
 // The language button in the top bar, beside the bell, on every page (the canvas included: Shell puts it in the
 // canvas's panel row with the bell). A globe and the current language's code; the list shows each language in its own
 // name, with its name in the current language under it, so someone who cannot read the current language still finds
-// theirs. Same setting as Settings › Language (saved on the Kentucky AI account, shared with the platform).
+// theirs. Same setting as Settings › Language (saved for this workspace).
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api.js";

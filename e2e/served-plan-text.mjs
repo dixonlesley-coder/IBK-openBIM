@@ -4,7 +4,7 @@
 //   npm --prefix frontend run build && node e2e/served-plan-text.mjs
 //
 // Self-contained: a static server over the built app (backend/static) and every /api route mocked in the page
-// (page.route), so it needs no backend, database or Kentucky AI. The drawing is a fictional fixture
+// (page.route), so it needs no backend, database or external AI service. The drawing is a fictional fixture
 // (scripts/fixtures/room-plan-set.pdf). Uses the preinstalled Playwright (OTP_PLAYWRIGHT_MODULE, else
 // require('playwright')); OTP_CHROMIUM_PATH picks a browser binary.
 //

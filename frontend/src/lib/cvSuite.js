@@ -9,7 +9,7 @@
 //     answeredLabel(q), allColumns, types: {tab, note, list: [{key, title, sub, body, color, rows}]},
 //     rows: {tab, note, list: [{key, label, sub, placed, color}]}, card(itemId) }
 //
-// Doors (free, the open-source lib/os/doorSuite.ts, verbatim) and the paid Kentucky AI plan models (windows, walls,
+// Doors (free, the open-source lib/os/doorSuite.ts, verbatim) and the AI vision plan models (windows, walls,
 // floors: backend project_record/model_suites.py) are the adapters below. Pure: no React, no DOM.
 import { buildDoorSuite, countLine, DOOR_KIND_LABEL, DOOR_NEUTRAL, DOOR_SET_COLORS, doorSetColor, feetInches,
   estimateGroups, openingLine, doorCenter } from "./os/doorSuite.ts";
@@ -271,7 +271,7 @@ function doorCard({ view, id, answers, order, sets, scheduleLabel }) {
   };
 }
 
-// ── the Kentucky AI plan models (paid: windows, walls, floors) ──────────────────────────────────────────────────────
+// ── AI vision plan models (windows, walls, floors) ───────────────────────────────────────────────────────────────────
 const MEASURE = { windows: "count", walls: "lf", floors: "sf" };
 const fmt = (v, unit) => {
   const n = Math.round((Number(v) || 0) * 10) / 10;
@@ -436,7 +436,7 @@ function modelCard({ kind, item: x, questions, answers, order, types = [] }) {
       const t = kind === "walls" && key ? types.find((y) => y.label === key) : null;
       return t?.text ? { setLine: { title: tx("Wall type {{t}}", { t: key }), body: t.text } } : {};
     })(),
-    source: tx("Found by your company's Kentucky AI model ({{model}}).", { model: kind === "walls" ? tx("wall detector") : kind === "floors" ? tx("floor detector") : tx("window detector") }),
+    source: tx("Found by the AI vision model ({{model}}).", { model: kind === "walls" ? tx("wall detector") : kind === "floors" ? tx("floor detector") : tx("window detector") }),
     row: key,
   };
 }

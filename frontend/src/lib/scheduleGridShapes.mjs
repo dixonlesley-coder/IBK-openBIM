@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/scheduleGridShapes.mjs @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 export function cellText(row, headerRe) {
   for (const [header, cell] of Object.entries(row.cells || {})) {
     if (headerRe.test(header)) return String(cell?.text || "").trim();

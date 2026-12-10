@@ -1,5 +1,5 @@
 // An agent's pencil proposal (POST /canvas/agent-shapes, the floor takeoff's write path) reaches an open canvas
-// without a reload, in collaboration mode. Live 2026-10-25 (Kentucky AI team workspace): seven proposed rooms
+// without a reload, in collaboration mode. Live 2026-10-25 (team workspace): seven proposed rooms
 // stayed invisible until the estimator refreshed.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

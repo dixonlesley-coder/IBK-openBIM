@@ -18,8 +18,8 @@ import { api } from "../../api.js";
 import AgentCorrectionPermission from "../AgentCorrectionPermission.jsx";
 import { openExternal, refreshAccount } from "../../lib/account.js";
 import { shouldShowCodeInput, useBrowserSignIn } from "../../lib/browserSignIn.js";
-import { refreshKentuckyExtensions, usePaidFeatures } from "../../hooks/useKentuckyExtensions.js";
-import { hostedModelsReady } from "../../lib/kaAccess.js";
+import { refreshAiAccount, useAiAccount } from "../../hooks/useAiAccount.js";
+import { hostedModelsReady } from "../../lib/aiAccess.js";
 import { clampWidth, DEFAULT_W } from "../../lib/assistantFrame.js";
 import { speakableText } from "../../lib/assistantMarkdown.js";
 import { announceAgentSheet, getAssistantContext, getScheduleSelection, requestOpenSheet, requestOpenEvidence, subscribeAssistantContext } from "../../lib/assistantContext.js";
@@ -114,7 +114,7 @@ function GoogleSetupCard({ projectId, ka, launch }) {
     try {
       await api.saveGoogleConfig({ project_id: pid });
       await refreshAccount(true);
-      await refreshKentuckyExtensions();
+      await refreshAiAccount();
     } catch (e) { setErr(e?.message || tx("Could not save Google Cloud project.")); }
     setBusy(false);
   };
@@ -212,7 +212,7 @@ export default function Assistant() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(false);   // busy only replaying a saved run: the composer still sends
-  const ka = usePaidFeatures();
+  const ka = useAiAccount();
   const [modelsRefused, setModelsRefused] = useState(false);
   useEffect(() => { setModelsRefused(false); }, [ka]);
   const keyState = !ka.loaded ? "unknown" : hostedModelsReady(ka) && !modelsRefused ? "ok" : "missing";   // unknown | ok | missing
@@ -326,9 +326,9 @@ export default function Assistant() {
     return () => document.body.classList.remove("as-docked");
   }, [open, narrow, width, float.floating]);
 
-  // Read the Kentucky AI account again on project/Library entry and panel opening, so task buttons start in one click.
+  // Read the AI account again on project/Library entry and panel opening, so task buttons start in one click.
   useEffect(() => {
-    if (available && open) refreshKentuckyExtensions();
+    if (available && open) refreshAiAccount();
   }, [open, available, owner]);
 
   // The project's name for the header chip.
@@ -669,7 +669,7 @@ export default function Assistant() {
       } else {
         if (e.code === "no_key" || e.code === "ai_unavailable" || e.paidFeature?.feature === "hosted_models") {
           setModelsRefused(true);
-          refreshKentuckyExtensions();
+          refreshAiAccount();
         }
         const message = e.message;
         patch((t) => applyEvent(t, { kind: "error", code: e.code || "error", message }));

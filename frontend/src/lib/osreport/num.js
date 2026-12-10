@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib/num.js, AGPL-3.0) for the Report tab (components/ReportTab.jsx).
+// Copied from OpenTakeoff (upstream OpenTakeoff web/src/lib/num.js, AGPL-3.0) for the Report tab (components/ReportTab.jsx).
 // Leaf numeric helpers — import nothing, so anything may import from here
 // without creating a cycle (reportColumns.js and totals.js both do).
 

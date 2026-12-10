@@ -638,14 +638,14 @@ def execute(message_id: str, kind: str, user: dict, project_id: str = "") -> dic
 # ── auto-import: plans and specs read before anyone opens the app ────────────
 
 def auto_import_on() -> bool:
-    """Auto-import is automatic job-mail ingestion: a paid Kentucky AI feature (``mail_ingestion``) and a setting."""
+    """Auto-import is automatic job-mail ingestion when enabled in Settings and AI is available."""
     import settings
     if not (enabled() and settings.get_settings().get("inbox_auto_import", "on") == "on"):
         return False
     try:
-        import kentucky_ai
-        return kentucky_ai.has("mail_ingestion")
-    except Exception:  # noqa: BLE001 - an unreadable account reads as off
+        import ai_features
+        return ai_features.vision_available()
+    except Exception:  # noqa: BLE001
         return False
 
 

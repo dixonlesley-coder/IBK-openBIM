@@ -1,4 +1,4 @@
-//! OpenTakeoff desktop shell.
+//! IBK-openBIM desktop shell.
 //!
 //! The windowless parts live here so they can be unit-tested and reused by the headless `otp-launcher` binary:
 //!
@@ -14,13 +14,10 @@ pub mod http;
 pub mod launcher;
 pub mod lock;
 pub mod paths;
-pub mod portal;
 pub mod procs;
 pub mod secrets;
 pub mod updates;
 pub mod workspace;
 
-#[cfg(all(feature = "shell", target_os = "linux"))]
-pub mod portal_gtk;
 #[cfg(feature = "shell")]
 pub mod shell;

@@ -1,5 +1,5 @@
 """A connected mailbox's OAuth tokens, encrypted at rest with the workspace's OTP_SECRET_KEY: the same Fernet key and
-the same workspace-document path as the Kentucky AI token (sealed_store.py), so the nightly backup carries ciphertext only.
+the same workspace-document path as the AI account credentials (sealed_store.py), so backups carry ciphertext only.
 Tokens are read here and in oauth.py; nothing else sees them, and nothing logs them."""
 from __future__ import annotations
 import durable

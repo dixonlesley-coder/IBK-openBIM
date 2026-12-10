@@ -80,8 +80,8 @@ TOOLS = [
     {'name': 'keep_library_file',
      'description': 'Keep an attached company file as a reference document when some or all of it has no place in the '
                     'library (customer markup rules, warranty terms, a union agreement, a supplier contract). what: what '
-                    'the data is; why: what setting is missing. Tells Kentucky AI what had no home (filename and your '
-                    'description, never the contents). Say plainly to the person what was imported and what was only kept.',
+                    'the data is; why: what setting is missing. Records in the workspace intake log what had no home '
+                    '(filename and your description, never the contents). Say plainly to the person what was imported and what was only kept.',
      'input_schema': obj({'intake_id': _INTAKE, 'what': {'type': 'string', 'minLength': 1, 'maxLength': 300},
                           'why': {'type': 'string', 'minLength': 1, 'maxLength': 600},
                           'sheets': {'type': 'array', 'maxItems': 50, 'items': {'type': 'string', 'maxLength': 200}}},

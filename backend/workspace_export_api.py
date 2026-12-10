@@ -1,8 +1,7 @@
-"""GET /api/workspace/export — the whole company workspace as one zip (workspace_export.py).
+"""GET /api/workspace/export — the whole company workspace as one zip (workspace_export.py), plus Google Drive Backup routes.
 
 Company admins (a manager's own session, or the service token) and the owner seat only: the zip
-holds every project and company library. Never an agent token. Works on a read-only (lapsed)
-workspace too: it is a GET, and "everything is saved and downloadable" is the promise there.
+holds every project and company library. Never an agent token.
 """
 from __future__ import annotations
 
@@ -27,13 +26,12 @@ def may_export(request: Request) -> bool:
     if is_real_manager(request):
         return True
     user = current_user(request)
-    # role "owner" is the owner seat's own session; a personal agent token has role "agent"
     return user.get("role") == "owner"
 
 
 @router.get("/api/workspace/export")
 def export_workspace(request: Request):
-    user = current_user(request)   # signed out → 401 like every other route
+    user = current_user(request)
     if not may_export(request):
         raise HTTPException(status_code=403, detail="Only a company admin or the owner can download the whole workspace.")
     try:
@@ -51,7 +49,6 @@ def export_workspace(request: Request):
     headers = {
         "Content-Disposition": f'attachment; filename="{name}"',
         "Cache-Control": "no-store",
-        # The size of the files going in (the zip is about this or smaller): for a progress bar.
         "X-OTP-Export-Bytes": str(snapshot.byte_count),
         "X-OTP-Export-Files": str(snapshot.file_count),
         "X-OTP-Export-Projects": str(snapshot.project_count),
@@ -60,11 +57,11 @@ def export_workspace(request: Request):
     return StreamingResponse(workspace_export.stream(snapshot), media_type="application/zip", headers=headers)
 
 
-# ── Restore from a backup (workspace_restore.py): the same zip, put back from Settings, never overwriting ─────────────
+# ── Restore from a backup (workspace_restore.py): never overwriting ──────────
 
 def _restorer(request: Request) -> dict:
     user = current_user(request)
-    if not is_real_manager(request):     # a write: the read-only owner seat can download everything but not put it back
+    if not is_real_manager(request):
         raise HTTPException(status_code=403, detail="Only a company admin can restore a backup.")
     return user
 
@@ -87,7 +84,7 @@ def restore_preview(request: Request, file: UploadFile = File(...)) -> dict:
 
 class RestoreBody(BaseModel):
     token: str = Field(max_length=64)
-    projects: dict[str, str] = Field(default_factory=dict, max_length=5000)   # project id -> "restore" | "copy"
+    projects: dict[str, str] = Field(default_factory=dict, max_length=5000)
     company: list[str] = Field(default_factory=list, max_length=200)
 
 
@@ -109,37 +106,82 @@ def restore_cancel(token: str, request: Request) -> dict:
     return {"ok": True}
 
 
-# ── Cloud Backup (cloud_backup.py): the paid add-on; offered when it is off, never calls the platform unless it is on ─────
+# ── Google Drive Backup (cloud_backup.py) ────────────────────────────────────
+
+def _drive_error_http(code: str, message: str) -> HTTPException:
+    status_map = {
+        "needs_google_signin": 401,
+        "needs_drive_scope": 403,
+        "not_found": 404,
+        "already_running": 409,
+        "unreachable": 502,
+        "not_admin": 403,
+    }
+    status = status_map.get(code, 400)
+    if code in ("needs_google_signin", "needs_drive_scope"):
+        return HTTPException(
+            status_code=status,
+            detail={
+                "code": code,
+                "message": message,
+                "needs_google_signin": code == "needs_google_signin",
+                "needs_drive_scope": code == "needs_drive_scope",
+                "sign_in_url": "/settings#account-ai",
+            },
+        )
+    return HTTPException(status_code=status, detail=message)
+
 
 @router.get("/api/workspace/cloud-backup")
 def cloud_backup_status(request: Request) -> dict:
     import cloud_backup
     current_user(request)
     if not may_export(request):
-        raise HTTPException(status_code=403, detail="Only a company admin or the owner can see Cloud Backup.")
+        raise HTTPException(status_code=403, detail="Only a company admin or the owner can see Google Drive Backup.")
     return cloud_backup.status()
+
+
+class CloudBackupSettingsBody(BaseModel):
+    enabled: bool | None = None
+    nightly_hour: int | None = Field(default=None, ge=0, le=23)
+    keep_count: int | None = Field(default=None, ge=1, le=365)
+
+
+@router.post("/api/workspace/cloud-backup/settings")
+def cloud_backup_settings(body: CloudBackupSettingsBody, request: Request) -> dict:
+    import cloud_backup
+    _restorer(request)
+    cloud_backup.save_settings(
+        enabled=body.enabled,
+        nightly_hour=body.nightly_hour,
+        keep_count=body.keep_count,
+    )
+    return {"ok": True, **cloud_backup.status()}
 
 
 @router.post("/api/workspace/cloud-backup/run", status_code=202)
 def cloud_backup_run(request: Request) -> dict:
-    """Back up now. A locked or signed-out company gets the 402 paid_feature_locked answer; nothing is read or sent."""
+    """Start a Google Drive backup now."""
     import cloud_backup
     _restorer(request)
     out = cloud_backup.start_run("manual")
-    if not out["started"]:
-        raise HTTPException(status_code=409 if out["reason"] == "already_running" else 400,
-                            detail="A backup is already running." if out["reason"] == "already_running"
-                            else "This workspace is hosted: its backups are kept by the operator.")
+    if not out.get("started"):
+        reason = str(out.get("reason") or "error")
+        msg = str(out.get("message") or (
+            "A backup is already running." if reason == "already_running"
+            else "This workspace is hosted: its backups are kept by the operator."
+        ))
+        raise _drive_error_http(reason, msg)
     return out
 
 
 class CloudRestoreBody(BaseModel):
-    backup_id: str = Field(max_length=64)
+    backup_id: str = Field(max_length=128)
 
 
 @router.post("/api/workspace/restore/preview-cloud")
 def restore_preview_cloud(body: CloudRestoreBody, request: Request) -> dict:
-    """The same preview as a file, from one of the company's Cloud Backups (downloaded, checksum-checked, then staged)."""
+    """Download one Google Drive backup, verify its SHA-256 checksum, and stage a restore preview."""
     import cloud_backup
     import workspace_restore
     _restorer(request)
@@ -148,11 +190,10 @@ def restore_preview_cloud(body: CloudRestoreBody, request: Request) -> dict:
     try:
         info = cloud_backup.download(body.backup_id, Path(tmp))
         out = workspace_restore.preview(Path(tmp))
-        out["source"] = {"kind": "cloud", **info}
+        out["source"] = {"kind": "google_drive", **info}
         return out
     except cloud_backup.CloudBackupError as error:
-        raise HTTPException(status_code={"not_found": 404, "unreachable": 502, "not_admin": 403}.get(error.code, 400),
-                            detail=error.message) from None
+        raise _drive_error_http(error.code, error.message) from None
     except workspace_restore.RestoreError as error:
         raise HTTPException(status_code=400, detail=str(error)) from None
     finally:
@@ -161,14 +202,15 @@ def restore_preview_cloud(body: CloudRestoreBody, request: Request) -> dict:
 
 @router.get("/api/workspace/cloud-backup/{backup_id}/download")
 def cloud_backup_download(backup_id: str, request: Request):
-    """Hand one of the company's Cloud Backups to the browser (also after Cloud Backup is cancelled: it is still theirs)."""
+    """Stream one Google Drive backup to the browser."""
     import cloud_backup
     _restorer(request)
     try:
         name, size, chunks = cloud_backup.stream_download(backup_id)
     except cloud_backup.CloudBackupError as error:
-        raise HTTPException(status_code={"not_found": 404, "unreachable": 502, "not_admin": 403}.get(error.code, 400),
-                            detail=error.message) from None
+        raise _drive_error_http(error.code, error.message) from None
     safe = "".join(ch for ch in name if ch.isalnum() or ch in "._- ") or "backup.zip"
-    return StreamingResponse(chunks, media_type="application/zip",
-                             headers={"Content-Disposition": f'attachment; filename="{safe}"', "Content-Length": str(size), "Cache-Control": "no-store"})
+    headers = {"Content-Disposition": f'attachment; filename="{safe}"', "Cache-Control": "no-store"}
+    if size:
+        headers["Content-Length"] = str(size)
+    return StreamingResponse(chunks, media_type="application/zip", headers=headers)

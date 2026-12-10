@@ -169,14 +169,13 @@ def turn_active(turn_id: str, user: str) -> bool:
 
 # ── error classification ─────────────────────────────────────────────────────
 
-SIGNED_OUT = "Your Kentucky AI sign-in ended. Sign in again in Settings › Account & AI; your work is saved."
-SERVICE_ERROR = "Kentucky AI had a problem. Try again in a moment; your work is saved."
+SIGNED_OUT = "Your Google or Claude AI sign-in ended. Sign in again in Settings › Account & AI; your work is saved."
+SERVICE_ERROR = "The AI service had a problem. Try again in a moment; your work is saved."
 
 
-CARD_REQUIRED = ("Kentucky AI runs the Assistant once your company has a card on file. Nothing was charged; everything you "
+CARD_REQUIRED = ("Google Cloud billing is required for Vertex AI. Nothing was charged; everything you "
                  "made is saved.")
-MODEL_STARTING = ("Starting your model, about a minute… Kentucky AI keeps a model that has not run lately switched off, "
-                  "and the app has asked it to start. Send your message again in a minute. Nothing was charged; your work "
+MODEL_STARTING = ("Starting your model, about a minute… Send your message again in a minute. Nothing was charged; your work "
                   "is saved.")
 _ASLEEP_WORDS = re.compile(r"\b(paused|stopped|starting|asleep|cold)\b", re.I)
 _NOT_ASLEEP = re.compile(r"limit|credit|card|company paused", re.I)
@@ -184,7 +183,6 @@ _NO_CARD = re.compile(r"\b(add|no|need[s]?|without)\s+(a|your|any)?\s*(payment\s
 
 
 def _no_card_words(said: str) -> bool:
-    """The platform's 402 says the company has no card yet ("Add a card first."), not a spending limit."""
     return bool(_NO_CARD.search(said)) and "limit" not in said.lower()
 
 
@@ -192,30 +190,24 @@ def classify_error(e: BaseException) -> tuple[str, str]:
     """(code, plain message) for a failure the panel must explain. The codes are
     the panel's contract: no_key, key_rejected, rate_limited, overloaded,
     provider_unreachable, plan_limit, provider_refused, model_cannot_see_images, context_too_long, signed_out (the
-    Kentucky AI sign-in ended: 401), service_error (Kentucky AI answered 5xx), error (a request the service refused is
+    AI sign-in ended: 401), service_error (the AI service answered 5xx), error (a request the service refused is
     "error", in its own words)."""
     status = getattr(e, "status_code", None)
     if status is None and getattr(e, "response", None) is not None:
-        status = getattr(e.response, "status_code", None)    # httpx errors (the cerebras route)
+        status = getattr(e.response, "status_code", None)
     name = type(e).__name__
-    # Kentucky AI's own answers, in words a person acts on (QA 2026-11-30: an expired sign-in (401) and a platform 500
-    # both read "provider_unreachable"): the sign-in ended → sign in again; the platform failed → try again.
-    import kentucky_ai
-    if isinstance(e, kentucky_ai.PaidFeatureLocked) and not getattr(e, "signed_in", True):
+    import ai_features
+    if isinstance(e, ai_features.AiSignInRequired):
         return ("signed_out", SIGNED_OUT)
-    if isinstance(e, (kentucky_ai.PaidFeatureLocked, kentucky_ai.PlatformRefused)) and (
-            getattr(e, "code", "") == "card_required"
-            or (getattr(e, "code", "") in ("", "payment_required") and _no_card_words(str(getattr(e, "message", "") or "")))):
-        return ("card_required", CARD_REQUIRED)
-    if isinstance(e, kentucky_ai.PaidServiceError):
-        said = str(e)
-        import re as _re
-        answered = _re.search(r"answered (\d{3})", said)
-        if answered and answered.group(1) == "429":
-            return ("rate_limited", "Kentucky AI's model rate limit was reached. Wait a minute and try again.")
-        if answered:
+    if isinstance(e, ai_features.AiFeatureError):
+        st = getattr(e, "status", None)
+        if st == 401:
+            return ("signed_out", SIGNED_OUT)
+        if st == 429:
+            return ("rate_limited", "The AI service rate limit was reached. Wait a minute and try again.")
+        if st is not None and int(st) >= 500:
             return ("service_error", SERVICE_ERROR)
-        return ("provider_unreachable", "Couldn't reach Kentucky AI from this computer. Check the connection and try again.")
+        return ("provider_unreachable", "Couldn't reach the AI service from this computer. Check the connection and try again.")
     from starlette.exceptions import HTTPException
     if isinstance(e, HTTPException) and status in (401, 403):
         return ("workspace_access_denied", "Your workspace session or permissions could not authorize this action. Sign in again or ask an admin to check your access. Manual takeoff remains available with valid access.")
@@ -232,50 +224,29 @@ def classify_error(e: BaseException) -> tuple[str, str]:
                 pass
         detail = getattr(e,"detail",None) or body.get("detail") or body.get("error") or {}
         code = (detail.get("code") or detail.get("type")) if isinstance(detail,dict) else ""
-        messages={"trial_ai_exhausted":"This trial's AI credits are used. Everything you made is saved and manual takeoff keeps working. Upgrade to keep using the assistant: /billing",
-                  "ai_credits_exhausted":"You've used this month's AI credits. See Billing for the reset date: /billing",
-                  "sheets_exhausted":"Check your AI credits in Billing: /billing",
-                  "workspace_read_only":"Your trial ended. Everything is saved and downloadable. Upgrade: /billing",
-                  "ai_budget_exhausted":"AI is temporarily paused. Please contact support.",
-                  "trial_ai_paused":"Trial AI is temporarily paused. Please try again later.",
-                  # the public demo's own ceiling (audit 2026-10-22: a visitor read "the trial has ended ... Upgrade")
-                  "sandbox_ai_paused":"The demo's AI has reached today's limit. Everything you did here is saved; try again "
-                                      "later, or start a free trial to keep going on your own plans.",
-                  "workspace_ai_paused":"Your company paused AI. An admin can resume it in Settings → AI.",
-                  # one person's allowance, not the company's: the gateway words it (month or trial)
-                  "user_ai_exhausted":"You've used your AI allowance for this month; ask your admin to raise it."}
-        if code == "ai_credits_exhausted":
-            import re
-            reset = re.search(r"They reset on (\d{4}-\d{2}-\d{2})\.", str(detail.get("message", "")))
-            if reset:
-                # the gateway offers a credit pack only where the plan can buy one; that offer keeps its Billing link
-                buy = " A credit pack in Billing keeps the assistant going now: /billing" if "Billing" in str(
-                    detail.get("message", "")) else ""
-                return code, (f"You've used this month's AI credits. They reset on {reset[1]}. Manual takeoff keeps "
-                              f"working until then.{buy}")
-        if code == "user_ai_exhausted" and isinstance(detail, dict) and str(detail.get("message", "")).startswith("You've used your AI allowance"):
-            return code, str(detail["message"])[:200]
+        messages={"trial_ai_exhausted":"This trial's AI credits are used. Everything you made is saved and manual takeoff keeps working.",
+                  "ai_credits_exhausted":"You've used this month's AI quota.",
+                  "sheets_exhausted":"Check your AI quota in Google Cloud.",
+                  "workspace_read_only":"This workspace is read-only. Everything is saved and downloadable.",
+                  "ai_budget_exhausted":"AI is temporarily paused. Please check your Google Cloud quota.",
+                  "trial_ai_paused":"AI is temporarily paused. Please try again later.",
+                  "sandbox_ai_paused":"The demo's AI has reached today's limit. Everything you did here is saved; try again later.",
+                  "workspace_ai_paused":"AI is paused in this workspace.",
+                  "user_ai_exhausted":"You've reached your AI allowance."}
         if code in messages:
             return code,messages[code]
         said = str(detail.get("message") or "").strip() if isinstance(detail, dict) else ""
         if code == "card_required" or (code in ("", None, "payment_required") and said and _no_card_words(said)):
-            # no card on file yet: not a failure; the panel shows the "add a card" card with its button (launch 2026-12-02:
-            # it read "Something went wrong ... Add a card first" with no way to add one)
             return ("card_required", CARD_REQUIRED)
-        if said and _ASLEEP_WORDS.search(said) and not _NOT_ASLEEP.search(
-                said):
-            # the model's server was asleep and did not wake in the minutes the app waited (it asked it to wake)
+        if said and _ASLEEP_WORDS.search(said) and not _NOT_ASLEEP.search(said):
             return ("model_starting", MODEL_STARTING)
         if said:
-            # Kentucky AI's own words (its monthly spending limit, a paused model): the app has no trial and no plan to
-            # upgrade (platform e2e 2026-11-24: "the trial has ended ... Upgrade" for the company's own $25 limit)
             import re
             said = re.sub(r"[\x00-\x1f\x7f]+", " ", re.sub(r"<[^>]*>", "", said))[:400]
-            return ("plan_limit", f"Kentucky AI did not run this: {said} Everything you made still opens.")
-        return ("plan_limit", "The AI included with this workspace is paused — the trial has ended or its "
-                              "allowance is used. Upgrade to keep going; everything you made still opens.")
+            return ("plan_limit", f"The AI service did not run this: {said} Everything you made still opens.")
+        return ("plan_limit", "The AI service could not run this request; everything you made still opens.")
     if claude.hosted_enabled() and (status in (401, 403) or name in ("AuthenticationError", "PermissionDeniedError")):
-        return ("provider_refused", "The AI service refused this workspace's connection. Contact support; "
+        return ("provider_refused", "The AI service refused this workspace's connection. Check your Google / Claude sign-in in Settings → Account & AI; "
                                     "manual takeoff keeps working.")
     if isinstance(e, run_evidence.RunStorageFailure):
         return "execution_evidence_unavailable", "Execution evidence could not be saved. Work stopped before further tools. Review saved project state before continuing."
@@ -291,13 +262,12 @@ def classify_error(e: BaseException) -> tuple[str, str]:
         if status is not None and int(status) >= 500:
             return "service_error", SERVICE_ERROR
         if e.category == "provider_edge_access_denied":
-            return "provider_unreachable", "Network access to the model provider was blocked before the model answered. No tools from this response ran. Check provider network access; this response does not establish that the key is invalid."
+            return "provider_unreachable", "Network access to the model provider was blocked before the model answered. No tools from this response ran. Check provider network access; this response does not establish that the credential is invalid."
         if status in (401, 403):
-            return "key_rejected", "Kentucky AI refused this request. Sign in again under Settings → Account & AI; your work is saved."
+            return "key_rejected", "The AI service refused this request. Sign in again under Settings → Account & AI; your work is saved."
         if status == 429:
             return "rate_limited", "The model provider's rate limit was reached. Wait before continuing; existing project effects remain saved."
         why = str(e.category).partition(":")[2] if str(e.category).startswith("provider_refused_request") else ""
-        # what the service named (painting trade check): a model that reads no images, a conversation too long for it
         if why == "vision_not_supported":
             return ("model_cannot_see_images", "The AI model in use can't read images, so a step that needed a picture "
                     "of the plan stopped. No tools from this response ran; your saved work is unchanged. Ask again "
@@ -306,20 +276,17 @@ def classify_error(e: BaseException) -> tuple[str, str]:
             return ("context_too_long", "This conversation is longer than the AI model can read at once. No tools "
                     "from this response ran. Start a new conversation; your saved work is unchanged.")
         if str(e.category).startswith("provider_refused_request") or (status is not None and 400 <= int(status) < 500):
-            # the service answered and refused this request (flooring trade check 2026-11-21: a 400 vision_not_supported
-            # read "Couldn't reach the AI service. Retry shortly." — a retry sends the same refused request; plumbing's
-            # full stack the same: any other 4xx is a refusal too, never "unreachable"). The body's text is never shown.
             said = f" ({status})" if status else ""
-            return "error", (f"Kentucky AI refused this model request{said}, so the answer stopped here. No tools from "
+            return "error", (f"The AI service refused this model request{said}, so the answer stopped here. No tools from "
                              "that response ran; anything done before it is saved.")
         return "provider_unreachable", "The model provider did not complete this response. No tools from this response ran; verify earlier saved work before continuing."
     if status == 401 or name == "AuthenticationError":
         return ("signed_out", SIGNED_OUT)
     if status == 403 or name == "PermissionDeniedError":
-        return ("key_rejected", "Kentucky AI refused this account's model access. Check the Kentucky AI "
-                                "account in Settings.")
+        return ("key_rejected", "The AI service refused this account's model access. Check your Google / Claude "
+                                "account in Settings → Account & AI.")
     if status == 429 or name == "RateLimitError":
-        return ("rate_limited", "Kentucky AI's model rate limit was reached. Wait a minute and try again.")
+        return ("rate_limited", "The AI service rate limit was reached. Wait a minute and try again.")
     if status in (529, 503) or name == "OverloadedError":
         return ("overloaded", "The AI service is busy right now. Try again in a moment.")
     if (status is not None and int(status) >= 500) or name == "InternalServerError":

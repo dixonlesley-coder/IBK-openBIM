@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/scheduleIdentity.js @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // The column heads that print a schedule row's identity, its mark (MARK, SYMBOL, DESIGNATION, …), for every reader of
 // a row's mark: the reconcile and the takeoff's plan check (schedulePlanReconcile.mjs rowIdentityTag) and BAS
 // Equipment setup (basEquipmentEvidence.ts). Two lists drifted apart: Equipment setup knew MARK, TAG, ID and the

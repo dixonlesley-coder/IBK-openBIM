@@ -36,4 +36,4 @@ def test_admin_keys_denied_to_anonymous_and_non_managers(monkeypatch):
     client.cookies.clear()
     ok = client.get("/api/admin/keys", headers={"Authorization": "Bearer svc-secret"})
     assert ok.status_code == 200                                     # service token → allowed
-    assert "kentucky_ai" in ok.json() and "server_ai_keys_ignored" in ok.json()
+    assert "ai" in ok.json() and "server_ai_keys_ignored" in ok.json()

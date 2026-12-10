@@ -20,9 +20,8 @@ async function upload(name,bytes) {
   const r=await ctx.request.post(`${base}/api/projects/${pid}/upload`,{multipart:{files:{name,mimeType:'application/pdf',buffer:bytes}}});
   assert.equal(r.status(),200);
 }
-// Reading plans is the paid Plan Indexer (a Kentucky AI account). This build has no account, so the real upload must
-// answer "locked" with the Add card, never a silent "indexing" that never ends; the progress states below are then
-// driven with replies shaped like a ready index of exactly what was uploaded.
+// When Plan Indexer is off in this test build, the real upload answers "locked" with the card, never a silent "indexing"
+// that never ends; the progress states below are then driven with replies shaped like a ready index.
 async function lockedIndex(nFiles) {
   const index=await call('get',`/api/projects/${pid}/plan-index`);
   assert.equal(index.state,'locked',`a build without the Plan Indexer answers locked (got ${index.state})`);

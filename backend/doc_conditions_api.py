@@ -72,7 +72,6 @@ def build_for(project_id: str, *, tag: str, flooring_type: str, labor_class: str
     # or by the person's own agent): it is built from the library and recipe, and the document reads below are skipped
     # rather than failing the whole add with a 402 (test 2026-11-21 ISSUE-05: the agent's add_condition was refused and
     # its fallback condition lost the labor line).
-    import kentucky_ai
     import plan_reading
     reading = plan_reading.allowed()
     if reading and not (model.finish_schedule or model.spec_lines):
@@ -86,7 +85,9 @@ def build_for(project_id: str, *, tag: str, flooring_type: str, labor_class: str
                                              "finish_schedule": [*model.finish_schedule, *rows]})
     try:
         loc = locator_for(store.PROJECTS_DIR / project_id / "source", model) if reading else None
-    except kentucky_ai.PaidFeatureLocked:
+    except Exception as e:  # noqa: BLE001
+        if type(e).__name__ not in {"AiSignInRequired", "PaidFeatureLocked"}:
+            raise
         loc = None
     plays = library.list_plays(estimator) if estimator else []
     built = D.build(model, tag, flooring_type or "unknown", labor_class=labor_class, substrate=substrate,

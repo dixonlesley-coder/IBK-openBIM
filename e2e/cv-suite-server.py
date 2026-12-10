@@ -1,8 +1,8 @@
 """The real local server (backend/local_server.py) for the suite screen's screenshots (e2e/cv-suite-screens.mjs), with the
-paid services' answers seeded in-process from e2e/cv-suite-set.py's seed.json, so the windows and walls suites show what
-an account with Kentucky AI models and an indexed set sees:
+model answers seeded in-process from e2e/cv-suite-set.py's seed.json, so the windows and walls suites show what
+an indexed set with vision models enabled sees:
 
-  - the account has the company's Kentucky AI models (kentucky_ai.me), and the window / wall models read as added;
+  - ai_features grants vision / hosted_models, and the window / wall models read as added;
   - the Plan Indexer's sheet graph (the window schedule's cells and the tags on the plan) and the record's wall types
     are seed.json's (model_suites.indexed_graph, project_record.load);
   - the models' reads of A101 are seed.json's, written where the app keeps them (index/plan_models/<kind>.json) by the
@@ -25,16 +25,12 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 def seed(path: str) -> None:
     data = json.loads(Path(path).read_text())
-    import kentucky_ai
+    import ai_features
     import plan_models
     import project_record
     from project_record import model_suites
 
-    features = {name: name == "hosted_models" for name in kentucky_ai.FEATURES}
-    account = {"email": "pat@example.test", "name": "Pat Example", "company": "Fictional Builders", "company_id": "co_demo",
-               "can_add_features": False, "owner_name": "Dana Owner", "source": "account"}
-    kentucky_ai.me = lambda force=False: {"signed_in": True, "account": account, "features": features, "teams": None, "error": None}
-    kentucky_ai.has = lambda feature: bool(features.get(feature))
+    ai_features.has = lambda feature: feature == "hosted_models"
     plan_models.status = lambda kind, fresh=False: {"available": True, "model": plan_models.slug(kind)}
     model_suites.indexed_graph = lambda project_dir: data["graph"]
     project_record.load = lambda project_dir: data["record"]

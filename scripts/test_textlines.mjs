@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright 2026 Kentucky AI and the OpenTakeoff contributors. Ported from Kentucky-ai/opentakeoff (7e3986b);
+// Copyright 2026 OpenTakeoff contributors. Ported from upstream OpenTakeoff (7e3986b);
 // see THIRD-PARTY-NOTICES.md.
 // Ported from the open-source app (web/test/textlines.test.ts at 7e3986b, types stripped). Its OCR cases stay
 // there: Premium copies the text layer only (lib/copyText.js).

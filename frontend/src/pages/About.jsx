@@ -28,9 +28,9 @@ const CREDITS = [
   },
   {
     what: tx("Shower and tub surround builder"),
-    who: "Kentucky AI",
+    who: "OpenTakeoff",
     how: "The shower, tub and backsplash spec, the guided steps and the membrane-system bill of materials.",
-    license: "Kentucky AI",
+    license: "OpenTakeoff",
   },
 ];
 
@@ -49,7 +49,7 @@ export default function About() {
         <OpenTakeoffMark size={40} />
         <div style={{ minWidth: 0, flex: 1 }}>
           <OpenTakeoffWordmark size={34} />
-          <p className="ot-sub" style={{ marginTop: 8 }}>{tx("Construction takeoff, estimating and proposals across trades. Shared measurements and documents, with specialist trade suites. Made by Kentucky AI.")}</p>
+          <p className="ot-sub" style={{ marginTop: 8 }}>{tx("Construction takeoff, estimating and proposals across trades. Shared measurements and documents, with specialist trade suites.")}</p>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-end" }}>
           {ver?.version && <span className="ot-badge no-dot">{tx("Version")}{" "}{ver.version}</span>}

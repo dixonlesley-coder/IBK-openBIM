@@ -662,7 +662,7 @@ body:has([data-view3d]) .as-launcher { display: none; }
 /* a sheet number in an answer that opens the sheet */
 .as-sheetref { border: 0; background: none; padding: 0; font: inherit; color: var(--cobalt); text-decoration: underline; text-decoration-style: dotted; cursor: pointer; }
 .as-sheetref:focus-visible { outline: none; box-shadow: var(--ring); }
-/* the composer without Kentucky AI models: Send becomes the way to add them (greyed out for a member who can't) */
+/* the composer without AI sign-in: Send becomes the way to sign in with Google or Claude */
 .as-send-key { display: inline-flex; align-items: center; gap: var(--sp-1); height: 32px; padding: 0 var(--sp-3); border: 1px solid var(--ink); background: var(--ink);
   color: var(--paper-cream); font: 600 var(--fs-s) var(--f-body); text-decoration: none; border-radius: var(--r-1); white-space: nowrap; }
 .as-send-key:hover { background: var(--cobalt-deep); border-color: var(--cobalt-deep); }

@@ -2833,7 +2833,7 @@
   },
   {
    "available": true,
-   "description": "Run the floor model on ONE floor or finish plan sheet: it finds every floor room and outlines it on the wall faces, with door openings sealed (Kentucky AI's own model, not a tracer). A page already run returns at once; a new dense sheet can take several minutes, so it returns a job_id at once; check it with floor_model_status. The sheet must be open on the canvas with its scale set AND confirmed (an unconfirmed scale is refused before any credits are used). Use on plan sheets only: an RCP, elevation, enlarged plan or detail sheet gets no floor. Nothing is proposed by this call. If the floor model cannot run (not set up, out of credits, busy, failed) it answers at once with fallback_reason and no rooms: tell the person in one line and trace the rooms from the wall lines (takeoff_method floor).",
+   "description": "Run the floor model on ONE floor or finish plan sheet: it finds every floor room and outlines it on the wall faces, with door openings sealed (multimodal vision or local vector fallback). A page already run returns at once; a dense sheet may return a job_id; check it with floor_model_status. The sheet must be open on the canvas with its scale set AND confirmed. Use on plan sheets only: an RCP, elevation, enlarged plan or detail sheet gets no floor. Nothing is proposed by this call. If the floor model cannot run, it answers at once with fallback_reason and no rooms: tell the person in one line and trace the rooms from the wall lines (takeoff_method floor).",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
@@ -3570,7 +3570,7 @@
   },
   {
    "available": true,
-   "description": "Kentucky AI's door detector on ONE plan sheet (the company's Kentucky AI models, billed per sheet; no Plan Indexer needed). Finds swing doors, cased openings and some sliding/bifold/overhead doors from the page image, including scanned sheets, and places each as a pencil count suggestion under DR-CHECK labelled 'check'. Needs the sheet's scale. Use it to count doors when takeoff(doors) is unavailable or to catch doors with no tag; then look at an overlay and have the person accept or delete each.",
+   "description": "Built-in AI door detector on ONE plan sheet (powered by your Google Gemini or Claude sign-in, with local vector detection fallback). Finds swing doors, cased openings and some sliding/bifold/overhead doors from the page image, including scanned sheets, and places each as a pencil count suggestion under DR-CHECK labelled 'check'. Needs the sheet's scale. Use it to count doors when takeoff(doors) is unavailable or to catch doors with no tag; then look at an overlay and have the person accept or delete each.",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
@@ -9478,7 +9478,7 @@
   },
   {
    "available": true,
-   "description": "Keep an attached company file as a reference document when some or all of it has no place in the library (customer markup rules, warranty terms, a union agreement, a supplier contract). what: what the data is; why: what setting is missing. Tells Kentucky AI what had no home (filename and your description, never the contents). Say plainly to the person what was imported and what was only kept.",
+   "description": "Keep an attached company file as a reference document when some or all of it has no place in the library (customer markup rules, warranty terms, a union agreement, a supplier contract). what: what the data is; why: what setting is missing. Records locally what had no home (filename and your description, never the contents). Say plainly to the person what was imported and what was only kept.",
    "input_schema": {
     "additionalProperties": false,
     "properties": {

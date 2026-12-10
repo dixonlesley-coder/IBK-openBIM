@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Build the OpenTakeoff side of the provenance gate from a clone of Kentucky-ai/opentakeoff.
+"""Build the OpenTakeoff side of the provenance gate from an upstream OpenTakeoff clone.
 
 OpenTakeoff was Apache-2.0 through tag ``apache-2.0-final`` (pinned below) and is
-AGPL-3.0-only after it. Kentucky AI holds the copyright in its own OpenTakeoff
-code, so that code may ship in Premium; outside contributions made under
-Apache-2.0 may ship with attribution; outside contributions made after the
-relicensing are AGPL-3.0 and, Premium being AGPL-3.0 too, may ship credited in
+AGPL-3.0-only after it. First-party OpenTakeoff commits hold copyright in their own
+code; outside contributions made under Apache-2.0 may ship with attribution; outside
+contributions made after the relicensing are AGPL-3.0 and may ship credited in
 THIRD-PARTY-NOTICES.md (check_provenance.py).
 
 Output (``scripts/provenance_opentakeoff.json``), hashes plus public attribution (no source content):
@@ -14,7 +13,7 @@ Output (``scripts/provenance_opentakeoff.json``), hashes plus public attribution
   author), restricted to windows that also occur in the master-plan corpus;
 * ``allowed_first_party``: windows of post-relicense blobs whose every source
   line ``git blame`` attributes to a pre-relicense commit or to a commit by a
-  Kentucky AI identity (``scripts/provenance_identities.json``), restricted to
+  first-party identity (``scripts/provenance_identities.json``), restricted to
   the corpus the same way;
 * ``agpl``: per-file groups of post-relicense windows that contain at least one
   line by anyone else, and per group its OpenTakeoff path and the outside commits
@@ -51,17 +50,16 @@ VERSIONS = (LEGACY_NORMALIZATION, NORMALIZATION)
 
 
 class Identities:
-    """Kentucky AI author identities, from the reviewed config (emails are hashed)."""
+    """First-party author identities, from the reviewed config (domains and emails are hashed)."""
 
     def __init__(self, path: Path = IDENTITIES):
         data = json.loads(path.read_text())
         self.digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        self.domains = {d.lower() for d in data["first_party_domains"]}
+        self.domains = {d.lower() for d in data.get("first_party_domains", [])}
+        self.domain_hashes = {h.lower() for h in data.get("first_party_domain_sha256", [])}
         self.email_hashes = {h.lower() for h in data["first_party_email_sha256"]}
         self.assistants = {e.lower() for e in data["assistant_coauthor_emails"]}
-        # Kentucky AI people who commit from a personal address: matched by git author name or GitHub login
-        # (users.noreply.github.com), so no personal address is kept in the tree (owner, 2026-11-20)
-        # kept as SHA-256 of the lower-cased name / login (2026-12-01: no personal name or account in the public tree)
+        # First-party contributors committing from personal addresses: matched by hashed author name or GitHub login
         self.names = {h.lower() for h in data.get("first_party_author_name_sha256", [])}
         self.logins = {h.lower() for h in data.get("first_party_github_login_sha256", [])}
 
@@ -71,6 +69,7 @@ class Identities:
         if domain == "users.noreply.github.com" and _h(local.rpartition("+")[2]) in self.logins:
             return True
         return (domain in self.domains
+                or _h(domain) in self.domain_hashes
                 or hashlib.sha256(email.encode()).hexdigest() in self.email_hashes)
 
     def first_party_person(self, email: str, name: str = "") -> bool:
@@ -78,7 +77,7 @@ class Identities:
 
     def first_party_commit(self, author: str, coauthors: list[str], author_name: str = "",
                            coauthor_names: list[str] | None = None) -> bool:
-        """The author is Kentucky AI and every co-author is too (or a coding assistant). ``coauthors`` are emails;
+        """The author is first-party and every co-author is too (or a coding assistant). ``coauthors`` are emails;
         ``coauthor_names`` (aligned) are the trailers' names."""
         names = list(coauthor_names or []) + [""] * (len(coauthors) - len(coauthor_names or []))
         return self.first_party_person(author, author_name) and all(
@@ -246,7 +245,7 @@ def build(clone: Path, corpus_path: Path, output: Path, identities: Identities) 
     first_party, groups = post_flip_windows(clone, head, identities, sources)
     data = {
         "format": 1,
-        "repository": "Kentucky-ai/opentakeoff",
+        "repository": "upstream-opentakeoff",
         "apache_final": APACHE_FINAL,
         "built_from": head,
         "identities_sha256": identities.digest,
@@ -276,7 +275,7 @@ def live_lists(clone: Path, database: Path, corpus_path: Path,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("clone", type=Path, help="full clone of Kentucky-ai/opentakeoff")
+    parser.add_argument("clone", type=Path, help="full clone of upstream OpenTakeoff")
     parser.add_argument("--fingerprints", type=Path, default=ROOT / "scripts/provenance_fingerprints.json")
     parser.add_argument("--identities", type=Path, default=IDENTITIES)
     parser.add_argument("--output", type=Path, default=ROOT / OPENTAKEOFF_DATABASE)

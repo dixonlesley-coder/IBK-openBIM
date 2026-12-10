@@ -22,20 +22,8 @@ export function pythonBin() {
   return process.platform === "win32" ? "python" : "python3";
 }
 
-/** The app signed in to Kentucky AI as a fictional person, exactly as a finished sign-in leaves it: the sealed account
- * record (backend/ka_account.py) with a current access token and the /app/me/ profile. Nothing secret: the token is
- * the fake platform's. */
-function signIn(env, { token, profile = {} }) {
-  const code = `import json, os, time, ka_account
-ka_account.token_store().save({"access_token": os.environ["E2E_KA_TOKEN"], "refresh_token": "rt-e2e-fictional",
-  "access_expires_at": time.time() + 86400, "profile": json.loads(os.environ["E2E_KA_PROFILE"]), "profile_at": time.time()})`;
-  const r = spawnSync(pythonBin(), ["-c", code], { cwd: join(ROOT, "backend"), encoding: "utf8",
-    env: { ...env, E2E_KA_TOKEN: token, E2E_KA_PROFILE: JSON.stringify(profile) } });
-  if (r.status !== 0) throw new Error(`could not sign the test app in: ${r.stderr.slice(-2000)}`);
-}
-
 /** Start the local app; resolves { url, port, home, workspace, person, stop, log }. */
-export async function startLocalApp({ keep = false, env: extra = {}, kaSignIn = null } = {}) {
+export async function startLocalApp({ keep = false, env: extra = {} } = {}) {
   const base = mkdtempSync(join(tmpdir(), "otp-mcp-"));
   const workspace = join(base, "ws");
   const home = join(base, "home");
@@ -47,17 +35,14 @@ export async function startLocalApp({ keep = false, env: extra = {}, kaSignIn = 
     SPLINE_SESSION_SECRET: randomBytes(24).toString("hex"), OTP_SECRET_KEY: randomBytes(12).toString("hex"),
     OTP_CHAT_WARM: "0", OTP_FLOOR_AUTO: "0", OTP_TAKEOFF_WARM: "0", OTP_THUMB_PREWARM: "0", OTP_INDEX_PREWARM: "0",
     OTP_SCALE_READ_BACKGROUND: "0", OTP_RETRIEVAL_EMBED: "0", OTP_RETRIEVAL_OCR: "0", OTP_QUERY_REWRITE: "0",
-    // nothing in a test reaches a real model, the floor model or Kentucky AI
-    ANTHROPIC_API_KEY: "", KENTUCKY_AI_API_KEY: "", OTP_FLOOR_MODEL_URL: "", OTP_FLOOR_MODEL_KEY: "", OTP_CONTROL_URL: "",
-    // reading plan content is the Plan Indexer (backend/plan_reading.py): the fictional app reads as an account that
-    // has it, the grant backend/tests/conftest.py gives the reader tests
+    // nothing in a test reaches a real model or remote endpoint
+    ANTHROPIC_API_KEY: "", OTP_FLOOR_MODEL_URL: "", OTP_FLOOR_MODEL_KEY: "", OTP_CONTROL_URL: "",
+    // reading plan content is the local Plan Indexer (backend/plan_reading.py)
     OTP_PLAN_READING_GRANTED: "1",
-    // and its page answers come from the tests' indexer stand-in (backend/tests/served_answers.py: the stand-in's
-    // readers, or their recordings in the public build), never the platform
+    // and its page answers come from the tests' indexer stand-in (backend/tests/served_answers.py)
     OTP_TEST_INDEXER_STANDIN: join(ROOT, "backend", "tests", "served_answers.py"),
     ...extra,
   };
-  if (kaSignIn) signIn(env, kaSignIn);
   const child = spawn(pythonBin(), ["local_server.py", "--port", "0", "--log-level", "warning"],
     { cwd: join(ROOT, "backend"), env, stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
@@ -103,7 +88,7 @@ export async function mcpClient({ home, staged = true, env: extra = {} } = {}) {
     command: process.execPath, args: [MCP_ENTRY], cwd: ROOT, stderr: "pipe",
     env: { ...process.env, OPENTAKEOFF_HOME: home, OPENTAKEOFF_MCP_STAGED_TOOLS: staged ? "1" : "0",
       OPENTAKEOFF_NO_BROWSER: "1", OPENTAKEOFF_URL: "", SPLINE_URL: "", OPENTAKEOFF_AGENT_TOKEN: "", SPLINE_AGENT_TOKEN: "",
-      OPENTAKEOFF_KA_KEY: "", KENTUCKY_AI_API_KEY: "", ...extra },
+      ...extra },
   });
   transport.stderr?.on("data", (d) => stderr.push(String(d)));
   const client = new Client({ name: "otp-mcp-test", version: "0" });

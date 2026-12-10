@@ -8,7 +8,6 @@ import pdf_fixtures as fitz
 import pytest
 from fastapi.testclient import TestClient
 
-import kentucky_ai
 import main
 import os_reading
 import plan_reading
@@ -35,8 +34,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("OTP_MARKETPLACE_OPEN", "0")
     import config
     monkeypatch.setattr(config, "AGENT_TOKEN", AGENT)
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: {"signed_in": False, "account": None,
-        "features": {n: False for n in kentucky_ai.FEATURES}, "teams": None, "error": None})
+    monkeypatch.setenv("OTP_LOCAL_PLAN_INDEXER", "0")
     plan_reading.forget()
     c = TestClient(main.app)
     c.pid = store.create_project("Load speed", "", "", "")["id"]

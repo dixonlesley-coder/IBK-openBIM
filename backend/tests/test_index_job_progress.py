@@ -1,52 +1,55 @@
-"""The hosted Plan Indexer's own progress reaches the app while it reads the set (platform e2e 2026-11-24: the app said
-"Reading sheets · 0 of 39 pages read" for the whole half hour the job ran, though the platform reported each step)."""
+"""Local Plan Indexer progress updates are saved to plan_index state during indexing."""
+import hashlib
 import json
 
-import kentucky_ai
+import local_plan_indexer
 import plan_index
 import plan_indexer_client as pic
 
 
-class _R:
-    def __init__(self, status, body):
-        self.status_code, self._body = status, body
-
-    def json(self):
-        return self._body
-
-
-def test_job_progress_reads_the_platforms_steps():
-    assert pic.job_progress({"progress": {"stage": "drawings", "done": 21, "total": 26}}) == {"done": 21, "total": 26, "step": "drawings"}
-    assert pic.job_progress({"progress": {"stage": "staging"}}) == {"done": 0, "total": 0, "step": "staging"}
-    assert pic.job_progress({"progress": {"done": 30, "total": 26}})["done"] == 26
-    assert pic.job_progress({"progress": None}) is None
-    assert pic.job_progress({"progress": {"done": "x", "total": 2}}) is None
-    assert pic.job_progress({"progress": {"stage": "<b>x</b>!", "done": 1, "total": 2}})["step"] == "bxb"
-
-
-def test_each_poll_saves_the_jobs_progress_in_the_index_state(monkeypatch, tmp_path):
-    answers = iter([_R(200, {"state": "running", "progress": {"stage": "drawings", "done": 3, "total": 26}}),
-                    _R(200, {"state": "running", "progress": {"stage": "drawings", "done": 21, "total": 26}}),
-                    _R(200, {"state": "done", "progress": {"stage": "drawings", "done": 26, "total": 26}}),
-                    _R(200, {"schema": pic.RESULT_SCHEMA})])
+def test_progress_saver_persists_steps_to_index_state(monkeypatch, tmp_path):
     seen = []
-    monkeypatch.setattr(kentucky_ai, "call", lambda *a, **k: next(answers))
-    monkeypatch.setattr(pic.time, "sleep", lambda s: None)
     real_save = plan_index._save_state
     monkeypatch.setattr(plan_index, "_save_state", lambda d, st: (seen.append(dict(st["progress"])), real_save(d, st)))
     (tmp_path / "project.json").write_text("{}")
     st = {"progress": {"stage": "indexer", "done": 0, "total": 0}}
-    body = pic._run_job(tmp_path, "auto", [], {}, "ix_1", 60, lambda: "ix_2", on_progress=pic._progress_saver(tmp_path, {"st": st}))
-    assert body == {"schema": pic.RESULT_SCHEMA}
-    assert seen == [{"stage": "indexer", "done": 3, "total": 26, "step": "drawings"},
-                    {"stage": "indexer", "done": 21, "total": 26, "step": "drawings"}]   # a finished job's count is not shown
+    saver = pic._progress_saver(tmp_path, {"st": st})
+    assert saver is not None
+    saver({"done": 3, "total": 26, "step": "drawings"})
+    saver({"done": 3, "total": 26, "step": "drawings"})   # duplicate is skipped
+    saver({"done": 21, "total": 26, "step": "drawings"})
+    assert seen == [
+        {"stage": "indexer", "done": 3, "total": 26, "step": "drawings"},
+        {"stage": "indexer", "done": 21, "total": 26, "step": "drawings"},
+    ]
     saved = json.loads(plan_index._state_path(tmp_path).read_text())
     assert saved["progress"] == {"stage": "indexer", "done": 21, "total": 26, "step": "drawings"}
 
 
-def test_no_state_to_write_to_polls_as_before(monkeypatch):
-    answers = iter([_R(200, {"state": "running", "progress": {"done": 1, "total": 2}}), _R(200, {"state": "running"})])
-    monkeypatch.setattr(kentucky_ai, "call", lambda *a, **k: next(answers))
-    monkeypatch.setattr(pic.time, "sleep", lambda s: None)
+def test_local_job_forwards_progress_to_state(monkeypatch, tmp_path):
+    monkeypatch.setattr(pic, "STANDIN", None)
+    (tmp_path / "source").mkdir()
+    (tmp_path / "index").mkdir()
+    (tmp_path / "project.json").write_text("{}")
+    pdf = b"%PDF-1.4 fictional"
+    (tmp_path / "source" / "A101.pdf").write_bytes(pdf)
+    sha = hashlib.sha256(pdf).hexdigest()
+    files = [{"name": "A101.pdf", "sha256": sha}]
+
+    def fake_index(pid, pdir, live, *, on_progress=None):
+        on_progress({"done": 1, "total": 2, "step": "pages"})
+        on_progress({"done": 2, "total": 2, "step": "graph"})
+        return {
+            "schema": pic.RESULT_SCHEMA,
+            "drawings": {
+                "pages": {sha: {"name": "A101.pdf", "sha256": sha, "pages": [{"page": 1, "w": 100, "h": 100, "items": [], "lines": []}]}},
+                "graph": {"version": 7, "graph": {"tables": [], "rooms": [{"number": "101"}]}},
+            },
+        }
+
+    monkeypatch.setattr(local_plan_indexer, "index_drawings_locally", fake_index)
+    st = {}
+    graph = pic.index_plans("p1", tmp_path, files, index_version=1, graph_path=tmp_path / "index" / "g.json.gz", context={"st": st})
+    assert graph == {"tables": [], "rooms": [{"number": "101"}]}
+    assert st["progress"] == {"stage": "indexer", "done": 2, "total": 2, "step": "graph"}
     assert pic._progress_saver("/nowhere", None) is None
-    assert pic._wait_result("ix_1", 0, None) is None

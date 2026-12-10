@@ -32,7 +32,7 @@ def _result():
     entities["note:1"] = {"kind": "note", "sheet_ids": ["set.pdf"], "sources": [{"bbox_norm": [.1, .3, .5, .32]}],
                           "facts": {"heading": "GENERAL NOTES", "key": "1",
                                     "text": "ALL GYPSUM BOARD AT CORRIDORS SHALL BE TYPE X ABUSE RESISTANT."}}
-    return {"schema": "kentucky.indexer.result.v1", "schema_version": "1.1",
+    return {"schema": "opentakeoff.indexer.result.v1", "schema_version": "1.1",
             "drawings": {"pages": {PLAN_SHA: {"name": "set.pdf", "sha256": PLAN_SHA, "pages": [
                              {"page": n, "w": 1224, "h": 792, "has_text": n != 4, "sheet_no": no, "items": [], "lines": []}
                              for n, no in ((1, "A-001"), (2, "A-601"), (3, "A-101"), (4, "A-102"))]}},

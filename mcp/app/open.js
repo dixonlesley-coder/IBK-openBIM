@@ -1,4 +1,4 @@
-// Best effort: open a link in the person's browser (the Kentucky AI sign-in). Never throws; the link is also returned.
+// Best effort: open a link in the person's browser. Never throws; the link is also returned.
 import { spawn } from "node:child_process";
 
 export function openBrowser(url) {

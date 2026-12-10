@@ -200,35 +200,13 @@ def test_production_boot_refuses_dev_secrets(tmp_path):
     assert r.returncode == 0, r.stderr[-400:]
 
 
-def test_the_local_app_may_frame_the_portal_and_its_own_oauth_callback_only(monkeypatch):
-    """Browser mode shows the Kentucky AI portal in an iframe: its origin is a frame source and the OAuth callback may be
-    framed by the app itself. Nothing else about the policy loosens, and a hosted tenant is unchanged."""
-    import ka_account
+def test_local_app_keeps_strict_csp_and_permissions_policy(monkeypatch):
+    """Strict CSP and permissions policy remain enforced in local mode with no external portal origins."""
     monkeypatch.setenv("OTP_LOCAL", "1")
-    monkeypatch.setenv("KENTUCKY_AI_URL", "https://portal.example.test")
-    ka_account.reset_for_tests()
     page, callback = security.csp("/api/health"), security.csp("/auth/callback")
-    assert "frame-src 'self' blob: https://portal.example.test" in page
-    assert "frame-ancestors 'none'" in page and "frame-ancestors 'self'" not in page, "the app is never framed elsewhere"
-    assert "frame-ancestors 'self'" in callback and "frame-ancestors 'none'" not in callback
-    assert page.replace(" https://portal.example.test", "") == security.CSP, "nothing else changed"
-    monkeypatch.delenv("OTP_LOCAL")
-    assert security.csp("/auth/callback") == security.CSP, "a hosted tenant keeps the strict policy"
-    assert security.portal_origin() == ""
-
-
-def test_only_the_portal_origin_may_use_payments_and_only_in_the_local_app(monkeypatch):
-    """Wallet buttons (Apple Pay, Google Pay) need the Payment Request API inside the pane: the Permissions-Policy hands
-    `payment` to the Kentucky AI portal's origin and to no other; a hosted tenant and every other feature are unchanged."""
-    import ka_account
-    base = security.BASE_HEADERS["permissions-policy"]
-    monkeypatch.setenv("OTP_LOCAL", "1")
-    monkeypatch.setenv("KENTUCKY_AI_URL", "https://portal.example.test")
-    ka_account.reset_for_tests()
+    assert page == security.CSP
+    assert "frame-ancestors 'none'" in page
+    assert "frame-ancestors 'none'" in callback
     pol = security.permissions_policy()
-    assert 'payment=("https://portal.example.test")' in pol and "payment=()" not in pol
-    assert "https://other.example.test" not in pol and "payment=*" not in pol and "payment=(self" not in pol
-    assert pol.replace('payment=("https://portal.example.test")', "payment=()") == base, "nothing else changed"
-    assert "camera=()" in pol and "microphone=(self)" in pol
-    monkeypatch.delenv("OTP_LOCAL")
-    assert security.permissions_policy() == base and "payment=()" in base, "a hosted tenant keeps payment blocked"
+    assert pol == security.BASE_HEADERS["permissions-policy"]
+    assert "payment=()" in pol and "camera=()" in pol and "microphone=(self)" in pol

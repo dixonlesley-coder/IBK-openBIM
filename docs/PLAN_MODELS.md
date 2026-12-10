@@ -12,21 +12,14 @@ panel has the same parts for every model:
 
 | | Doors | Windows | Walls | Floors |
 |---|---|---|---|---|
-| Read by | open-source door reader + `lib/os/doorSuite.ts` (verbatim), on this computer | Kentucky AI window model | Kentucky AI wall model | Kentucky AI floor model |
-| Price | free (what the open-source app reads free) | paid | paid | paid |
+| Read by | open-source door reader + `lib/os/doorSuite.ts` (verbatim), on this computer | AI vision / local window detector | AI vision / local wall detector | AI vision / local floor detector |
+| Cost | local (no platform fees) | local / user Google or Claude sign-in | local / user Google or Claude sign-in | local / user Google or Claude sign-in |
 | Linked to | door schedule, spec 08 71 00 hardware sets | window schedule rows, by the tag beside each window | wall types, by the tag on each run or the set's interior default note | room-finish floor finish, by the room tag inside each area |
-| Linking needs | nothing | Plan Indexer | Plan Indexer | Plan Indexer |
+| Linking needs | nothing | local Plan Indexer | local Plan Indexer | local Plan Indexer |
 | Measured as | openings, frames, leaves, hardware sets (count) | count (storefront kept apart) | LF per type | SF per finish |
 | Opens with | Doors & Windows trade | Doors & Windows trade | drywall / framing | flooring |
 
-**Floors are not offered yet** (owner 2026-12-01: there is no floors model). No trade opens a Floors suite, the routes
-refuse `floors`, and nothing calls a floor model. The column above and the floors contract below describe the adapter
-that is ready for one (`plan_models.NOT_OFFERED`, `read_areas`, `model_suites.floors`, the floors branch of
-`lib/cvSuite.js` `modelView`); offering it is the entry in `MODELS`, `floors` in `main.PLAN_MODEL_KINDS` and the trade in
-`CvSuite.jsx` `suitesFor`.
-
-A free account sees the Doors suite only. Windows and walls need the company's Kentucky AI models: without
-them nothing shows and no call is made.
+**Floors are not offered in the suite panel yet**: `plan_models.NOT_OFFERED`, `read_areas`, `model_suites.floors`, and the floors branch of `lib/cvSuite.js` `modelView` hold the adapter shape.
 
 ## Free door reads
 
@@ -41,19 +34,19 @@ Both run `mcp/scripts/os_read_cli.mjs` (`door-docs`, `door-sheet`) over the verb
 ## App routes
 
 - `GET /api/projects/{id}/plan-models/{windows|walls}` returns the stored reads, counted and linked
-  (`project_record/model_suites.py`), plus `model` (whether the model can run). It makes no model call and opens no PDF.
-- `POST /api/projects/{id}/plan-models/{kind}/run?sheet=` runs the model on one sheet. The read is kept in
+  (`project_record/model_suites.py`), plus `model` (whether the detector can run). It makes no model call and opens no PDF.
+- `POST /api/projects/{id}/plan-models/{kind}/run?sheet=` runs the detector on one sheet. The read is kept in
   `index/plan_models/<kind>.json`, so opening the panel again costs nothing.
 - `POST /api/projects/{id}/plan-models/{kind}/answer` saves a person's answer: leave a find out, count it, check a
   row, add a note. `GET …/answers` reads them back. `kind` here also takes `doors`.
 - `{kind}` is `windows` or `walls`.
 
-## Platform contract (what the app sends and reads)
+## Vision & model contract (what the app sends and reads)
 
-The app calls only `POST /api/ka/v1/models/<slug>/predict` through `kentucky_ai.call("hosted_models", ...)`. It holds no
-model host, no model key and no price. Slugs: `OTP_WINDOW_DETECT_MODEL` (default `window-detector`) and
+Plan models run through `backend/ai_features.py` using the user's own Google Gemini (Vertex AI) or Claude sign-in
+or local vector/ONNX detectors, rather than a remote paid platform. Slugs: `OTP_WINDOW_DETECT_MODEL` (default `window-detector`) and
 `OTP_WALL_DETECT_MODEL` (default `wall-detector`); for a future floors model, `OTP_FLOOR_DETECT_MODEL` (default
-`floor-detector`, not offered yet).
+`floor-detector`).
 
 ```
 request   {"inputs": {"image_png_b64": "<sheet PNG rendered at px_per_ft>", "px_per_ft": 20 | 24}}

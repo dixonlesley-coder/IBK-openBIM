@@ -1,7 +1,5 @@
-# OpenTakeoff moves to a desktop download on Dec 1. This branch carries the new app (backend/, frontend/, desktop/),
-# which Netlify cannot run, so Netlify never builds it: the ignore command exits 0, which tells Netlify to skip the
-# build and keep serving the last deploy. A branch deploy of this branch, or this file reaching main, therefore leaves
-# opentakeoff.kentucky-ai.com as it is. The launch replaces this file with the download page's own build.
+# IBK-openBIM ships as a desktop app (backend/, frontend/, desktop/), which Netlify cannot run, so Netlify never
+# builds it: the ignore command exits 0, telling Netlify to skip static site builds.
 [build]
   ignore = "exit 0"
   publish = "."

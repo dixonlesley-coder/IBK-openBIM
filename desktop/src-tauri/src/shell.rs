@@ -9,7 +9,6 @@
 use crate::launcher::{self, Backend, LaunchSpec};
 use crate::lock::WorkspaceLock;
 use crate::paths::{DesktopPaths, Runtime, Settings};
-use crate::portal;
 use crate::secrets::{self, FileStore, KeySource, KeychainStore, Secrets};
 use crate::workspace;
 use std::path::PathBuf;
@@ -22,8 +21,7 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, Url, Web
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
-/// The app's webview. It is a child of the window [`FRAME`] (not a single-webview window): the Kentucky AI portal pane is a
-/// second child over its content area, and only a plain window lays children out by position on every OS.
+/// The app's webview, placed as a child of [`FRAME`].
 const WINDOW: &str = "main";
 const FRAME: &str = "main-window";
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -62,23 +60,9 @@ struct Desktop {
     port: Arc<AtomicU16>,
     /// Linux: downloads (by URL) that are app PDFs to open in the default viewer when they finish.
     views: Mutex<std::collections::HashMap<String, PathBuf>>,
-    /// The Kentucky AI portal pane (a child webview over the page's content area).
-    portal: Mutex<PortalPane>,
     #[cfg(feature = "updater")]
     updates: updater::State,
 }
-
-/// What the portal pane is showing now.
-#[derive(Default)]
-struct PortalPane {
-    url: Option<String>,
-    /// Where the pane was last put and whether it is showing: a repeated box from the page changes nothing (moving or
-    /// re-showing a WKWebView/WebView2 that is already there repaints it, which flickered the portal).
-    placed: Option<portal::Rect>,
-    shown: bool,
-}
-
-const PORTAL_PANE: &str = "portal";
 
 /// The bundled splash page, with a state in the fragment (`#starting`, `#moving`, `#error=…&log=…`).
 fn splash_url(fragment: &str) -> Url {
@@ -115,7 +99,7 @@ fn show_splash(app: &AppHandle, fragment: &str) {
 }
 
 fn show_error(app: &AppHandle, message: &str, log: Option<&PathBuf>, detail: &str) {
-    eprintln!("[opentakeoff] {message}");
+    eprintln!("[ibk-openbim] {message}");
     show_splash(app, &error_fragment(message, log, detail));
 }
 
@@ -150,7 +134,7 @@ fn write_log(logs: &std::path::Path, message: &str) {
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = writeln!(f, "[{secs}] {message}");
     }
-    eprintln!("[opentakeoff] {message}");
+    eprintln!("[ibk-openbim] {message}");
 }
 
 /// Everything needed to start the server, gathered under the state lock (keychain, folders, workspace lock).
@@ -191,7 +175,7 @@ fn prepare(app: &AppHandle) -> Result<LaunchSpec, (String, Option<PathBuf>, Stri
     let mut spec = LaunchSpec::new(inner.runtime.clone().unwrap(), &paths, inner.secrets.clone().unwrap());
     spec.extra_env.push(("OTP_APP_VERSION".into(), app.package_info().version.to_string()));
     // Builds that check for updates keep an anonymous install ID (made on the first launch, deleted when the person
-    // turns "Help improve OpenTakeoff" off) in the settings file; the page's Settings reaches it through the server.
+    // turns "Help improve IBK-openBIM" off) in the settings file; the page's Settings reaches it through the server.
     #[cfg(feature = "updater")]
     {
         let mut settings = Settings::load(&paths.settings_file);
@@ -265,7 +249,7 @@ fn download_kind(url: &Url, suggested: &std::path::Path, port: u16, linux: bool)
 
 /// Where app PDFs opened for viewing go (Linux): a per-user temp folder, cleaned by the OS.
 fn view_folder() -> PathBuf {
-    std::env::temp_dir().join("OpenTakeoff-view")
+    std::env::temp_dir().join("IBK-openBIM-view")
 }
 
 /// Close a popup that only existed to deliver a download (a PDF link opened with target=_blank).
@@ -302,7 +286,7 @@ fn announce_download(app: &AppHandle, path: Option<PathBuf>) {
             move || reveal_path(&app, target.as_deref())
         };
         let mut note = notify_rust::Notification::new();
-        note.summary("Download complete").body(&body).appname("OpenTakeoff").action("default", "Show in folder");
+        note.summary("Download complete").body(&body).appname("IBK-openBIM").action("default", "Show in folder");
         #[cfg(windows)]
         note.app_id(&app.config().identifier); // the AUMID the installer registers
         match note.show() {
@@ -335,7 +319,7 @@ fn reveal_path(app: &AppHandle, target: Option<&std::path::Path>) {
     if !revealed {
         let folder = if target.is_file() { target.parent().unwrap_or(target) } else { target };
         if let Err(e) = app.opener().open_path(folder.display().to_string(), None::<&str>) {
-            eprintln!("[opentakeoff] could not show {}: {e}", folder.display());
+            eprintln!("[ibk-openbim] could not show {}: {e}", folder.display());
         }
     }
 }
@@ -372,7 +356,7 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: DownloadEvent<'
             } else if let Some(file) = path.clone().or(viewing.clone()).filter(|_| viewing.is_some()) {
                 if let Err(e) = app.opener().open_path(file.display().to_string(), None::<&str>) {
                     // No PDF viewer: keep the file and say where it is.
-                    eprintln!("[opentakeoff] no viewer for {}: {e}", file.display());
+                    eprintln!("[ibk-openbim] no viewer for {}: {e}", file.display());
                     announce_download(app, Some(file));
                 }
             } else {
@@ -483,13 +467,6 @@ macro_rules! wire {
                 });
                 return false;
             }
-            if url.path() == portal::COMMAND_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
-                if let Some(command) = portal::parse_command(url, &portal_platform()) {
-                    let app = nav_app.clone();
-                    std::thread::spawn(move || portal_command(&app, command));
-                }
-                return false; // a command, never a page
-            }
             if is_app_url(url, nav_port.load(Ordering::SeqCst)) {
                 return true;
             }
@@ -520,16 +497,16 @@ fn new_window_response(app: &AppHandle, port: u16, url: Url, features: tauri::we
                     app
                 )
                 .window_features(features)
-                .title("OpenTakeoff")
+                .title("IBK-openBIM")
                 .inner_size(1100.0, 800.0)
                 .on_document_title_changed(|window, title| {
-                    let _ = window.set_title(if title.trim().is_empty() { "OpenTakeoff" } else { &title });
+                    let _ = window.set_title(if title.trim().is_empty() { "IBK-openBIM" } else { &title });
                 })
                 .build();
                 match built {
                     Ok(window) => NewWindowResponse::Create { window },
                     Err(e) => {
-                        eprintln!("[opentakeoff] popup failed ({e}); using the webview default");
+                        eprintln!("[ibk-openbim] popup failed ({e}); using the webview default");
                         NewWindowResponse::Allow
                     }
                 }
@@ -552,7 +529,7 @@ fn start(app: &AppHandle) {
         let mut inner = state.inner.lock().unwrap();
         if inner.shutting_down {
             backend.stop(STOP_GRACE); // Quit arrived while the server was booting
-            return Err(("OpenTakeoff is quitting".to_string(), None, String::new()));
+            return Err(("IBK-openBIM is quitting".to_string(), None, String::new()));
         }
         // OTP_DESKTOP_START_PATH: open the window at this page instead of "/" (tests and screenshots; a path of the app only)
         let start = std::env::var("OTP_DESKTOP_START_PATH").ok().filter(|p| p.starts_with('/') && !p.starts_with("//")).unwrap_or_else(|| "/".into());
@@ -568,256 +545,10 @@ fn start(app: &AppHandle) {
             }
             let notice = state.inner.lock().ok().and_then(|mut i| i.key_notice.take());
             if let Some(text) = notice {
-                app.dialog().message(text).title("OpenTakeoff").show(|_| {});
+                app.dialog().message(text).title("IBK-openBIM").show(|_| {});
             }
         }
         Err((message, log, detail)) => show_error(app, &message, log.as_ref(), &detail),
-    }
-}
-
-/// The platform the pane may show (`KENTUCKY_AI_URL`, else production).
-fn portal_platform() -> Url {
-    portal::platform_origin(std::env::var("KENTUCKY_AI_URL").ok().as_deref())
-}
-
-/// Tell the page about the pane (`otp:portal` event): `loaded` (with the address), `external` (a link went to the
-/// system browser) or `signed-in-return` (the app's OAuth callback loaded in the pane).
-fn portal_notify(app: &AppHandle, state: &str, url: &str) {
-    if let Some(w) = window(app) {
-        let detail = serde_json::json!({ "state": state, "url": url });
-        let _ = w.eval(format!("window.dispatchEvent(new CustomEvent('otp:portal',{{detail:{detail}}}))"));
-    }
-}
-
-fn portal_webview(app: &AppHandle) -> Option<tauri::Webview> {
-    app.get_webview(PORTAL_PANE)
-}
-
-/// The app webview's size in logical pixels (the frame the pane is placed in), for [`portal::in_view`].
-#[cfg(not(target_os = "linux"))]
-fn app_view_size(app: &AppHandle) -> Option<(f64, f64)> {
-    let scale = main_window(app)?.scale_factor().ok()?;
-    let size: LogicalSize<f64> = window(app)?.size().ok()?.to_logical(scale);
-    Some((size.width, size.height))
-}
-
-/// The page's box in the app webview's frame: on macOS the page can sit below the top of its webview (portal::in_view).
-fn pane_rect(app: &AppHandle, rect: portal::Rect, viewport: Option<portal::Viewport>) -> portal::Rect {
-    #[cfg(not(target_os = "linux"))]
-    {
-        portal::in_view(rect, viewport, app_view_size(app))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // the pane is a GTK overlay child of the app's own webview widget: the page's coordinates are the overlay's
-        let _ = (app, viewport);
-        rect
-    }
-}
-
-/// Hand the pane's proof (portal::valid_proof) to the platform before the pane opens the app's one-time sign-in link: a
-/// cookie for the platform's sign-in-link path only, HttpOnly, two minutes (the platform also clears it when it reads it).
-/// The pane and the app's webview share one cookie store, so it is set through whichever exists. A failure only means the
-/// platform asks "Continue as ...?" as it does in a browser.
-fn set_proof_cookie(app: &AppHandle, proof: &str) {
-    use tauri::webview::cookie::{time::Duration as CookieAge, Cookie, SameSite};
-    let platform = portal_platform();
-    let Some(host) = platform.host_str().map(str::to_owned) else { return };
-    let cookie = Cookie::build((portal::PROOF_COOKIE, proof.to_owned()))
-        .domain(host)
-        .path(portal::SIGN_IN_LINK_PATH)
-        .http_only(true)
-        .secure(platform.scheme() == "https")
-        .same_site(SameSite::Lax)
-        .max_age(CookieAge::seconds(120))
-        .build();
-    let view = portal_webview(app).or_else(|| window(app));
-    if let Some(Err(e)) = view.map(|v| v.set_cookie(cookie)) {
-        log_line(app, &format!("portal: the sign-in proof could not be handed to the pane: {e}"));
-    }
-}
-
-/// Put the pane over `rect` (in the app webview's frame: pane_rect) and show it.
-fn place_pane(app: &AppHandle, view: &Webview, rect: portal::Rect) {
-    #[cfg(target_os = "linux")]
-    {
-        // Tauri ignores a child webview's position here: the pane is an overlay child of the app's webview.
-        use gtk::prelude::Cast;
-        let _ = app;
-        let _ = view.with_webview(move |pane| {
-            let pane_widget: gtk::Widget = pane.inner().upcast();
-            crate::portal_gtk::place(&pane_widget, rect.x, rect.y, rect.w, rect.h);
-        });
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let (moved, hidden) = match app.state::<Desktop>().portal.lock() {
-            Ok(mut p) => {
-                let moved = p.placed.map_or(true, |was| !same_rect(was, rect));
-                let hidden = !p.shown;
-                p.placed = Some(rect);
-                p.shown = true;
-                (moved, hidden)
-            }
-            Err(_) => (true, true),
-        };
-        if moved {
-            let _ = view.set_position(LogicalPosition::new(rect.x, rect.y));
-            let _ = view.set_size(LogicalSize::new(rect.w, rect.h));
-        }
-        if hidden {
-            let _ = view.show();
-        }
-    }
-}
-
-/// The same box to within half a CSS pixel (layout rounding is not a move).
-#[cfg(not(target_os = "linux"))]
-fn same_rect(a: portal::Rect, b: portal::Rect) -> bool {
-    (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5 && (a.w - b.w).abs() < 0.5 && (a.h - b.h).abs() < 0.5
-}
-
-/// Hide the pane (leaving the Marketplace, a dialog over it); the next place_pane shows it again.
-fn hide_pane(app: &AppHandle, view: &Webview) {
-    if let Ok(mut p) = app.state::<Desktop>().portal.lock() {
-        p.shown = false;
-    }
-    let _ = view.hide();
-}
-
-#[cfg(target_os = "linux")]
-fn overlay_pane(app: &AppHandle, view: &Webview) {
-    use gtk::prelude::Cast;
-    let Some(app_view) = window(app) else { return };
-    let pane = view.clone();
-    let _ = app_view.with_webview(move |app_widget| {
-        crate::portal_gtk::remember_app(&app_widget.inner().upcast::<gtk::Widget>());
-        let _ = pane.with_webview(move |pane_widget| {
-            crate::portal_gtk::overlay_remembered(&pane_widget.inner().upcast::<gtk::Widget>());
-        });
-    });
-}
-
-fn portal_command(app: &AppHandle, command: portal::Command) {
-    use tauri::{LogicalPosition, LogicalSize};
-    let state = app.state::<Desktop>();
-    match command {
-        portal::Command::Show { url, rect, viewport, load, proof } => {
-            let rect = pane_rect(app, rect, viewport);
-            let (pos, size) = (LogicalPosition::new(rect.x, rect.y), LogicalSize::new(rect.w, rect.h));
-            // the app minted this link: its proof goes to the platform with the pane's first request (set_proof_cookie)
-            let proof = proof.filter(|_| load || portal_webview(app).is_none());
-            if let Some(proof) = proof.as_deref() {
-                set_proof_cookie(app, proof);
-            }
-            if let Some(view) = portal_webview(app) {
-                place_pane(app, &view, rect);
-                // Only a page that asked for a fresh navigation moves the pane: the pane may have been moved on by
-                // the person (the portal's own links), and a position update must not pull it back.
-                if load {
-                    if let Ok(target) = Url::parse(&url) {
-                        let _ = view.navigate(target);
-                    }
-                }
-                return;
-            }
-            let Some(win) = main_window(app) else { return };
-            let Ok(target) = Url::parse(&url) else { return };
-            let (nav_app, nav_port) = (app.clone(), state.port.clone());
-            let (load_app, new_app, dl_app) = (app.clone(), app.clone(), app.clone());
-            let builder = tauri::webview::WebviewBuilder::new(PORTAL_PANE, WebviewUrl::External(target))
-                .on_navigation(move |to| {
-                    let platform = portal_platform();
-                    let current = nav_app.state::<Desktop>().portal.lock().ok().and_then(|p| p.url.clone()).and_then(|u| Url::parse(&u).ok());
-                    match portal::navigation(to, &platform, nav_port.load(Ordering::SeqCst), current.as_ref()) {
-                        portal::Nav::Allow => {
-                            // Only the portal's own pages are "where the pane is": a frame inside the card form (Stripe,
-                            // the issuer's 3-D Secure page) must not replace it, or the billing context would be lost.
-                            if to.origin() == platform.origin() {
-                                if let Ok(mut p) = nav_app.state::<Desktop>().portal.lock() {
-                                    p.url = Some(to.to_string());
-                                }
-                            }
-                            true
-                        }
-                        portal::Nav::External => {
-                            log_line(&nav_app, &format!("portal: {} opens in the system browser", to.host_str().unwrap_or("a link")));
-                            let _ = nav_app.opener().open_url(to.as_str(), None::<&str>);
-                            portal_notify(&nav_app, "external", to.as_str());
-                            false
-                        }
-                        portal::Nav::Deny => false,
-                    }
-                })
-                .on_new_window(move |to, _| {
-                    // target=_blank in the portal (Stripe, docs): the system browser, never a second window
-                    if matches!(to.scheme(), "http" | "https" | "mailto") {
-                        let _ = new_app.opener().open_url(to.as_str(), None::<&str>);
-                        portal_notify(&new_app, "external", to.as_str());
-                    }
-                    NewWindowResponse::Deny
-                })
-                // invoice PDFs and other downloads from the portal: the Downloads folder, like the app's own
-                .on_download(move |webview, event| on_download(&dl_app, &webview, event))
-                .on_page_load(move |_, payload| {
-                    if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
-                        let to = payload.url().to_string();
-                        if payload.url().origin() == portal_platform().origin() {
-                            if let Ok(mut p) = load_app.state::<Desktop>().portal.lock() {
-                                p.url = Some(to.clone());
-                            }
-                        }
-                        let back = payload.url().path() == portal::CALLBACK_PATH && payload.url().host_str() == Some("127.0.0.1");
-                        portal_notify(&load_app, if back { "signed-in-return" } else { "loaded" }, &to);
-                    }
-                });
-            match win.add_child(builder, pos, size) {
-                Err(e) => {
-                    log_line(app, &format!("the portal pane could not be created: {e}"));
-                    portal_notify(app, "error", &e.to_string());
-                }
-                Ok(view) => {
-                    #[cfg(target_os = "linux")]
-                    overlay_pane(app, &view);
-                    if let Ok(mut p) = state.portal.lock() {
-                        (p.placed, p.shown) = (None, false); // a new pane: put it in place and show it
-                    }
-                    place_pane(app, &view, rect);
-                    if let Ok(mut p) = state.portal.lock() {
-                        p.url = Some(url);
-                    }
-                }
-            }
-        }
-        portal::Command::Bounds(rect, viewport) => {
-            let rect = pane_rect(app, rect, viewport);
-            if let Some(view) = portal_webview(app) {
-                place_pane(app, &view, rect); // also brings the pane back after a dialog hid it
-            }
-        }
-        portal::Command::Hide => {
-            if let Some(view) = portal_webview(app) {
-                hide_pane(app, &view);
-            }
-        }
-        portal::Command::Back => {
-            if let Some(view) = portal_webview(app) {
-                let _ = view.eval("history.back()");
-            }
-        }
-        portal::Command::Reload => {
-            if let Some(view) = portal_webview(app) {
-                let _ = view.reload();
-            }
-        }
-        portal::Command::External => {
-            let current = state.portal.lock().ok().and_then(|p| p.url.clone());
-            if let Some(url) = current {
-                // the normal portal, not the pane's app mode (portal::browser_url)
-                let url = url::Url::parse(&url).map(|u| portal::browser_url(&u).to_string()).unwrap_or(url);
-                let _ = app.opener().open_url(url, None::<&str>);
-            }
-        }
     }
 }
 
@@ -859,7 +590,7 @@ fn watch_server(app: AppHandle) {
         let Some(mut backend) = dead else { continue };
         let log = backend.log_path().to_path_buf();
         backend.stop(STOP_GRACE); // sweeps whatever the dead server left running
-        log_line(&app, "the OpenTakeoff server stopped unexpectedly");
+        log_line(&app, "the IBK-openBIM server stopped unexpectedly");
         if budget.allow_restart(std::time::Instant::now()) {
             show_splash(&app, "starting");
             start(&app);
@@ -867,7 +598,7 @@ fn watch_server(app: AppHandle) {
             let tail = launcher::log_tail(&log, 40);
             show_error(
                 &app,
-                "The OpenTakeoff server keeps stopping. Your plans and projects are safe on this computer.",
+                "The IBK-openBIM server keeps stopping. Your plans and projects are safe on this computer.",
                 Some(&log),
                 &tail,
             );
@@ -906,7 +637,7 @@ fn open_in_browser(app: &AppHandle) {
             }
         }
         None => {
-            app.dialog().message("The OpenTakeoff server is not running.").kind(MessageDialogKind::Warning).show(|_| {});
+            app.dialog().message("The IBK-openBIM server is not running.").kind(MessageDialogKind::Warning).show(|_| {});
         }
     }
 }
@@ -939,7 +670,7 @@ fn move_workspace(app: AppHandle) {
             app.state::<Desktop>().inner.lock().unwrap().busy = false;
         };
         let Some(paths) = current_paths(&app) else { return finish(&app) };
-        let Some(picked) = app.dialog().file().set_title("Move the OpenTakeoff workspace to…").blocking_pick_folder() else {
+        let Some(picked) = app.dialog().file().set_title("Move the IBK-openBIM workspace to…").blocking_pick_folder() else {
             return finish(&app);
         };
         let Ok(picked) = picked.into_path() else { return finish(&app) };
@@ -951,7 +682,7 @@ fn move_workspace(app: AppHandle) {
         let confirmed = app
             .dialog()
             .message(format!(
-                "Move the workspace\n\nfrom {}\nto {}\n\nOpenTakeoff restarts its server while the files move.",
+                "Move the workspace\n\nfrom {}\nto {}\n\nIBK-openBIM restarts its server while the files move.",
                 paths.workspace.display(),
                 target.display()
             ))
@@ -979,7 +710,7 @@ fn move_workspace(app: AppHandle) {
             }
             Err(e) => {
                 app.dialog()
-                    .message(format!("The workspace was not moved: {e}\nOpenTakeoff keeps using {}.", paths.workspace.display()))
+                    .message(format!("The workspace was not moved: {e}\nIBK-openBIM keeps using {}.", paths.workspace.display()))
                     .kind(MessageDialogKind::Error)
                     .blocking_show();
             }
@@ -1005,7 +736,7 @@ fn quit(app: &AppHandle) {
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let app_menu = Submenu::with_items(
         app,
-        "OpenTakeoff",
+        "IBK-openBIM",
         true,
         &[
             &MenuItem::with_id(app, MENU_OPEN_BROWSER, "Open in browser", true, Some("CmdOrCtrl+Shift+B"))?,
@@ -1014,7 +745,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &MenuItem::with_id(app, MENU_MOVE_WORKSPACE, "Move workspace…", true, None::<&str>)?,
             &MenuItem::with_id(app, MENU_SHOW_LOGS, "Show logs folder", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, MENU_QUIT, "Quit OpenTakeoff", true, Some("CmdOrCtrl+Q"))?,
+            &MenuItem::with_id(app, MENU_QUIT, "Quit IBK-openBIM", true, Some("CmdOrCtrl+Q"))?,
         ],
     )?;
     #[cfg(feature = "updater")]
@@ -1078,7 +809,6 @@ pub fn run() {
             inner: Mutex::new(Inner::default()),
             port: port.clone(),
             views: Mutex::default(),
-            portal: Mutex::new(PortalPane::default()),
             #[cfg(feature = "updater")]
             updates: updater::State::default(),
         })
@@ -1089,13 +819,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let _ = notify_rust::set_application(&handle.config().identifier);
             let window = tauri::window::WindowBuilder::new(&handle, FRAME)
-                .title("OpenTakeoff")
+                .title("IBK-openBIM")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(960.0, 600.0);
-            // macOS: a content view that starts below the title bar. Tauri's default (`Visible`) runs it under the title
-            // bar, so the app webview was 28 pt taller than the page (WebKit insets the page) and the portal pane, placed
-            // from the webview's top, covered the page's bar by that much. `Transparent` looks the same with nothing under
-            // it; portal::in_view still corrects any inset that remains.
+            // macOS: a content view that starts below the title bar (WebKit insets the page otherwise).
             #[cfg(target_os = "macos")]
             let window = window.title_bar_style(tauri::TitleBarStyle::Transparent);
             let window = window.build()?;
@@ -1105,7 +832,7 @@ pub fn run() {
                 &handle
             );
             window.add_child(app_view, LogicalPosition::new(0.0, 0.0), size)?;
-            log_line(&handle, &format!("OpenTakeoff {} starting", handle.package_info().version));
+            log_line(&handle, &format!("IBK-openBIM {} starting", handle.package_info().version));
             #[cfg(feature = "updater")]
             updater::spawn_loop(handle.clone());
             let watcher = handle.clone();
@@ -1114,7 +841,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building the OpenTakeoff app");
+        .expect("error while building the IBK-openBIM app");
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
@@ -1244,11 +971,11 @@ mod updater {
             return tell(app, manual, "Updates are not set up in this build (no updater key).");
         }
         if let Some(ready) = state.updates.ready.lock().unwrap().as_ref() {
-            return tell(app, manual, &format!("OpenTakeoff {} is ready: choose Restart to update.", ready.update.version));
+            return tell(app, manual, &format!("IBK-openBIM {} is ready: choose Restart to update.", ready.update.version));
         }
         let base = std::env::var("OTP_UPDATE_BASE_URL").ok();
         let repo = option_env!("OTP_UPDATE_REPO").unwrap_or(updates::DEFAULT_REPO);
-        // Anonymous install count: the platform is asked first (with the install ID) at most once a day and only
+        // Anonymous install count: the update server is asked first (with the install ID) at most once a day and only
         // while the person allows it; GitHub is the fallback and never gets the ID.
         let file = settings_file(app);
         let mut settings = file.as_ref().map(|f| Settings::load(f)).unwrap_or_default();
@@ -1284,7 +1011,7 @@ mod updater {
                         break;
                     }
                     Err(e) if endpoint.platform => {
-                        log_line(app, &format!("update check ({}) via the platform failed: {e}; trying GitHub", channel.manifest_name()));
+                        log_line(app, &format!("update check ({}) via the update server failed: {e}; trying GitHub", channel.manifest_name()));
                     }
                     Err(e) => found = Some(Err(e)),
                 }
@@ -1292,7 +1019,7 @@ mod updater {
             match found {
                 Some(Ok(Some(mut update))) => {
                     // The updater sends its request headers on the download as well. The install ID is for the
-                    // platform's manifest only: never to the host that serves the installer.
+                    // update server's manifest only: never to the host that serves the installer.
                     update.headers.remove(updates::INSTALL_HEADER);
                     offers.push((channel, update));
                 }
@@ -1340,7 +1067,7 @@ mod updater {
             let _ = w.eval(updates::banner_js(version));
         }
         let mut note = notify_rust::Notification::new();
-        note.summary("Update available").body(&format!("OpenTakeoff {version} is ready. Restart to update when it suits you.")).appname("OpenTakeoff");
+        note.summary("Update available").body(&format!("IBK-openBIM {version} is ready. Restart to update when it suits you.")).appname("IBK-openBIM");
         let _ = note.show();
     }
 
@@ -1392,7 +1119,7 @@ mod updater {
             Some(Err(e)) => {
                 log_line(app, &format!("update {version} failed to install: {e}"));
                 app.dialog()
-                    .message(format!("The update could not be installed: {e}\nOpenTakeoff keeps running the current version."))
+                    .message(format!("The update could not be installed: {e}\nIBK-openBIM keeps running the current version."))
                     .kind(MessageDialogKind::Error)
                     .blocking_show();
                 if let Ok(mut inner) = state.inner.lock() {

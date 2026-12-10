@@ -1,8 +1,8 @@
 """The Inbox: job mail from the company's connected mailboxes (mailboxes/), including replies to the RFIs it emailed.
 
 Reading what came in (``triage``: a summary, what kind of mail it is and, for an RFI answer, the resolution it implies)
-and auto-import of a bid invite (inbox_actions.auto_import) are automatic job-mail ingestion and parsing, a paid
-Kentucky AI feature (``mail_ingestion``). Without it the mail is still stored and readable here.
+and auto-import of a bid invite (inbox_actions.auto_import) run using the active AI sign-in; without AI, mail is still
+stored and readable here.
 
 Storage is one SQLite file and an attachments folder under the workspace directory, so a workspace backup carries
 the inbox with everything else.
@@ -388,15 +388,10 @@ ATTACHMENT_TEXT_CHARS = 8000
 
 
 def _ask(content: str, *, kind: str = "triage", instructions: str = "", project_id: str = "") -> dict | None:
-    """Job-mail parsing, in the app on the company's Kentucky AI models (``llm``), behind the paid job-mail ingestion
-    extension (``mail_ingestion``): ``triage`` (category, summary, action, resolution, answers_rfi, extract) or
-    ``addendum`` (summary and scope_changes, ``instructions`` is the addendum prompt). Raises
-    kentucky_ai.PaidFeatureLocked without the extension; None without AI."""
+    """Job-mail parsing using the active Claude/Gemini client; None without AI."""
     import ai_context
     import claude
-    import kentucky_ai
     import llm
-    kentucky_ai.require("mail_ingestion")
     if not claude.is_configured():
         return None
     system = instructions if kind == "addendum" and instructions else TRIAGE_PROMPT
@@ -428,14 +423,6 @@ def triage(mid: str) -> dict | None:
              "at": time.time()}
     with connection() as conn:
         conn.execute("UPDATE messages SET triage_json=? WHERE id=?", (json.dumps(clean), mid))
-    # counted once per message read (recorded at $0: mail ingestion is free, owner 2026-12-01)
-    import kentucky_ai
-    from mail_ingest import pipeline
-    if pipeline.status(mid) is None:
-        # a message ingestion reads is billed once there (by provider message id); this is the old path's read
-        kentucky_ai.record_usage("mail_ingestion", "message_read", mid,
-                                 message_id=str(msg.get("rfc_message_id") or "") or f"<{mid}@opentakeoff.local>",
-                                 attachments=len(msg.get("files") or []))
     try:
         import contacts
         contacts.learn_from_message(msg, clean)   # who wrote: the directory the inbox matches projects with

@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
+// Copied from upstream OpenTakeoff (web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
 // MSAL wrapper (#315) — browser-side auth against the USER'S OWN tenant.
 // Tokens live in the user's browser, period: no relay, no token store, no
 // server of ours in the path. That invariant is the whole security model.

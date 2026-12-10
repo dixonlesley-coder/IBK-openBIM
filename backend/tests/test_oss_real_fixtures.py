@@ -1,4 +1,4 @@
-"""Import the open-source app's OWN exports (tests/fixtures/oss_import/, written by Kentucky-ai/opentakeoff's code via
+"""Import the open-source app's OWN exports (tests/fixtures/oss_import/, generated from upstream OpenTakeoff's code via
 test-fixtures/premium-import/generate.mts and read back by its own readers) and compare what lands with the numbers the
 open-source app computed for the same projects (expected.json: totals.js conditionTotals, estimate.js priceEstimate).
 

@@ -173,7 +173,7 @@ function SourceReader({ id, source }) {
 function Library({ id, canEdit, onChanged }) {
   const [data, setData] = useState(null), [offsets, setOffsets] = useState([0]);
   const [status, setStatus] = useState(null), [error, setError] = useState("");
-  // The spec book's index comes from the Plan Indexer (a Kentucky AI paid feature): a 402 shows PaidFeatureLocked.
+  // The spec book's index comes from the local Plan Indexer.
   const [locked, setLocked] = useState(null);
   const fail = (e) => { if (paidFeatureOf(e)) setLocked(paidFeatureOf(e)); else setError(e.message); };
   const [source, setSource] = useState(null), [pending, setPending] = useState(false), [revision, setRevision] = useState(0);

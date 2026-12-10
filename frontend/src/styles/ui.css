@@ -358,7 +358,7 @@ a.ot-workspace:hover { border-color: color-mix(in srgb, var(--ink-faint) 50%, va
 .ot-sidebar.is-rail .ot-user-btn { width: auto; padding: 4px; }
 .ot-sidebar.is-rail :is(.ot-user-text, .ot-user-chev) { display: none; }
 .ot-user-chev { color: var(--ink-muted); display: flex; }
-/* the one person row, signed in to Kentucky AI: the avatar wears the account's signed-in dot (lib/sidebarIdentity.js) */
+/* the one person row, signed in: the avatar wears the account's signed-in dot (lib/sidebarIdentity.js) */
 .ot-avatar-wrap { position: relative; display: inline-flex; flex: none; }
 .ot-ka-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; background: var(--c-positive); }
 .ot-avatar-wrap > .ot-ka-dot { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; box-shadow: 0 0 0 2px var(--paper-cream); }
@@ -514,7 +514,7 @@ a.ot-workspace:hover { border-color: color-mix(in srgb, var(--ink-faint) 50%, va
 .ot-cal-ev:hover { background: var(--tint-14); }
 
 /* ── sign in ─────────────────────────────────────────────────────────────────────── */
-/* The brand panel is the kentucky-ai.com hero: a drawing sheet (double hairline frame) with a
+/* The brand panel is a drawing sheet (double hairline frame) with a
    strip header, the mark, the headline, a numbered spec table and a title-block footer. It stays
    in the dark site palette in both themes — it is the brand, not the surface. */
 .ot-auth { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); background: var(--paper-bright); color: var(--ink); }
@@ -788,7 +788,7 @@ body.ot-float-dragging, body.ot-float-dragging * { cursor: grabbing !important; 
 .ot-bounded { max-height: min(70vh, 720px); overflow: auto; }
 .ot-bounded thead th { position: sticky; top: 0; z-index: 1; background: var(--set-page); }
 
-/* Kentucky AI Teams: the "Team" pill on a shared project's canvas (TeamShareButton.jsx) */
+/* Teams: the "Team" pill on a shared project's canvas (TeamShareButton.jsx) */
 .ot-team-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--ink-faint); color: var(--ink-muted); font: 500 12.5px/1.4 var(--f-body); white-space: nowrap; }
 .ot-team-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-faint); }
 .ot-team-dot.is-live { background: var(--c-positive, #2f9a5b); }

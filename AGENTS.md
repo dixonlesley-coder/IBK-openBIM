@@ -1,4 +1,4 @@
-# Working on OpenTakeoff
+# Working on IBK-openBIM
 
 Notes for people and coding agents contributing to this repository.
 
@@ -10,39 +10,14 @@ Notes for people and coding agents contributing to this repository.
 - `e2e/` — browser scripts (Playwright) against a running app.
 - `scripts/` — developer tools and the Node unit suites (`scripts/test_*.mjs`).
 
-## Free and paid
+## Local-first AI and reading architecture
 
-This repository is the free, locally run app. Paid features run on Kentucky AI's servers and are reached only
-through the signed-in Kentucky AI account (`backend/kentucky_ai.py`, OAuth). Keep that line where it is:
+This repository is the locally run IBK-openBIM app (AGPL-3.0-only). All AI, plan indexing, spec indexing, vision models, and Google Drive backup run directly on the user's computer using the user's own Google Gemini (Vertex AI / `agy` / `gcloud` / OAuth PKCE) or Claude (`claude auth login`) sign-in (`backend/ai_features.py`, `backend/google_ai_account.py`, `backend/cli_auth_bridge.py`). Keep these invariants intact:
 
-- The app loses nothing the open-source OpenTakeoff app reads for free (owner, 2026-11-24). Opening, rendering, page
-  counts and sizes, uploads, exports and the manual tools (snapping to linework, Symbol Sweep, line trace, One-click's
-  flood, counts, areas, markups) are free, and so is what the open-source app reads: page text, search, sheet numbers,
-  the printed scale, the sheet graph with find_schedule and resolve_tag, room-finish schedules, room numbers and drawn
-  door swings, the Doors Suite's door schedule and door hardware sets (spec 08 71 00), read in the browser by the open-source
-  `frontend/src/lib/os/doorSuite.ts` as the open-source app does (owner 2026-12-01: doors only; window schedules, wall-type
-  legends, floor finishes, other trades' schedules and the rest of the spec books stay paid), the on-device text reader (Read page text / Read picture text: `frontend/src/lib/os/ocr` in the browser,
-  models from `backend/os_models`) and Find more doors (the door model on this computer, `backend/door_detect.py`). Without the Plan Indexer those come from `backend/os_reading.py`, which runs the open-source code itself
-  (`frontend/src/lib/os`, verbatim, through `mcp/scripts/os_read_cli.mjs`); never add Plan Indexer or private reader code
-  to that path. Everything beyond it (the index pass, sheet titles, every trade's schedules, legends, drawn-run reads,
-  the server's OCR, placed doors and walls, the project record, spec books, the hosted door model) goes through
-  `backend/plan_reading.py` (`require()`). Route new paid readers through `pdfdoc` or that gate.
-- The sheet graph, the project record and spec books come from the Plan Indexer client
-  (`backend/plan_indexer_client.py`); Kentucky AI models and Teams go through
-  `kentucky_ai.call(...)`.
-- The Plan Indexer's own code (its page readers, the former test stand-in, the reading engines) does not live in this
-  repository: the app calls it through its API only, and the tests replay its recorded answers
-  (`backend/tests/served_answers.py`). `scripts/paid_code_removed.txt` lists what was removed and
-  `scripts/check_paid_code.py` (CI, `backend/tests/test_paid_code_removed.py`) fails if any of it comes back.
-- The MCP server serves every tool of the open-source server with its own arguments (`mcp/app/oscompat.js`, pinned list
-  `mcp/app/os_tools.json`); `docs/MCP_PARITY.md` is the comparison (`npm run parity --prefix mcp -- --os <checkout>`) and
-  `mcp/test/os_parity.e2e.test.mjs` fails when one is missing or refuses on a free account.
-- Free plan reading is the open-source app's own readers (`backend/os_reading.py` over `frontend/src/lib/os`, copied
-  verbatim from the pre-1.0 open-source app, commit `bcabadca`); keep them verbatim and Premium's adaptations outside `lib/os`.
-- No AI provider keys in the app: in-app AI runs on Kentucky AI models with the sign-in token only (no pasted key). A
-  person's own AI subscription works through the MCP server.
-- A paid feature without access raises `kentucky_ai.PaidFeatureLocked`; the API answers 402
-  `paid_feature_locked` and the UI shows `PaidFeatureLocked`. Never degrade silently to a smaller answer.
+- Zero external marketplace or proprietary platform billing dependencies (`scripts/check_no_kentucky_ai.py` enforces this in CI).
+- Free plan reading uses the on-device readers (`backend/os_reading.py` over `frontend/src/lib/os`, through `mcp/scripts/os_read_cli.mjs`, plus `backend/local_plan_indexer.py` and `backend/local_spec_indexer.py`). Keep upstream `frontend/src/lib/os` verbatim and adaptations outside `lib/os`.
+- `scripts/paid_code_removed.txt` lists legacy proprietary reader files that stay out of this repository; `scripts/check_paid_code.py` (CI, `backend/tests/test_paid_code_removed.py`) fails if any of them come back.
+- The MCP server serves every tool of the open-source server with its own arguments (`mcp/app/oscompat.js`, pinned list `mcp/app/os_tools.json`); `docs/MCP_PARITY.md` is the comparison (`npm run parity --prefix mcp -- --os <checkout>`) and `mcp/test/os_parity.e2e.test.mjs` fails when one is missing.
 - Never add API keys, service tokens or private hostnames to the app.
 
 ## Docs and pictures

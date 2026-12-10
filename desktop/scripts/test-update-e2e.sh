@@ -52,8 +52,8 @@ build 0.1.1
 cp "$T/opentakeoff-0.1.0" "$T/install/opentakeoff"
 
 echo "== sign 0.1.1 and publish latest.json on http://127.0.0.1:$PORT"
-cp "$T/opentakeoff-0.1.1" "$T/serve/OpenTakeoff_0.1.1_amd64.AppImage"
-(cd "$TAURI_DIR" && cargo tauri signer sign -f "$T/keys/test.key" -p "" "$T/serve/OpenTakeoff_0.1.1_amd64.AppImage" >/dev/null)
+cp "$T/opentakeoff-0.1.1" "$T/serve/IBK-openBIM_0.1.1_amd64.AppImage"
+(cd "$TAURI_DIR" && cargo tauri signer sign -f "$T/keys/test.key" -p "" "$T/serve/IBK-openBIM_0.1.1_amd64.AppImage" >/dev/null)
 python3 "$ROOT/desktop/scripts/make_update_manifest.py" --version 0.1.1 --base-url "http://127.0.0.1:$PORT" \
   --notes "local e2e" --out "$T/serve/latest.json" "$T/serve"
 if curl -s -o /dev/null "http://127.0.0.1:$PORT/"; then echo "port $PORT is already in use"; exit 1; fi
@@ -88,7 +88,7 @@ import -window root "$T/1-update-available.png"
 sha256sum "$T/home/workspace/projects/$PID/project.json" | cut -d' ' -f1 > "$T/before.sha"
 # The banner sits at the bottom right of the 1440x900 window: click its "Restart to update" link.
 xdotool mousemove "${CLICK_X:-1262}" "${CLICK_Y:-871}" click 1
-for i in $(seq 120); do grep -q "OpenTakeoff 0.1.1 starting" "$LOG" 2>/dev/null && break; sleep 1; done
+for i in $(seq 120); do grep -q "IBK-openBIM 0.1.1 starting" "$LOG" 2>/dev/null && break; sleep 1; done
 for i in $(seq 90); do [ "$(grep -c 'Application startup complete' "$T/home/logs/backend.log" 2>/dev/null)" -ge 1 ] && break; sleep 1; done
 sleep 8
 import -window root "$T/2-after-update.png"
@@ -110,11 +110,11 @@ echo "== results"
 cat "$T/home/logs/desktop.log"
 fail=0
 check() { if eval "$1"; then echo "ok   $2"; else echo "FAIL $2"; fail=1; fi; }
-check 'grep -q "OpenTakeoff 0.1.0 starting" "$T/home/logs/desktop.log"' "0.1.0 started"
+check 'grep -q "IBK-openBIM 0.1.0 starting" "$T/home/logs/desktop.log"' "0.1.0 started"
 check 'grep -q "update 0.1.1 downloaded and verified" "$T/home/logs/desktop.log"' "0.1.1 found, downloaded and signature-verified"
 check 'grep -q "installing update 0.1.1" "$T/home/logs/desktop.log"' "installed only after Restart to update was clicked"
 check 'cmp -s "$T/install/opentakeoff" "$T/opentakeoff-0.1.1"' "the installed binary is now 0.1.1"
-check 'grep -q "OpenTakeoff 0.1.1 starting" "$T/home/logs/desktop.log"' "0.1.1 started after the restart"
+check 'grep -q "IBK-openBIM 0.1.1 starting" "$T/home/logs/desktop.log"' "0.1.1 started after the restart"
 check '[ -s "$T/before.sha" ] && cmp -s "$T/before.sha" "$T/after.sha"' "the workspace project is unchanged"
 check 'grep -q "Kept across the update" <(grep -h "" "$T"/home/workspace/projects/*/project.json)' "the project is still in the workspace"
 check 'grep -q "server stopped (graceful)" "$T/home/logs/backend.log.1"' "the old server stopped gracefully before the install"

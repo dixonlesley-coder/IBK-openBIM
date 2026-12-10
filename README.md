@@ -1,34 +1,31 @@
 <div align="center">
 
-<img src="docs/img/workflow/electrical-hero.gif" alt="The in-app Assistant placing electrical fixtures and conduit runs on a real public bid sheet (Mt. Orab Medical Office Building, E1.1) in the OpenTakeoff desktop app" width="100%">
+<img src="docs/img/workflow/electrical-hero.gif" alt="The in-app Assistant placing electrical fixtures and conduit runs on a real public bid sheet (Mt. Orab Medical Office Building, E1.1) in the IBK-openBIM desktop app" width="100%">
 <br><sub>Real run, not a mock-up: the Assistant taking off electrical on a public bid set. Idle frames cut.</sub>
 
-<h3>Measure plans, build estimates, send bids.<br>Let AI from the marketplace read the drawings when you want it.</h3>
+<h3>Measure plans, take off MEP &amp; 3D BIM, build estimates, send bids.<br>Powered locally on your computer with your own Google Gemini or Claude sign-in.</h3>
 
 <p>
-<a href="https://kentucky-ai.com/download/"><img src="https://img.shields.io/badge/Download-Windows_·_macOS_·_Linux-0078D4?style=for-the-badge" alt="Download for Windows, macOS or Linux"></a>
-&nbsp;
-<a href="https://app.kentucky-ai.com"><img src="https://img.shields.io/badge/Free_Kentucky_AI_account-1f7f86?style=for-the-badge" alt="Create a free Kentucky AI account"></a>
+<a href="https://github.com/dixonlesley-coder/IBK-openBIM/releases/latest"><img src="https://img.shields.io/badge/Download-Windows_·_macOS_·_Linux-0078D4?style=for-the-badge" alt="Download for Windows, macOS or Linux"></a>
 &nbsp;
 <a href="#your-ai-agent"><img src="https://img.shields.io/badge/npx_opentakeoff--mcp-0e1a2e?style=for-the-badge&logo=npm&logoColor=62d4dc" alt="Run the MCP server"></a>
 </p>
 
 <p>
-<a href="https://github.com/Kentucky-ai/opentakeoff/stargazers"><img src="https://img.shields.io/github/stars/Kentucky-ai/opentakeoff?style=flat&logo=github&label=stars&color=62d4dc" alt="GitHub stars"></a>
-<a href="https://github.com/Kentucky-ai/opentakeoff/releases/latest"><img src="https://img.shields.io/github/v/release/Kentucky-ai/opentakeoff?filter=v*&label=release&color=62d4dc" alt="Latest release"></a>
+<a href="https://github.com/dixonlesley-coder/IBK-openBIM/stargazers"><img src="https://img.shields.io/github/stars/dixonlesley-coder/IBK-openBIM?style=flat&logo=github&label=stars&color=62d4dc" alt="GitHub stars"></a>
+<a href="https://github.com/dixonlesley-coder/IBK-openBIM/releases/latest"><img src="https://img.shields.io/github/v/release/dixonlesley-coder/IBK-openBIM?filter=v*&label=release&color=62d4dc" alt="Latest release"></a>
 <a href="https://www.npmjs.com/package/opentakeoff-mcp"><img src="https://img.shields.io/npm/dm/opentakeoff-mcp?label=npm%20downloads&color=62d4dc" alt="npm downloads"></a>
-<a href="https://github.com/Kentucky-ai/opentakeoff/graphs/contributors"><img src="https://img.shields.io/github/contributors/Kentucky-ai/opentakeoff?color=62d4dc" alt="Contributors"></a>
+<a href="https://github.com/dixonlesley-coder/IBK-openBIM/graphs/contributors"><img src="https://img.shields.io/github/contributors/dixonlesley-coder/IBK-openBIM?color=62d4dc" alt="Contributors"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-0e1a2e.svg" alt="License: AGPL-3.0"></a>
-<img src="https://img.shields.io/badge/languages-EN_·_ES_·_FR-0e1a2e.svg" alt="Languages: English, Spanish, French">
+<img src="https://img.shields.io/badge/languages-EN_·_ID_·_ES_·_FR-0e1a2e.svg" alt="Languages: English, Indonesian, Spanish, French">
 </p>
 
 <p>
 <a href="#models-that-read-the-drawings"><b>Models</b></a> ·
 <a href="#estimating-and-bidding"><b>Estimating &amp; bidding</b></a> ·
-<a href="#the-marketplace"><b>Marketplace</b></a> ·
+<a href="#ai-sign-in-and-local-indexing"><b>AI &amp; Indexing</b></a> ·
 <a href="#your-ai-agent"><b>Your AI agent</b></a> ·
 <a href="#everything-in-the-box"><b>Features</b></a> ·
-<a href="#free-and-what-runs-on-kentucky-ai"><b>Pricing</b></a> ·
 <a href="#install"><b>Install</b></a> ·
 <a href="#contributing"><b>Contributing</b></a>
 </p>
@@ -40,8 +37,7 @@
 ## What it does
 
 A **takeoff** is the measuring every construction bid starts with: how much wall, how much floor, how many doors and
-fixtures, on which sheet, at what scale. OpenTakeoff does that job, and the estimate that follows it, on your own
-computer.
+fixtures, on which sheet, at what scale. IBK-openBIM does that job — across architectural, structural, and MEP trades with a 3D BIM / IFC4 viewer — and the estimate that follows it, on your own computer.
 
 ## See it run: one bid, five trades
 
@@ -86,12 +82,10 @@ estimate and the proposal. Prices are placeholders and idle frames are cut.
 
 ## Models that read the drawings
 
-OpenTakeoff has a **model marketplace**, and we ship new models to it constantly. Add a model once, and the whole
-team and your AI agent can call it. Each model finds things on your plans for you, reads the schedules and legends
-that go with them, and hands you a screen built for what it found. Finds land as suggestions: nothing is counted
-until you keep it, and anything in a plan's existing (E) area is left out of the new work.
-
-Here are three of them:
+IBK-openBIM includes **on-device readers and built-in multimodal vision** powered by your own Google Gemini (Vertex AI)
+or Claude sign-in. Each reader finds things on your plans, reads the schedules and legends that go with them, and hands
+you a screen built for what it found. Finds land as suggestions: nothing is counted until you keep it, and anything in
+a plan's existing (E) area is left out of the new work.
 
 ### Walls
 
@@ -102,7 +96,7 @@ set the wall height for wall area, and anything the legend can't type waits for 
 
 ### Doors
 
-<p align="center"><img src="docs/img/app/doors.webp" alt="OpenTakeoff on a real floor plan: every door's swing in its hardware set's colour, matched to the door schedule" width="100%"></p>
+<p align="center"><img src="docs/img/app/doors.webp" alt="IBK-openBIM on a real floor plan: every door's swing in its hardware set's colour, matched to the door schedule" width="100%"></p>
 
 Every swing on the plan in its **hardware set's colour**, matched row by row to the door schedule. Openings, frames
 and leaves count separately, and each door's card shows its schedule row, its elevation and its hardware.
@@ -112,10 +106,7 @@ and leaves count separately, and each door's card shows its schedule row, its el
 <p align="center"><img src="docs/img/app/windows.webp" alt="The Windows panel on a real plan: each window boxed in its mark's colour, matched to the window schedule" width="100%"></p>
 
 Each window boxed in its **mark's colour** and matched to the window schedule: size, sill and head, how it opens, and
-how sure the model is. A low-confidence find is asked about, never quietly counted.
-
-**…and more every week.** Browse every model, with pictures of what each one gives you, in the
-[Kentucky AI marketplace](https://app.kentucky-ai.com).
+how sure the detector is. A low-confidence find is asked about, never quietly counted.
 
 <details>
 <summary><b>Each find has its own card</b></summary>
@@ -140,27 +131,21 @@ The takeoff flows straight into the estimate, and the estimate into the bid, in 
 | **Bid board** | Bid dates, what's been sent, and what was won and lost. Bid invites from your mailbox land here with a one-click *Start a new job* |
 | **Addenda & RFIs** | Record an addendum and see which sheet replaced which, matched by sheet number. Send RFIs and file the replies to the job |
 
-## The marketplace
+## AI sign-in and local indexing
 
-OpenTakeoff plugs into the **[Kentucky AI marketplace](https://kentucky-ai.com)**: models, LLMs and extensions for
-construction, from Kentucky AI and from partners.
+IBK-openBIM runs 100% locally on your computer with zero third-party platform subscriptions or per-call fees:
 
-- **Add what you need.** Drawing models, the Plan Indexer, language models for the Assistant, mail and team
-  extensions. The company owner adds them once, and every teammate and your AI agent can use them.
-- **Pay per use, never a surprise.** There's no subscription. Every run tells you its price first, and you set a
-  monthly limit.
-- **New models all the time.** We and our partners ship new ones constantly. Each one has a page with pictures of
-  exactly what it gives you.
-- **Sell your own.** Built a model or an extension? [List it](https://kentucky-ai.com/#contact) and get paid each time
-  it runs.
+- **1-Click Google Gemini & Claude Sign-In.** Connect your existing Google account (Gemini via Vertex AI or local `agy`/`gcloud` CLI) or Claude (`claude auth login`) in **Settings → Account & AI** — no raw API keys required.
+- **Local Plan & Spec Indexer.** Reads what the plans say and draw (sheet numbers and titles, search, printed scales, schedules, legends, room tags, callouts, revisions, and CSI spec books) locally on your machine.
+- **Built-in Vision & Google Drive Backup.** Multimodal drawing analysis (floor, door, wall, window, plan reading) and optional Google Drive workspace backup use your own signed-in Google or Claude account directly.
 
 ## Your AI agent
 
 <p align="center"><img src="docs/img/workflow/4-electrical-assistant.webp" alt="An agent working on E1.1: the banner reads Your AI agent is working, 241 suggestions wait for review, and the chat lists every tool call" width="100%"></p>
 <p align="center"><sub>241 suggestions waiting as pencil on E1.1: nothing counts until you keep it.</sub></p>
 
-OpenTakeoff's MCP server connects **Claude Code, Codex, Cursor, Claude Desktop, ChatGPT** or any MCP client to the
-OpenTakeoff app on your computer: all 188 of the Assistant's tools, under the same guards. Your agent runs on your own AI
+IBK-openBIM's MCP server connects **Google Antigravity, Claude Code, Codex, Cursor, Claude Desktop, ChatGPT** or any MCP client to the
+IBK-openBIM app on your computer: all 227+ of the Assistant's tools, under the same guards. Your agent runs on your own AI
 subscription and we charge nothing for it. What it draws lands as pencil for your review, and estimate changes wait for
 your approval in the app.
 
@@ -207,8 +192,8 @@ kept.
 </td>
 <td valign="top">
 
-**👥 Work as a team**<br>
-Share projects in real time, with every edit attributed and reviewable.
+**🧊 MEP &amp; 3D BIM (IFC4)**<br>
+Mechanical, electrical, plumbing &amp; fire protection specialty takeoff, clash detection, and bidirectional IFC4 3D models.
 
 </td>
 <td valign="top">
@@ -221,44 +206,17 @@ Plans, projects and prices stay on your computer. Nothing leaves it unless you s
 <tr>
 <td colspan="3" align="center">
 
-**🌐 In your language: English · Español · Français.** The whole app is translated, and you switch language in
-Settings.
+**🌐 In your language: English · Bahasa Indonesia · Español · Français** (and more). Switch language in Settings.
 
 </td>
 </tr>
 </table>
 
-## Free, and what runs on Kentucky AI
-
-**Free on your computer, no account needed:**
-
-- opening plans and images, and every manual tool (measure, count, conditions, markups, scale);
-- estimates, bids, proposals, RFIs, exports, projects and libraries, including importing price lists, labour rates,
-  vendor quotes and material lists (PDF too);
-- connecting Gmail or Outlook, and reading and sending mail;
-- the door finder, which reads doors from the drawing's own linework, free and open source;
-- the MCP server for your own AI agent.
-
-**Pay as you go on a [Kentucky AI](https://app.kentucky-ai.com) account.** The account is free to create. You keep a
-card on file and set a monthly limit.
-
-| Feature | What it adds |
-| --- | --- |
-| **Plan Indexer** | Reads what the plans say and draw: sheet numbers and titles, search, printed scales, schedules, legends, room tags, callouts, revisions and spec books |
-| **Model marketplace** | A growing library of models that read drawings, with new ones shipping all the time. Add one and your whole team and your AI agent can use it. Billed per use, and every run tells you the price first |
-| **AI models** | The Assistant and automatic takeoffs, on the language model you choose (Claude, GPT, Gemini, DeepSeek, Kimi and more) |
-| **Job mail** | Reads job mail from your connected mailbox: triage and auto-import of bid invites |
-| **Teams** | Real-time project sharing through the Kentucky AI relay |
-
-The company owner turns features on, and every team member can then use them. Where a feature is off, the app shows
-an "Add" card in its place; it never quietly gives you a smaller answer.
-
 ## Install
 
-**Windows, macOS (Apple silicon and Intel) and Linux:** [download it from kentucky-ai.com](https://kentucky-ai.com/download/)
-or take the installer for your system from the [latest release](https://github.com/Kentucky-ai/opentakeoff/releases/latest)
-(`-setup.exe` / `.msi`, `.dmg`, `.AppImage` / `.deb`). It updates itself. The Windows build is signed by Kentucky AI;
-the macOS build is waiting on Apple notarization, so macOS may warn the first time you open it.
+**Windows, macOS (Apple silicon and Intel) and Linux:** take the installer for your system from the
+[latest release](https://github.com/dixonlesley-coder/IBK-openBIM/releases/latest)
+(`-setup.exe` / `.msi`, `.dmg`, `.AppImage` / `.deb`). It updates itself directly from GitHub Releases.
 
 **Your AI agent:** `npx -y opentakeoff-mcp` (see [above](#your-ai-agent)).
 
@@ -281,26 +239,19 @@ required because the image-text reader has no build for 3.13 or later yet.
 
 </details>
 
-## Privacy: what OpenTakeoff sends
+## Privacy: what IBK-openBIM sends
 
-The desktop app checks for updates about once a day. It asks the Kentucky AI platform first and falls back to GitHub.
-It sends:
+The desktop app checks GitHub Releases for updates about once a day (and every 6 hours while running). It sends
+nothing from your plans, projects, estimates or prices.
 
-- an **anonymous install ID**: a random UUID made on first launch, not tied to anything you made;
-- the **app version**;
-- your **operating system and CPU**;
-- the **update channel**.
-
-It sends nothing from your plans, projects, estimates or prices.
-
-To turn it off, go to *Settings → Account & AI → What OpenTakeoff sends*. Updates work the same either way.
+To adjust optional update settings, go to *Settings → Account & AI*. Updates work the same either way.
 
 ## How it's built
 
 | Part | What it is |
 | --- | --- |
-| `backend/` | FastAPI on Python 3.12: projects as JSON files in a local workspace folder, the takeoff engines, the readers |
-| `frontend/` | React 19 + Vite: the takeoff canvas, estimates, the Assistant |
+| `backend/` | FastAPI on Python 3.12: projects as JSON files in a local workspace folder, the takeoff & MEP engines, local readers |
+| `frontend/` | React 19 + Vite: the takeoff canvas, 3D IFC viewer, estimates, the Assistant |
 | `desktop/` | The Tauri app that bundles both |
 | `mcp/` | The MCP server for AI agents, and the shared JavaScript engines |
 
@@ -319,26 +270,26 @@ vendor price books, real company or person names, and credentials out of the rep
 [CONTRIBUTING.md](CONTRIBUTING.md) (how to open issues and pull requests), [GOVERNANCE.md](GOVERNANCE.md) (the project's rules), [SUPPORT.md](SUPPORT.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). If you find a security issue, please
 report it privately ([SECURITY.md](SECURITY.md)).
 
-<a href="https://github.com/Kentucky-ai/opentakeoff/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=Kentucky-ai/opentakeoff" alt="The people who have contributed to OpenTakeoff">
+<a href="https://github.com/dixonlesley-coder/IBK-openBIM/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=dixonlesley-coder/IBK-openBIM" alt="The people who have contributed to IBK-openBIM">
 </a>
 
 ## Star history
 
-<a href="https://star-history.com/#Kentucky-ai/opentakeoff&Date">
+<a href="https://star-history.com/#dixonlesley-coder/IBK-openBIM&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Kentucky-ai/opentakeoff&type=Date&theme=dark">
-    <img src="https://api.star-history.com/svg?repos=Kentucky-ai/opentakeoff&type=Date" alt="OpenTakeoff's GitHub stars over time" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=dixonlesley-coder/IBK-openBIM&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=dixonlesley-coder/IBK-openBIM&type=Date" alt="IBK-openBIM's GitHub stars over time" width="100%">
   </picture>
 </a>
 
 ## License
 
-OpenTakeoff is free software under the [GNU Affero General Public License v3](LICENSE). Copyright © 2026 Kentucky AI.
+IBK-openBIM is free software under the [GNU Affero General Public License v3](LICENSE).
 Third-party components keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 <div align="center">
 <br>
 <img src="docs/img/brand/scan-star.svg" alt="" width="48"><br>
-<sub>Made by <a href="https://kentucky-ai.com">Kentucky AI</a>. If OpenTakeoff saves you a takeoff, a ⭐ helps others find it.</sub>
+<sub>If IBK-openBIM saves you a takeoff, a ⭐ helps others find it.</sub>
 </div>

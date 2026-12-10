@@ -1030,7 +1030,7 @@ def _raw_rows(t: dict) -> list[dict]:
             # the GC reads what a markup is, never the company's own name for it (e2e 2026-10-31)
             name = _CLIENT_STEP.get(step.get("id")) or ("Sales tax" if step["kind"] == "tax" else None)
             if step["kind"] == "tax" and "tax" in str(step.get("name") or "").lower():
-                name = " ".join(str(step["name"]).split())[:60]      # "Kentucky sales tax", as the company named it
+                name = " ".join(str(step["name"]).split())[:60]      # e.g. "State sales tax", as named
             if not name:
                 if other is None:
                     other = _row("Other markups", 0.0)
@@ -1145,7 +1145,7 @@ def _reconcile(rows: list[dict], bid_total: float) -> list[dict]:
 
 def _labelled(rows: list[dict], currency="USD") -> list[dict]:
     """Each row's printed label: its percent and what it is a percent of, where that checks to the cent. A sales tax
-    always states its rate and basis (the estimator's proposals do: "Kentucky sales tax (6% on materials)"): one taken
+    always states its rate and basis (e.g. "State sales tax (6% on materials)"): one taken
     of material COST, which the page never prints, says so instead of a percent of the printed figure."""
     present = [x["section"] for x in rows if x["section"]]
     for i, r in enumerate(rows):

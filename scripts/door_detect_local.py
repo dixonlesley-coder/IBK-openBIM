@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""A reference door detector on CPU: the same predict contract as deploy/modal/door_detect_app.py (what the Kentucky AI
-platform hosts for POST /api/ka/v1/models/<slug>/predict), for checking a platform deployment or the model locally. The pinned model file is checked against the sha256 in
-backend/door_detect_settings.json before it is served.
+"""A reference door detector on CPU: serves the local /predict endpoint contract for door detection.
+The pinned model file is checked against the sha256 in backend/door_detect_settings.json before it is served.
 
     OTP_DOOR_MODEL_PATH=door-detector-r4-medium-fp32.onnx OTP_DOOR_DETECT_KEY=<a key you choose> \\
         python scripts/door_detect_local.py --port 8090

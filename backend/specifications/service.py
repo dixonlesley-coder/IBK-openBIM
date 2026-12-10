@@ -37,20 +37,17 @@ def _metadata_page(reply, field, rows, *, offset, total):
 
 
 def index(project_id,source_sha256):
-    """A spec book is read by the Plan Indexer (kind=specs), a paid Kentucky AI feature: the source is sent once and
-    its evidence generation is published here. Without the Plan Indexer the intake says so (state "locked")."""
+    """A spec book is read locally by the Plan Indexer (kind=specs): the source is parsed once and
+    its evidence generation is published here."""
     row,_=storage.source(project_id,source_sha256)
-    import kentucky_ai
     import plan_indexer_client
     from . import intake
-    intake.progress(project_id,source_sha256,state='running',stage='plan_indexer',message='Sent to the Plan Indexer')
+    intake.progress(project_id,source_sha256,state='running',stage='plan_indexer',message='Indexing specification')
     result=plan_indexer_client.index_specs(project_id,storage.root(project_id).parent,[row])
     if result['state']=='locked':
         intake.progress(project_id,source_sha256,state='locked',stage='plan_indexer',message=result['message'])
         return {'state':'locked','feature':'plan_indexer','message':result['message']}
-    if result['state']=='error' and result.get('code') in kentucky_ai.MONEY_REFUSALS:
-        # the company's monthly spending limit (or its card) stopped the job: the platform's own words, whole, and no
-        # exception class in front of them (e2e 2026-11-25: "Indexing stopped · RuntimeError: This would go over ...")
+    if result['state']=='error' and result.get('code') in ('spend_limit','payment_required'):
         intake.progress(project_id,source_sha256,state='error',stage='plan_indexer',message=result['message'])
         return {'state':'error','code':result['code'],'message':result['message']}
     if result['state']=='error':

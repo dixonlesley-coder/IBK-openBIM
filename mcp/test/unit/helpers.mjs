@@ -10,23 +10,20 @@ import { snapshot } from "../../app/catalog.js";
 export const tempHome = () => mkdtempSync(join(tmpdir(), "otp-mcp-unit-"));
 
 /** A stand-in for AppClient: tools() answers the snapshot, runTool() answers from `answers[name]` (fn or value). */
-export function fakeApp({ answers = {}, tools = snapshot().tools, kaConnected = false, downloads = {}, down = false } = {}) {
-  // answers.__ka(method, path, body, opts): the app's /api/mcp/ka/tools and /api/mcp/ka/call
+export function fakeApp({ answers = {}, tools = snapshot().tools, downloads = {}, down = false } = {}) {
   const calls = [];
   return {
     calls,
     async status() { return { app_found: !down, connected: !down, acting_for: "Fictional Estimator" }; },
-    async tools() { if (down) throw new Error("The OpenTakeoff app isn't running here"); return { tools }; },
+    async tools() { if (down) throw new Error("The IBK-openBIM app isn't running here"); return { tools }; },
     async runTool(name, projectId, args) {
       calls.push({ name, projectId, args });
-      if (down) throw new Error("The OpenTakeoff app isn't running here");
+      if (down) throw new Error("The IBK-openBIM app isn't running here");
       const a = answers[name];
       return typeof a === "function" ? a(args, projectId) : (a ?? { is_error: false, json: { ok: true, tool: name } });
     },
     async request(method, path, body) {
       calls.push({ method, path, body });
-      if (path === "/api/mcp/ka/status") return { connected: kaConnected };
-      if (path.startsWith("/api/mcp/ka/") && answers.__ka) return answers.__ka(method, path, body, arguments[3] || {});
       throw new Error(`unexpected request ${method} ${path}`);
     },
     async download(path) { calls.push({ download: path }); return downloads[path] ?? Buffer.from("PK\u0003\u0004fictional"); },
@@ -36,8 +33,7 @@ export function fakeApp({ answers = {}, tools = snapshot().tools, kaConnected = 
 export async function connect(opts = {}) {
   const home = opts.home ?? tempHome();
   const env = { OPENTAKEOFF_HOME: home, ...(opts.env || {}) };
-  const server = buildServer({ env, client: opts.client ?? fakeApp(), staged: opts.staged ?? true, kentucky: opts.kentucky,
-    fetchImpl: opts.fetchImpl, kaPollS: opts.kaPollS ?? 0 });
+  const server = buildServer({ env, client: opts.client ?? fakeApp(), staged: opts.staged ?? true, fetchImpl: opts.fetchImpl });
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "unit", version: "0" });
   const changed = [];

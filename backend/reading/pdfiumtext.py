@@ -1,4 +1,4 @@
-# Ported from Kentucky AI research opentakeoff/bakeoff/pdfiumtext.py @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+# Ported from upstream research opentakeoff/bakeoff/pdfiumtext.py @ e019c60 (Apache-2.0). Provenance: untagged.
 """The table reader's reading of a page through PDFium (pypdfium2: BSD-3-Clause and Apache-2.0).
 
 The reader used to read words, pictures and paths through PyMuPDF, which is licensed under the AGPL-3.0 (or

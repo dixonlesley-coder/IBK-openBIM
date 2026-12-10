@@ -1,6 +1,6 @@
 # Releasing the desktop app
 
-Releases are built by `.github/workflows/release.yml` in the **public** repository (`Kentucky-ai/opentakeoff`,
+Releases are built by `.github/workflows/release.yml` in the **public** repository (`dixonlesley-coder/IBK-openBIM`,
 where Actions minutes are free; in any other repository every job is skipped). Installers and the updater
 manifests are published on GitHub Releases. No paid certificates are needed: builds are unsigned on macOS, and on
 Windows until SignPath Foundation signs them; updates are always signed with the updater key.
@@ -19,13 +19,13 @@ Supported: Windows 10/11 x64, macOS 14+ (both architectures), Linux with glibc 2
 ## What goes into an artifact (the macOS app ships as its DMG)
 
 Release and CI artifacts carry the installers only: `.dmg` on macOS (and the updater's `.app.tar.gz`, a single archive),
-`.msi` / `-setup.exe` on Windows, `.AppImage` / `.deb` on Linux. **Never upload the loose `OpenTakeoff.app` folder.**
+`.msi` / `-setup.exe` on Windows, `.AppImage` / `.deb` on Linux. **Never upload the loose `IBK-openBIM.app` folder.**
 `actions/upload-artifact` zips it without hidden folders, symlinks or permissions, so the downloaded app crashed on
 start (the bundled Python keeps `PIL/.dylibs` in a hidden folder: "libtiff missing", founder retest 2026-11-28). The DMG
 keeps everything. If an app ever has to travel as a zip, archive it the way Finder does:
 
 ```bash
-ditto -c -k --keepParent OpenTakeoff.app OpenTakeoff.app.zip     # not zip -r, not an artifact of the bare folder
+ditto -c -k --keepParent IBK-openBIM.app IBK-openBIM.app.zip     # not zip -r, not an artifact of the bare folder
 ```
 
 `desktop/scripts/check_artifacts.py` fails the build when a folder about to be uploaded holds a loose `.app`
@@ -70,15 +70,15 @@ Until both halves are in place:
 
 ## Cutting a stable release
 
-1. Set the new version in `desktop/src-tauri/tauri.conf.json` (`"version": "0.2.0"`), and in
+1. Set the new version in `desktop/src-tauri/tauri.conf.json` (`"version": "1.4.0"`), and in
    `desktop/src-tauri/Cargo.toml` to keep them aligned. Merge to `main`; that push publishes a beta of the next
-   patch (`0.2.1-beta.N`).
+   patch (`1.4.1-beta.N`).
 2. Tag that commit and push the tag:
    ```bash
-   git tag v0.2.0 && git push origin v0.2.0
+   git tag v1.4.0 && git push origin v1.4.0
    ```
-   The tag must match the version exactly. Tags with a suffix (`v0.2.0-rc.1`) are refused.
-3. The workflow builds all platforms, creates release `v0.2.0` with the installers, `.sig` files and
+   The tag must match the version exactly. Tags with a suffix (`v1.4.0-rc.1`) are refused.
+3. The workflow builds all platforms, creates release `v1.4.0` with the installers, `.sig` files and
    `latest.json`, and marks it latest. Installed apps on the stable channel offer the update within 6 hours, or
    right away through *Check for updates…*.
 
@@ -87,11 +87,11 @@ version; with `beta` it publishes a beta from the chosen branch.
 
 ## What the app does
 
-- It checks 30 seconds after start and every 6 hours, plus on *OpenTakeoff → Check for updates…*.
-- *OpenTakeoff → Beta updates* (saved in `desktop.json`) adds the beta channel. Beta users get whichever of the
+- It checks 30 seconds after start and every 6 hours, plus on *IBK-openBIM → Check for updates…*.
+- *IBK-openBIM → Beta updates* (saved in `desktop.json`) adds the beta channel. Beta users get whichever of the
   newest stable and newest beta is higher.
 - An update is downloaded and verified in the background. Then the app shows a banner at the bottom right
-  ("Update available — OpenTakeoff X [Restart to update] [Later]"), enables the menu item *Restart to update to X*,
+  ("Update available — IBK-openBIM X [Restart to update] [Later]"), enables the menu item *Restart to update to X*,
   and shows a system notification. It never restarts by itself.
 - *Restart to update* does this, in order:
   1. leaves the current page inside the app (the canvas flushes a pending save);
@@ -106,9 +106,9 @@ version; with `beta` it publishes a beta from the chosen branch.
 
 **macOS** (no Apple Developer ID yet):
 
-- The first time, Control-click (right-click) OpenTakeoff in Applications → *Open* → *Open*.
+- The first time, Control-click (right-click) IBK-openBIM in Applications → *Open* → *Open*.
 - On macOS 15 and later (or if that is not offered): open the app once, then *System Settings → Privacy & Security*,
-  scroll to "OpenTakeoff was blocked…", choose *Open Anyway*, and confirm.
+  scroll to "IBK-openBIM was blocked…", choose *Open Anyway*, and confirm.
 - Updates installed by the app itself are not quarantined, so this is needed only once per manual download.
 
 **Windows** (until SignPath signs the installers):
@@ -118,8 +118,8 @@ version; with `beta` it publishes a beta from the chosen branch.
 
 **Linux**:
 
-- AppImage: `chmod +x OpenTakeoff_*.AppImage` and run it.
-- .deb: `sudo apt install ./OpenTakeoff_*.deb`.
+- AppImage: `chmod +x IBK-openBIM_*.AppImage` and run it.
+- .deb: `sudo apt install ./ibk-openbim_*.deb`.
 - The app needs a Secret Service keyring (GNOME Keyring or KWallet).
 
 ## Optional signing hooks (off until configured)

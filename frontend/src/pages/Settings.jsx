@@ -2,14 +2,13 @@
 // set's frame — a title block (who is signed in, the workspace, the look, the plan) and the sections as the page's own
 // index on the left (the canvas's pearl column), so a section is one click from any other. R1 owns the Company
 // section's contents (CompanyTab, SuitesCard); this frame and the other sections are R4's.
-//   #account-ai  FIRST: the Kentucky AI account (sign in / sign out, the company, "No key needed"), the AI model (the
-//             company's Marketplace LLMs) and connecting your own AI agent through MCP (components/AccountAiTab.jsx).
-//             There is no key in the app: everything runs through the signed-in account.
-//   #account  every seat: profile, theme, language (shared with the Kentucky AI account), my waste default, password.
+//   #account-ai  FIRST: Google (Gemini) & Claude sign-in, Gemini & Claude model choice, and connecting your own AI agent
+//             through MCP (components/AccountAiTab.jsx). No API keys are used.
+//   #account  every seat: profile, theme, language, my waste default, password.
 //   #company  admin seat: company profile + logo, estimating and proposal defaults
 //             (backend settings.py keys only — nothing here invents a setting).
 //   #contacts every seat: the GCs, subs and vendors the Inbox and projects name (pages/Contacts.jsx).
-//   #ai       what AI runs on (Kentucky AI; there is no key to add) and backups.
+//   #ai       what AI runs on (Google Gemini & Claude) and backups (Google Drive Backup + local backups).
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import Contacts from "./Contacts.jsx";
@@ -29,7 +28,6 @@ import { PageFrame, StatusMark } from "../components/set/index.js";
 import { sheetIndexItems } from "../lib/setupModel.js";
 import { useSetup } from "./Setup/setupStore.js";
 import { downloadWorkspace, formatBytes, pickSaveTarget } from "../lib/workspaceExport.js";
-import PaidFeatureLocked from "../components/PaidFeatureLocked.jsx";
 import { COMPANY_SECTIONS } from "./Setup/CompanyArea.jsx";
 import { scrollBehavior } from "../lib/motion.js";
 import { storageText } from "../lib/teamStatus.js";
@@ -71,7 +69,7 @@ function CompanyTab() {
   return <CompanyArea />;
 }
 
-// ── Kentucky AI Teams: seats, who you are to the team, and the team's shared projects to join (backend teams_api.py) ──────────
+// ── Teams: seats, who you are to the team, and the team's shared projects to join (backend teams_api.py) ──────────
 function TeamsSection() {
   const nav = useNavigate();
   const [t, setT] = useState(null);
@@ -170,20 +168,17 @@ function WorkspaceExportCard() {
   );
 }
 
-// ── Cloud Backup (paid add-on) ───────────────────────────────────────────────────────────
-// A nightly copy of the whole workspace on the company's Kentucky AI account (backend cloud_backup.py), and Back up now.
-// Offered, not hidden, when it is off: nothing leaves this computer unless it is on. Shows the last backup, the space used
-// against the quota, and, when a backup failed, what happened and when it tries again.
+// ── Google Drive Backup ──────────────────────────────────────────────────────────────────
+// Automatic nightly and on-demand workspace backups saved directly to "IBK-openBIM Backups" in the user's own
+// Google Drive (SHA-256 verified, encrypted in transit).
 const when = (t) => (t ? new Date(typeof t === "number" ? t * 1000 : t).toLocaleString(appLocale()) : "");
-// a Cloud Backup in a list: whose app uploaded it (the platform keeps each person's, so an owner sees teammates' too), then when
-// — "Pat · Nov 25, 2026, 4:46 PM", "You · …"; an older backup the platform names no one for is just its time
+const hourLabel = (h) => new Date(2026, 0, 1, Number(h) || 0, 0, 0).toLocaleTimeString(appLocale(), { hour: "numeric", minute: "2-digit" });
 const backupLabel = (b) => {
   const at = b.created ? new Date(b.created).toLocaleString(appLocale(), { dateStyle: "medium", timeStyle: "short" }) : "";
   return b.by ? `${b.by.you ? tx("You") : b.by.name} · ${at}` : at;
 };
 
 // ── Back up to my own folder (free, self-hosted; backend folder_backup.py) ─────────────────
-// Owner 2026-11-21: people can host it themselves for free, or pay for the hosted Cloud Backup (a Marketplace item).
 function FolderBackupCard() {
   const [s, setS] = useState(null);
   const [folder, setFolder] = useState("");
@@ -226,10 +221,11 @@ function FolderBackupCard() {
   );
 }
 
-function CloudBackupCard() {
+function CloudBackupCard({ onRestoreBackup = null }) {
   const [s, setS] = useState(null);
   const [err, setErr] = useState("");
-  const [locked, setLocked] = useState(null);
+  const [msg, setMsg] = useState("");
+  const [saving, setSaving] = useState(false);
   const load = () => api.cloudBackupStatus().then((v) => { setS(v); return v; }).catch((e) => { setErr(e.message); return null; });
   useEffect(() => { load(); }, []);
   useEffect(() => {
@@ -238,61 +234,126 @@ function CloudBackupCard() {
     return () => clearInterval(t);
   }, [s?.running, s?.phase]);
   async function backUp() {
-    setErr(""); setLocked(null);
+    setErr(""); setMsg("");
     try { await api.cloudBackupRun(); await load(); }
-    catch (e) { if (e.paidFeature) setLocked(e.paidFeature); else setErr(e.message); }
+    catch (e) { setErr(e.message); }
   }
-  if (!s) return err ? <Card id="set-cloud-backup" icon="archive" title={tx("Cloud Backup")}><Notice tone="danger" onClose={() => setErr("")}>{err}</Notice></Card> : null;
-  if (s.available === false) return null;           // a hosted workspace: its operator keeps the backups
-  const sub = tx("Every night your whole workspace is copied, checked and kept off-device. Restore from it below.");
-  if ((!s.active && s.mode !== "read_only") || locked) {
+  async function saveSchedule(patch) {
+    setSaving(true); setErr(""); setMsg("");
+    try {
+      const next = await api.cloudBackupSaveSettings({
+        enabled: patch.enabled ?? !!s?.enabled,
+        nightly_hour: patch.nightly_hour ?? (s?.nightly_hour ?? 2),
+        keep_count: s?.keep_count ?? 14,
+      });
+      setS((old) => ({ ...(old || {}), ...(next || {}), ...patch }));
+      setMsg(tx("Saved Google Drive Backup schedule."));
+    } catch (e) {
+      setErr(e.message);
+    }
+    setSaving(false);
+  }
+  const title = tx("Google Drive Backup");
+  const sub = tx("Backups are saved directly to \"IBK-openBIM Backups\" in your own Google Drive (SHA-256 verified, encrypted in transit). Restore from a backup below.");
+  if (!s) return err ? <Card id="set-cloud-backup" icon="archive" title={title}><Notice tone="danger" onClose={() => setErr("")}>{err}</Notice></Card> : null;
+  if (s.available === false) return null;
+  const readOnly = s.mode === "read_only";
+  const needsAuth = !readOnly && (s.needs_google_signin || s.needs_drive_scope || (!s.connected && !s.active));
+  if (needsAuth) {
     return (
-      <Card id="set-cloud-backup" icon="archive" title={tx("Cloud Backup")} sub={sub}>
-        <PaidFeatureLocked feature="cloud_backup" detail={locked || s.locked} compact />
-        <p className="ot-help" data-cloud-backup-locked=""><Tx k={"Cloud Backup is a paid add-on<0/>. Nothing leaves this computer unless it is on; Download everything and Restore from a file stay free."} c={[s.price ? ` — ${s.price}` : ""]} /></p>
+      <Card id="set-cloud-backup" icon="archive" title={title} sub={sub}>
+        <p style={{ margin: 0 }} data-cloud-backup-needs-auth="">
+          <span className="ot-badge is-warning">
+            {s.needs_drive_scope ? tx("Google Drive permission needed") : tx("Google sign-in needed")}
+          </span>
+        </p>
+        <p className="ot-help" style={{ margin: 0 }}>
+          {s.needs_drive_scope
+            ? tx("Reconnect your Google account in Account & AI to grant Google Drive file backup permission.")
+            : tx("Sign in with Google in Account & AI to save backups directly to your Google Drive. Download everything and Restore from a file always work locally.")}
+        </p>
+        <div>
+          <Link to="/settings#account-ai" className="ot-btn ot-btn-primary" data-cloud-backup-connect="">
+            {tx("Connect Google Drive in Account & AI")}
+          </Link>
+        </div>
+        {err && <Notice tone="danger" onClose={() => setErr("")}>{err}</Notice>}
       </Card>
     );
   }
-  const readOnly = s.mode === "read_only";
-  const usage = s.remote?.usage;
-  const pct = usage?.quota_bytes ? Math.min(100, Math.round((usage.used_bytes / usage.quota_bytes) * 100)) : null;
   const busy = s.running || ["preparing", "uploading", "verifying"].includes(s.phase);
   const prog = s.progress?.total ? Math.min(99, Math.floor((s.progress.sent / s.progress.total) * 100)) : null;
+  const folderName = s.folder_name || "IBK-openBIM Backups";
   return (
-    <Card id="set-cloud-backup" icon="archive" title={tx("Cloud Backup")} sub={sub}>
+    <Card id="set-cloud-backup" icon="archive" title={title} sub={sub}>
       {readOnly && <Notice tone="warn"><span data-cloud-backup-readonly="">{s.read_only_message}</span></Notice>}
-      {s.managed_by_admins && <p className="ot-help" data-cloud-backup-admins="">{tx("Backups are managed by your company admins. This computer still uploads its nightly backup.")}</p>}
-      <p style={{ margin: 0 }} data-cloud-backup-status="" hidden={readOnly}>
+      <p className="ot-help" style={{ margin: 0 }} data-cloud-backup-account="">
+        <Tx k={"Folder <0>{{folder}}</0> in your Google Drive{{emailPart}}"} c={[<code />]}
+          values={{ folder: folderName, emailPart: s.email ? ` · ${s.email}` : "" }} />
+      </p>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }} data-cloud-backup-status="" hidden={readOnly}>
         {busy ? <span className="ot-badge is-info">{s.phase === "preparing" ? tx("Preparing the copy…") : s.phase === "verifying" ? tx("Checking the copy…") : tx("Uploading{{v1}}", { v1: prog != null ? ` ${prog}%` : "…" })}</span>
           : s.error ? <span className="ot-badge is-danger">{tx("The last backup did not finish")}</span>
-          : s.last_success ? <span className="ot-badge is-positive">{tx("Last backup")}{" "}{when(s.last_success.at)}</span>
-          : <span className="ot-badge is-info" data-cloud-backup-first="">{s.next_run && !s.next_run_soon ? tx("First backup {{when}}", { when: when(s.next_run) }) : tx("First backup in a few minutes")}</span>}
-      </p>
-      {s.last_success && <p className="ot-help" data-cloud-backup-last="">{formatBytes(s.last_success.size)}{s.last_success.projects != null ? " " + tx("· {{projects}} project{{v1}}", { projects: s.last_success.projects, v1: s.last_success.projects === 1 ? "" : "s" }) : ""}{" "}{tx("· checked against its checksum.")}</p>}
-      {s.error && !readOnly && <Notice tone="danger"><span data-cloud-backup-error={s.error.code}>{s.error.message}{s.retry_at ? " " + tx("Next try {{when}}.", { when: when(s.retry_at) }) : ""}</span></Notice>}
-      {usage && usage.quota_bytes > 0 && (
-        <div data-cloud-backup-usage="">
-          <div className="ot-progress" role="progressbar" aria-label={tx("Cloud Backup space used")} aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${pct}%` }} /></div>
-          <p className="ot-help">{formatBytes(usage.used_bytes)} {" "}<Tx k={"of <0/> used."} c={[formatBytes(usage.quota_bytes)]} />
-            {usage.over_bytes > 0 && <span data-cloud-backup-over=""> {" "}<Tx k={"Over by <0/>: that adds $<1/> this month (billed $1 per extra 25 GB). Nothing is refused."} c={[formatBytes(usage.over_bytes), usage.extra_usd]} /></span>}</p>
+          : s.last_success ? <><span className="ot-badge is-positive">{tx("Last backup")}{" "}{when(s.last_success.at)}</span><span className="ot-badge is-positive" data-cloud-backup-verified="">{tx("SHA-256 verified")}</span></>
+          : <span className="ot-badge is-info" data-cloud-backup-first="">{s.enabled === false ? tx("Automatic nightly backup is off") : s.next_run && !s.next_run_soon ? tx("First backup {{when}}", { when: when(s.next_run) }) : tx("Ready to back up to Google Drive")}</span>}
+      </div>
+      {busy && (
+        <div className={`ot-progress${prog == null ? " is-indeterminate" : ""}`} role="progressbar" aria-label={tx("Google Drive Backup progress")}
+          {...(prog != null ? { "aria-valuenow": prog, "aria-valuemin": 0, "aria-valuemax": 100 } : {})}>
+          <span style={prog != null ? { width: `${prog}%` } : undefined} />
         </div>
+      )}
+      {s.last_success && (
+        <p className="ot-help" data-cloud-backup-last="">
+          {formatBytes(s.last_success.size)}{s.last_success.projects != null ? " " + tx("· {{projects}} project{{v1}}", { projects: s.last_success.projects, v1: s.last_success.projects === 1 ? "" : "s" }) : ""}{" "}{tx("· SHA-256 verified.")}
+        </p>
+      )}
+      {s.error && !readOnly && (
+        <Notice tone="danger"><span data-cloud-backup-error={s.error.code}>{s.error.message}{s.retry_at ? " " + tx("Next try {{when}}.", { when: when(s.retry_at) }) : ""}</span></Notice>
       )}
       {s.remote_error && <p className="ot-help">{s.remote_error}</p>}
       {!readOnly && (
-        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <button type="button" className="ot-btn ot-btn-primary" onClick={backUp} disabled={busy} data-cloud-backup-run="">{busy ? tx("Backing up…") : tx("Back up now")}</button>
-          {!busy && s.next_run && <span className="ot-help" style={{ margin: 0 }}><Tx k={"Nightly, after <0/>:00 AM · next"} c={[s.nightly_hour]} />{" "} <span data-cloud-backup-next="">{s.next_run_soon ? tx("in a few minutes") : when(s.next_run)}</span></span>}
-        </div>
+        <>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 8, font: "13.5px var(--f-body)" }}>
+              <input type="checkbox" checked={s.enabled !== false} disabled={saving} data-cloud-backup-toggle=""
+                onChange={(e) => saveSchedule({ enabled: e.target.checked })} />
+              {tx("Nightly Google Drive backup")}
+            </label>
+            <select className="ot-input" style={{ width: "auto" }} aria-label={tx("Nightly backup time")}
+              value={s.nightly_hour ?? 2} disabled={saving || s.enabled === false} data-cloud-backup-hour=""
+              onChange={(e) => saveSchedule({ nightly_hour: Number(e.target.value) })}>
+              {Array.from({ length: 24 }, (_, h) => (
+                <option key={h} value={h}>{hourLabel(h)}</option>
+              ))}
+            </select>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <button type="button" className="ot-btn ot-btn-primary" onClick={backUp} disabled={busy} data-cloud-backup-run="">
+              {busy ? tx("Backing up…") : tx("Back up now")}
+            </button>
+            {!busy && s.enabled !== false && s.next_run && (
+              <span className="ot-help" style={{ margin: 0 }}>
+                {tx("Next run")} <span data-cloud-backup-next="">{s.next_run_soon ? tx("in a few minutes") : when(s.next_run)}</span>
+              </span>
+            )}
+          </div>
+        </>
       )}
+      {msg && <Notice tone="positive" onClose={() => setMsg("")}>{msg}</Notice>}
       {err && <Notice tone="danger" onClose={() => setErr("")}>{err}</Notice>}
       {s.remote?.backups?.length > 0 && (
         <details style={{ marginTop: 8 }} open={readOnly}>
-          <summary>{s.remote.backups.length} {" "}<Tx k={"backup<0/> in Cloud Backup"} c={[s.remote.backups.length === 1 ? "" : "s"]} /></summary>
+          <summary>{s.remote.backups.length}{" "}<Tx k={"backup<0/> in Google Drive"} c={[s.remote.backups.length === 1 ? "" : "s"]} /></summary>
           {s.remote.backups.slice(0, 40).map((b) => (
-            <div key={b.id} className="ot-help" style={{ margin: 0, display: "flex", gap: 10, alignItems: "baseline" }}>
+            <div key={b.id} className="ot-help" style={{ margin: "4px 0 0", display: "flex", gap: 10, alignItems: "baseline", flexWrap: "wrap" }}>
               <span data-cloud-backup-row={b.id}>{backupLabel(b)} · {formatBytes(b.size)}{b.kind === "monthly" ? ` · ${tx("monthly backup")}` : ""}</span>
               <button type="button" className="ot-btn ot-btn-ghost" style={{ padding: "0 6px" }} data-cloud-backup-download={b.id}
                 onClick={() => api.downloadCloudBackup(b.id, b.name).catch((e) => setErr(e.message))}>{tx("Download")}</button>
+              {onRestoreBackup && (
+                <button type="button" className="ot-btn ot-btn-ghost" style={{ padding: "0 6px" }} data-cloud-backup-restore={b.id}
+                  onClick={() => onRestoreBackup(b.id)}>{tx("Restore")}</button>
+              )}
             </div>
           ))}
         </details>
@@ -304,7 +365,7 @@ function CloudBackupCard() {
 // ── Restore from a backup ────────────────────────────────────────────────────────────────
 // A "Download everything" zip put back from here (backend workspace_restore.py): read and checked first, then restored
 // without overwriting anything. A project this workspace already has can be skipped or restored as a copy.
-function RestoreBackupCard() {
+function RestoreBackupCard({ requestedCloudId = "", onRequestedHandled = null }) {
   const hosted = useHostedWorkspace();   // "add your team in Team": only where there is a Team sheet
   const [stage, setStage] = useState("pick");      // pick | reading | review | writing | done
   const [preview, setPreview] = useState(null);
@@ -313,9 +374,16 @@ function RestoreBackupCard() {
   const [result, setResult] = useState(null);
   const [err, setErr] = useState("");
   const [source, setSource] = useState("file");       // file | cloud
-  const [cloud, setCloud] = useState(null);           // GET /workspace/cloud-backup, loaded when Cloud Backup is chosen
+  const [cloud, setCloud] = useState(null);           // GET /workspace/cloud-backup, loaded when Google Drive Backup is chosen
   const [pick, setPick] = useState("");
   useEffect(() => { if (source === "cloud" && !cloud) api.cloudBackupStatus().then(setCloud).catch((e) => setErr(e.message)); }, [source, cloud]);
+  useEffect(() => {
+    if (!requestedCloudId) return;
+    setSource("cloud");
+    setPick(requestedCloudId);
+    onRequestedHandled?.();
+    void load(() => api.restorePreviewCloud(requestedCloudId));
+  }, [requestedCloudId]); // eslint-disable-line react-hooks/exhaustive-deps
   async function read(file) {
     if (!file) return;
     return load(() => api.restorePreview(file));
@@ -332,7 +400,7 @@ function RestoreBackupCard() {
       setMode(Object.fromEntries(p.projects.map((x) => [x.id, x.exists_here ? "skip" : "restore"])));
       setCompany(Object.fromEntries(p.company.filter((c) => !c.exists_here).map((c) => [c.name, true])));
       setStage("review");
-    } catch (e) { if (e.paidFeature) setCloud((c) => ({ ...(c || {}), active: false, locked: e.paidFeature })); setErr(e.message); setStage("pick"); }
+    } catch (e) { setErr(e.message); setStage("pick"); }
   }
   async function write() {
     setStage("writing"); setErr("");
@@ -352,7 +420,7 @@ function RestoreBackupCard() {
         <>
           <div role="radiogroup" aria-label={tx("Where the backup is")} style={{ display: "flex", gap: 16, marginBottom: 8 }}>
             <label><input type="radio" name="restore-source" checked={source === "file"} onChange={() => setSource("file")} data-restore-source="file" />{" "}{tx("A file")}</label>
-            <label><input type="radio" name="restore-source" checked={source === "cloud"} onChange={() => setSource("cloud")} data-restore-source="cloud" />{" "}{tx("Cloud Backup")}</label>
+            <label><input type="radio" name="restore-source" checked={source === "cloud"} onChange={() => setSource("cloud")} data-restore-source="cloud" />{" "}{tx("Google Drive Backup")}</label>
           </div>
           {source === "file" && (
             <label className="ot-btn" style={{ display: "inline-flex", cursor: "pointer" }}>
@@ -361,18 +429,19 @@ function RestoreBackupCard() {
                 onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; read(f); }} />
             </label>
           )}
-          {source === "cloud" && !cloud && <p className="ot-help">{tx("Looking at Cloud Backup…")}</p>}
+          {source === "cloud" && !cloud && <p className="ot-help">{tx("Looking at Google Drive Backup…")}</p>}
           {source === "cloud" && cloud && cloud.available === false && <p className="ot-help">{tx("This workspace is hosted: its operator restores it.")}</p>}
-          {source === "cloud" && cloud && cloud.available !== false && !cloud.active && cloud.mode !== "read_only" && (
+          {source === "cloud" && cloud && cloud.available !== false && (cloud.needs_google_signin || cloud.needs_drive_scope || (!cloud.connected && !cloud.active && cloud.mode !== "read_only")) && (
             <div data-restore-cloud-locked="">
-              <PaidFeatureLocked feature="cloud_backup" detail={cloud.locked} compact />
-              <p className="ot-help">{tx("Cloud Backup is a paid add-on. Restoring from a file is free.")}</p>
+              <p className="ot-help">
+                {cloud.needs_drive_scope
+                  ? tx("Reconnect Google in Account & AI to access Google Drive backups. Restoring from a file is always available locally.")
+                  : tx("Sign in with Google in Account & AI to restore from Google Drive Backup. Restoring from a file is always available locally.")}
+              </p>
+              <Link to="/settings#account-ai" className="ot-btn ot-btn-sm ot-btn-primary">{tx("Connect Google Drive in Account & AI")}</Link>
             </div>
           )}
-          {source === "cloud" && cloud && (cloud.active || cloud.mode === "read_only") && cloud.managed_by_admins && (
-            <p className="ot-help" data-restore-cloud-admins="">{tx("Backups are managed by your company admins. Ask one of them to restore, or restore from a file.")}</p>
-          )}
-          {source === "cloud" && (cloud?.active || cloud?.mode === "read_only") && !cloud.managed_by_admins && (
+          {source === "cloud" && (cloud?.connected || cloud?.active || cloud?.mode === "read_only") && (
             cloud.remote?.backups?.length ? (
               <div data-restore-cloud="">
                 <select className="ot-input" style={{ width: "auto", maxWidth: "100%" }} aria-label={tx("Which backup")} value={pick} onChange={(e) => setPick(e.target.value)} data-restore-cloud-pick="">
@@ -382,13 +451,13 @@ function RestoreBackupCard() {
                 <button type="button" className="ot-btn" disabled={!pick || stage === "reading"} onClick={readCloud} data-restore-cloud-use="">
                   {stage === "reading" ? tx("Downloading and checking…") : tx("Use this backup")}</button>
               </div>
-            ) : <p className="ot-help" data-restore-cloud-none="">{cloud.remote_error || tx("Cloud Backup has no backup yet. The first one runs tonight, or use Back up now above.")}</p>
+            ) : <p className="ot-help" data-restore-cloud-none="">{cloud.remote_error || tx("Google Drive Backup has no backup yet. Use Back up now above to save your first snapshot.")}</p>
           )}
         </>
       )}
       {stage === "review" && preview && (
         <div data-restore-review="">
-          <p className="ot-help">{preview.source?.kind === "cloud" ? tx("From Cloud Backup ·") + " " : ""}<Tx k={"Backup taken <0/> · <1/> files, <2/> · every file checked against its checksum."} c={[preview.created ? new Date(preview.created).toLocaleString(appLocale()) : "", preview.files?.toLocaleString(appLocale()), formatBytes(preview.bytes)]} /></p>
+          <p className="ot-help">{preview.source?.kind === "cloud" ? tx("From Google Drive Backup ·") + " " : ""}<Tx k={"Backup taken <0/> · <1/> files, <2/> · every file checked against its checksum."} c={[preview.created ? new Date(preview.created).toLocaleString(appLocale()) : "", preview.files?.toLocaleString(appLocale()), formatBytes(preview.bytes)]} /></p>
           {preview.projects.map((p) => (
             <div key={p.id} data-restore-project={p.id} style={{ display: "flex", gap: 10, alignItems: "baseline", padding: "4px 0", borderBottom: "1px solid var(--ink-faint)" }}>
               <b>{p.name}</b>
@@ -431,16 +500,21 @@ function RestoreBackupCard() {
 }
 
 // ── AI & data: what AI runs on, and backups ───────────────────────────────────────────
-// Every in-app AI task runs through Kentucky AI, billed to the company: the account (Account & AI) picks the model.
+// Every in-app AI task runs on the signed-in Google (Gemini) or Claude account: Account & AI picks the model.
 function AiTab({ isAdmin, canExport }) {
   const [backup, setBackup] = useState(null);
   const [ai, setAi] = useState(null);
+  const [restoreCloudId, setRestoreCloudId] = useState("");
   useEffect(() => { if (isAdmin) api.backupStatus().then(setBackup).catch(() => setBackup(null)); }, [isAdmin]);
   useEffect(() => { api.assistantProviderStatus().then(setAi).catch(() => setAi({ configured: false })); }, []);
+  const onRestoreBackup = (id) => {
+    setRestoreCloudId(id);
+    document.getElementById("set-restore")?.scrollIntoView({ block: "start", behavior: scrollBehavior() });
+  };
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-      <Card id="set-ai" icon="sparkle" title={tx("AI")} sub={tx("The Assistant, reading drawings and extraction run on Gemini and Claude through Google Cloud Vertex AI — no API keys needed.")}>
-        <p className="ot-help" style={{ margin: 0 }}>{!ai ? tx("Checking…") : ai.configured ? tx("On.") : tx("Sign in with Google and select a Google Cloud project to use Gemini & Claude.")}{" "}
+      <Card id="set-ai" icon="sparkle" title={tx("AI")} sub={tx("The Assistant, reading drawings and extraction run on Gemini and Claude through your Google or Claude sign-in — no API keys needed.")}>
+        <p className="ot-help" style={{ margin: 0 }}>{!ai ? tx("Checking…") : ai.configured ? tx("On.") : tx("Sign in with Google or Claude to use Gemini & Claude.")}{" "}
           <Link className="ot-link" to="/settings#account-ai">{tx("Account & AI")}</Link></p>
       </Card>
       {isAdmin && backup && (
@@ -456,8 +530,8 @@ function AiTab({ isAdmin, canExport }) {
       )}
       {canExport && <WorkspaceExportCard />}
       {isAdmin && <FolderBackupCard />}
-      {isAdmin && <CloudBackupCard />}
-      {isAdmin && <RestoreBackupCard />}
+      {isAdmin && <CloudBackupCard onRestoreBackup={onRestoreBackup} />}
+      {isAdmin && <RestoreBackupCard requestedCloudId={restoreCloudId} onRequestedHandled={() => setRestoreCloudId("")} />}
     </div>
   );
 }

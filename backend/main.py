@@ -86,7 +86,7 @@ if os.getenv("OTP_ENV", "").strip().lower() == "production":
     if len(users.SESSION_SECRET) < 32 or users.SESSION_SECRET == "spline-dev-secret-change-me":
         raise RuntimeError("OTP_ENV=production needs SPLINE_SESSION_SECRET (>= 32 random chars)")
     if len(os.getenv("OTP_SECRET_KEY", "").strip()) < 16:
-        raise RuntimeError("OTP_ENV=production needs OTP_SECRET_KEY (the encryption secret for the Kentucky AI token and mailbox tokens)")
+        raise RuntimeError("OTP_ENV=production needs OTP_SECRET_KEY (the encryption secret for AI session and mailbox tokens)")
 # OTP_LOCAL=1 (local_mode.py): the desktop shell provides the same two secrets through the environment.
 import local_mode  # noqa: E402
 if local_mode.enabled():
@@ -278,8 +278,8 @@ async def _same_origin_writes(request: Request, call_next):
 
 if config.server_ai_keys_present():   # names only, never values
     logging.getLogger("otp").warning(
-        "AI provider key(s) set in the environment are IGNORED: %s. Model calls run on Kentucky AI "
-        "hosted models through the Kentucky AI account. Remove them.",
+        "AI provider key(s) set in the environment are IGNORED: %s. Model calls run through "
+        "Google Vertex AI or official CLI sign-in. Remove them.",
         ", ".join(config.server_ai_keys_present()))
 
 
@@ -651,7 +651,7 @@ async def _start_background_sweeps() -> None:
     _background_sweeps.add(task)
     task.add_done_callback(_background_sweeps.discard)
 
-    # AI runs through Kentucky AI only: AI keys an older version stored (Anthropic, Cerebras) are removed
+    # AI runs via Google Vertex AI / official CLI only: legacy API key files are removed
     from agent_runtime import provider_settings
     removed = provider_settings.clear_legacy_ai_keys()
     if removed:
@@ -686,20 +686,19 @@ async def _stop_background_sweeps() -> None:
     _background_sweeps.difference_update(task for task in tuple(_background_sweeps) if task.done())
 
 
-import kentucky_ai  # noqa: E402
+import ai_features  # noqa: E402
 
 
-@app.exception_handler(kentucky_ai.PaidFeatureLocked)
-async def _paid_feature_locked(request: Request, exc: kentucky_ai.PaidFeatureLocked) -> JSONResponse:
-    """A paid Kentucky AI feature without a sign-in or without the feature on the account: a clear locked state the
-    app shows as "Add Plan Indexer" (etc.), never a generic failure or a quietly smaller answer."""
+@app.exception_handler(ai_features.AiSignInRequired)
+async def _ai_sign_in_required(request: Request, exc: ai_features.AiSignInRequired) -> JSONResponse:
+    """An AI/vision feature without an active Google/Claude sign-in: clear 402 with sign_in_url."""
     back = request.headers.get("x-otp-return-to") or ""
-    return JSONResponse(status_code=402, content={"detail": exc.detail(back)})
+    return JSONResponse(status_code=exc.status, content={"detail": exc.detail(back)})
 
 
-@app.exception_handler(kentucky_ai.PaidServiceError)
-async def _paid_service_error(request: Request, exc: kentucky_ai.PaidServiceError) -> JSONResponse:
-    return JSONResponse(status_code=503, content={"detail": {"code": "paid_service_unavailable", "message": str(exc)}})
+@app.exception_handler(ai_features.AiFeatureError)
+async def _ai_feature_error(request: Request, exc: ai_features.AiFeatureError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status, content={"detail": exc.to_http_detail()})
 
 
 @app.exception_handler(RequestValidationError)
@@ -945,8 +944,7 @@ _http_receipts = _solo_api.middleware("http_receipts")  # noqa: E402
 app.middleware("http")(_http_receipts)
 @app.get("/api/billing/status")
 def _billing_status(request: Request) -> dict:
-    """There is no billing in this app (paid features are added on the Kentucky AI account). Older SPA builds ask
-    this before they render, so it answers full access."""
+    """There is no billing in this app. Older SPA builds ask this before they render, so it answers full access."""
     current_user(request)
     return {"enabled": False, "hosted": False, "local": local_mode.enabled(), "access": True, "readOnly": False,
             "canManage": True}
@@ -958,10 +956,10 @@ from specifications.api import router as _specifications_router  # noqa: E402
 app.include_router(_specifications_router)
 from floor_model_api import router as _floor_model_router
 app.include_router(_floor_model_router)
-from agent_runtime.provider_api import router as _assistant_provider_router  # noqa: E402  (the Kentucky AI model choice)
+from agent_runtime.provider_api import router as _assistant_provider_router  # noqa: E402
 app.include_router(_assistant_provider_router)
-from ka_account_api import router as _ka_account_router  # noqa: E402  (Kentucky AI sign-in, Marketplace)
-app.include_router(_ka_account_router)
+from ai_account_api import router as _ai_account_router  # noqa: E402
+app.include_router(_ai_account_router)
 from desktop_usage_api import router as _desktop_usage_router  # noqa: E402  ("Help improve OpenTakeoff": the shell's install-ID choice)
 app.include_router(_desktop_usage_router)
 from github_updater import router as _github_updater_router, start_startup_check as _start_github_update_check  # noqa: E402
@@ -1021,8 +1019,7 @@ def _deployed_commit() -> str:
         return ""
 
 
-# What an AI route answers when the Kentucky AI account has no hosted models. It reaches the estimator as an error line.
-_NO_AI_KEY = ("AI runs on Kentucky AI models: add them to your Kentucky AI account in Settings. "
+_NO_AI_KEY = ("Sign in with Google or Claude in Settings → Account & AI to use AI features. "
               "Your own AI subscription works through OpenTakeoff's MCP server.")
 
 
@@ -1030,9 +1027,7 @@ def _ai_unavailable_message() -> str:
     import product
     if product.ai_included():
         return "AI is temporarily unavailable. Please try again shortly or contact support."
-    if claude.account_choice() == "kentucky":
-        return claude.no_ai_message()
-    return _NO_AI_KEY
+    return claude.no_ai_message()
 
 
 @app.get("/api/cloud-sync/config")
@@ -1112,10 +1107,7 @@ def product_info() -> dict:
 def auth_config() -> dict:
     """Public: how this app signs in (email seats, or none in local mode)."""
     import hosted_workspace
-    import kentucky_ai
-    # marketplace_open: the app hides the Marketplace, the Indexer and every upsell until it opens (lib/marketplace.js)
-    # hosted_workspace: Teams (seats, roles, invites, Share with team) is offered only there (hosted_workspace.py)
-    return {"provider": "local" if local_mode.enabled() else "email", "marketplace_open": kentucky_ai.marketplace_open(),
+    return {"provider": "local" if local_mode.enabled() else "email",
             "hosted_workspace": hosted_workspace.enabled()}
 
 
@@ -1441,7 +1433,7 @@ def admin_keys(request: Request) -> dict:
         return f"…{s[-4:]} ({len(s)} chars)"
 
     return ({
-        "kentucky_ai": {"signed_in": kentucky_ai.signed_in_now()},
+        "ai": {"signed_in": ai_features.signed_in_now(), "vision_ready": ai_features.vision_available()},
         # provider keys found in the server environment — IGNORED, listed so a misplaced one is seen
         "server_ai_keys_ignored": config.server_ai_keys_present(),
         "spline_auth_token": fp(config.AUTH_TOKEN),
@@ -1478,7 +1470,7 @@ def ai_spend(request: Request, days: int = 7) -> dict:
 
 
 def _floor_model_spend(recs: list[dict]) -> dict:
-    """Floor-model sheets run on Kentucky AI's hosted models, and what they cost."""
+    """Floor-model sheets run and what they cost."""
     import ai_log
     floor = [r for r in recs if r.get("kind") == "floor_model"]
     usd = round(sum(ai_log.record_cost(r) for r in floor), 4)
@@ -5854,7 +5846,7 @@ def _reading_operation(mode: str, context: dict, options: dict) -> dict:
         return result
     except Exception as error:   # noqa: BLE001 - a failed read is reported as failed coverage, never a crash
         if not isinstance(error, (ValueError, OSError)) and type(error).__name__ not in {
-                "NotIndexed", "PaidServiceError", "PaidFeatureLocked"}:
+                "NotIndexed", "AiFeatureError", "AiSignInRequired"}:
             raise
         return {"error":"The reading operation could not complete.", "coverage":{
             **context["coverage"],"complete":False,
@@ -5894,8 +5886,8 @@ def reading_query_table(project_id: str, title: str = Query("", max_length=200),
                     words = sheet_image.legend_entry(store.PROJECTS_DIR / project_id / 'source', match.get('sheet') or '', row_key)
                 except (OSError, ValueError, IndexError):
                     words = ''
-                except Exception as error:   # noqa: BLE001 - no indexed read of this sheet (free path, locked): the row stands
-                    if type(error).__name__ not in {"PaidFeatureLocked", "NotIndexed", "PaidServiceError"}:
+                except Exception as error:   # noqa: BLE001 - no indexed read of this sheet: the row stands
+                    if type(error).__name__ not in {"AiSignInRequired", "NotIndexed", "AiFeatureError"}:
                         raise
                     words = ''
                 if words:
@@ -6052,9 +6044,9 @@ def post_door_suite_answer(project_id: str, body: DoorAnswerBody, _: None = Depe
     return {"ok": True}
 
 
-# ── Windows and Walls (the Door Suite's other halves): the company's Kentucky AI plan models, counted and linked ──
+# ── Windows and Walls (the Door Suite's other halves): Claude/Gemini vision plan models, counted and linked ──
 import plan_models as _plan_model_registry  # noqa: E402
-PLAN_MODEL_KINDS = tuple(_plan_model_registry.MODELS)   # every offered model (plan_models.MODELS); floors not yet offered
+PLAN_MODEL_KINDS = tuple(_plan_model_registry.MODELS)
 SUITE_ANSWER_KINDS = PLAN_MODEL_KINDS + ("doors",)
 
 
@@ -6069,13 +6061,13 @@ def get_plan_model_suite(project_id: str, kind: str,
                          _: None = Depends(require_auth)) -> dict:
     """The Windows / Walls panel: what the window or wall model found on the sheets it read (kept beside the project),
     counted, linked to the window schedule or the wall types where the Plan Indexer has the set, each with its score.
-    No model call, no PDF opened. ``model`` says whether the model can run (the company's Kentucky AI models)."""
+    No model call, no PDF opened. ``model`` says whether the model can run."""
     import plan_models
     from project_record import model_suites
     _plan_model_project(project_id, kind)
     suite = model_suites.build(store.PROJECTS_DIR / project_id, kind)
     st = plan_models.status(kind)
-    if st.get("available"):   # the panel is open: a run may follow, so its service starts booting now (a cold start is 2-4 min)
+    if st.get("available"):
         plan_models.warm(st.get("model") or plan_models.slug(kind))
     return {**suite, "model": st}
 
@@ -6084,8 +6076,7 @@ def get_plan_model_suite(project_id: str, kind: str,
 async def post_plan_model_run(project_id: str, kind: str,
                               sheet: str = Query(..., min_length=1, max_length=300),
                               _: None = Depends(require_auth)) -> dict:
-    """Run the window or wall model on one sheet (POST /api/ka/v1/models/<slug>/predict through the sign-in token; the
-    platform meters it per sheet). The read is kept, so the panel reads it again for free. Writes no takeoff."""
+    """Run the window or wall vision model on one sheet. The read is kept, so the panel reads it again without re-running."""
     import plan_models
     _plan_model_project(project_id, kind)
     try:
@@ -6467,21 +6458,18 @@ def rebuild_plan_index(project_id: str, _: None = Depends(require_auth)) -> dict
 
 @app.post("/api/projects/{project_id}/plan-index/stop")
 def stop_plan_index(project_id: str, _: None = Depends(require_auth)) -> dict:
-    """Stop indexing: cancel the set's queued or running Plan Indexer job (billed per page, so a wrong upload can be
-    stopped). The set shows "Indexing stopped — not charged" with Index again (POST .../plan-index/rebuild) and is never
-    sent again on its own. 409 from the platform (not_cancellable: the job already finished) answers the summary, whose
-    pass then fetches the result; 403 cancel_not_allowed answers 403 with who can stop it."""
+    """Stop indexing: cancel the project's running local Plan Indexer job."""
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
-    import kentucky_ai
+    import ai_features
     import plan_indexer_client
     project_dir = store.PROJECTS_DIR / project_id
     record = store.get_project(project_id) or {}
     try:
         out = plan_indexer_client.cancel(project_dir, plan_index.plan_files(project_dir, record))
-    except kentucky_ai.PaidFeatureLocked:
-        raise                                    # the app's 402 paid_feature_locked handler answers it
-    except kentucky_ai.PaidServiceError as error:
+    except ai_features.AiSignInRequired:
+        raise
+    except ai_features.AiFeatureError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     if out["state"] == "not_allowed":
         raise HTTPException(status_code=403, detail={"code": "cancel_not_allowed", "message": out["message"]})
@@ -6612,7 +6600,7 @@ def _door_takeoff_for_panel(project_id: str, sheet_key) -> dict | None:
         if not (plan_index.graph(store.PROJECTS_DIR / project_id) or {}).get("tables"):
             return None
         res = doors_windows_analysis(project_id)
-    except Exception:   # noqa: BLE001 - PaidFeatureLocked or a failed read: the free panel stands
+    except Exception:   # noqa: BLE001 - AiSignInRequired or a failed read: the free panel stands
         return None
     doors = res.get("doors") or {}
     on = lambda k: _parse_key(k or "") == sheet_key   # noqa: E731
@@ -6707,10 +6695,7 @@ def put_ocr_text(project_id: str, body: OcrTextBody, request: Request, sheet: st
 @app.post("/api/projects/{project_id}/canvas/more-doors")
 async def post_more_doors(project_id: str, sheet: str = Query(..., min_length=1, max_length=300),
                           _: None = Depends(require_auth)) -> dict:
-    """Find more doors on one sheet: Kentucky AI's door model (door_detect.py: the door detector v2 through the platform,
-    billed per sheet, owner 2026-12-01) reads the sheet and answers the doors the door read does not have: the Plan
-    Indexer's when the sheet has one, else the open-source door reader's drawn doors. Writes nothing: each find is a
-    suggestion the person checks on the plan. The agent's find_doors (POST canvas/find-doors) places them as pencil counts."""
+    """Find more doors on one sheet using the Claude/Gemini vision door detector (door_detect.py)."""
     import door_detect
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
@@ -9538,7 +9523,7 @@ def _fills_wall_runs(project_id: str, shape: dict, upp: float):
     except Exception as error:   # noqa: BLE001
         # the fills read the sheet's words through the Plan Indexer; without it the free stroke hug answers instead of a
         # 402 (review 2026-12-03: derive_base refused unless called with openings and fills:false)
-        if type(error).__name__ != "PaidFeatureLocked":
+        if type(error).__name__ != "AiSignInRequired":
             raise
         return None
     if fs.meta.get("wall_fills", 0) < 4:
@@ -10080,18 +10065,19 @@ async def agent_derive_base(project_id: str, request: Request) -> dict:
                 if len(keep) != len(ann.get("conditions") or []):
                     ann["conditions"] = keep
                     _write_annotations(project_id, ann)
-        if isinstance(exc, kentucky_ai.PaidFeatureLocked):
-            raise kentucky_ai.PaidFeatureLocked(
-                exc.feature, "Reading each room's door openings off the plan is the Plan Indexer. Without it, state the door "
+        if isinstance(exc, ai_features.AiSignInRequired):
+            raise ai_features.AiSignInRequired(
+                "Reading each room's door openings off the plan is the Plan Indexer. Without it, state the door "
                 "widths yourself: pass openings [{shape_id, lf}] with fills: false (or boundary_only: true for the full "
-                "perimeter). Where the walls already show a gap at a door, that width is not deducted twice.", signed_in=exc.signed_in) from exc
+                "perimeter). Where the walls already show a gap at a door, that width is not deducted twice.",
+                feature=exc.feature) from exc
         raise
 
 
 async def _agent_derive_base(project_id: str, request: Request, made: list | None = None) -> dict:
     """Derive wall base from committed rooms (#184) — the most mechanical
     Division 9 derivation: base LF = room perimeter − stated door openings.
-    Ported from OpenTakeoff's ``derive_base`` (Kentucky-ai/opentakeoff#148),
+    Ported from upstream OpenTakeoff's ``derive_base`` (#148),
     landed through the pencil contract instead of a headless commit.
 
     For every ACCEPTED floor_area shape of the source condition, one linear
@@ -11506,13 +11492,13 @@ def _run_symbol_sweep_inner(project_id: str, body: SymbolSweepBody) -> tuple[dic
     precise = body.engine != "v1"
     # A manual tool is never locked (owner rule; electrical trade check 2026-11-21: signed out, this answered 402): the
     # label masking reads the sheet's text through the Plan Indexer, so without it the sweep counts unmasked and says so.
-    import kentucky_ai
+    import ai_features
     unmasked = []
 
     def free_text(read, key):
         try:
             return read()
-        except (kentucky_ai.PaidFeatureLocked, kentucky_ai.PaidServiceError):
+        except ai_features.AiFeatureError:
             unmasked.append(key)
             return None
     if precise or reading_settings.modes["symbol_legend"] == "on":
@@ -11632,11 +11618,10 @@ def _indexed_room_graph(project_id: str, sheet_keys: list[str] | None = None) ->
     N E S W) keeps every column — so the agent's schedule answers match the takeoff's (live 2026-10-18, AE-102: the
     text re-read put "RB1" in every room number and left every floor blank while the index had all 27 rows right).
     sheet_keys limits the plan room tags to those sheets; every schedule stays (a schedule sheet answers for all)."""
-    import kentucky_ai
+    import ai_features
     try:
         graph = plan_index.graph(store.PROJECTS_DIR / project_id) or {}
-    except kentucky_ai.PaidFeatureLocked:
-        # expected without the Plan Indexer: the tools read the sheet text (no traceback; platform e2e 2026-11-24, O9)
+    except ai_features.AiSignInRequired:
         log.info("plan index locked for room schedule tools on %s: reading the sheet text", project_id)
         return None
     except Exception:   # noqa: BLE001 - an unreadable index falls back to the sheet text
@@ -12104,7 +12089,7 @@ async def _count_takeoff_sheet(project_id: str, body: CountTakeoffBody, request:
     try:
         pdir = store.PROJECTS_DIR / project_id      # the indexed schedules, else those on the sheets' own text layer
         index = await run_in_threadpool(lambda: floor_model_check.sheet_index(pdir, sheet, graph=_plan_graph(pdir)))
-    except kentucky_ai.PaidFeatureLocked:
+    except ai_features.AiSignInRequired:
         index = None      # no Plan Indexer: count from the sheet's own text; the unindexed-schedule rule below still applies
     tables = (index or ([], [], {}))[1]
     from shapely.geometry import Point
@@ -14743,8 +14728,7 @@ class FindDoorsBody(BaseModel):
 
 @app.post("/api/projects/{project_id}/canvas/find-doors")
 async def agent_find_doors(project_id: str, body: FindDoorsBody, request: Request) -> dict:
-    """Kentucky AI's door detector on ONE sheet (door_detect.py: v2 through the platform, billed per sheet; no Plan Indexer
-    needed). Every door it finds lands as a pencil
+    """Run the Claude/Gemini vision door detector on ONE sheet (door_detect.py). Every door it finds lands as a pencil
     count suggestion under DR-CHECK labelled "check" for the person to accept; a door already on the canvas from an
     earlier run is not placed twice. Needs the sheet's scale (it reads doors at a known size)."""
     from agent_runtime import receipts
@@ -23084,16 +23068,7 @@ async def reset_demo(request: Request, _: None = Depends(require_auth)) -> dict:
         log.warning("demo reset: commit failed for %s", pid, exc_info=True)
 
     def seed_chat():
-        # the Assistant panel opens on a recorded, cited conversation about the sample (modules/demo_tour.py), with the
-        # first plan set's offer when the platform makes one
-        try:
-            import ka_account
-            got = (ka_account.billing_known() or {}).get("first_set_free") or {}   # what is known: never asks, never caches
-            free = (f"{int(got['pages'])} pages" if got.get("pages") else
-                    f"${float(got['usd']):,.2f}".removesuffix(".00") if got.get("usd") else "")
-        except Exception:  # noqa: BLE001 - signed out or offline: no offer named
-            free = ""
-        demo_tour.seed_sample_chat(_assistant_user_key(current_user(request)), _read_annotations(pid), free)
+        demo_tour.seed_sample_chat(_assistant_user_key(current_user(request)), _read_annotations(pid), "")
     try:
         await run_in_threadpool(seed_chat)
     except Exception:
@@ -25475,11 +25450,11 @@ def inbox_mark(message_id: str, payload: InboxMark, _: None = Depends(require_au
 @app.post("/api/inbox/{message_id}/triage")
 def inbox_retriage(message_id: str, _: None = Depends(require_auth)) -> dict:
     """Have the assistant read it (again, if a first read failed), then route it as new mail is (auto-import)."""
+    import ai_features
     import inbox
-    import kentucky_ai
     if inbox.get_message(message_id) is None:
         raise HTTPException(status_code=404, detail="no such message")
-    kentucky_ai.require("mail_ingestion")      # reading mail is the paid add-on: say so (402), not "could not read"
+    ai_features.require("mail_ingestion")
     return {"triage": inbox.read_and_route(message_id)}
 
 
@@ -26327,7 +26302,7 @@ def _assistant_gate(body: ChatBody, request: Request) -> tuple[dict, list[dict]]
     """Who may spend a turn, on which project, with which attachments. Shared by
     the blocking and the streaming routes so the two can never drift apart.
 
-    - no Kentucky AI models → 503 ``no_key`` (the panel shows "Add Kentucky AI models");
+    - no AI sign-in configured → 503 ``no_key`` (or ``ai_unavailable``);
     - a read-only seat (owner) → 403: every turn spends the company's key;
     - a project the person cannot see on their board → 403 (404 if it doesn't exist),
       the same rule the board and the project-settings routes apply;
@@ -26434,23 +26409,21 @@ class AgentSettingsBody(BaseModel):
 
 @app.get("/api/agent/settings")
 def agent_settings_read(request: Request) -> dict:
-    """The company's agent settings (agent_core/settings.py) and whether this person may change them."""
-    current_user(request)
-    import kentucky_ai
+    """The agent settings (agent_core/settings.py) and whether this person may change them."""
+    u = current_user(request)
     from agent_core import settings
-    return {**settings.read(), "can_change": kentucky_ai.can_add_paid()}
+    can_change = local_mode.enabled() or u.get("role") in ("precon_manager", "owner")
+    return {**settings.read(), "can_change": can_change}
 
 
 @app.put("/api/agent/settings")
 def agent_settings_write(body: AgentSettingsBody, request: Request) -> dict:
-    """Set how much one AI-model call may cost before the agent asks (default $0: always ask). Only a person who may
-    add paid features on the Kentucky AI account (the owner) may change it."""
-    current_user(request)
-    import kentucky_ai
+    """Set how much one AI-model call may cost before the agent asks. Only an admin/owner may change it."""
+    u = current_user(request)
     from agent_core import settings
-    if not kentucky_ai.can_add_paid():
+    if not (local_mode.enabled() or u.get("role") in ("precon_manager", "owner")):
         raise HTTPException(status_code=403, detail={"code": "forbidden", "message": (
-            "Only your Kentucky AI account owner can change how much the agent may spend without asking.")})
+            "Only an account owner or admin can change how much the agent may spend without asking.")})
     return {**settings.write(body.auto_approve_usd_per_call), "can_change": True}
 
 
@@ -26782,41 +26755,6 @@ def takeoff_sheets_preview(project_id: str, body: SheetPreviewBody, request: Req
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
     return {"metered": False}
-
-
-# ── Kentucky AI account: OAuth sign-in for the paid features (kentucky_ai.py) ──
-
-@app.get("/api/ka/account")
-def kentucky_account(request: Request) -> dict:
-    """Which paid features the company has (the locked states read it); the account itself is /api/account."""
-    current_user(request)
-    return kentucky_ai.view()
-
-
-@app.get("/api/ka/added-models")
-def kentucky_added_models(request: Request) -> dict:
-    """Which drawing models the company has ADDED in the Marketplace (its My models): {added: {doors, walls, windows}}.
-    Run models, the model suites and AI takeoff offer only these; a model not added is not offered at all (owner
-    2026-12-05). Signed out or unreachable: nothing added. Never raises."""
-    current_user(request)
-    import door_detect
-    import plan_models
-    added = {}
-    for kind, read in (("doors", door_detect.status), ("walls", lambda: plan_models.status("walls")),
-                       ("windows", lambda: plan_models.status("windows"))):
-        try:
-            added[kind] = bool((read() or {}).get("available"))
-        except Exception:  # noqa: BLE001 - unreadable reads as not added
-            added[kind] = False
-    return {"added": added, "marketplace_url": "/marketplace"}
-
-
-@app.get("/api/kentucky/extensions")
-def kentucky_extensions(request: Request) -> dict:
-    """Which Kentucky AI extensions are on for this company (the Plan Indexer turns Schedules on)."""
-    import kentucky_link
-    current_user(request)
-    return kentucky_link.view()
 
 
 # ── GC-facing shareable scope-gap report (read-only, unauthenticated link) ────

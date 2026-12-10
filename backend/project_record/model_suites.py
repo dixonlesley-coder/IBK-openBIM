@@ -1,7 +1,7 @@
 """What the Windows and Walls panels show (2026-12-01): the plan models' finds, counted, linked and with their confidence.
 
-The Door Suite's other two halves. The window & storefront detector and the wall detector (plan_models.py, the company's
-Kentucky AI models) say WHERE windows and walls are drawn; this module counts them and, where the set is indexed, links
+The Door Suite's other two halves. The window & storefront detector and the wall detector (plan_models.py, AI vision
+models) say WHERE windows and walls are drawn; this module counts them and, where the set is indexed, links
 them to what the drawings SAY about them:
 
   windows   each window found on a plan is linked to the window schedule row whose mark is tagged beside it (the Plan
@@ -69,7 +69,7 @@ def indexed_graph(project_dir):
     try:
         return plan_index.graph(Path(project_dir))
     except Exception as e:  # noqa: BLE001
-        if type(e).__name__ == "PaidFeatureLocked":
+        if type(e).__name__ in {"AiSignInRequired", "PaidFeatureLocked"}:
             return None
         raise
 

@@ -14,6 +14,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+// Preserved as "OpenTakeoff" so existing %LOCALAPPDATA%\OpenTakeoff\workspace user projects stay intact on upgrade.
 pub const APP_DIR_NAME: &str = "OpenTakeoff";
 const SETTINGS_FILE: &str = "desktop.json";
 
@@ -35,7 +36,7 @@ pub struct Settings {
     /// Menu → Beta updates: also offer builds from the beta channel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub beta_updates: bool,
-    /// "Help improve OpenTakeoff": send an anonymous install ID with the daily update check. On unless turned off.
+    /// "Help improve IBK-openBIM": send an anonymous install ID with the daily update check. On unless turned off.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub send_install_id: bool,
     /// The random install ID (UUID v4). Exists only while `send_install_id` is on; deleted when it is turned off.
@@ -45,7 +46,7 @@ pub struct Settings {
     /// The first-run notice about the install ID was shown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub usage_notice_seen: bool,
-    /// Unix time of the last update check that went to the Kentucky AI platform (it is asked at most once a day).
+    /// Unix time of the last update check that went to the update server (it is asked at most once a day).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_platform_check: Option<u64>,
 }
@@ -275,7 +276,7 @@ impl Runtime {
         let repo = env_path("OTP_DESKTOP_REPO").unwrap_or_else(dev_repo_root);
         Runtime::development(&repo).ok_or_else(|| {
             format!(
-                "no backend found: the app's resources have no bundled runtime and {} is not an OpenTakeoff checkout \
+                "no backend found: the app's resources have no bundled runtime and {} is not an IBK-openBIM checkout \
                  (set OTP_DESKTOP_REPO, or build the resources with desktop/scripts/assemble-resources)",
                 repo.display()
             )

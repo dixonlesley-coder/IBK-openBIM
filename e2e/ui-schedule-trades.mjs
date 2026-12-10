@@ -20,8 +20,8 @@ const browser = await chromium.launch({ executablePath: process.env.OTP_CHROMIUM
 const context = await browser.newContext({ storageState: path.join(root, 'session.json'), viewport: { width: 1600, height: 1000 }, acceptDownloads: true });
 await context.addInitScript(() => localStorage.setItem('spline_tour_seen', '1'));
 const page = await context.newPage(), errors = [], checks = [];
-// Schedules open only for a company that added the Plan Indexer on Kentucky AI: this run is one
-await context.route('**/api/ka/account', r => r.fulfill({ json: { signed_in: true, account: { email: 'estimator@example.invalid', name: 'E2E Estimator', company: 'Example Co' }, features: { plan_indexer: true, hosted_models: false, mail_ingestion: false, teams: false }, error: null, sign_in_url:'/marketplace', add_urls: {} } }));
+// Stub /api/ai/account with Plan Indexer enabled
+await context.route('**/api/ai/account', r => r.fulfill({ json: { signed_in: true, account: { email: 'estimator@example.invalid', name: 'E2E Estimator', company: 'Example Co' }, features: { plan_indexer: true, hosted_models: false, mail_ingestion: false, teams: false }, error: null } }));
 page.on('pageerror', e => errors.push(e.message)); page.setDefaultTimeout(20000);
 const schedules = page.getByRole('complementary', { name: 'Schedules', exact: true });
 

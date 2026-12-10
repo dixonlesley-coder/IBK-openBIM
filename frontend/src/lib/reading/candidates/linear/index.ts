@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/linear/index.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Segment spatial index — Stage 2 of the trace engine (WP3.2,
 // opentakeoff-corpus/goals/LINEAR_TAKEOFF.md, plan §6.3/§6.11). Pure: no
 // React, no DOM, no pdf.js. Indexes ONLY the candidate segments a

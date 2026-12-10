@@ -6,9 +6,9 @@ const words = (status) => ({
   live: ["", tx("Shared with your team: edits and presence are live")],
   offline: [tx("connecting"), tx("Shared with your team: reconnecting. Edits made now are kept and sent when the connection is back.")],
   catching_up: [tx("catching up"), tx("Shared with your team: catching up with teammates' edits.")],
-  teams_required: [tx("paused · Teams is off"), tx("Teams is not active on this Kentucky AI account right now, so edits are not being shared. They are kept here and sent when Teams is back.")],
+  teams_required: [tx("paused · Teams is off"), tx("Teams is not active right now, so edits are not being shared. They are kept here and sent when Teams is back.")],
   seats_full: [tx("paused · no seat"), tx("Your Teams seat was removed or all seats are in use, so edits are not being shared. They are kept here and sent when you have a seat.")],
-  unauthorized: [tx("paused · sign in"), tx("Sign in to Kentucky AI to keep sharing. Edits made now are kept here and sent after you sign in.")],
+  unauthorized: [tx("paused · sign in"), tx("Sign in to keep sharing. Edits made now are kept here and sent after you sign in.")],
   member_required: [tx("paused · no seat"), tx("Your account is not a member of the team's Teams plan, so edits are not being shared. They are kept here.")],
 })[status];
 

@@ -23,7 +23,7 @@
 //              measured, a file whose pages aren't counted yet. Also a code
 //              the index can't hold at all (a one-letter C): `uncheckable`
 //
-// Premium: the open-source app's web/src/lib/codeUse.ts (Kentucky-ai/opentakeoff @ 5570658, AGPL-3.0), with two
+// Premium: the open-source app's web/src/lib/codeUse.ts (upstream OpenTakeoff @ 5570658, AGPL-3.0), with two
 // changes: its imports point at the open-source readers in ./os, and planSearch.ts needsRead is copied here, unchanged,
 // instead of importing planSearch.ts, which loads the on-device OCR reader (ocr/pageRead.ts) the app does not carry.
 import { isCode, isHybrid, isScan, isSearchable, normalizeTerm, type IndexSource, type SheetIndex } from "./os/planIndex.ts";

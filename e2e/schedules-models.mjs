@@ -25,13 +25,11 @@ function start(cmd, args, env, marker) {
 
 const workspace = mkdtempSync(join(tmpdir(), "otp-schedmodels-"));
 const noProxy = { NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
-const fake = await start(PY, ["backend/tests/fake_ka_platform.py", "--port", "0", "--no-extensions"], noProxy, /FAKE_KA=(\S+)/);
-const KA = fake.value;
 process.env.OTP_LOCAL_TOKEN = randomBytes(24).toString("hex");
 await import("./lib/local_token.mjs");
 const app = await start(PY, ["backend/local_server.py", "--port", "0", "--log-level", "warning"], {
-  ...noProxy, OTP_LOCAL: "1", OTP_REQUIRE_SIGN_IN: "0", OTP_LOCAL_TOKEN: process.env.OTP_LOCAL_TOKEN, SPLINE_WORKSPACE: workspace, KENTUCKY_AI_URL: KA,
-  OTP_MARKETPLACE_OPEN: "1", SPLINE_SESSION_SECRET: randomBytes(24).toString("hex"), OTP_SECRET_KEY: randomBytes(16).toString("hex"),
+  ...noProxy, OTP_LOCAL: "1", OTP_REQUIRE_SIGN_IN: "0", OTP_LOCAL_TOKEN: process.env.OTP_LOCAL_TOKEN, SPLINE_WORKSPACE: workspace,
+  SPLINE_SESSION_SECRET: randomBytes(24).toString("hex"), OTP_SECRET_KEY: randomBytes(16).toString("hex"),
 }, /OTP_LOCAL_PORT=(\d+)/);
 const APP = `http://127.0.0.1:${app.value}`;
 const json = async (method, path, body) => (await fetch(APP + path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined })).json();
@@ -43,7 +41,6 @@ const assert = (ok, msg) => { if (!ok) throw new Error("FAILED: " + msg); consol
 const browser = await chromium.launch();
 try {
   for (let i = 0; i < 60; i++) { try { if ((await fetch(`${APP}/api/account`)).ok) break; } catch { /* booting */ } await new Promise((r) => setTimeout(r, 500)); }
-  await fetch(`${KA}/__test/stacks?on=1&card=1&free=0`);
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1,
     extraHTTPHeaders: { "X-OTP-Local-Token": process.env.OTP_LOCAL_TOKEN } });
   await ctx.addInitScript(() => { try { localStorage.setItem("spline_tour_seen", "1"); } catch { /* storage blocked */ } });
@@ -51,9 +48,6 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e.message || e)));
   page.on("console", (m) => { if (m.type() === "error" && /Minified React error|Rendered (fewer|more) hooks/.test(m.text())) errors.push(m.text()); });
-  await fetch(`${KA}/__test/user?name=olive&allow=1`);
-  const { authorize_url } = await json("POST", "/api/account/start", { intent: "signin" });
-  const tab = await ctx.newPage(); await tab.goto(authorize_url); await tab.locator("#continue").click(); await tab.waitForURL(/\/auth\/callback/); await tab.close();
   await json("POST", "/api/settings", { trades_in_scope: ["flooring"] });
   const made = await json("POST", "/api/demo/reset");
   if (!made.ok) throw new Error("no sample: " + JSON.stringify(made));
@@ -97,5 +91,4 @@ try {
 } finally {
   await browser.close();
   app.child.kill();
-  fake.child.kill();
 }

@@ -237,7 +237,7 @@ export default function Dashboard() {
     links[Math.max(0, Math.min(links.length - 1, i + keys[e.key]))]?.focus();
   }
 
-  const first = greetingName(sidebarPerson(user, account).name);   // signed in to Kentucky AI: the account's name, as the sidebar shows
+  const first = greetingName(sidebarPerson(user, account).name);   // signed in: the account's name, as the sidebar shows
   const brandNew = projects && !archived && all.length === 0 && !err && broken.length === 0;
   const loading = projects === null;
   // One summary (owner legibility rules): the saved views carry the counts; the title block carries what they don't.

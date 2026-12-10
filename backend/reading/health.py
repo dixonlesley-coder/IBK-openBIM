@@ -5,7 +5,7 @@ from .launch import ROOT, ReadingSidecarError, run_json, runtime_state
 from .settings import SETTINGS, DEFAULTS
 
 MODULES = {
-    # the table reader and OCR are Kentucky AI's (the Plan Indexer, and its free price-list reader): never installed here
+    # optional sidecar modules
     "vectorgrid": "sidecar/vectorgrid_rpc.py",   # public-build: optional
     "ocr": "sidecar/ocr_text.py",   # public-build: optional
     "visible": "sidecar/visible_pdf.py", "ink": "sidecar/ink_text.py", "dwg": "dwg2dxf",   # public-build: optional

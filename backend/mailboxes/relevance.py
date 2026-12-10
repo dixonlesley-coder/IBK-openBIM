@@ -1,7 +1,7 @@
-"""Which messages in a connected mailbox are JOB mail. Job mode (the automatic filter below) is the paid job-mail
-ingestion extension (``mail_ingestion``, checked through kentucky_ai.has/require); it runs here, in the app. Label
-mode (the label / folder the company picked) is free. Only job mail is stored; for everything else nothing is kept but
-the mailbox's sync position. The decision reads headers, the provider's short preview and attachment NAMES only.
+"""Which messages in a connected mailbox are JOB mail. Job mode (the automatic filter below) and label mode
+(the label / folder the company picked) both run locally in the app. Only job mail is stored; for everything else
+nothing is kept but the mailbox's sync position. The decision reads headers, the provider's short preview and
+attachment NAMES only.
 
 A message is job mail when (label mode) it carries the label / sits in the folder the company picked, or (job mode,
 the default) it shows any one job signal:
@@ -119,8 +119,6 @@ def is_job_mail(meta: dict, ctx: dict, *, mode: str = "job", label: str = "") ->
         if not meta.get("labels") or label in meta["labels"]:
             return True, "in the chosen label/folder"
         return False, "not in the chosen label"
-    import kentucky_ai
-    kentucky_ai.require("mail_ingestion")   # automatic job-mail ingestion: a paid extension; label mode stays free
     text = f"{meta.get('subject') or ''}\n{meta.get('snippet') or ''}"
     low = text.lower()
     tris = _trigrams(low)

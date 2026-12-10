@@ -36,8 +36,7 @@ def main():
             readers[name] = True
         except Exception:
             readers[name] = False
-    # the app runs no OCR engine of its own: a scanned price list is read by Kentucky AI's price-list reader, or offline
-    # by the open-source app's OCR (backend/os_ocr.py, in Node)
+    # on-device OCR uses backend/os_ocr.py in Node when AI vision is unavailable
     models = {"status": "not_installed"}
     print(json.dumps({"python": sys.executable, "libraries": libraries, "readers": readers, "ocr_models": models}))
 

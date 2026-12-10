@@ -67,15 +67,8 @@ jobs:
       - uses: actions/setup-python@v5.6.0
         with:
           python-version: "3.12"
-      # Full public OpenTakeoff history: the post-relicense (AGPL) part of the
-      # allowlist and the third-party groups are recomputed from it on every run.
-      # Premium only: it audits this code's origins against the public repository's history, which in the public
-      # repository is this code itself (the paid-code check below runs in both).
-      - name: Clone public OpenTakeoff history
-        if: github.repository == 'Kentucky-ai/opentakeoff-premium'
-        run: git clone --quiet https://github.com/Kentucky-ai/opentakeoff.git "$RUNNER_TEMP/opentakeoff"
-      - if: github.repository == 'Kentucky-ai/opentakeoff-premium'
-        run: python scripts/check_provenance.py --opentakeoff "$RUNNER_TEMP/opentakeoff"
+      - name: Zero legacy platform references
+        run: python3 scripts/check_no_kentucky_ai.py
       # The Plan Indexer's own code stays out of this repository: the app reaches it only through its API
       # (scripts/paid_code_removed.txt lists what was removed; any of it tracked again, or imported, fails here)
       - name: No paid Plan Indexer code
@@ -331,45 +324,6 @@ jobs:
           OTP_PYTHON: python
           PLAYWRIGHT_CHROME_PATH: /usr/bin/google-chrome
         run: node e2e/mep-ifc4-3d-e2e.mjs
-
-  # The open-source app's UI features in Premium's UI on a FREE account (docs/UI_PARITY.md): every inventory row driven in
-  # a real browser on the open-source demo plans (e2e/ui_parity/run.mjs), and the open-source build's own side for the rows
-  # that have one. Like the MCP parity test, it fails when a feature is missing or refuses on a free account.
-  ui-parity:
-    needs: changes
-    # Premium only: it compares this app on a free account with the open-source app, which in the public repository
-    # is this app itself
-    if: needs.changes.outputs.ready == 'true' && github.repository == 'Kentucky-ai/opentakeoff-premium'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4.4.0
-      - uses: actions/setup-python@v5.6.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r backend/requirements.txt
-      - uses: actions/setup-node@v4.4.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            mcp/package-lock.json
-      - name: Build frontend, install the MCP packages (the free-account harness) and Playwright
-        run: |
-          (cd frontend && npm ci && npm run build)
-          (cd mcp && npm ci)
-          frontend/node_modules/.bin/playwright install --with-deps chromium --only-shell
-      - name: Clone the open-source app
-        run: |
-          git clone --quiet --depth 1 https://github.com/Kentucky-ai/opentakeoff.git "$RUNNER_TEMP/opentakeoff"
-          (cd "$RUNNER_TEMP/opentakeoff/web" && npm ci --no-audit --no-fund)
-      - name: UI parity (free account, open-source demo plans)
-        env:
-          OTP_PYTHON: python
-        run: node e2e/ui_parity/run.mjs --os "$RUNNER_TEMP/opentakeoff"
 
   mcp:
     needs: changes

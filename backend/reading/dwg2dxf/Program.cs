@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/sidecar/dwg2dxf/Program.cs @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream research opentakeoff/sidecar/dwg2dxf/Program.cs @ e019c60 (Apache-2.0). Provenance: untagged.
 // A DWG drawing as DXF, for sidecar/cad_to_pdf.py (goal VECTOR_READER.md R3): ACadSharp (MIT) reads the DWG
 // (AutoCAD R14 to 2018+, AC1014-AC1032) and writes it back as ASCII DXF of the same version. Objects ACadSharp does
 // not know (AEC/MEP proxies, RTEXT) are kept as unknown and left out of the DXF; drawn ones are counted

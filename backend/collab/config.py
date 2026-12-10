@@ -1,7 +1,7 @@
 """Explicit storage opt-in; database availability alone never switches a tenant.
 
-files (the default) is the single-user app. dual and postgres are a Team workspace's store (collab.team), which only
-Kentucky AI's build carries: the open-source build refuses them at startup with a message instead of failing later."""
+files (the default) is the single-user app. dual and postgres are a Team workspace's store (collab.team), which is
+present only in multi-user server builds; this single-user build refuses them at startup instead of failing later."""
 import os
 
 import db

@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/drawnrooms.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Drawn rooms — the boundaries the sheet already states.
 //
 // One-Click's flood exists to RECOVER a room boundary from a 1-bit raster.

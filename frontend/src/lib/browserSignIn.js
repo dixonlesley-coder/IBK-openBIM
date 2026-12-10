@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { api } from "../api.js";
 import { openExternal, refreshAccount } from "./account.js";
-import { refreshKentuckyExtensions } from "../hooks/useKentuckyExtensions.js";
+import { refreshAiAccount } from "../hooks/useAiAccount.js";
 import { tx } from "../i18n/index.js";
 
 export const CLI_AUTH_POLL_MS = 1500;
@@ -190,7 +190,7 @@ export function createBrowserSignInController(overrides = {}) {
     apiClient: overrides.apiClient || api,
     openUrl: overrides.openUrl || openExternal,
     refreshAcct: overrides.refreshAcct || refreshAccount,
-    refreshKa: overrides.refreshKa || refreshKentuckyExtensions,
+    refreshKa: overrides.refreshKa || overrides.refreshAi || refreshAiAccount,
     pollMs: Number.isFinite(overrides.pollMs) ? overrides.pollMs : CLI_AUTH_POLL_MS,
   };
 

@@ -1,6 +1,6 @@
 {
  "divergence": "parseCeilingModule '24 x 48' (no unit) is null here: the open-source app read it as 24 ft x 48 ft; a tile side outside 0.5-10 ft is asked about, never guessed (2026-11-20 trades sweep).",
- "source": "Kentucky-ai/opentakeoff web/src/lib/suiteMath.ts",
+ "source": "upstream OpenTakeoff web/src/lib/suiteMath.ts",
  "cases": {
   "parsePitch": [
    {

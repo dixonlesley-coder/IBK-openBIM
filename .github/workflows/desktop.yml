@@ -137,7 +137,7 @@ jobs:
           if [ -f ../build/tauri.appimage-libs.conf.json ]; then configs+=(--config ../build/tauri.appimage-libs.conf.json); fi
           cargo tauri build "${configs[@]}" --bundles ${{ matrix.bundles }}
       - name: Collect the installers (never the loose .app)
-        # The artifact used to be the whole bundle/ folder, loose OpenTakeoff.app included. upload-artifact zips without
+        # The artifact used to be the whole bundle/ folder, loose IBK-openBIM.app included. upload-artifact zips without
         # hidden folders, symlinks or permissions, so the downloaded app crashed on start (PIL/.dylibs, libtiff missing).
         # The macOS build ships as its .dmg, which keeps everything.
         run: |

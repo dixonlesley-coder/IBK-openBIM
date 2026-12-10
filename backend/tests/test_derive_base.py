@@ -1,5 +1,5 @@
 """derive_base (#184) — wall base LF from committed rooms, through the pencil
-contract. Ported from OpenTakeoff's derive_base (Kentucky-ai/opentakeoff#148);
+contract. Ported from upstream OpenTakeoff's derive_base (#148);
 what the port pins here:
 
 - base LF = room perimeter − the openings the CALLER states — the claim is

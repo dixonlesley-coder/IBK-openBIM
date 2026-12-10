@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff (see THIRD-PARTY-NOTICES.md).
 // Ported from OpenTakeoff web/test/splitView.test.ts (phase 5). Run: node scripts/test_splitview.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";

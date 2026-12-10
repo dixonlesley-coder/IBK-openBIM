@@ -19,12 +19,9 @@ _os.environ.setdefault("OTP_RETRIEVAL_EMBED", "0")   # no embedding model loaded
 _os.environ.setdefault("OTP_RETRIEVAL_OCR", "0")   # no OCR of thin sheets by the hand-off search
 _os.environ.setdefault("OTP_INDEX_CACHE", "off")   # no index output recalled across tests (each fakes its own reader)
 _os.environ.setdefault("OTP_INDEX_PREWARM", "0")   # no background ink / coverage prewarm processes per index pass
-_os.environ.setdefault("OTP_MARKETPLACE_OPEN", "1")   # paid-feature tests run with the Marketplace open; test_marketplace_closed.py closes it
 _os.environ.setdefault("OTP_DOOR_DETECT", "off")   # no door model call in every doors test; test_door_detect turns it on
 _os.environ.setdefault("OTP_REQUIRE_SIGN_IN", "0")   # tests of the app sign in where they need to; test_sign_in_required.py turns it on
 _os.environ.setdefault("OTP_QUERY_REWRITE", "0")   # no model call to reword a question in tests
-_os.environ.setdefault("OTP_LOCAL_PLAN_INDEXER", "0")   # upstream paid-gate & recorded-standin tests keep testing cloud lock unless a test turns local indexing on
-_os.environ.setdefault("OTP_GOOGLE_AI", "0")   # upstream Kentucky AI contract tests keep testing legacy routes unless a test enables Google AI
 _os.environ.setdefault("OTP_DISABLE_UPDATE_CHECK", "1")   # tests never hit api.github.com unless a test enables or forces update checks
 # Child processes the tests start themselves (python -c "from backend.reading import ...", -m backend.reading.sidecar.*)
 # import top-level backend modules such as platform_compat, the way the app's own sidecar launcher (reading/sidecar/run.py)
@@ -71,7 +68,7 @@ os.environ.setdefault("OTP_PLAN_READING_GRANTED", "1")
 
 @pytest.fixture(autouse=True)
 def _ka_signed_in_for_mcp(request, monkeypatch):
-    # MCP needs a Kentucky AI sign-in (connectors.account_refusal). Agent-route tests act as a signed-in app; tests of the
+    # MCP sign-in check (connectors.account_refusal). Agent-route tests act as a signed-in app; tests of the
     # sign-in check itself mark themselves ``ka_signed_out_mcp``.
     if not request.node.get_closest_marker("ka_signed_out_mcp"):
         import connectors
@@ -192,39 +189,44 @@ def _signed_in_client(request, monkeypatch):
 
 
 def _account(monkeypatch, on):
-    import kentucky_ai
-    value = {"signed_in": True, "account": {"email": "pat@example.test", "name": "Pat", "company": "Fictional Floors",
-                                            "company_id": "co_1", "can_add_features": True},
-             "features": {name: name in on for name in kentucky_ai.FEATURES}, "teams": None, "error": None}
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: value)
+    import ai_features
+    import google_ai_account
+    monkeypatch.setattr(google_ai_account, "signed_in", lambda: True)
+    monkeypatch.setattr(google_ai_account, "ready", lambda: bool({"hosted_models", "vision"} & on))
+    monkeypatch.setattr(
+        google_ai_account,
+        "account_dict",
+        lambda: {"email": "pat@example.test", "name": "Pat", "company": "Fictional Floors",
+                 "company_id": "co_1", "can_add_features": True},
+    )
+    monkeypatch.setattr(ai_features, "signed_in_now", lambda: True)
 
 
 def hosted_models_on(monkeypatch):
-    """A Kentucky AI account with hosted models, for tests whose app or browser asks GET /api/ka/account."""
-    _account(monkeypatch, {"hosted_models"})
+    """Enable hosted/vision models in tests reading /api/ai/account."""
+    _account(monkeypatch, {"hosted_models", "vision"})
 
 
 @pytest.fixture
 def paid(monkeypatch):
-    """A signed-in Kentucky AI account with the given paid features: ``paid("mail_ingestion", ...)``."""
-    import kentucky_ai
+    """Simulate a signed-in AI account with the given features: ``paid("mail_ingestion", ...)``."""
+    import ai_features
 
     def grant(*features):
         on = set(features)
         _account(monkeypatch, on)
-        monkeypatch.setattr(kentucky_ai, "has", lambda feature: feature in on)
+        monkeypatch.setattr(ai_features, "has", lambda feature: feature in on)
 
         def require(feature):
             if feature not in on:
-                raise kentucky_ai.PaidFeatureLocked(feature, signed_in=True)
-        monkeypatch.setattr(kentucky_ai, "require", require)
+                raise ai_features.AiSignInRequired(feature=feature)
+        monkeypatch.setattr(ai_features, "require", require)
         return on
     return grant
 
 
 def fake_job_mail(monkeypatch):
-    """The Kentucky AI job-mail filter (mailboxes.relevance), decided here from the subject, preview and attachment
-    names the way a test needs: estimating words, a known project or a drawing attachment keep a message."""
+    """Job-mail relevance filter decided from subject, preview and attachment names."""
     import re
     from mailboxes import relevance
     words = re.compile(r"\b(bid|itb|addend|rfi|rfq|quote|proposal|plans?|specs?|po|purchase order|subcontract)", re.I)
@@ -244,7 +246,6 @@ def fake_job_mail(monkeypatch):
     monkeypatch.setattr(relevance, "is_job_mail", decide)
 
 
-# ── route goldens (tests/route_goldens.py): the ten text-reading takeoffs answer as they did before the swap ──
 import route_goldens as _route_goldens
 
 _route_goldens.install()
@@ -262,7 +263,6 @@ def _route_golden(request):
 def pytest_sessionfinish(session, exitstatus):
     if _route_goldens.MODE == "record":
         _route_goldens.RECORDER.save()
-    # only the controller checks (an xdist worker shares the checkout; the controller sees every worker's commits)
     if not hasattr(session.config, "workerinput") and _SOURCE_HEAD_AT_START and _source_head() != _SOURCE_HEAD_AT_START:
         import subprocess
         new = subprocess.run(["git", "-C", str(_SOURCE_ROOT), "log", "--format=%h %an %s",
@@ -273,12 +273,9 @@ def pytest_sessionfinish(session, exitstatus):
             session.exitstatus = 1
 
 
-# ── the Plan Indexer's page answers (tests/served_answers.py): the private stand-in's readers, or their recordings in
-# the public build ──
-# a child process (bounded analysis) answers through the same module
 os.environ["OTP_TEST_INDEXER_STANDIN"] = str(__import__("pathlib").Path(__file__).with_name("served_answers.py"))
-try:   # reportlab fixtures: no creation date or random /ID, so a fixture PDF hashes the same in every run and process
-    from reportlab import rl_config as _rl_config      # (the recorded Plan Indexer answers are keyed by that hash)
+try:
+    from reportlab import rl_config as _rl_config
     _rl_config.invariant = 1
 except ImportError:
     pass
@@ -290,15 +287,8 @@ _served_reading.STANDIN = _served_answers.answer
 _served_reading.JOB_STANDIN = _served_answers.job_answer
 import plan_indexer_client as _plan_indexer_client
 
-_plan_indexer_client.STANDIN = _served_answers.drawings_result      # the drawings job: the former local index pass
-_plan_indexer_client.REFRESH_STANDIN = _served_answers.refresh_result   # the job's record refresh
-
-
-@pytest.fixture(autouse=True)
-def _no_background_usage_flush(monkeypatch):
-    """A recorded message read starts a flush to the platform on a thread; tests flush explicitly."""
-    import kentucky_ai
-    monkeypatch.setattr(kentucky_ai, "flush_usage_soon", lambda: None)
+_plan_indexer_client.STANDIN = _served_answers.drawings_result
+_plan_indexer_client.REFRESH_STANDIN = _served_answers.refresh_result
 
 
 # ── background work ends with the test that started it ───────────────────────────────────────────────────────────

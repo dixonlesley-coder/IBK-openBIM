@@ -1,37 +1,27 @@
-"""Which of the company's Kentucky AI models runs the app's AI. The app takes no AI key and no other provider."""
+"""AI model provider configuration routes. The app takes no API key."""
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
+import local_mode
 from agent_runtime import provider_settings
 from deps import current_user, require_auth
 
 router = APIRouter()
 
 
-def _google_on() -> bool:
-    try:
-        import google_ai_account
-        return google_ai_account.enabled()
-    except ImportError:
-        return False
-
-
 class ProviderBody(BaseModel):
     model_config = ConfigDict(extra="allow")
-    provider: Literal["kentucky", "google_vertex"] | str
+    provider: Literal["google_vertex"] | str
     model: str | None = None
 
 
 def admin(request):
     user = current_user(request)
-    if _google_on():
-        import local_mode
-        if local_mode.enabled() or user.get("role") in ("precon_manager", "owner"):
-            return
-    if user.get("role") != "precon_manager":
-        raise HTTPException(403, "Only a signed-in account admin can configure the assistant provider")
+    if local_mode.enabled() or user.get("role") in ("precon_manager", "owner"):
+        return
+    raise HTTPException(403, "Only a signed-in account admin can configure the assistant provider")
 
 
 @router.get("/api/settings/assistant-provider")
@@ -43,16 +33,10 @@ def provider_status(_: None = Depends(require_auth)):
 def configure_provider(body: ProviderBody, request: Request, _: None = Depends(require_auth)):
     admin(request)
     extra = set((body.model_extra or {}).keys())
-    if _google_on():
-        if body.provider not in ("google_vertex", "kentucky") or extra & {"key", "api_key", "token"}:
-            raise HTTPException(
-                409,
-                "No API keys are used: sign in with Google under Settings → Account & AI to run Gemini and Claude on Vertex AI.",
-            )
-        provider_settings.set_provider(body.provider, model=body.model)
-        return provider_settings.status()
-    if body.provider != "kentucky" or extra & {"key", "api_key", "token"}:
-        raise HTTPException(409, "The app takes no AI key: AI runs through Kentucky AI, billed to your company. "
-                                 "Sign in under Settings → Account & AI.")
-    provider_settings.set_provider("kentucky", model=body.model)
+    if body.provider != "google_vertex" or extra & {"key", "api_key", "token"}:
+        raise HTTPException(
+            409,
+            "No API keys are used: sign in with Google or Claude under Settings → Account & AI to run Gemini and Claude.",
+        )
+    provider_settings.set_provider(body.provider, model=body.model)
     return provider_settings.status()

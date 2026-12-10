@@ -14,7 +14,7 @@ import base64
 from pathlib import Path
 
 DEFAULT_PX_PER_FT = 20.0
-# the scale each Kentucky AI plan model was trained at (plan_models.MODELS); any other model reads at the default
+# the scale each plan model was trained at (plan_models.MODELS); any other model reads at the default
 KNOWN_PX_PER_FT = {"wall-detector": 24.0}
 MAX_PIXELS = 60_000_000
 

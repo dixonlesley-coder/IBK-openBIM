@@ -11,7 +11,6 @@ import pdf_fixtures as fitz
 import pytest
 from fastapi.testclient import TestClient
 
-import kentucky_ai
 import main
 import os_models
 import os_reading
@@ -20,8 +19,7 @@ import store
 
 
 def _account(monkeypatch):
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: {
-        "signed_in": False, "account": None, "features": {n: False for n in kentucky_ai.FEATURES}, "teams": None, "error": None})
+    monkeypatch.setenv("OTP_LOCAL_PLAN_INDEXER", "0")
     plan_reading.forget()
 
 

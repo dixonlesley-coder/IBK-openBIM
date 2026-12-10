@@ -310,8 +310,8 @@ def manifest(node: str, entry: str) -> dict:
                              "the app, so it updates with the app. What Claude draws lands as pencil for you to "
                              "review, and estimate changes wait for your approval in the app. Runs on your own Claude "
                              "plan; OpenTakeoff charges nothing for it."),
-        "author": {"name": "Kentucky AI", "url": "https://github.com/Kentucky-ai"},
-        "homepage": "https://opentakeoff.kentucky-ai.com",
+        "author": {"name": "IBK-openBIM", "url": "https://github.com/dixonlesley-coder/iSystem"},
+        "homepage": "https://github.com/dixonlesley-coder/iSystem",
         "license": "AGPL-3.0-only",
         "keywords": ["construction", "takeoff", "estimating", "blueprints"],
         "server": {

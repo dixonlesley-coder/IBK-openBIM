@@ -1,25 +1,19 @@
 // The services a company admin cannot fully set up from these sheets, stated honestly with the next step that works
-// (UX audit area 1 #14/#15: AI and email were dead ends discovered mid-task).
-//   AI: runs on Kentucky AI models through the Kentucky AI account (GET /api/ka/account features.hosted_models); signed
-//       out it says "Sign in to Kentucky AI to use AI features"; there is no key of your own to add.
-//   Plan Indexer: automatic plan reading is the paid Plan Indexer (no free indexing); manual naming and scales still work.
-//   Email: a connected mailbox (Gmail / Outlook) when the server offers the sign-in; otherwise plans are uploaded by
-//       hand — said plainly, nothing to chase.
+//   AI: runs on Google Gemini or Claude via browser sign-in (or Google Cloud Vertex AI).
+//   Plan Indexer: automatic plan reading runs locally on this computer.
+//   Email: a connected mailbox (Gmail / Outlook) when configured.
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../../api.js";
 import { StatusMark } from "../../components/set/index.js";
 import { emailPossible } from "../../components/CompanySetup.jsx";
-import { usePaidFeatures } from "../../hooks/useKentuckyExtensions.js";
+import { useAiAccount } from "../../hooks/useAiAccount.js";
 import { AddFeatureAction } from "../../components/PaidFeatureLocked.jsx";
-import { marketplacePath } from "../../lib/kaAccess.js";
-import { needsCard, useBilling } from "../../lib/billing.js";
-import { AddCardButton } from "../../components/AddCardCard.jsx";
 import { tx } from "../../i18n/index.js";
 import { Tx } from "../../i18n/Tx.jsx";
 
 export default function ServicesStatus({ compact = false }) {
-  const ka = usePaidFeatures();
+  const ai = useAiAccount();
   const [mail, setMail] = useState(null);
   useEffect(() => {
     let live = true;
@@ -27,25 +21,23 @@ export default function ServicesStatus({ compact = false }) {
       connected: !!((m?.mine || []).length || (m?.shared || []).length) }));
     return () => { live = false; };
   }, []);
-  const models = !!ka.features?.hosted_models;
-  // added on the account but no card on file: "Added — needs a card", never a green tick (nothing runs yet)
-  const noCard = needsCard(useBilling());
+  const models = !!ai.features?.hosted_models;
   const rows = [
     {
       id: "ai", label: tx("AI"),
-      status: !ka.loaded ? "progress" : models && !noCard ? "done" : "needs",
-      text: !ka.loaded ? tx("Checking…") : models && noCard ? <>{tx("Needs setup. Check Google Cloud under Settings › Account & AI.")}{" "}<AddCardButton className="ot-btn ot-btn-sm" /></>
-        : models ? tx("Runs on Gemini and Claude through Google Cloud Vertex AI. No API keys needed.")
-        : ka.error && !ka.signed_in ? <><Tx k={"Could not check Google AI status. See <0>Account & AI</0>"} c={[<Link to="/settings#account-ai" className="ot-link" />]} />.</>
-        : !ka.signed_in ? <><Tx k={"Sign in with Google to use Gemini & Claude (<0>Account & AI</0>). Manual takeoff, pricing and bids work without it."} c={[<Link to="/settings#account-ai" className="ot-link" />]} /></>
+      status: !ai.loaded ? "progress" : models ? "done" : "needs",
+      text: !ai.loaded ? tx("Checking…")
+        : models ? tx("Runs on Gemini and Claude through your Google or Claude sign-in. No API keys needed.")
+        : ai.error && !ai.signed_in ? <><Tx k={"Could not check AI status. See <0>Account & AI</0>"} c={[<Link to="/settings#account-ai" className="ot-link" />]} />.</>
+        : !ai.signed_in ? <><Tx k={"Sign in with Google or Claude (<0>Account & AI</0>). Manual takeoff, pricing and bids work without it."} c={[<Link to="/settings#account-ai" className="ot-link" />]} /></>
         : <>{tx("Select a Google Cloud project to enable Gemini & Claude.")}{" "}<AddFeatureAction feature="hosted_models" className="ot-btn ot-btn-sm" />{" "}{tx("Manual takeoff, pricing and bids work without them.")}</>,
     },
     {
       id: "indexer", label: tx("Plan Indexer"),
-      status: !ka.loaded ? "progress" : ka.features?.plan_indexer ? (noCard ? "needs" : "done") : "none",
-      text: ka.features?.plan_indexer && noCard ? tx("Added — needs a card. Until then sheet numbers, printed scales and page text are read free on this computer.")
-        : ka.features?.plan_indexer ? tx("On: every sheet's numbers, titles, scales, legends, schedules and specs are read automatically, and search works across the set.")
-        : <>{tx("Free on this computer: sheet numbers, printed scales, page text, and finding and counting drawn doors. The Plan Indexer (5¢ a drawing page, 3¢ a spec page, $2 minimum per upload) reads sheet titles, every schedule, legends and specs, so the set is searchable and the Assistant can answer from it. The door suite (a box on each door, the review list and the door schedule match) is a paid Kentucky AI feature.")}{" "}<Link to={marketplacePath("plan_indexer")} className="ot-link">{tx("See it in the Marketplace")}</Link>.</>,
+      status: !ai.loaded ? "progress" : ai.features?.plan_indexer ? "done" : "none",
+      text: ai.features?.plan_indexer
+        ? tx("On locally: sheet numbers, titles, scales, legends, schedules and searchable text are read on this computer.")
+        : tx("Local Plan Indexer reads sheet numbers, titles, scales, schedules and searchable text on this computer."),
     },
     {
       id: "mail", label: tx("Bid invites by email"),

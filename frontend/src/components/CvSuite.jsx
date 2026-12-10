@@ -5,16 +5,12 @@
 // to add count / linear / area takeoff.
 //
 //   doors    the Doors suite (GET canvas/door-suite/docs + /sheet, the open-source readers on this computer;
-//            lib/os/doorSuite.ts buildDoorSuite in the browser). The reading is open source, but the suite (boxes,
-//            review, schedule match) is a paid Kentucky AI feature like the others (Michael 2026-12-04); the free path
-//            is the Assistant's door finding and the drawn-door reader, not this screen.
-//   windows, walls, floors   the company's Kentucky AI plan models (GET plan-models/<kind>; POST …/run reads a sheet,
-//            billed per sheet by the platform). Linking needs the Plan Indexer; without Kentucky AI models no suite
-//            shows here (Run models lists it locked with the add pointer).
+//            lib/os/doorSuite.ts buildDoorSuite in the browser).
+//   windows, walls, floors   Claude/Gemini vision plan models (GET plan-models/<kind>; POST …/run reads a sheet).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.js";
 import { evidenceFocus } from "../lib/planEvidence.js";
-import { useAddedModels, usePaidFeatures } from "../hooks/useKentuckyExtensions.js";
+import { useAddedModels, useAiAccount } from "../hooks/useAiAccount.js";
 import PaidFeatureLocked, { paidFeatureOf } from "./PaidFeatureLocked.jsx";
 import CvSuitePanel from "./CvSuitePanel.jsx";
 import { doorMarkBox } from "../lib/doorMarker.js";
@@ -50,9 +46,8 @@ function useAnswers(projectId, kind, on) {
 
 /** One suite on the canvas. `kind` doors | windows | walls | floors; `sheet` the sheet open on the canvas. */
 export function useCvSuite({ projectId, kind, active, sheet, labelOf = (k) => k }) {
-  const features = usePaidFeatures();
+  const features = useAiAccount();
   const added = useAddedModels();
-  // every suite is paid, and only a model the company added in the Marketplace is offered (owner 2026-12-05)
   const on = !!active && !!projectId && !!features.hosted_models && !!added[kind];
   const [answers, putAnswer] = useAnswers(projectId, kind, on);
   const [tab, setTab] = useState("review");
@@ -303,7 +298,7 @@ export function CvSuiteDock({ suite: s, canvas, sheet, switcher = null }) {
     <div className="ds-compare" data-testid="cv-run">
       {model.available === false && model.reason === "not_added" ? <span className="ds-muted">{model.message}</span>
         : run?.status !== "running" && <button type="button" className="ds-btn ds-btn-plain" onClick={() => s.run(bare(sheet))}
-          title={tx("Runs your company's Kentucky AI model on this sheet. It is billed per sheet; reading the result again is free.")}>
+          title={tx("Runs the AI vision model on this sheet using your Google or Claude sign-in.")}>
           {readHere ? tx("Find again on this sheet") : v.kind === "walls" ? tx("Find walls on this sheet") : v.kind === "floors" ? tx("Find floors on this sheet") : tx("Find windows on this sheet")}</button>}
       {run?.status === "error" && <span className="ds-warn">{run.error}</span>}
       {run?.status === "done" && run.reply?.status !== "ok" && <span className="ds-muted">{run.reply?.message}</span>}

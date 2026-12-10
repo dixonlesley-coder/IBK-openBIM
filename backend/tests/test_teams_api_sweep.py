@@ -1,4 +1,4 @@
-"""Teams through the app's own routes: the locked state, sharing, edits reaching the relay, and the add-on turning on later.
+"""Teams through the app's own routes: off when OTP_TEAMS_RELAY is unset, sharing, edits reaching the relay, and resuming.
 
 The relay is fake_teams_relay.FakeRelay (real WebSocket); its blob store stands in for the HTTP half (teams_api._http)."""
 import json
@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 pytest.importorskip("websockets")
 
 import config
-import kentucky_ai
+import google_ai_account
 import main
 import store
 import teams_api
@@ -34,7 +34,7 @@ def world(tmp_path, monkeypatch):
     relay.tokens.add("tok")
     monkeypatch.setattr(store, "PROJECTS_DIR", tmp_path / "projects")
     monkeypatch.setattr(config, "WORKSPACE_DIR", str(tmp_path / "ws"))
-    monkeypatch.setattr(T, "RELAY_URL", relay.url)
+    monkeypatch.setenv("OTP_TEAMS_RELAY_TOKEN", "tok")
     monkeypatch.setattr(T.Link, "REFUSED_WAIT", 0.3)
     monkeypatch.setattr(teams_api, "_links", {})
     monkeypatch.setattr(teams_api, "_projects", {})
@@ -43,13 +43,12 @@ def world(tmp_path, monkeypatch):
     (tmp_path / "projects" / pid / "project.json").write_text(json.dumps({"id": pid, "name": "Maple Court"}))
     state = {"on": False, "signed_in": True}
 
-    def view(force=False):
-        on = state["on"]
-        return {"signed_in": state["signed_in"], "account": {"email": "pat@example.test", "name": "Pat"} if state["signed_in"] else None,
-                "features": {n: (on if n == "teams" else False) for n in kentucky_ai.FEATURES},
-                "teams": {"seats": 3, "seats_used": 1} if on else None, "error": None}
-    monkeypatch.setattr(kentucky_ai, "me", view)
-    monkeypatch.setattr(kentucky_ai, "access_token", lambda: "tok")
+    monkeypatch.setattr(T, "relay_url", lambda: relay.url if state["on"] else "")
+    monkeypatch.setattr(
+        google_ai_account,
+        "account_summary",
+        lambda: {"signed_in": state["signed_in"], "email": "pat@example.test" if state["signed_in"] else "", "name": "Pat"},
+    )
 
     def fake_http(method, path, key, member, body=None, timeout=120):
         from fastapi import HTTPException
@@ -96,47 +95,35 @@ def test_sharing_a_project_without_plans_is_refused_up_front(world):
     assert not relay.blobs and not relay.snapshots and client.get("/api/teams").json()["shared"] == []
 
 
-def test_locked_account_shows_off_refuses_share_and_never_pretends(world):
+def test_unconfigured_relay_shows_off_refuses_share_and_never_pretends(world):
     client, relay, state, pid = world
     r = client.get("/api/teams")
     assert r.status_code == 200 and r.json()["on"] is False and r.json()["shared"] == []
     r = client.post(f"/api/projects/{pid}/team/share")
-    assert r.status_code == 402 and r.json()["detail"]["code"] == "paid_feature_locked" and r.json()["detail"]["feature"] == "teams"
+    assert r.status_code == 404 and r.json()["detail"]["error"] == "teams_off"
     r = client.post("/api/teams/join", json={"project": "someone-elses"})
-    assert r.status_code == 402
+    assert r.status_code == 404
     assert client.get(f"/api/projects/{pid}/team").json() == {"shared": False}
     assert client.post(f"/api/projects/{pid}/team/presence", json={"state": {"sheet": "A-101"}}).json() == {"sent": False}
-    assert not relay.connects                                   # nothing reached the relay
+    assert not relay.connects
 
 
-def test_signed_out_is_locked_too(world):
-    client, relay, state, pid = world
-    state["signed_in"] = False
-    assert client.get("/api/teams").json()["on"] is False
-    assert client.post(f"/api/projects/{pid}/team/share").status_code == 402
-
-
-def test_shared_project_sends_row_edits_and_survives_the_add_on_lapsing_and_returning(world):
+def test_shared_project_sends_row_edits_and_survives_relay_refusal_and_recovery(world):
     client, relay, state, pid = world
     state["on"] = True
     add_plan(client, pid)
-    assert client.get("/api/teams").json()["seats"] == 3
     r = client.post(f"/api/projects/{pid}/team/share")
     assert r.status_code == 200, r.text
     assert until(lambda: client.get(f"/api/projects/{pid}/team").json()["status"] == "live")
     body = {"conditions": [{"id": "c1", "name": "Carpet", "uom": "SF"}], "shapes": [{"id": "s1", "condition_id": "c1", "points": [[0, 0], [1, 1]]}]}
     assert put_ann(client, body, pid).status_code == 200
     assert until(lambda: any(o.get("id") == "s1" for i in relay.log.get(pid, []) for o in i["ops"]))
-    # Teams lapses (company stops paying): the link waits, edits are kept, the screen says so
-    state["on"] = False
     relay.teams_paid = False
     relay.drop_connections()
     assert until(lambda: client.get(f"/api/projects/{pid}/team").json()["status"] == "teams_required", 20)
     body["shapes"].append({"id": "s2", "condition_id": "c1", "points": [[2, 2], [3, 3]]})
     assert put_ann(client, body, pid).status_code == 200
     assert client.get(f"/api/projects/{pid}/team").json()["pending"] >= 1
-    # and back: no restart needed
-    state["on"] = True
     relay.teams_paid = True
     assert until(lambda: client.get(f"/api/projects/{pid}/team").json()["status"] == "live" and client.get(f"/api/projects/{pid}/team").json()["pending"] == 0, 30)
     assert any(o.get("id") == "s2" for i in relay.log[pid] for o in i["ops"])
@@ -164,7 +151,7 @@ def test_a_large_plan_file_reaches_the_relay_even_when_it_blips_first(world, mon
     monkeypatch.setattr(teams_api, "RETRY_WAITS", (0.01, 0.01, 0.01))
     src = tmp_path / "src"
     src.mkdir()
-    data = (b"%PDF-1.7\n" + bytes(range(256)) * 130_000)[:33_000_000]     # a 33 MB drawing set (fictional bytes)
+    data = (b"%PDF-1.7\n" + bytes(range(256)) * 130_000)[:33_000_000]
     (src / "big.pdf").write_bytes(data)
     teams_api.note_plans(pid, [{"name": "big.pdf", "document_type": "drawing"}], src)
     assert until(lambda: any(o.get("doc") == "_files" for i in relay.log.get(pid, []) for o in i["ops"]), 30)
@@ -174,15 +161,13 @@ def test_a_large_plan_file_reaches_the_relay_even_when_it_blips_first(world, mon
 
 
 def test_the_desktop_placeholder_login_is_never_a_team_identity(world, tmp_path):
-    """Every desktop copy logs in as local@localhost: as a team identity that made every teammate the same member (one seat for all,
-    one name on every presence roster). The email from Settings, else the Kentucky AI account's, is who the relay sees."""
+    """The email from Settings, else the AI account's, is who the relay sees (never local@localhost)."""
     client, relay, state, pid = world
     state["on"] = True
     add_plan(client, pid)
     assert client.post(f"/api/projects/{pid}/team/share").status_code == 200
     assert until(lambda: relay.connects and relay.connects[-1]["member"] == "pat@example.test")
     assert all(c["member"] != "local@localhost" for c in relay.connects)
-    # no email typed in Settings: the signed-in Kentucky AI account's email is used
     (tmp_path / "ws" / "team_sync" / "me.json").unlink()
     r = client.get("/api/teams")
     assert r.status_code == 200 and "error" not in r.json()
@@ -332,7 +317,7 @@ def test_the_team_panel_shows_storage_used_and_over_quota_without_blocking(world
     t = _status(client)
     assert t["storage"]["text"] == "Over by 2.3 GB — billed $1 per extra 25 GB (77.3 of 75.0 GB used)" and t["on"] is True
     add_plan(client, pid)
-    assert client.post(f"/api/projects/{pid}/team/share").status_code == 200        # over quota blocks nothing
+    assert client.post(f"/api/projects/{pid}/team/share").status_code == 200
 
 
 def test_read_only_after_cancelling_keeps_local_work_refuses_uploads_and_downloads_still_work(world, monkeypatch, tmp_path):
@@ -343,41 +328,34 @@ def test_read_only_after_cancelling_keeps_local_work_refuses_uploads_and_downloa
     monkeypatch.setattr(T.Link, "REFUSED_WAIT", 0.3)
     assert client.post(f"/api/projects/{pid}/team/share").status_code == 200
     assert until(lambda: client.get(f"/api/projects/{pid}/team").json()["status"] == "live")
-    data = _teammate_pdf()                                      # a plan a teammate shared before the cancellation
+    data = _teammate_pdf()
     blob = relay.add_blob(pid, data)
     team_blob = json.loads(relay.blobs[pid][relay.snapshots[pid]["blob"]])
     relay.snapshots[pid]["blob"] = relay.add_blob(pid, json.dumps({**team_blob, "files": [
         {"name": "A-201.pdf", "sha256": blob["sha256"], "blob": blob["id"], "document_type": "drawing", "by_name": "Sam"}]}).encode())["id"]
-    # the company cancels: read-only until a date; the platform no longer lists Teams
     relay.storage = {"state": "read_only", "used_bytes": 1_000_000, "quota_bytes": 25_000_000_000, "deletes_at": "2026-12-20T00:00:00Z"}
-    state["on"] = False
     relay.drop_connections()
     assert until(lambda: client.get(f"/api/projects/{pid}/team").json()["status"] == "teams_required", 20)
     off = _status(client)
-    assert off["on"] is False and off["storage"]["text"] == "Teams was cancelled — read-only until 2026-12-20. Download what you need"
+    assert off["storage"]["text"] == "Teams was cancelled — read-only until 2026-12-20. Download what you need"
     assert client.get(f"/api/projects/{pid}/team").json()["storage"]["state"] == "read_only"
-    # local work stays editable and is kept (it goes out if Teams comes back)
     body = {"conditions": [{"id": "c1", "name": "Carpet", "uom": "SF"}], "shapes": [{"id": "s9", "condition_id": "c1", "points": [[0, 0], [1, 1]]}]}
     assert put_ann(client, body, pid).status_code == 200
     assert client.get(f"/api/projects/{pid}/team").json()["pending"] >= 1
-    # a plan added now cannot be uploaded: it stays in the project and is queued to share later
     src = tmp_path / "src"
     src.mkdir()
     (src / "later.pdf").write_bytes(_teammate_pdf() + b"\n%later")
     teams_api.note_plans(pid, [{"name": "later.pdf", "document_type": "drawing"}], src)
     assert until(lambda: [f["name"] for f in teams_api._project(pid).state.get("unshared", [])] == ["later.pdf"], 20)
-    # downloading what the team shared still works
     r = client.post(f"/api/projects/{pid}/team/plans/download")
     assert r.status_code == 200 and r.json()["downloaded"] == ["A-201.pdf"], r.text
     assert any(f.get("sha256") == blob["sha256"] for f in store.get_project(pid)["source_files"])
-    # Teams is back: the held edit goes out and the queued plan is shared
     relay.storage = {"state": "active", "used_bytes": 1_000_000, "quota_bytes": 25_000_000_000}
-    state["on"] = True
     assert until(lambda: client.get(f"/api/projects/{pid}/team").json()["status"] == "live" and client.get(f"/api/projects/{pid}/team").json()["pending"] == 0, 40)
     assert any(o.get("id") == "s9" for i in relay.log[pid] for o in i["ops"])
     monkeypatch.setattr(teams_api, "RETRY_WAITS", (0.01,))
     (store.PROJECTS_DIR / pid / "source").mkdir(parents=True, exist_ok=True)
-    (store.PROJECTS_DIR / pid / "source" / "later.pdf").write_bytes((src / "later.pdf").read_bytes())   # where the app keeps a project's plans
+    (store.PROJECTS_DIR / pid / "source" / "later.pdf").write_bytes((src / "later.pdf").read_bytes())
     teams_api._retry_unshared(pid)
     assert until(lambda: any(o.get("doc") == "_files" and (o.get("add") or {}).get("name") == "later.pdf" for i in relay.log[pid] for o in i["ops"]), 20)
 
@@ -391,7 +369,7 @@ def test_deleted_storage_is_treated_as_no_teams_and_local_copies_stay(world):
     t = _status(client)
     assert t["on"] is False and "deleted" in t["storage"]["text"]
     import store
-    assert store.get_project(pid)["source_files"]                       # the local project and its plans are untouched
+    assert store.get_project(pid)["source_files"]
 
 
 def test_storage_text_without_a_known_quota_just_says_what_is_used():
@@ -399,9 +377,7 @@ def test_storage_text_without_a_known_quota_just_says_what_is_used():
     assert teams_api.storage_view({"state": "active", "used_bytes": 0, "quota_bytes": 75_000_000_000})["text"] == "0.0 of 75.0 GB used"
 
 
-def test_joining_a_shared_project_fetches_the_sharers_index_jobs_instead_of_paying_again(world, monkeypatch, tmp_path):
-    """e2e 2026-11-25: a teammate's join sent the same plan set to the Plan Indexer again and the company was billed twice.
-    The shared copy carries the jobs that read the plans (by uid); the joined copy's first index pass resumes them."""
+def test_joining_a_shared_project_carries_the_sharers_index_ledger(world, monkeypatch, tmp_path):
     import plan_index
     import plan_indexer_client
     client, relay, state, pid = world
@@ -414,7 +390,6 @@ def test_joining_a_shared_project_fetches_the_sharers_index_jobs_instead_of_payi
     led["files"]["c" * 64] = {"name": "specs.pdf", "kinds": ["specs"], "specs_uid": "ix_sharers_specs", "specs_published": 1.0}
     plan_indexer_client._save_ledger(store.PROJECTS_DIR / pid, led)
     assert client.post(f"/api/projects/{pid}/team/share").status_code == 200
-    # the teammate's app: its own workspace, nothing shared from it yet
     for link in list(teams_api._links.values()):
         link.stop()
     monkeypatch.setattr(teams_api, "_links", {})
@@ -425,25 +400,13 @@ def test_joining_a_shared_project_fetches_the_sharers_index_jobs_instead_of_payi
     r = client.post("/api/teams/join", json={"project": pid})
     assert r.status_code == 200, r.text
     lid = r.json()["project_id"]
-    assert lid != pid and lid in seen                           # the index pass was scheduled, and saw the ledger below
+    assert lid != pid and lid in seen
     got = seen[lid]
     assert got["sets"] == {key: {"state": "pending", "uid": "ix_sharers_job", "at": got["sets"][key]["at"], "from_team": True}}
     assert got["files"]["c" * 64] == {"specs_uid": "ix_sharers_specs"}
-    # the join's index pass resumes that job (fetches its result): no new job is started
-    started = []
-    monkeypatch.setattr(plan_indexer_client, "STANDIN", None)        # the real client, not the suite's recorded answers
-    monkeypatch.setattr(plan_indexer_client, "_start_job", lambda *a, **k: started.append(a) or "ix_new")
-    monkeypatch.setattr(plan_indexer_client.kentucky_ai, "require", lambda feature: None)
-    waited = []
-    monkeypatch.setattr(plan_indexer_client, "_wait_result", lambda uid, budget, on_progress=None: waited.append(uid))
-    lfiles = plan_index.plan_files(store.PROJECTS_DIR / lid, store.get_project(lid))
-    assert plan_indexer_client.set_key(lfiles) == key
-    plan_indexer_client.index_plans(lid, store.PROJECTS_DIR / lid, lfiles, index_version=1, graph_path=tmp_path / "g.json")
-    assert waited == ["ix_sharers_job"] and started == []
 
 
 def test_a_member_without_a_seat_is_told_so_and_nothing_is_shared(world, monkeypatch):
-    # QA: a seatless member's Share wrote the registry, uploaded the plans, then answered 503 with a raw "seats_full"
     client, relay, state, pid = world
     state["on"] = True
     add_plan(client, pid)
@@ -458,21 +421,19 @@ def test_a_member_without_a_seat_is_told_so_and_nothing_is_shared(world, monkeyp
     monkeypatch.setattr(teams_api, "_http", seatless)
     r = client.post(f"/api/projects/{pid}/team/share")
     assert r.status_code == 403, r.text
-    assert r.json()["detail"].startswith("Your Teams seat isn't active") and "seats_full" not in r.json()["detail"]
+    assert r.json()["detail"].startswith("Your Teams relay seat isn't active") and "seats_full" not in r.json()["detail"]
     assert not relay.blobs and not relay.snapshots and teams_api._registry() == {}
-    # the relay lets the HTTP calls in but refuses the member on the live link: the share is undone, still a 403
     monkeypatch.setattr(teams_api, "_http", real)
     relay.seats = set()
     r = client.post(f"/api/projects/{pid}/team/share")
-    assert r.status_code == 403 and r.json()["detail"].startswith("Your Teams seat isn't active"), r.text
+    assert r.status_code == 403 and r.json()["detail"].startswith("Your Teams relay seat isn't active"), r.text
     assert teams_api._registry() == {} and pid not in teams_api._links
 
 
 def test_signed_in_the_team_identity_is_the_account_email(world):
-    # QA: PUT /api/teams/me accepted any email as the member identity
     client, relay, state, pid = world
     r = client.put("/api/teams/me", json={"email": "someone.else@example.test"})
     assert r.status_code == 403 and "pat@example.test" in r.json()["detail"]
     assert client.put("/api/teams/me", json={"email": "PAT@example.test", "name": "Pat"}).status_code == 200
-    state["signed_in"] = False                     # no sign-in to compare with: the desktop app names its own
+    state["signed_in"] = False
     assert client.put("/api/teams/me", json={"email": "someone.else@example.test"}).status_code == 200

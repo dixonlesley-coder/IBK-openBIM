@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff (see THIRD-PARTY-NOTICES.md).
 // Phase 5 additions to lib/stitches.js beyond the ported OpenTakeoff suite: placement matching, the no-scale
 // seam check (withheld, never a vacuous pass — a Premium fix), and plain arrays as the backend bridge sends them.
 // Run: node scripts/test_stitches_phase5.mjs

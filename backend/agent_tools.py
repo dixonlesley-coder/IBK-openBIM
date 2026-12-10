@@ -22,8 +22,8 @@ the turn at it, and the panel follows.
 Intake in the chat. ``upload_documents`` reads files off the caller's own disk, which
 the chat does not have; ``add_attachments_to_project`` is its chat twin: it saves the
 PDFs attached to THIS turn through the same ``/upload`` route the Documents drop zone
-uses. ``start_parse`` / ``parse_status`` mirror the MCP pair. ``start_parse`` spends
-Kentucky AI hosted models, so it states the estimate first and starts only when the
+uses. ``start_parse`` / ``parse_status`` mirror the MCP pair. ``start_parse`` uses the
+configured AI model, so it states the estimate first and starts only when the
 person has said go (``confirmed``).
 
 Engine-backed reads: ``symbol_sweep`` / ``propose_symbol_count`` / ``trace_line`` / ``get_wall_model``
@@ -1295,7 +1295,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "floor_model_start",
         "description": ("Run the floor model on ONE floor or finish plan sheet: it finds every floor room and outlines it on the "
-                        "wall faces, with door openings sealed (Kentucky AI's own model, not a tracer). A page already run returns "
+                        "wall faces, with door openings sealed. A page already run returns "
                         "at once; a new dense sheet can take several minutes, so it returns a job_id at once; check it with "
                         "floor_model_status. The sheet must be open on the canvas with its scale set AND confirmed (an unconfirmed "
                         "scale is refused before any credits are used). Use on plan sheets only: an RCP, elevation, enlarged plan or detail sheet "
@@ -1629,8 +1629,8 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "find_doors",
-        "description": ("Kentucky AI's door detector on ONE plan sheet (the company's Kentucky AI models, billed per sheet; "
-                        "no Plan Indexer needed). Finds swing doors, cased openings and some sliding/bifold/overhead doors from the page "
+        "description": ("Run the AI door detector on ONE plan sheet (no Plan Indexer needed). "
+                        "Finds swing doors, cased openings and some sliding/bifold/overhead doors from the page "
                         "image, including scanned sheets, and places each as a pencil count suggestion under DR-CHECK "
                         "labelled 'check'. Needs the sheet's scale. Use it to count doors when takeoff(doors) is "
                         "unavailable or to catch doors with no tag; then look at an overlay and have the person accept or "
@@ -3417,7 +3417,7 @@ def _service_ready(spec: dict) -> bool:
     if spec["name"] == "get_estimate_proposals":      # its route answers 404 without collaboration storage
         from collab import config as collab_config
         return collab_config.enabled()
-    if spec["name"] == "process_floor_sheet":         # the cached floor-model path, on Kentucky AI hosted models
+    if spec["name"] == "process_floor_sheet":         # the cached floor-model path
         import floor_model_cache
         try:
             return floor_model_cache.settings()[2]
@@ -5322,8 +5322,7 @@ def _run_tool(project_id: str, name: str, args: dict | None, base_url: str, toke
         # get_estimate_proposals and process_floor_sheet are gated by name, not by a "service" key
         service = spec.get('service') or _SERVICE_GATES.get(name, 'required')
         if service in ("floor_model", "floor model"):
-            # MCP audit 2026-12-02: "floor_model service not set up" named no way forward
-            raise ToolError(f"{name} needs the floor model, a Kentucky AI drawing model this app is not connected to. Without "
+            raise ToolError(f"{name} needs the floor model, which is not currently connected. Without "
                             "it, take off floors by hand: measure_polygon around each room (the wall faces get_sheet_vectors reads)")
         raise ToolError(f"{name} is not available: the {service} service is not set up on this workspace")
     if spec.get("scoped", True) and not project_id:

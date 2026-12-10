@@ -512,19 +512,17 @@ def measure(run) -> list[dict]:
     return measure_with_models(run, lambda: ADAPTERS[run.spec.measure](run, run.spec.measure_args))
 
 
-# ── the company's own models (owner 2026-12-01: "any model that's added is what should be used") ─────────────────────
-# A trade whose finds one of the company's Kentucky AI plan models reads: with that model in My models the takeoff reads
-# the plans with it (the same read the Walls / Windows suite panels show, plan_models.run), linked to the set's wall
-# types / window schedule (project_record.model_suites), instead of tracing linework. Without it: the trade's own tool.
-# which model reads a trade comes from the model registry (plan_models.kind_for_trade: each model names its trade), so a
-# model added there is used by its trade's takeoff with no change here
+# ── the company's plan vision models ─────────────────────────────────────────────────────────────────────────────────
+# A trade whose finds one of the plan vision models reads (windows, walls, doors) runs via Claude/Gemini vision
+# (plan_models.run), linked to the set's wall types / window schedule (project_record.model_suites), instead of tracing
+# linework. Without AI sign-in: the trade's own local vector tool.
 def model_for_trade(trade: str) -> str | None:
     import plan_models
     return {"walls": "walls", "glazing": "windows"}.get(trade) or plan_models.kind_for_trade(trade)
 
 
 class NeedsModelOk(Exception):
-    """A paid model would read the sheets and the person has not approved its cost this turn."""
+    """A model run requires approval before proceeding."""
 
     def __init__(self, kind: str, status: dict, sheets: int):
         super().__init__(kind)
@@ -533,9 +531,6 @@ class NeedsModelOk(Exception):
 
 def company_model(run) -> tuple[str, dict] | None:
     kind = model_for_trade(run.spec.name)
-    # the walls trade is wall FINISHES (SF by room, wall_finish_takeoff): the wall model's runs are linear feet, so it
-    # reads that trade only when linear feet were asked for (live 2026-12-03: "wall finishes" ran the wall model and its
-    # 46 runs were refused by the SF conditions; main did the same)
     if run.spec.name == "walls" and "linear" not in (getattr(run.spec, "measure_kind", ""), run.options.get("measure_kind")):
         kind = None
     if not kind or run.options.get("company_models") == "off":
@@ -543,15 +538,13 @@ def company_model(run) -> tuple[str, dict] | None:
     try:
         import plan_models
         st = plan_models.status(kind)
-    except Exception:  # noqa: BLE001 - no platform client, signed out: the trade's own tool
+    except Exception:  # noqa: BLE001
         return None
     return (kind, st) if st.get("available") else None
 
 
 def m_plan_model(run, kind: str) -> list[dict]:
-    """Run the company's plan model on each selected sheet (one call per sheet, billed by the platform; a sheet it read
-    before is read again) and turn its linked finds into items: a wall run under its wall type (code = the type), a
-    window under its schedule mark."""
+    """Run the plan vision model on each selected sheet and turn its linked finds into items."""
     import plan_models
     import store
     from project_record import model_suites
@@ -576,10 +569,10 @@ def m_plan_model(run, kind: str) -> list[dict]:
         elif res.get("note"):
             run.measure_notes.append(f"{run.record.sheet_label(sheet)}: {res['note']}")
     if reused and len(reused) == len(sheets):
-        run.measure_notes.append(f"Reused your earlier read of {', '.join(reused)} by your company's {noun}, nothing charged")
+        run.measure_notes.append(f"Reused your earlier read of {', '.join(reused)} by the {noun}")
     else:
-        run.measure_notes.append(f"Read with your company's {noun} (Kentucky AI, billed per sheet), not traced from linework"
-                                 + (f"; reused your earlier read of {', '.join(reused)}, nothing charged for it" if reused else ""))
+        run.measure_notes.append(f"Read with AI vision ({noun}), not traced from linework"
+                                 + (f"; reused your earlier read of {', '.join(reused)}" if reused else ""))
     paid_usd = run.options.get("approved_usd")
     if run.options.get("read_again") and len(reused) < len(sheets) and paid_usd not in (None, ""):
         run.measure_notes.append(f"Read fresh as you asked: charged ${float(paid_usd):.2f}, the price you approved")
@@ -782,17 +775,17 @@ def _door_model(run) -> dict | None:
         if not door_detect.status().get("available"):
             return None
         return door_detect.priced()
-    except Exception:  # noqa: BLE001 - no platform client, signed out: no door model
+    except Exception:  # noqa: BLE001 - signed out: no door model
         return None
 
 
 def _warm(slugs) -> None:
-    """Start waking the quoted models' services (kentucky_ai.warm_model); never raises, never waits."""
+    """No-op warmup for multimodal API vision."""
     import door_detect
     for slug in slugs:
         for one in str(slug or "").split(","):
             if one.strip():
-                door_detect.warm(one.strip())   # any hosted model's slug: the same platform call
+                door_detect.warm(one.strip())
 
 
 def model_sheets(run) -> list[str]:
@@ -822,16 +815,13 @@ def measure_with_models(run, own) -> list[dict]:
     if cm is None and door is None:
         return own()
     kind, st = cm if cm is not None else ("doors", {})
-    # the quote names every paid model the takeoff runs: the plan model and, for doors and windows, the door detector
-    # the doors tool runs too (live 2026-12-01: a windows quote of $1 ran $2 of models)
+    # the quote names every model the takeoff runs: the plan model and, for doors and windows, the door detector
     paid = ([{"title": st.get("title") or f"{kind[:-1]} model", "price_usd": st.get("price_usd"), "model": st.get("model")}]
             if cm is not None else []) + ([door] if door else [])
     try:   # an unknown price is never auto-approved
         each = sum(float(p["price_usd"]) for p in paid) if all(p.get("price_usd") not in (None, "") for p in paid) else None
     except (TypeError, ValueError):
         each = None
-    # the company's auto-approve amount is per sheet (each sheet is its own model calls): a large set never stops to ask
-    # when every sheet is under it; the monthly spend limit on Kentucky AI caps the total
     auto = each is not None and each <= float(run.options.get("auto_usd") or 0)
     # a re-run on sheets the model already read (same PDF, same scale) reuses that read: nothing to approve, $0
     reused = cm is not None and door is None and not run.options.get("read_again") and _all_reused(run, kind)

@@ -22,7 +22,7 @@ from specifications.contracts import Block, Box, Citation, Generation, Page, dig
 
 log = logging.getLogger("spline.local_spec_indexer")
 
-RESULT_SCHEMA = "kentucky.indexer.result.v1"
+RESULT_SCHEMA = "opentakeoff.indexer.result.v1"
 PARSER_MANIFEST = {"engine": "local_spec_indexer", "version": "1.0"}
 
 _PAGE_NUM_RE = re.compile(
@@ -532,7 +532,7 @@ def build_spec_generation(project_id: str, project_dir: Path, file_row: dict) ->
 
 
 def index_spec_file_locally(project_id: str, project_dir: Path, file_row: dict) -> dict:
-    """Index a specification book locally and return a `kentucky.indexer.result.v1` payload."""
+    """Index a specification book locally and return an ``opentakeoff.indexer.result.v1`` payload."""
     gen = build_spec_generation(project_id, Path(project_dir), file_row)
     sha = gen.source_sha256
     dumped = gen.model_dump(mode="json")

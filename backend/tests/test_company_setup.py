@@ -12,12 +12,12 @@ from test_proposal_export import PRICING, _model
 
 
 def test_setup_keys_round_trip_and_markups_are_capped():
-    s = settings_mod.update_settings(company_license="KY-12345", service_area="Kentucky, southern Indiana",
+    s = settings_mod.update_settings(company_license="OH-12345", service_area="Ohio, southern Indiana",
                                      terms_text="Net 30.", setup_done="2026-10-18T22:00:00Z",
                                      default_labor_margin_pct=35, default_tax_rate_pct="6.5",
                                      default_material_margin_pct=96)          # a 96% margin is a typo, not a markup
     assert (s["company_license"], s["service_area"], s["terms_text"], s["setup_done"]) == (
-        "KY-12345", "Kentucky, southern Indiana", "Net 30.", "2026-10-18T22:00:00Z")
+        "OH-12345", "Ohio, southern Indiana", "Net 30.", "2026-10-18T22:00:00Z")
     assert (s["default_labor_margin_pct"], s["default_tax_rate_pct"], s["default_material_margin_pct"]) == (35.0, 6.5, 30.0)
 
 

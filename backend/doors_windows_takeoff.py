@@ -731,7 +731,7 @@ def analyze(project_dir, numbers: dict | None = None, sheet: str = "", *, lines_
     try:
         graph = plan_index.graph(project_dir) or {}
     except Exception as e:   # noqa: BLE001
-        if type(e).__name__ != "PaidFeatureLocked":
+        if type(e).__name__ not in {"AiSignInRequired", "PaidFeatureLocked"}:
             raise
         graph = {}
     if not graph.get("tables"):
@@ -1760,10 +1760,10 @@ def swing_boxes(project_dir, sheet: str, ats: list) -> list:
     return out
 
 
-# ── which source found each door, and whether the paid door model ran (bug #25, 2026-12-03) ──────────────────────────
+# ── which source found each door, and whether the AI vision door model ran ───────────────────────────────────────────
 # A live reply called the takeoff's DR-CHECK finds "the door detector" with no word of where the other doors came from, or
-# of whether the Kentucky AI door model ran at all. The receipt names both.
-DOOR_SOURCES = ("schedule tag", "drawn door reader", "Kentucky AI door model")
+# of whether the AI vision door model ran at all. The receipt names both.
+DOOR_SOURCES = ("schedule tag", "drawn door reader", "AI vision door model")
 
 
 def door_sources(shapes: list) -> dict:
@@ -1774,7 +1774,7 @@ def door_sources(shapes: list) -> dict:
         method = str((sh.get("sweep") or {}).get("method") or "")
         label = str(sh.get("label") or "")
         if method.startswith("door_model"):
-            out["Kentucky AI door model"] += 1
+            out["AI vision door model"] += 1
         elif re.match(r"^(?:drawn|swing) \d+$", label):
             out["drawn door reader"] += 1
         else:
@@ -1783,7 +1783,7 @@ def door_sources(shapes: list) -> dict:
 
 
 def door_model_line(door_model: dict) -> str:
-    """One plain sentence: the Kentucky AI door model ran (on which sheets, how many new doors) or did not, and why."""
+    """One plain sentence: the AI vision door model ran (on which sheets, how many new doors) or did not, and why."""
     dm = door_model or {}
     if dm.get("ran"):
         sheets = [x for x in dm.get("sheets") or [] if isinstance(x, dict)]
@@ -1791,8 +1791,8 @@ def door_model_line(door_model: dict) -> str:
         ok = [x for x in sheets if x.get("status") in (None, "ok")]
         if not ok:
             why = "; ".join(f"{x.get('sheet_id')}: {x.get('why') or x.get('status')}" for x in bad) or "no sheet read"
-            return f"The Kentucky AI door model did not run ({why})."
-        line = (f"The Kentucky AI door model ran on {', '.join(str(x.get('sheet_id')) for x in ok)}: "
+            return f"The AI vision door model did not run ({why})."
+        line = (f"The AI vision door model ran on {', '.join(str(x.get('sheet_id')) for x in ok)}: "
                 f"{int(dm.get('found') or 0)} door(s) the plan read did not have")
         if bad:
             line += "; not on " + ", ".join(f"{x.get('sheet_id')} ({x.get('why') or x.get('status')})" for x in bad)
@@ -1800,4 +1800,4 @@ def door_model_line(door_model: dict) -> str:
     why = str(dm.get("note") or "").strip().rstrip(".")
     if dm.get("needs_ok"):
         why = "its cost was not approved for this turn"
-    return f"The Kentucky AI door model did not run ({why or 'not available on this account'})."
+    return f"The AI vision door model did not run ({why or 'not signed in'})."

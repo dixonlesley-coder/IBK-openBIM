@@ -1,6 +1,6 @@
 // Node tests for the suite screen every computer-vision model plugs into (owner 2026-12-01): lib/cvSuite.js adapters
 // (doors from the open-source lib/os/doorSuite.ts; windows, walls and floors from GET plan-models/<kind>), what "Add to
-// estimate" makes, and the gates (doors free; the Kentucky AI models only for an account with them).
+// estimate" makes, and the gates (doors free; AI vision models only when signed in).
 // Run: node scripts/test_cv_suite.mjs   — exits non-zero on any failure.
 import { readFileSync } from "node:fs";
 import { readDoorSchedule, readHardwareSets } from "../frontend/src/lib/os/doorSuite.ts";
@@ -132,7 +132,7 @@ const windows = {
     { mark: "SF1", type: "STOREFRONT", size: "12'-0\" x 9'-0\"", found: 1, row_sheet: "a.pdf#2", row_box: [0.1, 0.24, 0.5, 0.25] }],
   totals: {}, questions: [{ id: "schedule:B", kind: "schedule_only", mark: "B", text: "B?" }, { id: "window:a.pdf:2", kind: "plan_only", window_id: "window:a.pdf:2", text: "low" }],
 };
-console.log("windows (the Kentucky AI window model)");
+console.log("windows (the AI vision window model)");
 {
   const w = modelView({ kind: "windows", suite: windows, sheet: "a.pdf", sheetLabel: "A101", labelOf: (k) => (k === "a.pdf#2" ? "A601" : k) });
   ok(w.summary.countText === "3 windows (1 storefront)" && w.summary.matched === 2 && w.summary.matchedText === "match the window schedule", "summary: windows, storefront, matched", JSON.stringify(w.summary));
@@ -196,7 +196,7 @@ console.log("the gates and the canvas");
   const cv = readFileSync(new URL("../frontend/src/components/CvSuite.jsx", import.meta.url), "utf8");
   // Michael 2026-12-04: the door suite (boxes, review, schedule match) is paid like the others; the free path is the
   // Assistant's door finding and the drawn-door reader, not the suite screen
-  ok(/const on = !!active && !!projectId && !!features\.hosted_models && !!added\[kind\];/.test(cv) && !/const paid = kind !== "doors"/.test(cv), "every suite, doors included, needs the company's Kentucky AI models, and only a model the company added is offered");
+  ok(/const on = !!active && !!projectId && !!features\.hosted_models && !!added\[kind\];/.test(cv) && !/const paid = kind !== "doors"/.test(cv), "every suite, doors included, needs active AI sign-in and an available model");
   ok(/api\.doorSuiteDocs\(projectId\)/.test(cv) && /api\.doorSuiteSheet\(projectId, key\)/.test(cv), "doors read through the free open-source readers (canvas/door-suite)");
   ok(!/AddFeatureAction/.test(cv), "no upsell buttons on the suite screen");
   const panel = readFileSync(new URL("../frontend/src/components/CvSuitePanel.jsx", import.meta.url), "utf8");

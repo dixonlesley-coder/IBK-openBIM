@@ -206,16 +206,11 @@ def test_a_pdf_price_list_table_is_read_and_staged(client):
 
 @pytest.mark.plan_reading_locked
 def test_a_locked_company_imports_a_pdf_price_list(client, monkeypatch):
-    """The free estimating path (option B condition 4): a company with no Kentucky AI features, not even signed in, reads
-    a vendor's PDF price list (its text layer, read on this computer) and imports it. This runs in the public build,
-    where the Plan Indexer's readers are absent."""
-    import kentucky_ai
+    import ai_features
     import plan_reading
-    signed_out = {"signed_in": False, "account": None, "features": {f: False for f in kentucky_ai.FEATURES},
-                  "teams": None, "error": None}
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: signed_out)
+    monkeypatch.setenv("OTP_LOCAL_PLAN_INDEXER", "0")
     assert not plan_reading.allowed()
-    with pytest.raises(kentucky_ai.PaidFeatureLocked):
+    with pytest.raises(ai_features.AiSignInRequired):
         plan_reading.require()
     uid, got = _upload(client, "vendor quote.pdf", _pdf_price_list())
     assert got["status"] == "ready", got
@@ -245,19 +240,14 @@ def _scanned(kind: str) -> bytes:
 @pytest.mark.plan_reading_locked
 @pytest.mark.parametrize("name, kind", [("scanned price list.pdf", "pdf"), ("quote photo.jpg", "jpg")])
 def test_a_locked_company_imports_a_scanned_price_list_and_a_quote_photo(client, monkeypatch, name, kind):
-    """Cost lists, quotes and labor rates import free in any format, scans included (owner): a company with no Kentucky
-    AI features, not signed in, reads a scanned price list and a photo of a quote by OCR and imports it. Signed in, any
-    account's scan is read by Kentucky AI's free price-list reader; signed out (here) it is read on this computer by the
-    open-source app's OCR (os_ocr.py), marked offline. Runs in the public build."""
-    import kentucky_ai
+    import ai_features
     import plan_reading
-    signed_out = {"signed_in": False, "account": None, "features": {f: False for f in kentucky_ai.FEATURES},
-                  "teams": None, "error": None}
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: signed_out)
+    monkeypatch.setenv("OTP_LOCAL_PLAN_INDEXER", "0")
+    monkeypatch.setattr(ai_features, "vision_available", lambda: False)
     assert not plan_reading.allowed()
     data = _scanned(kind)
     import pypdfium2 as pdfium
-    if kind == "pdf":       # a real scan: no text on the page, only pixels
+    if kind == "pdf":
         page = pdfium.PdfDocument(data)[0]
         assert page.get_textpage().count_chars() == 0
     uid, got = _upload(client, name, data)
@@ -267,9 +257,8 @@ def test_a_locked_company_imports_a_scanned_price_list_and_a_quote_photo(client,
     mapping = {"sheet": table["name"], "kind": "items", "mapping": {"name": "Item", "unit": "Unit", "unit_cost": "Price"}}
     p = client.post(f"/api/library/intake/{uid}/preview", json=mapping).json()
     assert p["added"] == 3 and p["error_count"] == 0, p
-    # not signed in, so Kentucky AI's price-list reader is not asked: the open-source OCR read it here, and says so
     assert any("Read offline" in w and "accuracy may be lower" in w for w in p["warnings"]), p["warnings"]
-    if any(q["type"] == "uncertain" for q in p["questions"]):   # a word OCR was unsure of: the person checks it
+    if any(q["type"] == "uncertain" for q in p["questions"]):
         p = client.post(f"/api/library/intake/{uid}/preview", json={**mapping, "resolutions": {"uncertain": "keep"}}).json()
         assert p["added"] == 3 and p["error_count"] == 0, p
     r = client.post(f"/api/library/intake/{uid}/import", json={"preview_id": p["preview_id"]})

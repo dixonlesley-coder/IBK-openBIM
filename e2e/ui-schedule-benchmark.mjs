@@ -36,8 +36,8 @@ else {
   assert(up.ok(), await up.text());
 }
 const page = await context.newPage(), errors = [];
-await context.route('**/api/ka/account', r => r.fulfill({ json: { signed_in: true, account: { email: 'estimator@example.invalid', name: 'E2E Estimator', company: 'Example Co' }, features: { plan_indexer: true, hosted_models: false, mail_ingestion: false, teams: false }, error: null, sign_in_url: '/marketplace', add_urls: {} } }));
-page.on('pageerror', e => errors.push(e.message)); if (process.env.DEBUG_REQ) page.on('response', async r => { if (/plan-index|sheet-graph|ka\/account/.test(r.url())) console.log('RES', r.url().slice(-40), (await r.text().catch(() => '')).slice(0, 160)); });
+await context.route('**/api/ai/account', r => r.fulfill({ json: { signed_in: true, account: { email: 'estimator@example.invalid', name: 'E2E Estimator', company: 'Example Co' }, features: { plan_indexer: true, hosted_models: false, mail_ingestion: false, teams: false }, error: null } }));
+page.on('pageerror', e => errors.push(e.message)); if (process.env.DEBUG_REQ) page.on('response', async r => { if (/plan-index|sheet-graph|ai\/account/.test(r.url())) console.log('RES', r.url().slice(-40), (await r.text().catch(() => '')).slice(0, 160)); });
 const schedules = page.getByRole('complementary', { name: 'Schedules', exact: true });
 
 const cell = (text, x, y) => ({ text, bbox: [x, y, x + 0.04, y + 0.012] });

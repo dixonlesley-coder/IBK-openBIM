@@ -132,16 +132,16 @@ try{
  });
  await check('Configured contextual AI starts once from its task button',async()=>{
   let requests=[];
-  await page.route('**/api/ka/account',route=>route.fulfill({json:{signed_in:true,account:{email:'owner@example.invalid',name:'Fictional Owner',company:'Fictional Flooring',company_id:'fictional-co',can_add_features:true},features:{plan_indexer:true,hosted_models:true,mail_ingestion:false,teams:false},error:null,can_add_features:true,teams:null,sign_in_url:'/marketplace',add_urls:{}}}));   // Kentucky AI models on the account
+  await page.route('**/api/ai/account',route=>route.fulfill({json:{signed_in:true,account:{email:'owner@example.invalid',name:'Fictional Owner',company:'Fictional Flooring',company_id:'fictional-co',can_add_features:true},features:{plan_indexer:true,hosted_models:true,mail_ingestion:false,teams:false},error:null,can_add_features:true}}));
   await page.route('**/api/assistant/stream',route=>{requests.push(route.request().postDataJSON());return route.fulfill({status:503,json:{detail:'Fictional provider failure; no model called'}});});
   await page.goto(base+`/projects/${pid}#estimate`);
-  const provider=page.waitForResponse(r=>r.url().endsWith('/api/ka/account'));
+  const provider=page.waitForResponse(r=>r.url().endsWith('/api/ai/account'));
   await page.reload();await provider;await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await work.waitFor();
   const sent=page.waitForResponse(r=>r.url().endsWith('/api/assistant/stream'));
   await work.getByRole('button',{name:/ in the inspector$/}).first().click();await page.locator('.eg-insp').getByRole('tab',{name:'Source',exact:true}).click();await page.getByRole('button',{name:'Explain this line',exact:true}).click();await sent;
   assert.equal(requests.length,1);assert.equal(requests[0].where.record_kind,'estimate_line');assert.equal(requests[0].project_id,pid);
-  await page.unroute('**/api/ka/account');await page.unroute('**/api/assistant/stream');await collapse();
+  await page.unroute('**/api/ai/account');await page.unroute('**/api/assistant/stream');await collapse();
  });
  await check('390 pixel estimate keeps the page within the viewport',async()=>{
   await page.setViewportSize({width:390,height:844});await page.reload();await work.waitFor();await page.keyboard.press('Escape');await work.evaluate(el=>el.scrollIntoView({block:'start',inline:'nearest'}));

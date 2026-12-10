@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/occlusion.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Strokes on the page that nobody can see: painted first, then covered by an
 // opaque fill-only figure painted after them (a new-paving fill laid over the
 // existing linework of a civil site plan — LAMBDA C-101's existing pavement

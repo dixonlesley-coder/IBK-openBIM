@@ -1,7 +1,8 @@
 {
- "_comment": "Kentucky AI author identities for the OpenTakeoff provenance allowlist (scripts/provenance_opentakeoff.py). A post-relicense OpenTakeoff commit counts as first-party only if its author matches a domain or a SHA-256 of the lower-cased email below, and every Co-authored-by trailer does too or is a coding-assistant address. Coding-assistant addresses never count as authors. Emails are hashed so personal addresses stay out of the tree. An author (or co-author) also counts by the SHA-256 of their lower-cased git author name (first_party_author_name_sha256) or GitHub login on a users.noreply.github.com address (first_party_github_login_sha256), so no personal name, account or address is kept in the tree. Changes need owner review.",
- "first_party_domains": [
-  "kentucky-ai.com"
+ "_comment": "First-party author identities for the OpenTakeoff provenance allowlist (scripts/provenance_opentakeoff.py). A post-relicense OpenTakeoff commit counts as first-party only if its author matches a domain or a SHA-256 of the lower-cased domain/email below, and every Co-authored-by trailer does too or is a coding-assistant address. Coding-assistant addresses never count as authors. Domains and emails are hashed so addresses stay out of the tree. An author (or co-author) also counts by the SHA-256 of their lower-cased git author name (first_party_author_name_sha256) or GitHub login on a users.noreply.github.com address (first_party_github_login_sha256), so no personal name, account or address is kept in the tree.",
+ "first_party_domains": [],
+ "first_party_domain_sha256": [
+  "98b7c1513e23a4dfc4631ab3ad2487f370fb4947574589490bb696c3fc1c6d4d"
  ],
  "first_party_email_sha256": [
   "c0b40454e5255e2bbb3098459eb59ee223ccf94b79a5c2c7a5c1789cf663fdae"

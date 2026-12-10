@@ -1,4 +1,4 @@
-"""agent_core: the one registry (app tools + the Kentucky AI catalogue), argument repair, the generic detection adapter
+"""agent_core: the one registry, argument repair, the generic detection adapter
 and the bounded loop, on a scripted model and the fictional evaluation world (no network, no model)."""
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_core import adapter, catalogue, loop
+from agent_core import adapter, loop
 from agent_core.registry import Context, Registry, approves
 from agent_core.repair import lenient_json, repair_arguments
 from agent_eval import tasks as T, world as W
@@ -33,7 +33,7 @@ SCHEMAS = [
 def _ctx(world, message="", models=None, can_add=False):
     cat = W.catalogue(world.models if models is None else models, can_add=can_add)
     return Context(project_id="p1", user_message=message, approved=approves(message),
-                   local_runner=lambda n, a: world.run(n, a), catalogue_source=lambda: catalogue.parse(cat),
+                   local_runner=lambda n, a: world.run(n, a), catalogue_source=lambda: W.parse_catalogue(cat),
                    model_invoker=lambda e, i: W.invoke_path(world, e, i), local_schemas=SCHEMAS)
 
 
@@ -144,7 +144,7 @@ def test_model_not_added_says_who_can_add_it():
     assert res["json"]["status"] == "not_added" and "Ask Dana Owner" in res["json"]["message"]
     res = Registry(_ctx(world, "yes", can_add=True)).execute("run_model", {"model": "sprinkler_head_detector",
                                                                            "input": {"sheets": ["FP1.01"]}})
-    assert "Add it in My models" in res["json"]["message"]
+    assert "Settings → Account & AI" in res["json"]["message"]
 
 
 def test_bad_calls_come_back_as_errors_the_model_can_fix():
@@ -156,8 +156,8 @@ def test_bad_calls_come_back_as_errors_the_model_can_fix():
 
 
 def test_malformed_catalogue_entries_are_skipped():
-    entries, meta = catalogue.parse({"tools": [{"name": ""}, {"title": "no name"}, {"name": "ok_model", "access": "use"}],
-                                     "owner_name": "X"})
+    entries, meta = W.parse_catalogue({"tools": [{"name": ""}, {"title": "no name"}, {"name": "ok_model", "access": "use"}],
+                                       "owner_name": "X"})
     assert [e.name for e in entries] == ["ok_model"] and meta["owner_name"] == "X"
 
 
@@ -242,11 +242,9 @@ def test_a_tool_a_result_names_as_the_next_step_becomes_callable():
 
 @pytest.mark.parametrize("vision", [False, True])
 def test_a_sheet_image_goes_only_to_a_model_that_takes_images(monkeypatch, vision):
-    """Flooring trade check 2026-11-21: DeepSeek (capabilities.vision false in the company's model list) was sent a
-    get_sheet_image result, the platform refused it 400 vision_not_supported, and the turn ended "Couldn't reach the AI
-    service". A text model gets the result's text and a note; a vision model still gets the image."""
-    import kentucky_link
-    monkeypatch.setattr(kentucky_link, "rows", lambda: [{"id": "scripted", "capabilities": {"vision": vision, "tools": True}}])
+    """A text model gets the result's text and a note; a vision model still gets the image."""
+    import llm
+    monkeypatch.setattr(llm, "model_vision_map", lambda: {"scripted": vision})
     schema = {"name": "get_sheet_image", "description": "sheet image", "input_schema": {"type": "object", "properties": {}}}
     ctx = Context(project_id="p1", catalogue_source=lambda: ([], {}), local_schemas=[schema],
                   local_runner=lambda n, a: {"json": {"sheet_id": "A101.pdf#1"}, "image": {"data": "aGk=", "media_type": "image/png"}})
@@ -275,14 +273,12 @@ def test_the_tools_the_last_turn_used_are_offered_on_the_next():
 
 
 def test_local_dialect_reads_near_json_tool_arguments():
-    """Regression: a tool call whose arguments were near-JSON ("{'room': '105',}") failed the whole turn (agent eval
-    2026-11-20). The repair lived on llm's removed per-family route; it is now in the one client every model uses
-    (Kentucky AI's Chat Completions, agent_runtime.cerebras_provider's stream): near-JSON is read, what is not JSON at
-    all goes on as text for the tool's schema to refuse."""
+    """Near-JSON tool arguments are read cleanly by CerebrasClient; invalid JSON goes as text."""
     import json as _json
 
     import httpx
-    from openai import OpenAI
+    openai = pytest.importorskip("openai")
+    OpenAI = openai.OpenAI
 
     from agent_runtime.cerebras_provider import CerebrasClient
 
@@ -316,7 +312,7 @@ def test_outside_agents_get_the_same_registry(monkeypatch):
     from agent_core import mcp
     world = W.World(models=T.ENVS["future"]["models"])
     cat = W.catalogue(world.models)
-    ctx = dict(local_runner=lambda n, a: world.run(n, a), catalogue_source=lambda: catalogue.parse(cat),
+    ctx = dict(local_runner=lambda n, a: world.run(n, a), catalogue_source=lambda: W.parse_catalogue(cat),
                model_invoker=lambda e, i: W.invoke_path(world, e, i), local_schemas=SCHEMAS)
     tools = {t["name"]: t for t in mcp.catalog("p1", **ctx)}
     assert "room_facts" in tools and "sprinkler_head_detector" in tools
@@ -360,7 +356,7 @@ def test_a_dropped_provider_connection_is_retried(monkeypatch):
     def flaky(**kw):
         if fails[0] < 2:
             fails[0] += 1
-            raise ProviderFailure("Kentucky AI request failed; no tool calls from this response ran")
+            raise ProviderFailure("AI service request failed; no tool calls from this response ran")
         return real(**kw)
     model.create = flaky
     assert loop.run("hi", [], _ctx(world), client=model)["reply"] == "Answer."
@@ -613,95 +609,24 @@ def test_declined_and_pending_cards_are_told_to_the_next_turn(monkeypatch):
     assert loop._cards_state("p1") == ""
 
 
-# ── the platform's catalogue contract (kentucky.tools.v1, platform 845ab63) ──────────────────────────────────────────
-
-CONTRACT = {"schema": "kentucky.tools.v1", "version": "v7", "company_id": "co_1", "tools": [
-    {"name": "tile_counter_predict", "title": "Tile counter", "description": "Counts tiles. $0.03 per call.",
-     "access": "use", "source": "own", "slug": "tile-counter", "in_my_models": True,
-     "input_schema": {"type": "object", "properties": {"image": {"type": "string"}}, "required": ["image"]},
-     "output": {"summary": "detections", "classes": ["tile"]},
-     "model": {"slug": "tile-counter", "name": "Tile counter", "version": "3", "task": "detect",
-               "page_url": "/ka/models/12/", "price_per_call_usd": 0.03},
-     "http": {"method": "POST", "path": "/api/ka/v1/models/tile-counter/predict", "path_params": [], "body": "json"}},
-    {"name": "usage", "title": "Usage", "description": "Usage this period.", "access": "use", "source": "builtin",
-     "input_schema": {"type": "object", "properties": {"period": {"type": "string", "enum": ["month", "30d", "last_month"]}}},
-     "output": {"summary": "usage"},
-     "http": {"method": "GET", "path": "/api/ka/v1/usage", "path_params": [], "body": "query"}},
-    {"name": "plan_indexer_status", "title": "Indexer job", "description": "A job's status.", "access": "use",
-     "source": "builtin", "input_schema": {"type": "object", "properties": {"uid": {"type": "string"}}, "required": ["uid"]},
-     "output": {"summary": "status"},
-     "http": {"method": "GET", "path": "/api/ka/v1/indexer/jobs/{uid}", "path_params": ["uid"], "body": "none"}},
-    {"name": "Bad-Name", "title": "x", "http": {"method": "GET", "path": "/api/ka/v1/models"}}]}
-
-
-def test_catalogue_entries_are_called_by_their_http_block():
-    entries, meta = catalogue.parse(CONTRACT)
-    by = {e.name: e for e in entries}
-    assert set(by) == {"tile_counter_predict", "usage", "plan_indexer_status"} and meta["etag"] == "v7"
-    tile = by["tile_counter_predict"]
-    assert tile.kind == "model" and tile.price == {"usd": 0.03, "per": "call"} and tile.classes == ["tile"]
-    assert catalogue.build_request(tile, {"image": "aGk="}) == ("POST", "/api/ka/v1/models/tile-counter/predict",
-                                                                {"image": "aGk="})
-    assert catalogue.build_request(by["usage"], {"period": "month"}) == ("GET", "/api/ka/v1/usage?period=month", None)
-    assert catalogue.build_request(by["plan_indexer_status"], {"uid": "job_42"}) == ("GET", "/api/ka/v1/indexer/jobs/job_42",
-                                                                                     None)
-    with pytest.raises(catalogue.ToolCallError):
-        catalogue.build_request(by["plan_indexer_status"], {"uid": "../../v1/chat"})
-    assert by["plan_indexer_status"].kind == "extension"          # the app runs indexing itself, not the agent
-
-
-def test_invoke_goes_through_the_account_to_the_entry_path(monkeypatch):
-    """The one transport (the MCP server's forwarder): ETag kept, the entry's own route, billing-aware refusals."""
-    import json as _json
-    sent = []
-
-    def request(method, url, key, *, body=None, headers=None, timeout=0):
-        sent.append((method, url, body, dict(headers or {})))
-        if url.endswith("/api/ka/v1/tools"):
-            if (headers or {}).get("If-None-Match") == '"v7"':
-                return 304, {"ETag": '"v7"'}, b""
-            return 200, {"ETag": '"v7"'}, _json.dumps(CONTRACT).encode()
-        if "/v1/models/" in url:
-            return 200, {}, _json.dumps({"detections": [{"class": "tile", "sheet": "a.pdf#1", "point": [0.5, 0.5]}]}).encode()
-        return 402, {}, _json.dumps({"error": {"code": "payment_required", "message": "Usage is not on."}}).encode()
-    catalogue.reset_for_tests()
-    monkeypatch.setattr(catalogue, "_request", request)
-    monkeypatch.setattr(catalogue, "_credential", lambda: ("ka_test", "pasted"))
-    monkeypatch.setattr(catalogue, "_platform", lambda: "https://platform.example")
-    monkeypatch.setattr(catalogue, "owner_name", lambda: "Dana Owner")
-    entries, meta = catalogue.fetch(force=True)
-    assert meta["etag"] == '"v7"' and meta["owner_name"] == "Dana Owner"
-    by = {e.name: e for e in entries}
-    assert catalogue.invoke(by["tile_counter_predict"], {"image": "aGk="})["detections"][0]["class"] == "tile"
-    assert ("POST", "https://platform.example/api/ka/v1/models/tile-counter/predict", b'{"image": "aGk="}') == sent[-1][:3]
-    assert sent[-2][3].get("If-None-Match") == '"v7"'               # the second catalogue read is a 304
-    world = W.World()
-    ctx = Context(project_id="p1", user_message="yes", approved=True, local_runner=lambda n, a: world.run(n, a),
-                  catalogue_source=lambda: (entries, meta), local_schemas=SCHEMAS)
-    res = Registry(ctx).execute("run_model", {"model": "usage", "input": {"period": "month"}})
-    assert res["is_error"] and "Ask Dana Owner to add this" in res["json"]["error"]
-    catalogue.reset_for_tests()
-
-
 def test_the_owner_sets_what_the_agent_may_spend_without_asking(monkeypatch):
     from agent_core import settings
-    entries, _ = catalogue.parse(CONTRACT)
+    entries, _ = W.parse_catalogue(W.catalogue({"sprinkler_head_detector"}))
     world = W.World()
-    ctx = lambda: Context(project_id="p1", user_message="count the tiles", local_runner=lambda n, a: world.run(n, a),
+    ctx = lambda: Context(project_id="p1", user_message="count the heads", local_runner=lambda n, a: world.run(n, a),
                           catalogue_source=lambda: (entries, {}), local_schemas=SCHEMAS,
                           model_invoker=lambda e, i: {"detections": []})
-    # default $25 a call (owner, 2026-12-02: no asking before spending a dollar; the monthly spend limit caps the total)
     assert settings.auto_approve_usd() == settings.MAX_USD
-    ran = Registry(ctx()).execute("run_model", {"model": "tile_counter_predict", "input": {"image": "x"}})["json"]
+    ran = Registry(ctx()).execute("run_model", {"model": "sprinkler_head_detector", "input": {"sheets": ["FP1.01"]}})["json"]
     assert ran["status"] == "ok" and ran["auto_approved_under_usd"] == settings.MAX_USD
-    settings.write(0)                                            # the owner may still have it ask every time
-    assert Registry(ctx()).execute("run_model", {"model": "tile_counter_predict", "input": {"image": "x"}})["json"][
+    settings.write(0)
+    assert Registry(ctx()).execute("run_model", {"model": "sprinkler_head_detector", "input": {"sheets": ["FP1.01"]}})["json"][
         "status"] == "needs_confirmation"
     settings.write(0.05)
-    ran = Registry(ctx()).execute("run_model", {"model": "tile_counter_predict", "input": {"image": "x"}})["json"]
+    ran = Registry(ctx()).execute("run_model", {"model": "sprinkler_head_detector", "input": {"sheets": ["FP1.01"]}})["json"]
     assert ran["status"] == "ok" and ran["auto_approved_under_usd"] == 0.05
     settings.write(0.02)
-    assert Registry(ctx()).execute("run_model", {"model": "tile_counter_predict", "input": {"image": "x"}})["json"][
+    assert Registry(ctx()).execute("run_model", {"model": "sprinkler_head_detector", "input": {"sheets": ["FP1.01"]}})["json"][
         "status"] == "needs_confirmation"
     assert settings.write(1000)["auto_approve_usd_per_call"] == settings.MAX_USD
 
@@ -709,13 +634,15 @@ def test_the_owner_sets_what_the_agent_may_spend_without_asking(monkeypatch):
 def test_only_the_owner_may_change_the_spending_setting(monkeypatch):
     from fastapi.testclient import TestClient
 
-    import kentucky_ai
+    import local_mode
     import main
+    import users
     with TestClient(main.app) as c:
-        monkeypatch.setattr(kentucky_ai, "can_add_paid", lambda: False)
+        monkeypatch.setattr(local_mode, "enabled", lambda: False)
+        c.cookies.set("spline_session", users.make_token("Sam Estimator"))
         assert c.get("/api/agent/settings").json() == {"auto_approve_usd_per_call": 25.0, "can_change": False}
         assert c.put("/api/agent/settings", json={"auto_approve_usd_per_call": 0.1}).status_code == 403
-        monkeypatch.setattr(kentucky_ai, "can_add_paid", lambda: True)
+        c.cookies.set("spline_session", users.make_token("Pat Manager"))
         assert c.put("/api/agent/settings", json={"auto_approve_usd_per_call": 0.1}).json()["auto_approve_usd_per_call"] == 0.1
 
 
@@ -743,7 +670,7 @@ def test_a_floor_takeoff_on_a_schedule_sheet_is_refused_before_it_runs(monkeypat
 
 
 def test_indexed_set_tasks_run_the_apps_real_tools_on_a_seeded_record():
-    """agent_eval.indexed: a project seeded from a kentucky.indexer.result.v1 answers through the app's own routes
+    """agent_eval.indexed: a project seeded from an opentakeoff.indexer.result.v1 answers through the app's own routes
     in-process (the real record shapes), with no model call."""
     from agent_eval import indexed
     tasks = indexed.fixture_tasks("sample")

@@ -231,8 +231,8 @@ import { showNextStepCard, lockedCardClosed, closeLockedCard, dismissLockedCardE
 import { attachScheduleRooms } from "../lib/scheduleRooms.js";
 import CanvasDock from "../components/CanvasDock.jsx";
 import PaidFeatureLocked, { paidFeatureOf } from "../components/PaidFeatureLocked.jsx";
-import { usePaidFeatures, useAddedModels } from "../hooks/useKentuckyExtensions.js";
-import { canAddFeatures, hostedModelsReady, marketplacePath } from "../lib/kaAccess.js";
+import { useAiAccount, useAddedModels } from "../hooks/useAiAccount.js";
+import { canAddFeatures, hostedModelsReady, aiSettingsPath } from "../lib/aiAccess.js";
 import { freePlanReading, freePlanReadingAllowed, isPlanIndexerLocked, planContentAllowedNow, planContentKnown } from "../lib/planContentGate.js";
 import { notePlanIndexer, notePlanIndexerOnce } from "../components/PaidFeatureLocked.jsx";
 import { useTeamPresence } from "../hooks/useTeamPresence.js";
@@ -732,11 +732,10 @@ export default function TakeoffCanvas() {
   const [pageCount, setPageCount] = useState(1); // pages in the active PDF
   const [view, setView] = useState("canvas");    // "gallery" overlays the canvas (gallery-first on empty projects)
   const [schedulesOpen, setSchedulesOpen] = useState(false);
-  // A Kentucky AI paid feature an action on the canvas needed (402 paid_feature_locked, e.g. conditions from the
-  // documents): one card over the canvas says so, in place of a generic "failed" line.
+  // An AI feature an action on the canvas needed (402, e.g. conditions from the documents): one card over the canvas
+  // says so, in place of a generic "failed" line.
   const [paidLock, setPaidLock] = useState(null);
-  // Schedules come from the Plan Indexer (a Kentucky AI paid feature): the tab always shows, and without the feature the
-  // panel shows PaidFeatureLocked instead of the tables (components/PlanSchedules.jsx).
+  // Schedules come from the local Plan Indexer: the tab shows when indexed, and without it shows PaidFeatureLocked.
   // the tool rail opens wide to show every tool by name (More tools, Mark up, Scale, Aids laid out); remembered per browser
   const hudQtyRef = useRef(null);
   const [selCtx, setSelCtx] = useState(null);   // {left, top} of the selection's right-click menu
@@ -1353,7 +1352,7 @@ export default function TakeoffCanvas() {
   const fillSensRef = useRef(fillSens);
   const readingModesRef = useRef({rooms: "off"});
   // the reading service's report is a Plan Indexer answer: without it the server says 402, which the browser logs on every canvas open
-  const readingAccount = usePaidFeatures();
+  const readingAccount = useAiAccount();
   useEffect(() => {
     if (!readingAccount.loaded || !readingAccount.plan_indexer) return undefined;
     let current = true;
@@ -1417,13 +1416,9 @@ export default function TakeoffCanvas() {
   const [exportingXlsx, setExportingXlsx] = useState(false); // Excel workbook build in flight
   const [exportingDxf, setExportingDxf] = useState(false);   // DXF (CAD) build in flight (#316)
   const [finalizing, setFinalizing] = useState(false);
-  // in-app AI (the final review) runs on Kentucky AI models: GET /api/ka/account features.hosted_models
-  const kaView = usePaidFeatures();
-  // Schedules read off the drawings come from the Plan Indexer, a setting the company picks in the Marketplace (or when it
-  // sets up a bid) — never a prompt on the canvas (owner 2026-11-21: "i dont want to upsell schedules"). Without it the
-  // Schedules button and panel are not shown; the person's own agent can still read a schedule off the sheet image.
-  // the Schedules tab is the Plan Indexer's: shown only when the company has it AND this set is indexed (or indexing);
-  // a project set up without the indexer has no Schedules tab and no upsell in its place
+  // in-app AI (the final review) runs via Google Gemini / Claude sign-in
+  const kaView = useAiAccount();
+  // Schedules read off the drawings come from the local Plan Indexer.
   const schedulesOn = !!kaView?.features?.plan_indexer && planIndex?.state !== "locked"
     && (planIndex?.state === "indexing" || (planIndex?.files_indexed || 0) > 0);
   const aiReady = hostedModelsReady(kaView);
@@ -2643,7 +2638,7 @@ export default function TakeoffCanvas() {
   // Doors is a suite: picking the Doors & Windows trade on the bottom bar turns this on, picking another turns it off.
   const doorSuite = useDoorSuite(id, isDoorsPackage((capabilities?.work_packages || []).find(p => p.id === activeWorkPackageId)));
   // The suite screen (owner 2026-12-01: one screen every computer-vision model plugs into, components/CvSuite.jsx): the
-  // open-source Doors suite, free, and the company's Kentucky AI window and wall models, paid. The Doors & Windows
+  // open-source Doors suite and the Claude/Gemini vision window and wall models. The Doors & Windows
   // trade opens doors and windows, drywall / framing opens walls; one shows at a time (no floors model yet).
   const suitePackage = (capabilities?.work_packages || []).find(p => p.id === activeWorkPackageId);
   // a takeoff that read the plans with the company's model opens that suite whatever the trade picker says (otp:open-suite)
@@ -3856,7 +3851,7 @@ export default function TakeoffCanvas() {
   const actionLocks=useActionLocks(id,canvasSyncRef,!!syncSeed?.collab);
   // ── presence & awareness (stream A): roster, smooth cursors, follow with notice, spotlight, identity colours,
   // the author lens and cursor chat. Awareness is ephemeral; nothing here enters the durable op log.
-  // Kentucky AI Teams: a project shared with the team gets its roster, cursors and Follow through the Teams relay (same shape)
+  // Teams: a project shared with the team gets its roster, cursors and Follow through the Teams relay (same shape)
   // only in a hosted workspace (lib/hostedWorkspace.js): the desktop app offers no Teams; the Teams code itself is kept
   const hostedWorkspace=useHostedWorkspace();
   const teamPresence=useTeamPresence(id,hostedWorkspace&&!syncSeed?.collab);
@@ -9797,7 +9792,7 @@ export default function TakeoffCanvas() {
         res = await api.parseScheduleImage(id, { image_b64: png.b64, width: png.width, height: png.height }, sheetKey);
       } catch (e) {
         if (e.status === 409 && e.detail?.needs_enable) { setCommitMsg(tx("Turn the Schedule reader on under AI features.")); return; }
-        if (e.status === 503) { setCommitMsg(kaView.signed_in ? tx("The schedule reader needs Kentucky AI models on your account.") : tx("The schedule reader needs AI: sign in to Kentucky AI to use AI features.")); return; }
+        if (e.status === 503) { setCommitMsg(kaView.signed_in ? tx("The schedule reader needs a Google Cloud project or Claude sign-in.") : tx("The schedule reader needs AI: sign in with Google or Claude in Settings › Account & AI.")); return; }
         setCommitMsg(tx("Couldn't reach the schedule reader — try again in a moment."));
         return;
       }
@@ -10772,7 +10767,7 @@ export default function TakeoffCanvas() {
   // Final parse — the end-of-workflow pass: read the docs and generate ASTM findings against
   // the finished conditions/takeoffs/RFIs. Forces the full engine set on. Commit first.
   async function finalParse() {
-    if (!(await confirmDialog({ title: tx("Run the final review?"), body: tx("The AI reads every document again and checks your current conditions, takeoffs and RFIs against the standards and warranty requirements. It runs on Kentucky AI models."), confirmLabel: tx("Run final review") }))) return;
+    if (!(await confirmDialog({ title: tx("Run the final review?"), body: tx("The AI reads every document again and checks your current conditions, takeoffs and RFIs against the standards and warranty requirements."), confirmLabel: tx("Run final review") }))) return;
     setFinalizing(true); setCommitMsg("");
     api.finalParse(id).then(() => {
       setCommitMsg(tx("Final review started — findings appear on the project page when it finishes."));
@@ -14234,7 +14229,7 @@ export default function TakeoffCanvas() {
         </CanvasRoster>}
         {markupDraft && (tool === "cloud" || tool === "callout" || tool === "dimension") && <span style={{ fontSize: "var(--fs-xs)", color: "var(--cobalt)" }}>{tx("click the")}{" "}{tool === "cloud" ? tx("opposite corner") : tool === "dimension" ? tx("other end") : tx("label spot")}…</span>}
         {/* Suggested by OpenTakeoff — job-wide Keep all + Review sheet by sheet (Full only: Quick has no review steps) */}
-        {/* Run models: the Kentucky AI drawing models (floors, walls, doors, windows) one click from the plan, no Assistant */}
+        {/* Run models: the AI vision drawing models (walls, doors, windows) one click from the plan, no Assistant */}
         {!quick && !readOnly && sheetKey && <RunModelsButton projectId={id} sheetId={sheetKey} reviews={cvReviews} onReview={reopenReview} />}
         {!quick && !readOnly && sheetKey && <AiTakeoffLauncher projectId={id} sheetId={sheetKey} readOnly={readOnly} />}
         {!quick && !readOnly && <SuggestionsBar summary={suggestSum} jobSummary={jobSuggestSum} herePlan={herePlan} currentKeys={groupKeys} sheetLabel={sheetLabel} condRows={suggestCondRows}
@@ -14311,7 +14306,7 @@ export default function TakeoffCanvas() {
             { id: "counter", label: tx("Live counter"), checked: showCounter, stayOpen: true, onSelect: () => setShowCounter(v => !v) },
             { id: "focus", icon: "focus", label: focusMode ? tx("Leave focus mode") : tx("Focus mode"), shortcut: "F", onSelect: focusAction },
             { id: "shortcuts", icon: "keyboard", label: tx("Keyboard shortcuts"), shortcut: "?", onSelect: () => setKeysOpen(true) },
-            { id: "final", icon: "risk", label: finalizing ? tx("Final review — running…") : tx("Final review"), disabled: finalizing || !aiReady, title: !aiReady ? (kaView.signed_in ? tx("Add Kentucky AI models in the Marketplace first") : tx("Sign in to Kentucky AI to use AI features")) : tx("End of the takeoff: an AI review of the finished conditions, takeoffs and RFIs against the standards and warranty requirements"), onSelect: finalParse },
+            { id: "final", icon: "risk", label: finalizing ? tx("Final review — running…") : tx("Final review"), disabled: finalizing || !aiReady, title: !aiReady ? (kaView.signed_in ? tx("Select a Google Cloud project in Settings › Account & AI first") : tx("Sign in with Google or Claude in Settings › Account & AI")) : tx("End of the takeoff: an AI review of the finished conditions, takeoffs and RFIs against the standards and warranty requirements"), onSelect: finalParse },
             { section: "Drawing style" },
             { id: "drawstyle", custom: drawStyleRow },
             { id: "hatchstrength", custom: hatchStrengthRow },
@@ -15022,7 +15017,7 @@ export default function TakeoffCanvas() {
                   onUndo={() => runCanvasHistory(false)} onRedo={() => runCanvasHistory(true)} onUndoTo={undoTo} onMenuOpenChange={menuOpenChange} />
                 {railWide && (() => {
                   const groups = trayGroups({ moreItems, markupItems, scaleItems, aidsItems, gate: { planIndexer: !!kaView?.features?.plan_indexer, isAdmin: canAddFeatures(kaView),
-                    addUrl: marketplacePath("plan_indexer"), ownerName: kaView?.account?.owner_name || "", open: (url) => window.location.assign(url), notify: setCommitMsg } });
+                    addUrl: aiSettingsPath("plan_indexer"), ownerName: kaView?.account?.owner_name || "", open: (url) => window.location.assign(url), notify: setCommitMsg } });
                   return (
                     <div className="cv-pal-pop" id="cv-tool-tray" role="region" aria-label={tx("More tools")}>
                       <ToolPalette groups={groups} short onPicked={(it) => { if (!it.stayOpen) setRailWide(false); }} />

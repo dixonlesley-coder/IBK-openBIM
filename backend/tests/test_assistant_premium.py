@@ -264,7 +264,7 @@ def test_a_refused_model_request_is_not_an_unreachable_service():
     # flooring trade check 2026-11-21: the platform answered 400 vision_not_supported and the panel said "Couldn't reach
     # the AI service. Retry shortly."
     from agent_runtime.cerebras_provider import ProviderFailure
-    code, message = chat_runtime.classify_error(ProviderFailure("Kentucky AI answered 400", 400))
+    code, message = chat_runtime.classify_error(ProviderFailure("AI service answered 400", 400))
     assert code == "error" and "refused this model request" in message
     assert chat_runtime.classify_error(ProviderFailure("timed out", None))[0] == "provider_unreachable"
 

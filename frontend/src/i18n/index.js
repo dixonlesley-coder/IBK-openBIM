@@ -30,8 +30,7 @@ i18n.init({
 
 export default i18n;
 
-// A page that carries its catalogue inline (<script id="ka-i18n" type="application/json">{"lng", "resources"}</script>: the Kentucky AI
-// platform's Playground island, which reuses these components) starts in that language before any module reads its copy.
+// A page that carries its catalogue inline (<script id="ka-i18n" type="application/json">{"lng", "resources"}</script>) starts in that language before any module reads its copy.
 try {
   const el = typeof document !== "undefined" ? document.getElementById("ka-i18n") : null;
   const inlined = el ? JSON.parse(el.textContent || "{}") : null;

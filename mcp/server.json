@@ -1,29 +1,27 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.Kentucky-ai/opentakeoff",
-  "title": "OpenTakeoff",
-  "description": "Construction takeoff and estimating for your own AI agent, in the OpenTakeoff app on your computer.",
-  "websiteUrl": "https://opentakeoff.kentucky-ai.com",
+  "name": "io.github.dixonlesley-coder/ibk-openbim",
+  "title": "IBK-openBIM",
+  "description": "Construction takeoff, MEP estimating, and 3D BIM for your own AI agent, in the IBK-openBIM app on your computer.",
+  "websiteUrl": "https://github.com/dixonlesley-coder/IBK-openBIM",
   "repository": {
-    "url": "https://github.com/Kentucky-ai/opentakeoff",
+    "url": "https://github.com/dixonlesley-coder/IBK-openBIM",
     "source": "github",
     "subfolder": "mcp"
   },
-  "version": "1.0.2",
+  "version": "1.4.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "opentakeoff-mcp",
-      "version": "1.0.2",
+      "version": "1.4.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         { "name": "OPENTAKEOFF_URL", "description": "The app's address when it is not on this computer's usual port (normally found automatically)" },
         { "name": "OPENTAKEOFF_AGENT_TOKEN", "description": "The agent token from Settings → Account & AI → Connect your own AI agent (normally read from ~/.opentakeoff/mcp.json)", "isSecret": true },
-        { "name": "OPENTAKEOFF_KA_KEY", "description": "A Kentucky AI Marketplace API key for the Kentucky AI tools when you cannot sign in", "isSecret": true },
-        { "name": "OPENTAKEOFF_MCP_STAGED_TOOLS", "description": "0 lists every tool at once instead of staging them" },
-        { "name": "OPENTAKEOFF_KA_POLL_S", "description": "How often the company's Kentucky AI tool catalogue is checked, in seconds (default 300)" }
+        { "name": "OPENTAKEOFF_MCP_STAGED_TOOLS", "description": "0 lists every tool at once instead of staging them" }
       ]
     }
   ]

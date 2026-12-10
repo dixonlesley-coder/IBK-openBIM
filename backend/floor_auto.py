@@ -223,7 +223,7 @@ def enabled() -> bool:
 
 
 def _metered() -> bool:
-    """True when a floor-model run is billed: it runs on Kentucky AI's hosted models (a paid feature of the account)."""
+    """True when the AI floor model is active and calls the user's configured AI provider."""
     import floor_model
     return floor_model.configured()
 

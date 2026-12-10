@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+# SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff; see THIRD-PARTY-NOTICES.md
 """The takeoff side of the PDF page tools: which sheet keys move where, and what turns with a rotated page.
 
 Ported from OpenTakeoff web/src/lib/pageTransforms.ts (#578) — remapWorkspaceState and rotateTakeoffOnSheet — and

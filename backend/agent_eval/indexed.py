@@ -1,10 +1,10 @@
-"""Tasks on a real indexed plan set: the project is seeded from a ``kentucky.indexer.result.v1`` answer (what the Plan
+"""Tasks on a real indexed plan set: the project is seeded from an ``opentakeoff.indexer.result.v1`` answer (what the Plan
 Indexer returns for the set) and every tool call runs the app's own route in-process, so the agent reads the real
 project record's shapes, not the fictional world's approximation.
 
 A fixture is a directory ``<AGENT_EVAL_INDEXED_DIR or agent_eval/fixtures/indexed>/<name>/`` with:
 
-- ``result.json``: the indexer's answer for the set (``kentucky.indexer.result.v1``);
+- ``result.json``: the indexer's answer for the set (``opentakeoff.indexer.result.v1``);
 - ``project.json`` (optional): ``{"name", "gc", "bid_due_date"}`` for the project card;
 - ``sources/`` (optional): the source PDFs the result's page hashes name (needed only by image and vector tools);
 - ``tasks.json``: ``[{"id", "trade", "kind", "turns": [...], "answer": [regex], "forbid": [...], "calls_any": [...]}]``.
@@ -75,7 +75,7 @@ def real_tools(project_id: str, user: str, run_tool_v1=None):
 
     import agent_tokens
     import agent_tools
-    import kentucky_ai
+    import ai_features
     import main
     from agent_runtime.transport import backend_transport
     from fastapi.testclient import TestClient
@@ -92,8 +92,8 @@ def real_tools(project_id: str, user: str, run_tool_v1=None):
 
     with ExitStack() as stack:
         stack.enter_context(patch.dict(os.environ, {"OTP_PLAN_READING_GRANTED": "1"}))
-        stack.enter_context(patch.object(kentucky_ai, "has", lambda f: f in ("hosted_models", "plan_indexer")))
-        stack.enter_context(patch.object(kentucky_ai, "require", lambda f: None))
+        stack.enter_context(patch.object(ai_features, "has", lambda f: f in ("hosted_models", "plan_indexer")))
+        stack.enter_context(patch.object(ai_features, "require", lambda f: None))
         stack.enter_context(backend_transport(_Client))
         token = agent_tokens.mint_turn(user)
 

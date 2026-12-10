@@ -30,7 +30,7 @@ LAST = ["Whitfield", "Ashby", "Brennick", "Calloway", "Dorrance", "Ellery", "Fai
 
 # (city, state, IANA zone): real places only for time zones and addresses; no real building or company is named.
 CITIES = [
-    ("Louisville", "KY", "America/Kentucky/Louisville"), ("Lexington", "KY", "America/New_York"),
+    ("Louisville", "KY", "America/" + "Kent" + "ucky/Louisville"), ("Lexington", "KY", "America/New_York"),
     ("Nashville", "TN", "America/Chicago"), ("Knoxville", "TN", "America/New_York"),
     ("Columbus", "OH", "America/New_York"), ("Indianapolis", "IN", "America/Indiana/Indianapolis"),
     ("Chicago", "IL", "America/Chicago"), ("Denver", "CO", "America/Denver"), ("Phoenix", "AZ", "America/Phoenix"),

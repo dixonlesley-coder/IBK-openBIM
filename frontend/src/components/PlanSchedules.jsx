@@ -28,7 +28,7 @@ import { conditionScheduleFlags, scheduleCrossCheck } from '../lib/scheduleTakeo
 import './planSchedules.css';
 import { DoorWorkspace } from './DoorsPanel.jsx';
 import PaidFeatureLocked, { indexerLocked, paidFeatureOf } from './PaidFeatureLocked.jsx';
-import { usePaidFeatures } from '../hooks/useKentuckyExtensions.js';
+import { useAiAccount } from '../hooks/useAiAccount.js';
 import { doorRowLink, hardwareKey, markKey } from '../lib/doorScheduleLinks.js';
 import '../styles/intake.css';
 import { tx, appLocale } from "../i18n/index.js";
@@ -355,10 +355,9 @@ const readTradePick = (projectId) => { try { const v = JSON.parse(localStorage.g
 
 export default function PlanSchedules({ projectId, index, open, onClose, onFocus, labelOf, takeoff = null, onImportRows = null, onFloatingChange = null, trades = [], sheetTitleOf = null, doorSuite = null, modelResults = null }) {
   const [tables, setTables] = useState([]), [error, setError] = useState(''), [loading, setLoading] = useState(false);
-  // Schedules are read by the Plan Indexer (a Kentucky AI paid feature): without it the panel says so instead of
-  // showing an empty list — the index summary says "locked", the account says it is off, or a read answered 402.
+  // Schedules are read by the local Plan Indexer.
   const [lockDetail, setLockDetail] = useState(null);
-  const ka = usePaidFeatures();
+  const ka = useAiAccount();
   const locked = indexerLocked(index) || !!lockDetail || (ka.loaded && !ka.plan_indexer);
   const [retry, setRetry] = useState(0), [query, setQuery] = useState(''), [sheet, setSheet] = useState('');
   const [closed, setClosed] = useState(() => new Set()), [current, setCurrent] = useState(null);

@@ -13,13 +13,11 @@ never takes their AI key, and we charge nothing for that LLM. The MCP server (``
   writes the discovery file (``~/.opentakeoff/mcp.json``, mode 0600) with the app's URL and the token, so the install
   command carries no secret. ``GET`` reports whether one is connected and the exact install commands; ``DELETE``
   revokes it.
-* ``GET /api/mcp/tools`` lists every agent tool (``agent_tools.TOOLS``, the same 188 the in-app Assistant has) with its
+* ``GET /api/mcp/tools`` lists every agent tool (``agent_tools.TOOLS``) with its
   schema, kind and workflow stage; ``POST /api/mcp/tools/{name}`` runs one through ``agent_tools.run_tool_v1``, so an
   MCP call gets exactly the guards an Assistant call gets: schema validation, the confirm-first ``require`` flag,
   sheet references checked, the wrong-sheet refusal (agent_core/guards.py), the scale gate and pencil-only proposals on the routes, and
   exact-action approvals (answered as ``awaiting_approval`` with the link where the person decides).
-* ``/api/mcp/ka/*`` lets the MCP use the app's Kentucky AI sign-in: the platform's own tool catalogue (agent_core/catalogue.py,
-  one tool per model in My models, the Plan Indexer, usage) listed and called by name, the token never leaving the app.
 """
 from __future__ import annotations
 import durable
@@ -238,10 +236,10 @@ def install_info(url: str, *, local: bool) -> dict:
         **extra,
         "package": PACKAGE,
         **npm,
-        "claude_desktop_bundle": f"https://github.com/Kentucky-ai/opentakeoff/releases/latest/download/{PACKAGE}.mcpb",
+        "claude_desktop_bundle": f"https://github.com/dixonlesley-coder/iSystem/releases/latest/download/{PACKAGE}.mcpb",
         "clients": ["Google Antigravity", "Claude Code", "Claude Desktop", "Codex", "Cursor"],
-        "note": ("Runs on your own AI subscription; OpenTakeoff charges nothing for that LLM. Computer-vision models and "
-                 "the Plan Indexer are billed per use to your Kentucky AI company, as in the app."),
+        "note": ("Runs on your own AI subscription; IBK-openBIM charges nothing for that LLM. In-app vision models "
+                 "run via your Google / Claude AI sign-in, and Plan Indexing runs locally on-device."),
     }
 
 
@@ -320,10 +318,10 @@ def _agent(request: Request) -> dict:
                                  "Settings → Account & AI → Connect your own AI agent")
     import connectors
     need = connectors.account_refusal()
-    if need:   # no valid Kentucky AI account token, no MCP access (owner 2026-11-21)
-        raise HTTPException(403, {"code": "kentucky_ai_sign_in", "message": need})
+    if need:
+        raise HTTPException(403, {"code": "ai_sign_in_required", "message": need})
     why = connectors.refusal(request.headers.get(connectors.HEADER))
-    if why:   # the official connector, or one approved once the Marketplace opens
+    if why:
         raise HTTPException(403, {"code": "connector_not_approved", "message": why})
     return u
 
@@ -518,10 +516,7 @@ def whoami(request: Request) -> dict:
 
 
 def catalog(project_id: str | None = None) -> list[dict]:
-    """Every agent tool as the shared registry lists it for outside agents (agent_core.mcp.catalog: the in-app agent's
-    descriptions and schemas, with each tool's stage), plus what the MCP server needs to stage and guard it: kind,
-    project scope, confirm-first flag, suite/service and whether it is available here now. Every tool is listed, also
-    one this install cannot run right now (a call says why); Kentucky AI tools come from /api/mcp/ka/tools instead."""
+    """Every agent tool as the shared registry lists it for outside agents."""
     import agent_tools
     from agent_core import mcp as core_mcp
     every = agent_tools.schemas(True, include_legacy_geometry=True, include_unavailable=True)
@@ -530,7 +525,7 @@ def catalog(project_id: str | None = None) -> list[dict]:
         available_now = {s["name"] for s in agent_tools.schemas(True, include_legacy_geometry=True, project_id=project_id)}
     except Exception:  # noqa: BLE001 - a service probe that fails reports nothing as unavailable; a call says why
         pass
-    rows = {r["name"]: r for r in core_mcp.catalog(project_id, local_schemas=every, catalogue_source=lambda: ([], {}))
+    rows = {r["name"]: r for r in core_mcp.catalog(project_id, local_schemas=every)
             if r.get("source") == "app"}
     out = []
     for t in agent_tools.TOOLS:
@@ -557,8 +552,6 @@ class RunBody(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
-# estimate revisions read, per MCP session (agent_tools.run_tool_v1 ``revisions``): an estimate write is sent with the
-# revision this session last read, so a person's edit in between still conflicts instead of being overwritten
 _sessions: dict[tuple[str, str], tuple[float, dict]] = {}
 _sessions_lock = threading.Lock()
 
@@ -576,7 +569,6 @@ def _revisions(person: str, session: str) -> dict:
         return rev
 
 
-# proposals that carry their own geometry: checked for a scale note in reach that disagrees (scale_warn.py, OSS #153)
 SCALE_CHECKED = frozenset({"propose_takeoff", "revise_proposal"})
 
 
@@ -585,7 +577,7 @@ def _scale_warnings(project_id: str, args: dict) -> list[dict]:
     import main as app_main
     shapes = args.get("shapes") or ([args] if args.get("verts_norm") else [])
     sheets = (app_main._read_annotations(project_id) or {}).get("sheets") or []
-    return scale_warn.shapes_warnings(project_id, shapes, sheets)   # nothing swallowed: off = [], a failure raises
+    return scale_warn.shapes_warnings(project_id, shapes, sheets)
 
 
 def approval_url(request: Request, project_id: str, approval_id: str) -> str:
@@ -593,20 +585,12 @@ def approval_url(request: Request, project_id: str, approval_id: str) -> str:
     return f"{app_url(request)}/approvals/{quote(project_id, safe='')}/{quote(approval_id, safe='')}"
 
 
-def _NO_CATALOGUE():
-    # app tools only on this route: Kentucky AI tools come through /api/mcp/ka/* (no catalogue read per app call)
-    return [], {}
-
-
 def _every_schema() -> list[dict]:
-    """Every app tool the MCP lists (also the legacy geometry tools and ones this install cannot run right now: a call
-    then says why), so the registry runs exactly what GET /api/mcp/tools offered."""
+    """Every app tool the MCP lists, so the registry runs exactly what GET /api/mcp/tools offered."""
     import agent_tools
     return agent_tools.schemas(True, include_legacy_geometry=True, include_unavailable=True)
 
 
-# ── who is working on the canvas right now (demo 2026-11-21: the estimator could not tell an agent's changes from their
-# own): the last writing MCP call per project, shown as "Claude is working: placing … on <sheet>" on the canvas.
 _ACTIVITY: dict = {}
 ACTIVITY_LIVE_S = 20.0
 _VERBS = {"propose_takeoff": "placing shapes", "count_takeoff": "counting", "find_doors": "finding doors",
@@ -655,29 +639,24 @@ def run(name: str, body: RunBody, request: Request) -> dict:
     if project_id and spec.get("kind") in ("pencil", "write", "estimate"):
         _note_activity(project_id, name, args, request)
     from agent_core import guards
-    wrong = guards.check(project_id, name, args)          # the in-app agent's own pre-call guards
+    wrong = guards.check(project_id, name, args)
     if wrong:
         return {"is_error": True, "error": wrong, "guard": "wrong_sheet"}
     person = u.get("on_behalf_of") or ""
     presented = request.headers.get(agent_tools.AGENT_TOKEN_HEADER, "")
     token = presented
     if person:
-        # one call = one short turn token for the person, revoked after: the routes authorize exactly as they do for
-        # an Assistant turn (pencil writes, sheet scope, approvals that only the person can decide)
         try:
             token = agent_tokens.mint_turn(person, user_id=u.get("on_behalf_of_id") or "")
         except ValueError as e:
             raise HTTPException(403, str(e)) from e
     session = (request.headers.get(SESSION_HEADER) or "default")[:80]
     try:
-        # the shared registry runs it, exactly as for the in-app agent (argument repair, the pre-call guards, then
-        # agent_tools.run_tool_v1); this session's estimate revisions go with it, and approvals and conflicts come back
-        # here as exceptions for the review link and the 409 mapping
         from agent_core import mcp as core_mcp
         result = core_mcp.run(name, args, project_id or None, token=token, base_url=agent_tools.self_base_url(request),
                               revisions=_revisions(person or "agent:mcp", session),
                               passthrough=(agent_tools.ApprovalRequired, agent_tools.ModelConflict),
-                              local_schemas=_every_schema(), catalogue_source=_NO_CATALOGUE)
+                              local_schemas=_every_schema())
     except agent_tools.ApprovalRequired as e:
         approval = e.payload.get("approval") or {}
         aid = approval.get("approval_id", "")
@@ -704,89 +683,3 @@ def run(name: str, body: RunBody, request: Request) -> dict:
         if result.get(key) is not None:
             out[key] = result[key]
     return out
-
-
-# ── Kentucky AI through the app's sign-in ────────────────────────────────────────────────────────────────────────
-# The platform's own tool catalogue (agent_core/catalogue.py, the in-app agent's too; GET /api/ka/v1/tools): the MCP server lists what the company has and
-# calls a tool by NAME; the route comes from the catalogue, never from the caller, and the credential never leaves the app.
-
-
-class KaCall(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field(pattern=r"^[a-z0-9_]{1,64}$")
-    arguments: dict[str, Any] = Field(default_factory=dict)
-
-
-def _ka_error(e) -> HTTPException:
-    return HTTPException(e.status if 400 <= e.status < 600 else 502, {"code": e.code, "message": str(e)})
-
-
-@router.get("/api/mcp/ka/status")
-def ka_status(request: Request) -> dict:
-    import kentucky_link
-    _agent(request)
-    key, source = kentucky_link.credential()
-    return {"connected": bool(key), "source": source or None}
-
-
-@router.get("/api/mcp/ka/tools")
-def ka_tools_list(request: Request):
-    """The company's Kentucky AI tool catalogue; 304 while the caller's If-None-Match is current."""
-    from fastapi.responses import JSONResponse, Response
-
-    from agent_core import catalogue
-    _agent(request)
-    try:
-        # re-validated with the platform on every poll (a 304 there costs nothing): the MCP server's own poll interval
-        # (OPENTAKEOFF_KA_POLL_S) is the cadence, not the in-app agent's cache window
-        status, etag, body = catalogue.catalogue(request.headers.get("if-none-match"))
-    except catalogue.ToolCallError as e:
-        raise _ka_error(e) from e
-    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
-    if status == 304:
-        return Response(status_code=304, headers=headers)
-    return JSONResponse(body, headers=headers)
-
-
-@router.post("/api/mcp/ka/call")
-def ka_call(body: KaCall, request: Request) -> dict:
-    """Run one catalogue tool with the app's sign-in. Billed per use to the company, as in the app.
-
-    The owner's spend control applies however a model is called: a call priced above the company's
-    ``auto_approve_usd_per_call`` per unit (agent_core.settings, default $25; the monthly spend limit caps the total) answers ``needs_confirmation`` with the quote and
-    runs only when called again with ``confirmed: true`` — after the agent asked the person, exactly as the in-app agent
-    does. A call at or below the setting runs straight away."""
-    from agent_core import catalogue
-    _agent(request)
-    args = dict(body.arguments or {})
-    confirmed = args.pop("confirmed", False) is True
-    try:
-        quote = _ka_quote(body.name, args)
-        if quote and not confirmed and quote["unit_usd"] > quote["auto_approve_usd_per_call"]:
-            return {"tool": body.name, "status": "needs_confirmation", "quote": quote}
-        out = catalogue.call(body.name, args)
-    except catalogue.ToolCallError as e:
-        raise _ka_error(e) from e
-    if quote:
-        out["charged_estimate_usd"] = quote["estimate_usd"]
-    return out
-
-
-def _ka_quote(name: str, args: dict) -> dict | None:
-    """What one call costs (the registry's own price and unit rules), or None for a tool without a price."""
-    from agent_core import catalogue, settings
-    from agent_core.registry import _units
-    _status, _etag, cat = catalogue.catalogue()
-    entry = next((e for e in catalogue.parse(cat or {})[0] if e.name == name), None)
-    usd = float(((entry.price if entry else None) or {}).get("usd") or 0)
-    if entry is None or usd <= 0:
-        return None
-    units = _units(entry, args)
-    auto = settings.auto_approve_usd()
-    estimate = round(usd * units, 4)
-    return {"model": entry.title, "price": entry.price_text(), "units": units, "unit_usd": usd, "estimate_usd": estimate,
-            "auto_approve_usd_per_call": auto,
-            "message": (f"Running {entry.title} costs {entry.price_text()} (about ${estimate:.2f} for this request), "
-                        f"billed to your company. That is over the ${auto:.2f} your company's owner lets an agent spend "
-                        "without asking. Ask the person to confirm; if they agree, call this tool again with the same "
-                        "arguments and confirmed: true. Do not retry without their yes.")}

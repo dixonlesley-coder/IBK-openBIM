@@ -1,5 +1,5 @@
 /* Design tokens — the single source of truth for colour, type, spacing and motion.
-   Brand: the "OT-01" spec-sheet system from kentucky-ai.com. Dark is the site palette —
+   Brand: the "OT-01" spec-sheet system. Dark is the site palette —
    cool patch-black, cream ink, patch cyan (2026-10-20; was safety orange). Light is its paper
    counterpart: warm cream stock, near-black ink, the same cyan (deepened to teal where it has to
    carry text). Role names kept from earlier looks: --cobalt is the ACCENT (now cyan — the name stays so
@@ -127,7 +127,7 @@
 /* ── themes ──────────────────────────────────────────────────────────────────
    Light values live in :root above; a theme is one override block keyed off
    <html data-theme="…"> (set pre-paint by public/theme-init.js). Scoped to screen so
-   print always resolves the light palette. Dark is the kentucky-ai.com palette verbatim
+   print always resolves the light palette. Dark is the OT-01 palette verbatim
    (bg #0c0e0f, cream #e8ecea, patch cyan #62d4dc); --ink-faint is the site's hairline #2f3739. */
 :root { color-scheme: light; }
 
@@ -184,7 +184,7 @@
 
 /* ── aliases: names components use, mapped to the real tokens above ────────────────────────────────────
    Several stylesheets and inline styles read --surface, --border, --accent, --danger and friends. They were never defined,
-   so every var(--x, #fff) silently used its light-theme literal in BOTH themes (white Marketplace cards under dark-mode
+   so every var(--x, #fff) silently used its light-theme literal in BOTH themes (white cards under dark-mode
    ink). Each alias points at a real token, so it follows whichever theme is on. They are declared wherever the real tokens
    are (the page root and each look's scope): a custom property that names another is resolved on the element that
    declares it, and the looks in premiumWorkspace.css re-state the real tokens on .premium-workspace.

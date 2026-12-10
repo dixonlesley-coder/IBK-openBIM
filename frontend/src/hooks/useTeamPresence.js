@@ -1,4 +1,4 @@
-// Presence for a project shared with the team through Kentucky AI Teams (backend teams_api.py): who else is in it, where they are and
+// Presence for a project shared with the team through Teams (backend teams_api.py): who else is in it, where they are and
 // what they look at. It has the same shape as useProjectPresence, so the canvas roster, cursors and Follow work unchanged. Sends are
 // throttled (at most every 120 ms); teammates are read every 400 ms while the page is open.
 import { useCallback, useEffect, useRef, useState } from "react";

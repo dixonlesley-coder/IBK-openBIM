@@ -32,7 +32,6 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-import kentucky_ai
 import sheet_index
 
 KINDS = ("addendum", "asi", "bulletin", "sketch", "revision", "other")
@@ -78,9 +77,7 @@ def owner_of(record: dict) -> dict[str, str]:
 
 
 def _bare_pages(project_dir: Path, entry: dict, reason: str) -> list[dict]:
-    """A file's pages with no reading at all: the page number and size (file metadata, free). Without the Plan Indexer
-    nothing reads a sheet number or a title off the drawing (AGENTS.md: free vs paid), so every page is one the
-    estimator pairs by hand — the whole addendum flow works on these."""
+    """A file's pages with no reading at all: the page number and size."""
     import sheet_image
     from modules.estimator_guide import pipeline
     name = entry["name"]
@@ -104,22 +101,17 @@ FREE_REASON = ("pair it by hand: pick the earlier sheet it replaces, or mark it 
 
 
 def file_pages(project_dir: Path, entry: dict) -> list[dict]:
-    """The file's pages as match inputs: sheet id + the cached title-block read. With the Plan Indexer these carry the
-    sheet number and title it read; without it (signed out, or the feature not added) they are bare pages, so recording
-    an addendum, linking pages by hand, Compare and the carry all work for free."""
+    """The file's pages as match inputs: sheet id + the cached title-block read."""
     name = entry["name"]
     out = []
     try:
         pages = sheet_index.index_file(project_dir, name, entry.get("sha256", ""))
-    except kentucky_ai.PaidFeatureLocked:
-        return _bare_pages(project_dir, entry, FREE_REASON)
-    except kentucky_ai.PaidServiceError:
-        # the addendum's titles come with the Plan Indexer's answer: index the set now, then read them
+    except Exception:  # noqa: BLE001
         import plan_index
         try:
             plan_index.build(Path(project_dir).name, Path(project_dir))
             pages = sheet_index.index_file(project_dir, name, entry.get("sha256", ""))
-        except kentucky_ai.PaidFeatureLocked:
+        except Exception:  # noqa: BLE001
             return _bare_pages(project_dir, entry, FREE_REASON)
     for p in pages:
         out.append({**p, "file": name, "sheet_id": sheet_index.sheet_key(name, int(p["page"]))})
@@ -135,11 +127,7 @@ def _linked_rows(recs: list[dict]):
 
 def prior_pool(record: dict, project_dir: Path, addendum_id: str | None,
                files: list[str]) -> list[dict]:
-    """The LIVE prior pages an addendum's pages may supersede: pages of plan
-    files that are neither this addendum's own nor delivered by a LATER record,
-    minus pages an EARLIER record already superseded (their successor is the
-    live page — Addendum 2's A131 revises Addendum 1's A131, not the bid set's),
-    minus files the CO-1 same-name link already superseded."""
+    """The LIVE prior pages an addendum's pages may supersede."""
     recs = records(record)
     idx = next((i for i, a in enumerate(recs) if a["id"] == addendum_id), len(recs))
     earlier, later = recs[:idx], recs[idx + 1:]
@@ -155,17 +143,14 @@ def prior_pool(record: dict, project_dir: Path, addendum_id: str | None,
     for e in _entries(record):
         if not is_sheet_file(e) or e.get("kind") == "spec" or e["name"] in excluded or e.get("superseded_by"):
             continue
-        # A plan file uploaded AFTER this addendum's own and not recorded yet is the NEXT addendum arriving, not a sheet
-        # of the set this one revises: Addendum 2's A-102 would make Addendum 1's A-102 "ambiguous" (two prior pages)
-        # and could be paired over by mistake. It joins the pool once it is recorded, in its own turn.
         if after is not None and owners.get(e["name"]) is None and order.index(e["name"]) > after:
             continue
         if not (project_dir / "source" / Path(e["name"]).name).exists():
             continue
         try:
             pages = file_pages(project_dir, e)
-        except kentucky_ai.PaidFeatureLocked:
-            pages = [{k: r[k] for k in ("sheet_id", "file", "page")} for r in _unread_rows(project_dir, [e])]   # link by hand
+        except Exception:  # noqa: BLE001
+            pages = [{k: r[k] for k in ("sheet_id", "file", "page")} for r in _unread_rows(project_dir, [e])]
         pool.extend(p for p in pages if p["sheet_id"] not in superseded)
     return pool
 
@@ -191,10 +176,7 @@ def match_addendum(record: dict, project_dir: Path, addendum_id: str | None, fil
             new_pages.extend(file_pages(project_dir, e))
         pool = prior_pool(record, project_dir, addendum_id, files)
         rows = sheet_index.match_pages(new_pages, pool, inked=inked)
-    except kentucky_ai.PaidFeatureLocked:
-        # Recording an addendum is free; reading its sheet numbers is the Plan Indexer. Without it every page is
-        # recorded unread for the estimator to link by hand (owner decision 2026-11-21: a signed-out revision flow
-        # answered 402 and nothing was recorded).
+    except Exception:  # noqa: BLE001
         rows = _unread_rows(project_dir, [by_name[f] for f in files if f in by_name])
     return [keep.get(r["sheet_id"], r) for r in rows]
 

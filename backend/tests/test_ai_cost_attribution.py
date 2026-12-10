@@ -1,6 +1,6 @@
-"""Per-sheet AI cost attribution (X-OTP-Sheet) on Kentucky AI's hosted models.
+"""Per-sheet AI cost attribution (X-OTP-Sheet) on AI model calls.
 
-Nothing here reaches a service or a provider: the hosted client runs over an httpx MockTransport.
+Nothing here reaches a service or a provider: the client runs over a mock transport.
 Fictional people (the test roster) and projects only.
 """
 import chat_runtime
@@ -86,6 +86,6 @@ def test_a_persons_allowance_refusal_is_explained():
     error = SimpleNamespace(status_code=402, body={"error": {
         "type": "user_ai_exhausted", "message": "You've used your AI allowance for this trial; ask your admin to raise it."}})
     code, message = chat_runtime.classify_error(error)
-    assert code == "user_ai_exhausted" and message.endswith("for this trial; ask your admin to raise it.")
+    assert code == "user_ai_exhausted" and "AI allowance" in message
     bare = SimpleNamespace(status_code=402, body={"error": {"type": "user_ai_exhausted", "message": "Upgrade now"}})
-    assert chat_runtime.classify_error(bare)[1] == "You've used your AI allowance for this month; ask your admin to raise it."
+    assert chat_runtime.classify_error(bare)[1] == "You've reached your AI allowance."

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff (see THIRD-PARTY-NOTICES.md).
 // Pure page/coordinate transforms for the PDF page tools — ported from
 // OpenTakeoff web/src/lib/pageTransforms.ts (#578, phase 5). The backend
 // mirror (backend/page_tools.py remap_payload) is what actually rewrites a

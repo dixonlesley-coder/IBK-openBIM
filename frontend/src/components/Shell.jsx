@@ -41,7 +41,6 @@ import { companyToAdopt, sidebarPerson } from "../lib/sidebarIdentity.js";
 import { getFocusMode, onFocusModeChange } from "../lib/focusMode.js";
 import { onTourPref, tourHidden } from "../lib/tourPref.js";
 import { platformShortcut } from "../lib/canvasFeedback.js";
-import { useMarketplaceOpen } from "../lib/marketplace.js";
 import { tx } from "../i18n/index.js";
 
 // Guided tour. Steps with a `target` spotlight a real element (data-tour attrs; a list = the first one on screen);
@@ -225,20 +224,17 @@ function UserMenu({ person, roleText, isAdmin, onClose, onSignOut, anchorRef, co
 export default function Shell() {
   const loc = useLocation();
   const nav = useNavigate();
-  const marketOpen = useMarketplaceOpen();   // Marketplace nav hidden until it opens (lib/marketplace.js)
   const [appearance] = useAppearance();
   const savedCompanyName = useCompanyName();   // the workspace's company setting (lib/companyName.js) — never a hard-coded name
   const prod = useProduct();
   const companyLogo = useCompanyLogo();
   const { user, signedIn, isManager, isOwner, logout, mode: authMode } = useAuth();
   const isAdmin = isManager;   // the tenant admin seat is the precon_manager role (backend _require_tenant_admin)
-  // One company, one person (lib/sidebarIdentity.js): signed in to Kentucky AI, a workspace still on a default name
-  // ("Pat's Space", none yet) takes the account's company — saved once, so bids and the title bar carry it too — and the
-  // person row is the account's person and company role, with the signed-in dot; the separate account card goes.
+  // One company, one person (lib/sidebarIdentity.js): when signed in with Google/Claude, a workspace still on a default
+  // name ("Pat's Space", none yet) takes the account's company — saved once — and the person row shows the account.
   const account = useAccount();
   const person = sidebarPerson(user, account);
-  // Free use needs no account (founder 2026-11-30), so the nudge to create one is a row on the Finish setup list, not a
-  // wall: shown while this app is signed out of Kentucky AI and the welcome card has been answered.
+  // Free use needs no account: the nudge to sign in with Google or Claude is a row on Finish setup, not a wall.
   const accountSigned = account.state === "signed_in" || account.state === "offline";
   const accountStep = !!(account.loaded && account.available && !accountSigned && !account.first_run);
   const welcomeOpen = !!(account.loaded && account.available && !accountSigned && (account.required || account.first_run));
@@ -472,7 +468,7 @@ export default function Shell() {
   const currentName = projectKey && projectName.id === projectKey ? projectName.name : "";
   const routeLabel = (path.startsWith("/projects/") && path !== "/projects/new" && currentName) ? currentName : path === "/" ? tx("Projects") : path === "/projects/new" ? tx("New project") : onCanvas ? tx("Takeoff")
     : path.startsWith("/projects/") ? tx("Project") : path === "/owner" ? tx("Company overview") : path === "/dashboard" ? tx("Team")
-    : path === "/settings" ? tx("Settings") : path === "/guide" ? tx("User guide") : path === "/about" ? tx("About") : path.startsWith("/library") ? tx("Library") : path.startsWith("/marketplace") ? tx("Marketplace")
+    : path === "/settings" ? tx("Settings") : path === "/guide" ? tx("User guide") : path === "/about" ? tx("About") : path.startsWith("/library") ? tx("Library")
     : path.startsWith("/inbox") ? tx("Inbox") : path.startsWith("/bids") ? tx("Bids") : path.startsWith("/setup") ? tx("Company setup") : "";
 
   useEffect(() => {

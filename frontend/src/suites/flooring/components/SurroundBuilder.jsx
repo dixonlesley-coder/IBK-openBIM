@@ -1,5 +1,5 @@
 // SHOWER / TUB SURROUND BUILDER — a guided editor for ONE Surface run, writing into the shared
-// wall model. Based on the Tread SurfaceWizard (Kentucky-ai/tread @8fc808c): the
+// wall model. Based on the Tread SurfaceWizard (upstream Tread @8fc808c): the
 // same steps — what it is, its walls and heights, niches, benches / curb / pony walls, the
 // Schluter system — but every step previews the REAL result live: the developed elevation the
 // installer sheet prints (lib/wallElevationSvg.js), the tiled SF and trim the wall model counts,

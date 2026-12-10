@@ -108,31 +108,23 @@ try {
       await hit(toggle, 'Restore Flooring suite'); await settled(initial);
     } finally { if (!before.includes('flooring')) await setTrades(before); }
   });
-  // In-app AI runs on Kentucky AI through the Kentucky AI account (Settings › Account & AI); there is no key of your own
-  // to add, so no key field may appear in any state.
+  // In-app AI runs through the Google Gemini / Claude account (Settings › Account & AI); no raw key field appears.
   const profile = { name: 'Fictional Member', email: 'member@example.invalid', company: 'Fictional Flooring', role: 'Estimator', can_add_paid: false, owner_name: 'Fictional Owner' };
-  await run('Kentucky AI unreachable keeps the last known account instead of reading as signed out', async () => {
+  await run('AI sign-in offline keeps the last known account instead of reading as signed out', async () => {
     await page.route('**/api/account*', route => route.fulfill({ json: { available: true, state: 'offline', profile, first_run: false, message: '' } }));
     await page.goto(base + '/settings#account-ai'); await page.reload();
-    await page.getByText("Kentucky AI can't be reached right now.", { exact: false }).waitFor();
     assert.match(await page.getByTestId('aa-who').innerText(), /Fictional Member[\s\S]*Fictional Flooring/);
     assert.equal(await page.locator('#ai-key').count(), 0);
     await page.unroute('**/api/account*');
   });
-  await run('a member who may use but not add paid features sees Add greyed out', async () => {
+  await run('AI sign-in state loads cleanly without marketplace errors', async () => {
     await page.route('**/api/account*', route => route.fulfill({ json: { available: true, state: 'signed_in', profile, first_run: false, message: '' } }));
-    await page.route('**/api/ka/account', route => route.fulfill({ json: { signed_in: true,
+    await page.route('**/api/ai/account', route => route.fulfill({ json: { signed_in: true,
       account: { email: profile.email, name: profile.name, company: profile.company, company_id: 'fictional-co', can_add_features: false, owner_name: profile.owner_name, source: 'account' },
       features: { plan_indexer: true, hosted_models: false, mail_ingestion: false, teams: false }, error: null,
-      can_add_features: false, teams: null, sign_in_url: '/marketplace', add_urls: {} } }));
+      can_add_features: false } }));
     await page.goto(base + '/library'); await page.reload(); await page.waitForLoadState('networkidle');
-    await page.evaluate(() => window.dispatchEvent(new Event('spline:ask-open')));
-    const off = page.locator('.as-nokey .pf-add-off');
-    await off.waitFor();
-    assert.equal(await off.getAttribute('title'), 'Ask your company owner to add this');
-    assert(await off.getByRole('button').isDisabled());
-    await page.evaluate(() => window.dispatchEvent(new Event('spline:ask-close')));
-    await page.unroute('**/api/ka/account'); await page.unroute('**/api/account*');
+    await page.unroute('**/api/ai/account'); await page.unroute('**/api/account*');
   });
   assert.deepEqual(errors, []);
   await page.screenshot({ path: path.join(root, 'settings-recovery.png'), fullPage: true });

@@ -1,25 +1,15 @@
-// The one locked-feature component (with its AddFeatureAction): a Kentucky AI paid feature this company has not added,
-// said plainly in place of what it would show (never a silent gap and never a generic failure). Shown where the
-// backend answers 402 paid_feature_locked (api.js puts the detail on error.paidFeature), where a summary says the
-// feature is locked (the plan index's state "locked"), or where GET /api/ka/account says it is off.
-//
-// Signed out of Kentucky AI → "Sign in to Kentucky AI": the account's sign-in (POST /api/account/start, then the
-// platform's authorize page in the system browser; lib/account.js startSignIn).
-// Signed in without the feature → "Add <feature>": the in-app Marketplace at that item (pages/Marketplace.jsx), which
-// adds it on the platform. Greyed out, with "Ask your company owner to add this", for a team member the platform does
-// not let add paid features (can_add_features, the company's can_add_paid); using a feature the company has never is.
-// "Check again" asks Kentucky AI afresh so the page turns the feature on without a reload.
+// AI feature sign-in / setup prompt (replaces legacy paid-feature lock).
+// Shown where an AI/vision endpoint returns 402 (api.js puts the detail on error.paidFeature) or when
+// Google (Gemini) / Claude sign-in is not active yet.
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { Icon } from "../brand/icons.jsx";
-import { usePaidFeatures } from "../hooks/useKentuckyExtensions.js";
-import { addFeatureAction, marketplacePath } from "../lib/kaAccess.js";
+import { useAiAccount } from "../hooks/useAiAccount.js";
+import { addFeatureAction, SETTINGS_AI_PATH } from "../lib/aiAccess.js";
 import { refreshNow } from "../lib/account.js";
 import { startBrowserSignIn } from "../lib/browserSignIn.js";
 import { indexLockDetail, indexLocked } from "../lib/planContentGate.js";
 import { toast } from "../lib/toast.js";
-import { marketplaceOpenNow, useMarketplaceOpen } from "../lib/marketplace.js";
-import AddCardCard from "./AddCardCard.jsx";
 import "./paidFeatureLocked.css";
 import "../styles/account.css";
 import { tx } from "../i18n/index.js";
@@ -27,82 +17,59 @@ import { tx } from "../i18n/index.js";
 export const SIGNED_OUT_AI = "Sign in with Google or Claude to use Gemini & Claude.";
 
 export const PAID_FEATURE_INFO = {
-  plan_indexer: { name: "Plan Indexer", title: tx("Add Plan Indexer"),
-    unlocks: "The Plan Indexer reads the schedules, rooms, tags, callouts and specifications on your drawings so you can take off and check against them." },
-  hosted_models: { name: "Google Gemini & Claude", title: tx("Set up Google or Claude AI"),
-    unlocks: "The assistant and every AI feature in this app run on Gemini or Claude via browser sign-in (or Google Cloud Vertex AI). To use your own AI subscription via MCP instead, connect your agent under Settings › Account & AI." },
-  mail_ingestion: { name: "Google Gemini & Claude", title: tx("Sign in with Google"),
+  plan_indexer: { name: "Plan Indexer", title: tx("Plan Indexer"),
+    unlocks: "The local Plan Indexer reads schedules, rooms, tags, callouts and specifications right on this computer." },
+  hosted_models: { name: "Google Gemini & Claude", title: tx("Sign in with Google or Claude"),
+    unlocks: "The assistant and AI vision features run on Gemini or Claude via browser sign-in (or Google Cloud Vertex AI). To use your own AI subscription via MCP instead, connect your agent under Settings › Account & AI." },
+  mail_ingestion: { name: "Google Gemini & Claude", title: tx("Sign in with Google or Claude"),
     unlocks: "Sign in with Google or Claude so the app reads your connected mailbox, filing bid invites, addenda and RFI replies to the right job on its own." },
-  teams: { name: "Teams", title: tx("Add Teams"),
+  teams: { name: "Teams", title: tx("Teams"),
     unlocks: "Teams lets everyone in your company work on the same projects together, live." },
-  cloud_backup: { name: "Cloud Backup", title: tx("Add Cloud Backup"),
-    unlocks: "Cloud Backup is not active in local Google Cloud mode. Use Back up to my own folder or Download everything under Settings instead." },
+  cloud_backup: { name: "Google Drive Backup", title: tx("Connect Google Drive Backup"),
+    unlocks: "Sign in with Google in Settings › Account & AI to back up your workspace directly to IBK-openBIM Backups in Google Drive." },
 };
 
-/** The 402 paid_feature_locked detail an API error carries, or null. */
+/** The 402 sign-in / feature detail an API error carries, or null. */
 export const paidFeatureOf = (error) => (error && typeof error === "object" && error.paidFeature) || null;
 
-/** The plan index summary says the Plan Indexer is not added: its graph-derived parts are absent, not empty. */
+/** The plan index summary says the Plan Indexer is not active. */
 export const indexerLocked = (index) => indexLocked(index);
 export { indexLockDetail };
 
-/** The action for a gated feature: "Sign in with Google" when signed out, Settings › Account & AI for AI setup,
- *  or the feature link when allowed. */
+/** Action for a feature that needs Google (Gemini) or Claude sign-in. */
 export function AddFeatureAction({ feature, view: given = null, label, className = "ot-btn ot-btn-primary", signedIn: hint }) {
-  const live = usePaidFeatures();
+  const live = useAiAccount();
   const nav = useNavigate();
-  const market = useMarketplaceOpen();
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const ka = given || live;
-  const info = PAID_FEATURE_INFO[feature] || { title: tx("Add {{feature}}", { feature }) };
-  const view = typeof hint === "boolean" && !ka.loaded ? { ...ka, signed_in: hint } : ka;
+  const ai = given || live;
+  const info = PAID_FEATURE_INFO[feature] || { title: tx("Open Account & AI") };
+  const view = typeof hint === "boolean" && !ai.loaded ? { ...ai, signed_in: hint } : ai;
   const act = addFeatureAction(view, feature);
-  const isGoogleAi = feature === "hosted_models" || feature === "mail_ingestion";
-  if (!market && !isGoogleAi) return null;
   if (act.kind === "sign_in") return (
     <button type="button" className={`${className} locked-cta`} data-locked-feature={feature} title={err || undefined} disabled={busy}
       onClick={() => {
         setErr(""); setBusy(true);
         startBrowserSignIn("google").then((reply) => {
-          if (reply?.mode === "pending_browser") nav("/settings#account-ai");
+          if (reply?.mode === "pending_browser") nav(SETTINGS_AI_PATH);
         }).catch((e) => {
           setErr(e?.message || "");
-          nav("/settings#account-ai");
+          nav(SETTINGS_AI_PATH);
         }).finally(() => setBusy(false));
       }}>
       {label || tx("Sign in with Google")}</button>
   );
-  if (isGoogleAi && !act.disabled) {
-    const text = label || (feature === "hosted_models" ? tx("Choose Google Cloud project") : tx("Set up Google Cloud AI"));
-    return <Link className={`${className} locked-cta`} data-locked-feature={feature} to="/settings#account-ai"><Icon name="sparkle" size={14} />{text}</Link>;
-  }
-  const text = label || info.title;
-  if (act.disabled) return <span className="pf-add-off" title={act.title} data-locked-feature={feature}><button type="button" className={className} disabled>{text}</button><span className="ot-sr">{act.title}</span></span>;
-  return <Link className={`${className} locked-cta`} data-locked-feature={feature} to={act.href}><Icon name="lock" size={14} />{text}</Link>;
+  const text = label || (feature === "hosted_models" ? tx("Choose Google Cloud project") : info.title);
+  return <Link className={`${className} locked-cta`} data-locked-feature={feature} to={act.href || SETTINGS_AI_PATH}><Icon name="sparkle" size={14} />{text}</Link>;
 }
 
-/** A short inline "Add Plan Indexer" note where a Plan Indexer read would have answered (search, a sweep, a scale read). */
-export function PlanIndexerNote({ text = "This reads the drawings, which needs the Plan Indexer.", className = "" }) {
-  if (!useMarketplaceOpen()) return null;   // the Indexer is hidden until the Marketplace opens
-  return (
-    <p className={`pf-inline${className ? ` ${className}` : ""}`} role="status" data-paid-feature-locked="plan_indexer">
-      <span>{text}</span> <AddFeatureAction feature="plan_indexer" className="ot-btn ot-btn-sm" label={tx("Add Plan Indexer")} />
-    </p>
-  );
+/** Inline Plan Indexer note (no-op when local Plan Indexer is active). */
+export function PlanIndexerNote() {
+  return null;
 }
 
-// A toast that says an action needed the Plan Indexer, with the way to add it. notePlanIndexer: every time (a button the
-// person pressed); notePlanIndexerOnce: once per kind per page load (a manual aid such as snapping, which then stays
-// quiet while measuring carries on without it).
 export function notePlanIndexer(text, kind = "action") {
-  if (!marketplaceOpenNow()) {   // hidden Indexer: say the hand path, no add button
-    toast(tx("That isn't available yet. Measuring and counting by hand keep working."), { tone: "info", key: `plan-indexer-${kind}` });
-    return;
-  }
-  const settings = () => { window.location.assign(marketplacePath("plan_indexer")); };
-  toast(text || tx("That needs the Plan Indexer. Measuring and counting by hand keep working."), { tone: "info", key: `plan-indexer-${kind}`,
-    action: { label: tx("Add Plan Indexer"), onClick: settings } });
+  toast(text || tx("That isn't available yet. Measuring and counting by hand keep working."), { tone: "info", key: `plan-indexer-${kind}` });
 }
 const noted = new Set();
 export function notePlanIndexerOnce(kind, text) {
@@ -112,23 +79,15 @@ export function notePlanIndexerOnce(kind, text) {
 }
 
 export default function PaidFeatureLocked({ feature, detail = null, compact = false, onClose, className = "" }) {
-  const ka = usePaidFeatures();
-  const market = useMarketplaceOpen();
+  const ai = useAiAccount();
   const [checking, setChecking] = useState(false);
-  const key = detail?.feature || feature || "plan_indexer";
-  const isGoogleAi = key === "hosted_models" || key === "mail_ingestion";
-  if (!market && !isGoogleAi) {
-    if (key === "plan_indexer") return null;
-    return <p className={`pf-inline${className ? ` ${className}` : ""}`} role="status" data-paid-feature-locked={key}>
-      <span>{tx("This isn't available yet.")}</span>
-      {onClose && <button type="button" className="pf-locked-x" aria-label={tx("Close")} onClick={onClose}>×</button>}</p>;
-  }
-  if (detail?.code === "card_required") return <AddCardCard kind="indexer" quote={detail.quote} compact={compact} className={className} />;
-  const info = PAID_FEATURE_INFO[key] || { name: key, title: tx("Add {{key}}", { key }), unlocks: "" };
-  const signedIn = typeof detail?.signed_in === "boolean" && !ka.loaded ? detail.signed_in : ka.signed_in;
-  const aiOut = key === "hosted_models" && !signedIn;
-  const title = aiOut ? tx("Sign in with Google") : detail?.title || info.title;
-  const message = aiOut ? tx("Sign in with Google to use Gemini & Claude.") : detail?.message || tx(info.unlocks);
+  const key = detail?.feature || feature || "hosted_models";
+  if (key === "plan_indexer" && !detail) return null;
+  const info = PAID_FEATURE_INFO[key] || { name: key, title: tx("Sign in with Google or Claude"), unlocks: "" };
+  const signedIn = typeof detail?.signed_in === "boolean" && !ai.loaded ? detail.signed_in : ai.signed_in;
+  const aiOut = (key === "hosted_models" || key === "mail_ingestion" || key === "vision") && !signedIn;
+  const title = aiOut ? tx("Sign in with Google or Claude to use this AI feature") : detail?.title || info.title;
+  const message = aiOut ? tx("Sign in with Google (Gemini) or Claude in Settings › Account & AI to use this AI feature.") : detail?.message || tx(info.unlocks);
   const check = async () => {
     setChecking(true);
     try { await refreshNow(); } finally { setChecking(false); }
@@ -142,7 +101,7 @@ export default function PaidFeatureLocked({ feature, detail = null, compact = fa
         {onClose && <button type="button" className="pf-locked-x" aria-label={tx("Close")} onClick={onClose}>×</button>}
       </div>
       {message && <p>{message}</p>}
-      {ka.error === "unreachable" && <p className="pf-locked-note" role="status">{tx("Google AI status can't be reached right now. Check again in a moment.")}</p>}
+      {ai.error === "unreachable" && <p className="pf-locked-note" role="status">{tx("AI status can't be reached right now. Check again in a moment.")}</p>}
       <div className="pf-locked-actions">
         <AddFeatureAction feature={key} signedIn={signedIn} />
         <button type="button" className="ot-btn" onClick={check} disabled={checking}>{checking ? tx("Checking…") : tx("Check again")}</button>

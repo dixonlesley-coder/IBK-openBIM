@@ -22,7 +22,7 @@
 // Deterministic and free: no model call, nothing guessed. A cell the reader
 // could not place is absent, never invented; "MATCH EXIST", "N/A" and
 // "SEE FINISH PLAN" are kept as written and never read as tags.
-// the open-source sheet graph's table reader (frontend/src/lib/os, verbatim from Kentucky-ai/opentakeoff): free reading
+// the open-source sheet graph's table reader (frontend/src/lib/os, verbatim from upstream OpenTakeoff): free reading
 import { extractTables as extractAllTables } from "./os/sheetgraph.ts";
 import { buildRoomIndex, canonRoomNo } from "./roombinder.js";
 import { normTag } from "./tags.js";

@@ -44,7 +44,7 @@ DEMO_ID = "demo-tour"
 # ── the plan set ────────────────────────────────────────────────────────────────────────────────────────────────────────
 SAMPLE_DIR = Path(__file__).resolve().parents[1] / "data" / "sample_project"
 SAMPLE_PDF = "Porterville ADU Plan 3 - Public Set.pdf"   # the name the Plan Indexer read it under: its sheet keys use it
-SAMPLE_RESULT = "index-result.json.gz"                   # the Plan Indexer's kentucky.indexer.result.v1 for SAMPLE_PDF
+SAMPLE_RESULT = "index-result.json.gz"                   # the pre-built plan index result for SAMPLE_PDF
 SAMPLE_UID = "sample"                                    # the ledger's job id for it: no job on any service has it
 PAGE_W, PAGE_H = 2592.0, 1728.0                          # every sheet of the set: 36" x 24" landscape @ 72pt/in
 _PT_PER_FT = 18.0                                        # 1/4" = 1'-0", printed under every plan the sample draws on
@@ -703,7 +703,7 @@ SOURCE_URL = ("https://www.ci.porterville.ca.us/departments/community_developmen
 
 
 def index_result() -> dict | None:
-    """The Plan Indexer's result for the sample's plan set (kentucky.indexer.result.v1), as shipped."""
+    """The pre-built plan index result for the sample's plan set, as shipped."""
     import gzip
     try:
         return json.loads(gzip.decompress((SAMPLE_DIR / SAMPLE_RESULT).read_bytes()))

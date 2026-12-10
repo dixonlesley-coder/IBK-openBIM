@@ -1,5 +1,5 @@
 // The suite screen every computer-vision model plugs into (owner 2026-12-01): the open-source Doors suite's side panel
-// (Kentucky-ai/opentakeoff web/src/components/DoorsSuitePanel.jsx) made generic. What was found on the sheet and how
+// (upstream OpenTakeoff web/src/components/DoorsSuitePanel.jsx) made generic. What was found on the sheet and how
 // many match the schedule or legend, "Add N to estimate", the schedule split below the plan ("Close the schedule"),
 // To review / All / Types / Schedule tabs, Checked / Needs a look on each row, and every item's card. Stateless: the
 // canvas owns the reads and answers; an adapter (lib/cvSuite.js) turns a model's reading into the SuiteView rendered

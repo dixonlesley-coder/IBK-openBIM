@@ -1,6 +1,6 @@
 // The founder's retest findings (2026-11-28), each as the MCP behaviour a person's agent sees, against a real local app on a
 // FREE account (no Plan Indexer): count_marks, derive_base, scale confirmation, exports of a hand-drawn takeoff.
-// OPENTAKEOFF_OS_CHECKOUT=<Kentucky-ai/opentakeoff checkout with `npm ci` in mcp/ and web/> runs the open-source server
+// OPENTAKEOFF_OS_CHECKOUT=<upstream OpenTakeoff checkout with `npm ci` in mcp/ and web/> runs the open-source server
 // beside it on the same calls and compares (the founder's method); without it only the recorded open-source answers are used.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";

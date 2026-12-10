@@ -1,4 +1,4 @@
-/* PaidFeatureLocked.jsx: a Kentucky AI paid feature that is not added, in place of what it would show. */
+/* PaidFeatureLocked.jsx: AI sign-in / setup card in place of a gated view. */
 .pf-locked { display: grid; gap: 10px; margin: 12px; padding: 16px 18px; border: 1px solid var(--ink-faint); border-left: 3px solid var(--accent-fill, #62d4dc);
   border-radius: 10px; background: var(--paper-cream); color: var(--ink); font: 13.5px/1.5 var(--f-body); }
 .pf-locked.is-compact { margin: 8px 0; padding: 10px 12px; gap: 6px; }

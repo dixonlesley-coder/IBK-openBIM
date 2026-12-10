@@ -300,8 +300,8 @@ def test_propose_devices_local_only_and_strict_paid_schedule_gate(mcp_ws, monkey
     assert doc.electrical.panels[0].circuits[0].points == 3
 
     # Explicit indexed-schedule request never silently degrades when locked
-    import kentucky_ai
-    with pytest.raises(kentucky_ai.PaidFeatureLocked):
+    import ai_features
+    with pytest.raises(ai_features.AiSignInRequired):
         mep_plan_bridge.propose_devices_from_annotations_or_schedules(
             "p1", sheet_id="M101.pdf", include_indexed_schedules=True
         )

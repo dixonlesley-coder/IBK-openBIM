@@ -73,14 +73,14 @@ function lockedStatus(index) {
     stageCount: STAGES.length, determinate: false, done: 0, total: pages, pct: null, overall: null };
 }
 
-// the platform's refusals for money, not for a missing feature (backend kentucky_ai.MONEY_REFUSALS)
+// limit / payment refusals from an indexing service
 const MONEY_REFUSALS = ["spend_limit", "payment_required"];
 
 export function planIndexStatus(index, labelOf) {
   if (!index || index.state === "empty") return null;
   if (index.state === "locked") return lockedStatus(index);
   const files = index.files || [];
-  // Stop indexing (billed per page): the set reads "stopped", not as files that failed to read
+  // Stop indexing: the set reads "stopped", not as files that failed to read
   const stopped = index.state === "stopped";
   const failed = stopped ? [] : files.filter(file => file.error);
   const scannedKeys = new Set(index.scanned_pages || []);
@@ -124,8 +124,7 @@ export function planIndexStatus(index, labelOf) {
   } else if (index.state === "error") {
     title = "The drawings could not finish reading";
     message = "You can still open and measure the plans. Re-read the pages below, or open them on the canvas.";
-    // Kentucky AI refused the set for the company's monthly spending limit (or its card): its own words say what to do
-    // (app e2e 2026-11-25: the page said only "Re-read the pages below", and re-reading was refused the same way)
+    // Surface quota/spend refusal details directly so the user sees what to do
     if (MONEY_REFUSALS.includes(index.indexer?.code)) message = `${index.error || index.indexer.message} You can still open and measure the plans.`;
   } else if (busy) {
     const tableProgress = rawStage === "tables" && index.progress?.total > 0;

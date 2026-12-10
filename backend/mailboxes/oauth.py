@@ -1,11 +1,9 @@
 """Connecting a mailbox: the OAuth 2.0 authorization-code flow with a single-use state (CSRF) bound to the person who
 started it, and PKCE (S256). Tokens go straight to tokens.py; a refresh happens a minute before the access token
-expires. The app's client id/secret come from the server environment, which an admin sets; with none set the Connect
-buttons say so instead of failing.
+expires. Client credentials come from environment variables (or saved Google OAuth config in ``google_ai_account``).
 
 Scopes are the least each provider allows for "read job mail, draft and send replies":
-  Gmail      gmail.readonly + gmail.compose. gmail.readonly is a Google RESTRICTED scope: a public app needs Google's
-             verification and a CASA security assessment; in Testing mode up to 100 named test users can connect.
+  Gmail      gmail.readonly + gmail.compose.
   Microsoft  Mail.ReadWrite + Mail.Send + offline_access (+ openid email, to learn the address from the ID token).
 """
 from __future__ import annotations
@@ -35,59 +33,32 @@ def _ms_tenant() -> str:
 
 def client(provider: str) -> tuple[str, str]:
     if provider == "gmail":
-        return (os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip(), os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip())
+        cid = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+        csec = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+        if cid and csec:
+            return (cid, csec)
+        try:
+            import google_ai_account
+            g_cid, g_csec = google_ai_account.get_oauth_client_config()
+            if cid or g_cid:
+                return (cid or g_cid, csec or g_csec)
+        except Exception:  # noqa: BLE001
+            pass
+        return (cid, csec)
     if provider == "outlook":
         return (os.getenv("MS_OAUTH_CLIENT_ID", "").strip(), os.getenv("MS_OAUTH_CLIENT_SECRET", "").strip())
     raise ValueError("unknown mail provider")
 
 
-# Kentucky AI holds the Google / Microsoft OAuth apps for OpenTakeoff (no client secret ships in a desktop app): with
-# no client of its own, the workspace signs in through the platform (/mail/oauth/<provider>/start) and exchanges and
-# refreshes there (/api/ka/mail/oauth/token). Its own client id/secret, when an admin sets them, always win.
-_BROKER = {"at": 0.0, "providers": {}}
-_BROKER_TTL_S = 300
-_PLATFORM_NAME = {"gmail": "google", "outlook": "microsoft"}
-
-
-def _platform_api() -> str:
-    import kentucky_link
-    return kentucky_link.base_url().rstrip("/")
-
-
-def _platform_root() -> str:
-    api = _platform_api()
-    return api[: -len("/api/ka")] if api.endswith("/api/ka") else api
-
-
 def own_client(provider: str) -> bool:
-    return all(client(provider))
-
-
-def brokered(provider: str) -> bool:
-    """Whether Kentucky AI offers this provider's sign-in (asked at most every 5 minutes)."""
-    try:
-        import google_ai_account
-        if google_ai_account.enabled():
-            return False
-    except ImportError:
-        pass
-    if own_client(provider) or os.getenv("MAILBOX_OAUTH_BROKER", "1").strip() == "0":
-        return False
-    now = time.time()
-    if now - _BROKER["at"] > _BROKER_TTL_S:
-        try:
-            with http.client() as c:
-                r = c.get(_platform_api() + "/mail/oauth/providers")
-            if r.status_code == 200 and isinstance(r.json(), dict):
-                _BROKER["providers"] = r.json()
-        except Exception:   # noqa: BLE001 - unreachable: keep what it said last
-            pass
-        _BROKER["at"] = now
-    return bool(_BROKER["providers"].get(provider))
+    cid, csec = client(provider)
+    if provider == "gmail":
+        return bool(cid)
+    return bool(cid and csec)
 
 
 def configured(provider: str) -> bool:
-    return own_client(provider) or brokered(provider)
+    return own_client(provider)
 
 
 def any_configured() -> bool:
@@ -105,9 +76,6 @@ def token_url(provider: str) -> str:
 
 
 def redirect_uri(request_origin: str = "") -> str:
-    """Where the provider sends the person back. One fixed URI per workspace host, registered on the OAuth app:
-    MAILBOX_OAUTH_REDIRECT_URI, else the workspace's public origin (OTP_PUBLIC_URL / SPLINE_PUBLIC_URL), else the
-    origin the request came in on."""
     import config
     explicit = os.getenv("MAILBOX_OAUTH_REDIRECT_URI", "").strip()
     if explicit:
@@ -123,21 +91,14 @@ def _b64url(raw: bytes) -> str:
 def start(provider: str, *, owner: str, owner_name: str, shared: bool, redirect: str) -> str:
     """The provider's consent URL for this person; the state and PKCE verifier wait (10 minutes, single use)."""
     client_id, _secret = client(provider)
-    via_platform = not own_client(provider) and brokered(provider)
-    if not client_id and not via_platform:
-        raise http.ProviderError("This workspace has no OAuth app for that provider yet; an admin adds it.", 501)
+    if not configured(provider) or not client_id:
+        raise http.ProviderError("This workspace has no OAuth app for that provider yet; an admin adds it in Settings.", 501)
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     with inbox.connection() as conn:
         conn.execute("DELETE FROM mailbox_oauth_states WHERE created < ?", (time.time() - STATE_TTL_S,))
         conn.execute("INSERT INTO mailbox_oauth_states (state, verifier, provider, owner, owner_name, shared, redirect_uri, created)"
                      " VALUES (?,?,?,?,?,?,?,?)", (state, verifier, provider, owner, owner_name[:120], 1 if shared else 0,
                                                    redirect, time.time()))
-    if via_platform:
-        # Kentucky AI's start page: its own state and PKCE with the provider; it sends the person back to ``redirect``
-        # with a one-time code only this verifier can redeem
-        q = {"redirect_uri": redirect, "state": state, "code_challenge_method": "S256",
-             "code_challenge": _b64url(hashlib.sha256(verifier.encode()).digest())}
-        return f"{_platform_root()}/mail/oauth/{_PLATFORM_NAME[provider]}/start?{urlencode(q)}"
     query = {"client_id": client_id, "redirect_uri": redirect, "response_type": "code", "state": state,
              "code_challenge": _b64url(hashlib.sha256(verifier.encode()).digest()), "code_challenge_method": "S256"}
     if provider == "gmail":
@@ -151,7 +112,7 @@ def _take_state(state: str, owner: str) -> dict:
     with inbox.connection() as conn:
         r = conn.execute("SELECT * FROM mailbox_oauth_states WHERE state=?", (state or "",)).fetchone()
         if r:
-            conn.execute("DELETE FROM mailbox_oauth_states WHERE state=?", (state,))   # single use, whatever happens next
+            conn.execute("DELETE FROM mailbox_oauth_states WHERE state=?", (state,))
     if not r or r["created"] < time.time() - STATE_TTL_S:
         raise http.ProviderError("That sign-in link expired; start Connect again.", 400)
     if r["owner"] != owner:
@@ -161,12 +122,13 @@ def _take_state(state: str, owner: str) -> dict:
 
 def _exchange(provider: str, form: dict) -> dict:
     client_id, client_secret = client(provider)
+    if not client_id:
+        raise http.ProviderError("This workspace has no OAuth app configured for that provider.", 501)
+    payload = {"client_id": client_id, **form}
+    if client_secret:
+        payload["client_secret"] = client_secret
     with http.client() as c:
-        if own_client(provider):
-            r = http.check(c.post(token_url(provider), data={"client_id": client_id, "client_secret": client_secret, **form}),
-                           "Token exchange")
-        else:   # signed in through Kentucky AI: it holds the secret, so the exchange and every refresh go there
-            r = http.check(c.post(_platform_api() + "/mail/oauth/token", data={"provider": provider, **form}), "Token exchange")
+        r = http.check(c.post(token_url(provider), data=payload), "Token exchange")
     data = r.json()
     if not data.get("access_token"):
         raise http.ProviderError("The provider returned no access token", 502)
@@ -176,8 +138,6 @@ def _exchange(provider: str, form: dict) -> dict:
 
 
 def _id_token_address(id_token: str) -> str:
-    """The signed-in address from a Microsoft ID token received directly from the token endpoint over TLS (OpenID
-    Connect Core 3.1.3.7: no signature check is needed for a token from the token endpoint)."""
     try:
         payload = id_token.split(".")[1]
         claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
@@ -206,8 +166,7 @@ def finish(state: str, code: str, *, owner: str) -> dict:
 
 
 def access_token(row: dict) -> str:
-    """A live access token for this mailbox, refreshed when it is about to expire. A refused refresh marks the
-    mailbox for reconnecting (its sync and its sends stop until the person connects again)."""
+    """A live access token for this mailbox, refreshed when it is about to expire."""
     held = tokens.load(row["id"])
     if not held.get("refresh_token"):
         store.update(row["id"], status="reconnect", last_error="Connect this mailbox again.")
@@ -224,14 +183,13 @@ def access_token(row: dict) -> str:
         raise
     fresh.pop("id_token", None)
     if not fresh["refresh_token"]:
-        fresh["refresh_token"] = held["refresh_token"]   # Google keeps the old one; Microsoft rotates it
+        fresh["refresh_token"] = held["refresh_token"]
     tokens.save(row["id"], fresh)
     return fresh["access_token"]
 
 
 def revoke(row: dict) -> bool:
-    """Withdraw the grant at the provider where it allows an app to (Google). Microsoft has no app-side revoke; the
-    stored tokens are deleted either way and the person can remove the app at myapps.microsoft.com."""
+    """Withdraw the grant at the provider where it allows an app to (Google)."""
     held = tokens.load(row["id"])
     token = held.get("refresh_token") or held.get("access_token")
     if row["provider"] != "gmail" or not token:
@@ -240,5 +198,5 @@ def revoke(row: dict) -> bool:
         with http.client() as c:
             r = c.post("https://oauth2.googleapis.com/revoke", data={"token": token})
         return r.status_code == 200
-    except Exception:   # noqa: BLE001 - the tokens are deleted regardless
+    except Exception:   # noqa: BLE001
         return False

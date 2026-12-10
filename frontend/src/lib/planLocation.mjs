@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/planLocation.mjs @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 /**
  * One plan location from a schedule-row sweep match — shared by the takeoff
  * compile (mcp/src/takeoff.ts) and the schedule↔plan reconcile

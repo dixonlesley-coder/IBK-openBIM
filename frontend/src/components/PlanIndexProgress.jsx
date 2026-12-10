@@ -7,20 +7,16 @@ import { useParams } from "react-router";
 import { api } from "../api.js";
 import { elapsedText, etaText, progressWords, quietInBar } from "../lib/planIndexStatus.js";
 import { usePlanIndexProgress } from "../lib/planIndexNotify.js";
-import { useMarketplaceOpen } from "../lib/marketplace.js";
 import { SAMPLE_PROJECT_ID } from "../lib/tourPref.js";
 import PaidFeatureLocked, { AddFeatureAction } from "./PaidFeatureLocked.jsx";
-import { AddCardButton } from "./AddCardCard.jsx";
 import "../styles/intake.css";
 import { tx } from "../i18n/index.js";
 
 // quietWhenReady: render nothing once the set is read and fine (the hook stays mounted, so the end is still announced).
-// The sample project's one sample sheet is never announced: no toast, no bell entry (e2e round 2: opening the sample
-// added a "drawings read · no schedules found" notification nobody asked for).
+// The sample project's one sample sheet is never announced: no toast, no bell entry.
 // hidden: render nothing but keep announcing (a page that shows its own progress, e.g. the Documents stage); quietToast:
 // the end goes to the bell without a toast over what the person is already looking at.
-// Stop indexing (the Plan Indexer is billed per page, so a wrong upload can be stopped) and Index again after a stop. The
-// confirm is in the page, never a browser dialog. `onIndex` takes the summary the route answered, shown until the next poll.
+// Stop indexing and Index again after a stop. The confirm is in the page, never a browser dialog.
 export function IndexActions({ pid, status, onIndex, dark = false }) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -51,7 +47,7 @@ export function IndexActions({ pid, status, onIndex, dark = false }) {
   );
   return (
     <span className="ot-readprog-actions" role="group" aria-label={tx("Stop indexing?")} data-index-action="confirm">
-      <span className="ot-help" style={{ margin: 0 }}>{tx("Stop reading this set? Pages not read yet are not charged.")}</span>
+      <span className="ot-help" style={{ margin: 0 }}>{tx("Stop reading this set? You can index it again any time.")}</span>
       <button type="button" className={`ot-btn ot-btn-sm ot-btn-danger`} disabled={busy} onClick={() => run(() => api.planIndexStop(pid))}>
         {busy ? tx("Stopping…") : tx("Stop indexing")}</button>
       <button type="button" className={btn} disabled={busy} onClick={() => setAsking(false)}>{tx("Keep reading")}</button>
@@ -68,15 +64,10 @@ export default function PlanIndexProgress({ index: given, compact = false, onOpe
   useEffect(() => { setAnswered(null); }, [given]);
   const index = answered || given;
   const { status, eta, elapsed } = usePlanIndexProgress(pid, index, { projectName, onOpen, announce: pid !== SAMPLE_PROJECT_ID, quietToast });
-  const market = useMarketplaceOpen();
   if (!status || hidden) return null;
-  if (status.locked && !market) return null;   // the Indexer is hidden until the Marketplace opens
-  // No Plan Indexer: nothing is being read, so no bar — the locked card (compact: one "Add Plan Indexer" action)
   if (status.locked) return compact
     ? <div data-index-progress data-phase="locked" className="ot-readprog is-compact" style={{ marginLeft: 12 }} title={status.message}>
-        {status.locked?.code === "card_required"
-          ? <AddCardButton className="ot-btn ot-btn-sm" label={tx("Plan Indexer: add a card")} />
-          : <AddFeatureAction feature="plan_indexer" className="ot-btn ot-btn-sm" label={tx("Add Plan Indexer")} />}
+        <AddFeatureAction feature="plan_indexer" className="ot-btn ot-btn-sm" label={tx("Open Account & AI")} />
       </div>
     : <PaidFeatureLocked feature="plan_indexer" detail={status.locked} compact />;
   if (quietWhenReady && quietInBar(status, index)) return null;

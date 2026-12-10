@@ -1,7 +1,6 @@
 // Which language the app shows, and loading it (browser only: uses Vite's import.meta.glob).
 //
-// One shared setting with the Kentucky AI platform: the choice lives on the Kentucky AI account (GET /api/account →
-// profile.language, saved with POST /api/account/language, which the local server passes to the platform) and is cached
+// Saved on the signed-in account (GET /api/account → profile.language, saved with POST /api/account/language) and cached
 // in localStorage so the next start shows it before the account answers. Order: the account's choice (cached) → this
 // browser's languages → English. Every language is a file in ../locales; nothing here lists them.
 import i18n, { FALLBACK_LANGUAGE, LANGUAGE_STORAGE_KEY, canonicalLanguage, pickLanguage } from "./index.js";

@@ -1,9 +1,7 @@
-"""The company's agent settings: how much one AI-model call may cost before the agent asks the person.
+"""Agent settings: how much one AI-model call may cost before the agent asks the person.
 
-``auto_approve_usd_per_call`` defaults to MAX_USD: a model costing up to that per sheet / per call runs without asking
-(owner, 2026-12-02: "we don't need the agent to check with them before they want to spend a dollar"); the company's
-monthly spend limit on Kentucky AI is the cap. Set it to 0 to have the agent quote and ask every time. Only a person who may add paid features
-(``company.can_add_paid`` on the Kentucky AI account, the owner) may change it; every member's agent reads it.
+``auto_approve_usd_per_call`` defaults to MAX_USD: a model costing up to that per sheet / per call runs without asking.
+Set it to 0 to have the agent quote and ask every time. Only an account owner/admin may change it; every member's agent reads it.
 """
 from __future__ import annotations
 import durable

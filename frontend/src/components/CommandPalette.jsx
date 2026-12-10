@@ -11,7 +11,6 @@ import { setAppearance, getAppearance } from "../lib/workspaceAppearance.js";
 import { getAssistantContext } from "../lib/assistantContext.js";
 import { paletteResults } from "../lib/paletteSearch.js";
 import { platformShortcut } from "../lib/canvasFeedback.js";
-import { marketplaceOpenNow } from "../lib/marketplace.js";
 import { tx } from "../i18n/index.js";
 
 export default function CommandPalette({ open, onClose, onStartTour }) {

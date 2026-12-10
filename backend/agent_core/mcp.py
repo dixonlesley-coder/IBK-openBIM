@@ -1,9 +1,5 @@
-"""The registry as outside agents see it (the opentakeoff MCP server's ``/api/mcp/tools``): the same tools, the same
-catalogue models, the same validation, price confirmation and canvas adapter as the in-app agent.
-
-``catalog(project_id)`` lists every app tool plus one tool per catalogue entry under the entry's own name (``ka_<name>``
-only when it collides with an app tool, the MCP server's rule) and ``run(...)`` runs any of them. An outside agent's person confirms a price by
-calling again with ``confirmed: true``: the MCP host is the person's own agent, which asked them.
+"""The registry as outside agents see it (the opentakeoff MCP server's ``/api/mcp/tools``): the same tools,
+validation, and canvas adapter as the in-app agent.
 """
 from __future__ import annotations
 
@@ -11,7 +7,7 @@ import re
 
 from agent_core.registry import Context, Registry
 
-PREFIX = "ka_"
+PREFIX = "model_"
 
 # The workflow stage of each app tool, for staged exposure (setup / measure / revise / handoff; the MCP server opens a
 # stage with open_tool_stage). Everything not named under measure/revise/handoff is setup: reading, orienting, and the
@@ -94,13 +90,13 @@ def catalog(project_id: str | None = None, **ctx) -> list[dict]:
         out.append({"name": (PREFIX + e.name) if e.name in reg.local else e.name, "description":
                     f"{e.title} ({e.kind}; classes: {', '.join(e.classes) or 'any'}; {e.price_text()}; "
                     f"{'in My models' if e.access == 'use' else 'not added: ask the account owner to add it'}). "
-                    + e.description, "input_schema": schema, "source": "kentucky_ai", "price": e.price_text(),
-                    "access": e.access, "origin": "kentucky"})
+                    + e.description, "input_schema": schema, "source": "ai_model", "price": e.price_text(),
+                    "access": e.access, "origin": "ai"})
     return out
 
 
 def run(name: str, args: dict | None, project_id: str | None = None, **ctx) -> dict:
-    """{"json": ..., "is_error"?} for an app tool or a catalogue entry (its own name, or ``ka_<name>``)."""
+    """{"json": ..., "is_error"?} for an app tool or a model entry."""
     args = dict(args or {})
     probe = _registry(project_id, **ctx)
     wanted = name[len(PREFIX):] if name.startswith(PREFIX) and name[len(PREFIX):] in probe.models else name

@@ -47,8 +47,9 @@ INVITE = {"category": "bid_invite", "extract": {"project_name": "Fictional Harbo
 
 
 @pytest.fixture(autouse=True)
-def _ingestion_on(paid):
-    paid("mail_ingestion")      # auto-import is automatic job-mail ingestion, a paid Kentucky AI feature
+def _ingestion_on(monkeypatch):
+    import ai_features
+    monkeypatch.setattr(ai_features, "vision_available", lambda: True)
 
 
 @pytest.fixture

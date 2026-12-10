@@ -1,13 +1,13 @@
 """Automatic job-mail ingestion in the app (mail_ingest.pipeline): read once per provider message, filed or asked,
-crash- and retry-safe, billed exactly once per message read, never billed for filtered mail, never sending mail.
+crash- and retry-safe, marked once per message read, never sending mail.
 Messages come from the synthetic corpus (tests/mailcorpus); every company and person is fictional."""
 import json
 import time
 
 import pytest
 
+import ai_features
 import inbox
-import kentucky_ai
 import store
 from mail_ingest import pipeline
 from mailboxes import sync
@@ -23,7 +23,7 @@ def _workspace(tmp_path, monkeypatch):
     import plan_index
     monkeypatch.setattr(config, "WORKSPACE_DIR", tmp_path)
     monkeypatch.setattr(store, "PROJECTS_DIR", tmp_path / "projects")
-    monkeypatch.setattr(plan_index, "schedule", lambda pid: None)     # no background plan read in tests
+    monkeypatch.setattr(plan_index, "schedule", lambda pid: None)
 
 
 @pytest.fixture
@@ -34,10 +34,10 @@ def client():
 
 
 @pytest.fixture(autouse=True)
-def _paid(paid, monkeypatch):
-    paid("mail_ingestion")
-    monkeypatch.setattr(pipeline, "_llm", lambda: None)            # deterministic: no model in these tests
-    monkeypatch.setattr(inbox, "_ask", lambda *a, **k: None)       # the model triage reads nothing here
+def _no_send(monkeypatch):
+    monkeypatch.setattr(ai_features, "vision_available", lambda: True)
+    monkeypatch.setattr(pipeline, "_llm", lambda: None)
+    monkeypatch.setattr(inbox, "_ask", lambda *a, **k: None)
     import mail_transport
     from mailboxes import gmail, outlook
 
@@ -49,7 +49,6 @@ def _paid(paid, monkeypatch):
 
 
 def _example(scenario: str, split: str = "dev", nth: int = 0, files: bool | None = None) -> dict:
-    """The nth corpus example of a scenario; with ``files`` True only one the reader files on its own."""
     hits = [e for e in generator.generate(split) if e["scenario"] == scenario]
     if files:
         from mailcorpus import newsys
@@ -58,7 +57,6 @@ def _example(scenario: str, split: str = "dev", nth: int = 0, files: bool | None
 
 
 def _world(example: dict) -> dict:
-    """The example's existing jobs as real projects; {corpus key: project id}."""
     ids = {}
     for j in example["world"]["jobs"]:
         rec = store.create_project(j["name"], j["gc"], "", j["bid_due"][:10])
@@ -85,7 +83,8 @@ def _deliver(example: dict, pid: str = "g1", box: dict = MAILBOX) -> str | None:
 
 
 def _reads() -> list:
-    return [e for e in kentucky_ai.usage_events() if e["feature"] == "mail_ingestion" and e["event"] == "message_read"]
+    with pipeline._conn() as conn:
+        return [dict(r) for r in conn.execute("SELECT message_id, state, billed FROM ingest WHERE billed=1").fetchall()]
 
 
 # ── filing ───────────────────────────────────────────────────────────────────
@@ -253,32 +252,14 @@ def test_a_message_that_keeps_failing_is_asked_not_lost(monkeypatch):
     assert len(_reads()) == 1
 
 
-def test_without_the_paid_feature_nothing_is_read_or_billed_and_it_is_read_once_added(monkeypatch, paid):
+def test_mail_ingestion_runs_directly_and_marks_read_once():
     e = _example("procore_invite", files=True)
     _world(e)
     mid = _deliver(e)
-    paid()                                                       # the company removes job-mail ingestion
-    with pytest.raises(kentucky_ai.PaidFeatureLocked):
-        pipeline.process(mid)
-    assert pipeline.status(mid)["state"] == "pending" and _reads() == []
-    assert pipeline.resume() == 0
-    paid("mail_ingestion")
-    pipeline.resume()
-    assert pipeline.status(mid)["state"] == "filed" and len(_reads()) == 1
-
-
-def test_an_unbilled_read_is_billed_on_the_next_pass(monkeypatch):
-    e = _example("pipeline_invite", files=True)
-    _world(e)
-    mid = _deliver(e)
-    real = kentucky_ai.record_usage
-    monkeypatch.setattr(kentucky_ai, "record_usage", lambda *a, **k: False)   # the usage ledger could not be written
     pipeline.process(mid)
-    assert pipeline.status(mid)["billed"] == 0 and _reads() == []
-    monkeypatch.setattr(kentucky_ai, "record_usage", real)
-    pipeline.resume()
-    assert pipeline.status(mid)["billed"] == 1 and len(_reads()) == 1
-    pipeline.resume()
+    assert pipeline.status(mid)["state"] == "filed" and pipeline.status(mid)["billed"] == 1
+    assert len(_reads()) == 1
+    assert pipeline.resume() == 0
     assert len(_reads()) == 1
 
 
@@ -311,23 +292,28 @@ def test_with_auto_import_off_an_invite_is_asked_and_other_mail_is_still_filed()
 
 # ── the model read (only for messages that would be asked about) ───────────
 
-def test_the_model_read_goes_through_the_gateway_and_is_checked(monkeypatch):
-    import httpx
+def test_the_model_read_uses_ai_client_and_is_checked(monkeypatch):
+    from types import SimpleNamespace
     from mail_ingest import llm_read, text
     calls = []
 
-    def call(feature, method, path, **kw):
-        calls.append((feature, method, path, kw["json_body"]["model"]))
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
-            "kind": "bid_invite", "job": "p-unknown", "confidence": 0.95, "project_name": "Invented Tower",
-            "gc_company": "Riverside Builders", "contact": {"email": "pm@riverside.test"}})}}]})
-    monkeypatch.setattr(kentucky_ai, "call", call)
+    class FakeMessages:
+        def create(self, **kw):
+            calls.append(kw)
+            payload = json.dumps({
+                "kind": "bid_invite", "job": "p-unknown", "confidence": 0.95, "project_name": "Invented Tower",
+                "gc_company": "Riverside Builders", "contact": {"email": "pm@riverside.test"},
+            })
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text=payload)])
+
+    fake_client = SimpleNamespace(messages=FakeMessages())
+    monkeypatch.setattr(ai_features, "require_ai_client", lambda feature: (fake_client, "claude-haiku-5-5"))
     v = text.build(subject="ITB Riverside Clinic", sender="PM <pm@riverside.test>",
                    text="Riverside Builders invites you to bid Riverside Clinic.")
     r = llm_read.read(v, [{"id": "p1", "name": "Riverside Clinic"}])
-    assert calls[0][:3] == ("hosted_models", "POST", "/v1/chat/completions")   # the company's models: mail ingestion is free
-    assert r["job"] is None                                   # not one of the jobs it was shown
-    assert r["fields"]["project_name"] is None                # not in the message: dropped
+    assert len(calls) == 1
+    assert r["job"] is None
+    assert r["fields"]["project_name"] is None
     assert r["fields"]["gc_company"] == "Riverside Builders" and r["fields"]["contact"]["email"] == "pm@riverside.test"
 
 
@@ -335,16 +321,17 @@ def test_a_failing_model_leaves_the_question_standing(monkeypatch):
     from mail_ingest import decide as dec, text
     v = text.build(subject="Scan", sender="pm@gc.test", text="See attached.",
                    attachments=[text.Attachment("scan0001.pdf", "application/pdf", "", scanned=True)])
+
     def boom(system, user):
-        raise kentucky_ai.PaidServiceError("Kentucky AI answered 503")
+        raise ai_features.AiFeatureError("AI answered 503")
     d = dec.decide(v, [], llm=boom)
     assert d.ask
 
 
-def test_the_billed_read_carries_the_message_id_and_attachment_count():
+def test_the_attachment_invite_is_processed_and_marked():
     e = _example("attachment_invite")
     _world(e)
     mid = _deliver(e)
     pipeline.process(mid)
     (ev,) = _reads()
-    assert ev["message_id"] == e["msg"]["message_id"] and ev["attachments"] == len(e["msg"]["attachments"])
+    assert ev["message_id"] == mid and ev["billed"] == 1

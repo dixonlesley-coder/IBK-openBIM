@@ -46,7 +46,7 @@ assert.equal(scannedHelper.note,null,'a scanned page is the red case, not repeat
 assert.equal(planIndexStatus({...ready,graph:{tables:0}}).noSchedules,true);
 assert.equal(planIndexStatus({...ready,state:'reconnecting'}).ready,false);
 assert.equal(planIndexStatus({...ready,state:'error'}).ready,false);
-// a set over the company's monthly spending limit says so in Kentucky AI's words (app e2e 2026-11-25: "Re-read the pages
+// a set over the company's monthly spending limit says so in the service's words (app e2e 2026-11-25: "Re-read the pages
 // below", and a re-read was refused the same way)
 { const said = 'This would go over your monthly limit of $10.00. Raise the limit on the Billing page to go ahead. Then use Index again.';
   const over = planIndexStatus({...ready,state:'error',error:said,indexer:{state:'error',code:'spend_limit',message:'This would go over'}});

@@ -1,22 +1,19 @@
 name: Desktop release
 
-# Builds the OpenTakeoff desktop app for Windows, macOS and Linux and publishes it on GitHub Releases with the
+# Builds the IBK-openBIM desktop app for Windows, macOS and Linux and publishes it on GitHub Releases with the
 # manifests the in-app updater reads (see desktop/RELEASING.md).
 #
 #   stable  tag vX.Y.Z (X.Y.Z = desktop/src-tauri/tauri.conf.json "version")  -> release vX.Y.Z + latest.json
 #   beta    a manual run (channel beta)                                       -> prerelease vX.Y.(Z+1)-beta.N,
 #                                                                                 beta.json on release "updater-beta"
 #   auto    every push to main (code, not docs)                 -> release vX.Y.(Z+run) + latest.json: installed apps
-#           update on their own (owner 2026-12-01; was: releases only when a version is tagged)
+#           update on their own
 #
-# Runs only in the public repository (Actions minutes are free there); everywhere else every job is skipped.
+# Runs only in dixonlesley-coder/IBK-openBIM; everywhere else every job is skipped.
 #
 # Secrets (repository settings -> Secrets and variables -> Actions):
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD   updater signatures (required for latest.json/beta.json)
 #   SIGNPATH_API_TOKEN                                             optional: Windows code signing via SignPath Foundation
-# Windows code signing via Azure Artifact Signing needs no secret: the build job signs in to Azure with GitHub's own
-# token (OIDC, environment "release"; the app registration trusts repo:Kentucky-ai/opentakeoff:environment:release).
-# It runs when AZURE_SIGNING below is 'on' (turned on once the certificate profile exists).
 #   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
 #   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID                        optional: macOS signing + notarisation (paid)
 # Variables: SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG,
@@ -43,7 +40,7 @@ concurrency:
 
 jobs:
   plan:
-    if: github.repository == 'dixonlesley-coder/IBK-openBIM' || github.repository == 'Kentucky-ai/opentakeoff' || (github.repository == 'Kentucky-ai/opentakeoff-premium' && github.event_name == 'workflow_dispatch')
+    if: github.repository == 'dixonlesley-coder/IBK-openBIM'
     runs-on: ubuntu-latest
     outputs:
       channel: ${{ steps.plan.outputs.channel }}
@@ -124,13 +121,6 @@ jobs:
       UPDATER_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       APPLE_CERTIFICATE_B64: ${{ secrets.APPLE_CERTIFICATE }}
-      # Azure Artifact Signing (Windows): only active on Kentucky-ai/opentakeoff where the OIDC trust is registered.
-      AZURE_SIGNING: ${{ github.repository == 'Kentucky-ai/opentakeoff' && 'on' || 'off' }}
-      AZURE_TENANT_ID: f56f8b1a-bdc1-4f24-b88f-1b8b952d0cca
-      AZURE_CLIENT_ID: 43f8e7f0-38b1-40ff-83e6-83a612896695
-      AZURE_SIGNING_ENDPOINT: https://eus.codesigning.azure.net/
-      AZURE_SIGNING_ACCOUNT: kentucky-signing
-      AZURE_CERT_PROFILE: opentakeoff
       # The updater checks this repository's releases.
       OTP_UPDATE_REPO: ${{ github.repository }}
     steps:
@@ -146,25 +136,6 @@ jobs:
       - uses: actions/checkout@v4.4.0
         with:
           persist-credentials: false
-      - name: Build-time addon (optional)
-        shell: bash
-        env:
-          ADDON_TOKEN: ${{ secrets.ADDON_TOKEN }}
-        run: |
-          # a build-time addon copied into backend/ (build_addon/backend in a checkout that has it, else read from the private repository
-          # with ADDON_TOKEN); with neither, the build is the source as it stands
-          if [ -d build_addon/backend ]; then
-            cp build_addon/backend/*.py backend/
-          elif [ -n "$ADDON_TOKEN" ]; then
-            auth="$(printf 'x-access-token:%s' "$ADDON_TOKEN" | base64 | tr -d '\n')"
-            git -c "http.extraheader=Authorization: Basic $auth" clone --quiet --depth 1 --filter=blob:none --sparse \
-              https://github.com/Kentucky-ai/opentakeoff-premium.git "$RUNNER_TEMP/ext"
-            git -C "$RUNNER_TEMP/ext" -c "http.extraheader=Authorization: Basic $auth" sparse-checkout set build_addon
-            cp "$RUNNER_TEMP"/ext/build_addon/backend/*.py backend/
-            rm -rf "$RUNNER_TEMP/ext"
-          fi
-          # the app's files are packed from git's index (assemble-resources): stage what was added
-          git add -f backend/addon.py 2>/dev/null || true
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -288,17 +259,17 @@ jobs:
           STAGE="$RUNNER_TEMP/dmg-stage"; rm -rf "$STAGE"; mkdir -p "$STAGE" "$B/dmg"
           ditto "$APP" "$STAGE/$(basename "$APP")"
           ln -s /Applications "$STAGE/Applications"
-          DMG="$B/dmg/OpenTakeoff_${VERSION}_x64.dmg"
+          DMG="$B/dmg/IBK-openBIM_${VERSION}_x64.dmg"
           for attempt in 1 2 3; do
             rm -f "$RUNNER_TEMP/raw.dmg" "$DMG"
-            if hdiutil makehybrid -hfs -hfs-volume-name OpenTakeoff -o "$RUNNER_TEMP/raw.dmg" "$STAGE" \
+            if hdiutil makehybrid -hfs -hfs-volume-name IBK-openBIM -o "$RUNNER_TEMP/raw.dmg" "$STAGE" \
                && hdiutil convert "$RUNNER_TEMP/raw.dmg" -format UDZO -imagekey zlib-level=9 -o "$DMG" \
                && hdiutil verify "$DMG"; then break; fi
             rm -f "$DMG"; echo "disk image attempt $attempt failed"; sleep 10
           done
           if [ ! -f "$DMG" ]; then
             echo "::warning::No Intel disk image; shipping the stapled app as a zip"
-            ditto -c -k --keepParent "$APP" "$B/dmg/OpenTakeoff_${VERSION}_x64.app.zip"
+            ditto -c -k --keepParent "$APP" "$B/dmg/IBK-openBIM_${VERSION}_x64.app.zip"
           fi
           ls -la "$B/dmg"
           file "$APP/Contents/MacOS/"* | head -n 3
@@ -313,10 +284,10 @@ jobs:
             windows-*) cp "$B"/msi/*.msi* "$B"/nsis/*-setup.exe* dist/ ;;
             macos-*)
               cp "$B"/dmg/*.dmg dist/ 2>/dev/null || cp "$B"/dmg/*.app.zip dist/
-              # The updater archive is named OpenTakeoff.app.tar.gz on both architectures: give it the arch.
+              # The updater archive is named IBK-openBIM.app.tar.gz on both architectures: give it the arch.
               for f in "$B"/macos/*.app.tar.gz; do
                 [ -e "$f" ] || continue   # unsigned builds make no updater archive
-                out="dist/OpenTakeoff_${VERSION}_${{ matrix.arch }}.app.tar.gz"
+                out="dist/IBK-openBIM_${VERSION}_${{ matrix.arch }}.app.tar.gz"
                 cp "$f" "$out"
                 if [ -f "$f.sig" ]; then cp "$f.sig" "$out.sig"; fi
               done ;;
@@ -325,51 +296,12 @@ jobs:
           # a loose .app folder never goes into an artifact (hidden folders are lost: the app crashes on start)
           "$(command -v python3 || command -v python)" desktop/scripts/check_artifacts.py dist
 
-      # Windows Authenticode signing with Azure Artifact Signing (publisher: the company Microsoft verified). The signed
-      # installers keep their names; their updater signatures are made again, because the updater verifies exact bytes.
-      - name: Sign in to Azure for Windows signing
-        if: runner.os == 'Windows' && env.AZURE_SIGNING == 'on'
-        uses: azure/login@v3.0.2
-        with:
-          client-id: ${{ env.AZURE_CLIENT_ID }}
-          tenant-id: ${{ env.AZURE_TENANT_ID }}
-          allow-no-subscriptions: true
-      - name: Sign the Windows installers (Azure Artifact Signing)
-        if: runner.os == 'Windows' && env.AZURE_SIGNING == 'on'
-        uses: azure/artifact-signing-action@v2.0.0
-        with:
-          endpoint: ${{ env.AZURE_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ env.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ env.AZURE_CERT_PROFILE }}
-          files-folder: dist
-          files-folder-filter: msi,exe
-          file-digest: SHA256
-          timestamp-digest: SHA256
-          exclude-environment-credential: true
-          exclude-workload-identity-credential: true
-          exclude-managed-identity-credential: true
-          exclude-shared-token-cache-credential: true
-          exclude-visual-studio-credential: true
-          exclude-visual-studio-code-credential: true
-          exclude-azure-cli-credential: false
-          exclude-azure-powershell-credential: true
-          exclude-azure-developer-cli-credential: true
-          exclude-interactive-browser-credential: true
-      - name: Updater signatures for the signed Windows installers
-        if: runner.os == 'Windows' && env.AZURE_SIGNING == 'on' && env.SIGNED == 'true'
-        run: |
-          for f in dist/*.msi dist/*-setup.exe; do
-            [ -e "$f" ] || continue
-            rm -f "$f.sig"
-            tauri signer sign "$f"
-          done
-
       # OPTIONAL HOOK (off until SignPath Foundation approves the project): Windows Authenticode signing.
       # The signed installers replace the unsigned ones, and their updater signatures are made again, because the
       # updater verifies the exact bytes it downloads.
       - name: Upload unsigned Windows installers for SignPath (optional)
         id: unsigned
-        if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != '' && env.AZURE_SIGNING != 'on'
+        if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != ''
         uses: actions/upload-artifact@v4.6.2
         with:
           name: windows-unsigned
@@ -377,19 +309,19 @@ jobs:
             dist/*.msi
             dist/*-setup.exe
       - name: Sign with SignPath (optional)
-        if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != '' && env.AZURE_SIGNING != 'on'
+        if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != ''
         uses: signpath/github-action-submit-signing-request@v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}                         # placeholder: SignPath organization id
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'opentakeoff' }}               # placeholder
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'ibk-openbim' }}               # placeholder
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}  # placeholder
           artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'installers' }}  # placeholder
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: dist-signed
       - name: Use the signed Windows installers (optional)
-        if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != '' && env.AZURE_SIGNING != 'on'
+        if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != ''
         run: |
           for f in dist-signed/*; do
             cp -f "$f" dist/
@@ -407,7 +339,7 @@ jobs:
 
   publish:
     needs: [plan, build]
-    if: github.repository == 'dixonlesley-coder/IBK-openBIM' || github.repository == 'Kentucky-ai/opentakeoff'
+    if: github.repository == 'dixonlesley-coder/IBK-openBIM'
     runs-on: ubuntu-latest
     permissions:
       contents: write

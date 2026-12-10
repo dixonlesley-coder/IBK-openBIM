@@ -1,9 +1,8 @@
-"""Back up to my own folder: the free, self-hosted backup (owner 2026-11-21: "people can host it themselves or they can pay
-the fee that allows us to host it and have storage").
+"""Back up to my own folder: local folder backup.
 
 The same zip as "Download everything" (workspace_export.export_to_file), written nightly to a folder the person picks —
 a Dropbox / OneDrive / iCloud folder, a NAS share, an external drive — keeping the newest ``keep`` copies. Nothing leaves
-the computer through Kentucky AI and it costs nobody anything; the hosted copy is Cloud Backup, a Marketplace item.
+the computer; for cloud backup, use Google Drive Backup in Settings.
 
     GET  /api/folder-backup            {folder, keep, last_ok, last_error, last_file, next_due}
     PUT  /api/folder-backup {folder, keep}

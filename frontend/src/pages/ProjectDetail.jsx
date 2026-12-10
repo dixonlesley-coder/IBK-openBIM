@@ -41,8 +41,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { api as baseApi, onModelRevisions } from "../api.js";
 import { useAuth } from "../auth.jsx";
-import { usePaidFeatures } from "../hooks/useKentuckyExtensions.js";
-import { hostedModelsReady } from "../lib/kaAccess.js";
+import { useAiAccount } from "../hooks/useAiAccount.js";
+import { hostedModelsReady } from "../lib/aiAccess.js";
 import { conditionFingerprint, dirtyConditionIds, removedScopeItems } from "../lib/dirty.js";
 import { isBidLocked, isLockedError } from "../lib/bidLock.js";
 import useProjectCapabilities from '../hooks/useProjectCapabilities.js';
@@ -255,7 +255,7 @@ export default function ProjectDetail() {
   }, [id]);
   const libState = useProjectLibrary(id);           // Company Library picks (bid sheet, templates)
   const [estimate, setEstimate] = useState(null);   // pre-run parse cost guardrail
-  const ka = usePaidFeatures();   // in-app AI runs on Kentucky AI models (features.hosted_models)
+  const ka = useAiAccount();   // in-app AI runs via Google Gemini / Claude sign-in
   const [job, setJob] = useState(null);
   const [err, setErr] = useState("");
   const [versions, setVersions] = useState([]);

@@ -3,7 +3,7 @@
 // datums an installer sets out from (tub rim / top of tile), a niche's sill AFF, and a small
 // plan key of the alcove. Plus the builder's printable sheet: plan key + elevation + parts.
 //
-// Tread (Kentucky-ai/tread @8fc808c) showed a shower only as a 3D snapshot with
+// Tread (upstream Tread @8fc808c) showed a shower only as a 3D snapshot with
 // dimensions — no elevation an installer can set out from (scope 06 S7). This is that sheet,
 // drawn from the same wall model the quantities come from. Pure strings, no DOM.
 import { dimLabel } from "../../../lib/units.js";

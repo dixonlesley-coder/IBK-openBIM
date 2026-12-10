@@ -225,12 +225,12 @@ def test_server_minted_condition_is_stamped_with_the_callers_default(client):
 def test_a_condition_builds_without_reading_the_drawings_when_the_indexer_is_off(ws, monkeypatch):
     # Test 2026-11-21 ISSUE-05: with nothing parsed, the build-up read the legend/schedule off the drawings (the Plan
     # Indexer) and the whole add failed 402 for an agent on the person's own subscription. Adding a condition is free.
+    import ai_features
     import doc_conditions_api
-    import kentucky_ai
     import plan_reading
     monkeypatch.setattr(plan_reading, "allowed", lambda: False)
     def reads(*a, **k):
-        raise kentucky_ai.PaidFeatureLocked(plan_reading.FEATURE, signed_in=False)
+        raise ai_features.AiSignInRequired(plan_reading.FEATURE)
     monkeypatch.setattr(doc_conditions_api, "legend_evidence", reads)
     monkeypatch.setattr(doc_conditions_api, "indexed_schedule_row", reads)
     pid = store.create_project("Fictional Clinic")["id"]

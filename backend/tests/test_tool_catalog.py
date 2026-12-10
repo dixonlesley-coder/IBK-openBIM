@@ -77,13 +77,13 @@ def test_floor_model_tools_belong_to_the_measurement_bundle():
 
 
 def test_process_floor_sheet_is_offered_only_with_hosted_models(monkeypatch):
+    import ai_features
     import floor_model
-    import kentucky_ai
     monkeypatch.setattr(floor_model, 'configured', lambda: True)
     names = lambda: {t['name'] for t in agent_tools.schemas(project_open=True, project_id=None)}
-    monkeypatch.setattr(kentucky_ai, "has", lambda feature: False)
+    monkeypatch.setattr(ai_features, "vision_available", lambda: False)
     assert 'process_floor_sheet' not in names() and 'floor_model_start' in names()
-    monkeypatch.setattr(kentucky_ai, "has", lambda feature: feature == "hosted_models")
+    monkeypatch.setattr(ai_features, "vision_available", lambda: True)
     assert 'process_floor_sheet' in names()
 
 

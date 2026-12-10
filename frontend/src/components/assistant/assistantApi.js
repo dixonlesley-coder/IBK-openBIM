@@ -19,12 +19,12 @@ async function failure(res) {
   const d = b.detail;
   if (d && typeof d === "object") {
     const e = codedError(d.code || "error", d.message, res.status);
-    const locked = paidFeatureDetail(res.status, d);   // a Kentucky AI paid feature this workspace has not added
+    const locked = paidFeatureDetail(res.status, d);   // an AI feature requiring Google / Claude sign-in
     if (locked) e.paidFeature = locked;
     return e;
   }
   const msg = typeof d === "string" ? d : `${res.status} ${res.statusText}`;
-  // 503 no_key: this workspace has no Kentucky AI models (the code name is the backend's)
+  // 503 no_key: no AI provider is configured yet
   const code = res.status === 503 ? "no_key" : res.status === 403 ? "forbidden"
     : res.status === 404 ? "not_found" : res.status === 413 || res.status === 422 ? "rejected" : "error";
   return codedError(code, msg, res.status);

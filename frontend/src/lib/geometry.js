@@ -328,8 +328,8 @@ export function ringSelfIntersects(pts) {
 // ── snap-to-vector spatial hash. The op-list walk that feeds it (endpoints +
 // line segments for One-Click Area) lives in lib/oneclick: extractVectorGeometry.
 // `cell` is the caller's tuning (raster px per bucket) — see SNAP_CELL in the canvas.
-// SPDX-License-Identifier: AGPL-3.0-only (minAreaRect, ported from Kentucky-ai/opentakeoff 7e3986b; Copyright 2026
-// Kentucky AI and the OpenTakeoff contributors; see THIRD-PARTY-NOTICES.md)
+// SPDX-License-Identifier: AGPL-3.0-only (minAreaRect, ported from upstream OpenTakeoff 7e3986b; Copyright 2026
+// OpenTakeoff contributors; see THIRD-PARTY-NOTICES.md)
 // Smallest-area rectangle enclosing a point set — the L × W an estimator reads
 // off a footprint (a plain bbox would read a rotated wing as its diagonal
 // envelope). Convex hull (monotone chain) then one candidate rectangle per

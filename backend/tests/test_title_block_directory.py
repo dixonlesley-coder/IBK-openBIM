@@ -70,12 +70,12 @@ def test_a_side_title_block_gives_the_jobsite_architect_and_set_date(monkeypatch
 
 def test_a_design_team_list_prints_the_firm_over_its_role(monkeypatch):
     lines = [line("SAMPLE DESIGN, INC.", 0.068, 0.515), line("Architect", 0.068, 0.527),
-             line("12 Main Street, Suite 100, Lexington, KY 40000", 0.068, 0.537), line("O 859.555.0123", 0.068, 0.548),
-             line("1 EXAMPLE ORCHARD ROAD SUITE SUITE 7", 0.36, 0.432), line("SAMPLETOWN, KENTUCKY", 0.40, 0.444),
+             line("12 Main Street, Suite 100, Columbus, OH 43000", 0.068, 0.537), line("O 614.555.0123", 0.068, 0.548),
+             line("1 EXAMPLE ORCHARD ROAD SUITE SUITE 7", 0.36, 0.432), line("SAMPLETOWN, OHIO", 0.40, 0.444),
              line("Issue Date:", 0.949, 0.742), line("AUGUST 2026", 0.947, 0.752)]
     got = _read(monkeypatch, lines)
     assert got["architect"]["value"] == "SAMPLE DESIGN, INC."               # never the phone under it
-    assert got["address"]["value"] == "1 EXAMPLE ORCHARD ROAD SUITE 7, SAMPLETOWN, KENTUCKY" and got["address"]["strong"]
+    assert got["address"]["value"] == "1 EXAMPLE ORCHARD ROAD SUITE 7, SAMPLETOWN, OHIO" and got["address"]["strong"]
     assert got["plan_date"]["value"] == "AUGUST 2026"
 
 

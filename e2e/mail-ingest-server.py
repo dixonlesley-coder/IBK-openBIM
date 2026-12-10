@@ -1,6 +1,6 @@
 """A disposable local app for the mail-ingestion browser pass (e2e/mail-ingest.mjs): local mode (no sign-in), a fake
-Gmail behind the app's mailbox HTTP seam (mailboxes.http.TRANSPORT) serving synthetic corpus mail, and a signed-in
-Kentucky AI account with job-mail ingestion (no network, no model). Refuses to reuse a folder.
+Gmail behind the app's mailbox HTTP seam (mailboxes.http.TRANSPORT) serving synthetic corpus mail, with job-mail
+ingestion enabled (no network, no model). Refuses to reuse a folder.
 
     backend/.venv/bin/python e2e/mail-ingest-server.py /tmp/otp-mail-e2e 8031
 """
@@ -21,18 +21,14 @@ sys.path[:0] = [str(here / "backend"), str(here / "backend" / "tests")]
 
 import httpx  # noqa: E402
 
-import kentucky_ai  # noqa: E402
+import ai_features  # noqa: E402
 import main  # noqa: E402
 from mail_ingest import pipeline  # noqa: E402
 from mailboxes import http as mhttp  # noqa: E402
 from mailcorpus import generator  # noqa: E402
 from test_mail_ingest_providers import FakeProvider  # noqa: E402
 
-GRANT = {"signed_in": True, "account": {"email": "local@localhost", "name": "Local estimator", "company": "Fictional Floors",
-                                        "company_id": "c1", "can_add_features": True, "owner_name": "", "source": "test"},
-         "features": {name: name in ("mail_ingestion",) for name in kentucky_ai.FEATURES}, "teams": None, "error": None}
-kentucky_ai.me = lambda force=False: GRANT
-kentucky_ai.signed_in_now = lambda: False          # no model reader: the deterministic read only
+ai_features.has = lambda feature: feature == "mail_ingestion"
 pipeline._llm = lambda: None
 
 fake = FakeProvider()

@@ -45,8 +45,7 @@ export default function CanvasDock({ takeoffOpen, onTakeoff, conditionCount = 0,
         title={schedulesAvailable ? tx("Schedules — every schedule read off the drawings, and what a drawing model found") : tx("Open a sheet to see its schedules")}>
         <Icon name="takeoff" size={15} /><span>{tx("Schedules")}</span>
       </button>}
-      {/* without the Plan Indexer there is no Schedules tab and no upsell in its place: the add-on is a setting picked in
-          the Marketplace or when setting up a bid, never a prompt on the canvas (owner 2026-11-21) */}
+      {/* without the Plan Indexer there is no Schedules tab and no upsell in its place */}
       {compare && <button type="button" className="cv-dock-btn" aria-pressed={!!compareOpen} onClick={onCompare}
         title={tx("Compare — this sheet against the issue it replaces: removed linework red, added cobalt, and the takeoffs the change crosses")}>
         <Icon name="revisions" size={15} /><span>{tx("Compare")}</span>

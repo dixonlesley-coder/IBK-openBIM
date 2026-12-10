@@ -9,20 +9,17 @@ import { plural } from '../lib/vocabulary.js';
 import { ReadinessChecks } from './ReadinessPanel.jsx';
 import { StatusMark } from './set/index.js';
 import { AddFeatureAction } from './PaidFeatureLocked.jsx';
-import { usePaidFeatures } from '../hooks/useKentuckyExtensions.js';
+import { useAiAccount } from '../hooks/useAiAccount.js';
 import { tx } from "../i18n/index.js";
 import { Tx } from "../i18n/Tx.jsx";
 
-// The Estimate's "Before you bid" block (fix round F1, 2026-10-31). It used to grade the bid on its own — a green
-// READY TO SEND and "Saved-state checks: CLEAR" while the title block said 7 of 10 with 4 lines unreviewed and no terms.
-// Now its checklist IS the workspace's one readiness list (lib/projectWorkspace.js readinessChecks, the same items as the
-// title block, the drawer, Overview, Proposal › Send and the pre-download dialog), each open item with the action that
-// fixes it. Below it, the two things only this block holds: the optional AI source review (its findings, each decided
-// with a note) and the estimator's own sign-off. "Review with AI" is a quiet action that says why it is off when the
-// Kentucky AI account has no hosted models.
+// The Estimate's "Before you bid" block (fix round F1, 2026-10-31). Its checklist IS the workspace's one readiness list
+// (lib/projectWorkspace.js readinessChecks), each open item with the action that fixes it. Below it, the two things only
+// this block holds: the optional AI source review (its findings, each decided with a note) and the estimator's own
+// sign-off. "Review with AI" says why it is off when Google / Claude sign-in is not ready yet.
 export default function EstimateReview({ projectId, revision, canEdit, checks = [], onCheck, onOpenReadiness, aiReady = false, showChecks = true }) {
   const { user } = useAuth();
-  const kaIn = usePaidFeatures().signed_in;
+  const kaIn = useAiAccount().signed_in;
   const [data, setData] = useState(null), [error, setError] = useState(''), [reload, setReload] = useState(0), [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState({});
   const [checked, setChecked] = useState(false), [basis, setBasis] = useState(''), [signWhy, setSignWhy] = useState('');

@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/linear/gapLabels.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // A linetype's inline label: utility and site lines are drawn broken around a
 // short text that names them ("SS", "W", "FW", "UGE", "COMM"). Where the
 // labels repeat, the gaps they leave are periodic and the dash-pattern rule

@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "OpenTakeoff",
+  "productName": "IBK-openBIM",
   "mainBinaryName": "opentakeoff",
-  "version": "1.3.0",
-  "identifier": "ai.kentucky.opentakeoff",
+  "version": "1.4.0",
+  "identifier": "com.ibk.openbim",
   "build": {
     "frontendDist": "../splash"
   },
@@ -17,11 +17,11 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi", "dmg", "app", "appimage", "deb"],
-    "publisher": "Kentucky AI",
-    "copyright": "Copyright (c) 2026 Quis Ut Deus LLC d/b/a Kentucky AI",
+    "publisher": "IBK-openBIM",
+    "copyright": "Copyright (c) 2026 IBK-openBIM Contributors (AGPL-3.0-only)",
     "category": "Productivity",
-    "shortDescription": "Construction takeoff and estimating",
-    "longDescription": "OpenTakeoff runs on your own computer: plans, takeoff, estimating and bids, with your data in a local workspace.",
+    "shortDescription": "IBK-openBIM construction takeoff, MEP estimating & 3D BIM",
+    "longDescription": "IBK-openBIM runs on your own computer: plans, MEP takeoff, 3D IFC viewer, estimating and bids, powered by your own Google Gemini or Claude sign-in.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

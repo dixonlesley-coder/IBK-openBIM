@@ -6,13 +6,13 @@ import UsageSetting from "./UsageSetting.jsx";
 import { useDesktopUsage } from "../lib/desktopUsage.js";
 import { api } from "../api.js";
 import { continueWithoutAccount, openExternal, refreshAccount, startSignIn, useAccount } from "../lib/account.js";
-import { refreshKentuckyExtensions } from "../hooks/useKentuckyExtensions.js";
+import { refreshAiAccount } from "../hooks/useAiAccount.js";
 import "../styles/account.css";
 import { tx } from "../i18n/index.js";
 
 // Pages a person lands on from a link their own AI agent handed them: a task with one decision to make. The welcome
 // waits for the next ordinary page instead of covering it (it is asked once, and still is).
-export const TASK_PAGE = /^\/(approvals|marketplace)(\/|$)/;
+export const TASK_PAGE = /^\/approvals(\/|$)/;
 
 export default function FirstRunAccount() {
   const a = useAccount();
@@ -82,7 +82,7 @@ export default function FirstRunAccount() {
     try {
       await api.googleLocalSignIn();
       await refreshAccount(true);
-      await refreshKentuckyExtensions();
+      await refreshAiAccount();
     } catch (e) { setErr(e.message); }
     setBusy(false);
   };

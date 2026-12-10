@@ -158,7 +158,7 @@ def test_status_tells_this_apps_server_from_npx_and_from_nothing(home, entry):
 
 
 def test_status_reads_an_unpacked_extension(home, entry, tmp_path):
-    ext = _cfg_path(home).parent / "Claude Extensions" / "local.mcpb.kentucky-ai.opentakeoff-mcp"
+    ext = _cfg_path(home).parent / "Claude Extensions" / "local.mcpb.ibk-openbim.opentakeoff-mcp"
     ext.mkdir(parents=True)
     # the release bundle: its own copy of the npm server inside the extension
     (ext / "manifest.json").write_text(json.dumps({"name": "opentakeoff-mcp", "version": "1.0.0", "server": {
@@ -182,7 +182,7 @@ def test_the_generated_extension_runs_this_apps_server_and_holds_no_token(tmp_pa
         m = json.loads(z.read("manifest.json"))
         loader = z.read("server/index.js").decode()
     assert m["manifest_version"] == "0.2" and m["name"] == "opentakeoff-mcp" and m["version"] == "1.0.3"
-    assert m["author"]["name"] == "Kentucky AI"                     # the release bundle's id: ours replaces it
+    assert m["author"]["name"] == "IBK-openBIM"
     srv = m["server"]
     assert srv["type"] == "node" and srv["entry_point"] == "server/index.js"
     assert srv["mcp_config"] == {"command": NODE, "args": ["${__dirname}/server/index.js"],

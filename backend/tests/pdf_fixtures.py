@@ -1,5 +1,4 @@
-# Ported from Kentucky AI research opentakeoff/bakeoff/drawpdf.py @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
-# Copyright 2026 Kentucky AI and contributors.
+# Ported from upstream OpenTakeoff research bakeoff/drawpdf.py (Apache-2.0; see NOTICE).
 # Adapted from master-plan/opentakeoff/bakeoff/drawpdf.py under Apache-2.0.
 # See docs/licenses/opentakeoff-APACHE-2.0.txt and THIRD-PARTY-NOTICES.md.
 """A small PDF writer for the table reader's tests and fixtures: lines, boxes, curves, Helvetica text, pictures and

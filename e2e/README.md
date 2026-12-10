@@ -10,33 +10,20 @@ OTP_LOCAL=1 OTP_REQUIRE_SIGN_IN=0 ... python backend/local_server.py --port 8765
 NODE_OPTIONS="--import ./e2e/lib/local_token.mjs" OTP_E2E_URL=http://127.0.0.1:8765 node e2e/<script>.mjs
 ```
 
-(`account-marketplace.mjs` starts its own server and loads the preload itself.)
-
 `integration-journey.mjs` drives the whole integrated app as a new company would (phase 6 integration): company
 setup, a supplier price list imported to the cent, conditions, a project with its plan, scale and calibration,
 every manual takeoff tool with snapping and Symbol Sweep (which leaves the fixtures already counted by hand out), the
 estimate checked line by line, the client-copy proposal, every export, a deliberate double count the bid gate blocks
-(and undo clears), and Send (recorded as sent). Its fictional plan comes from `integration-plan.py`. Part A runs with no account; part B
-(`OTP_E2E_SIGNED_IN=1`) signs in to the fake Kentucky AI platform (`backend/tests/fake_ka_platform.py
---scripted-tools`) with the Plan Indexer stand-in on (`OTP_TEST_INDEXER_STANDIN=backend/tests/served_answers.py`),
-then checks the index, the schedules and the Assistant's answers from them:
+(and undo clears), and Send (recorded as sent). Its fictional plan comes from `integration-plan.py`.
 
 ```bash
 python e2e/integration-plan.py /tmp/A101.pdf
-# part A: a disposable local server, no account
 OTP_LOCAL=1 OTP_REQUIRE_SIGN_IN=0 SPLINE_WORKSPACE=$(mktemp -d) SPLINE_SESSION_SECRET=<32+ chars> OTP_SECRET_KEY=<32+ chars> \
   python backend/local_server.py --port 8765 &
 OTP_E2E_URL=http://127.0.0.1:8765 OTP_E2E_PDF=/tmp/A101.pdf OTP_E2E_EVIDENCE=/tmp/journey-a node e2e/integration-journey.mjs
-# part B: the fake platform, then the app pointed at it with the stand-in indexer
-python backend/tests/fake_ka_platform.py --port 8766 --user pat --scripted-tools &
-KENTUCKY_AI_URL=http://127.0.0.1:8766 OTP_TEST_INDEXER_STANDIN=$PWD/backend/tests/served_answers.py OTP_STANDIN_MODE=live \
-  OTP_LOCAL=1 OTP_REQUIRE_SIGN_IN=0 SPLINE_WORKSPACE=$(mktemp -d) ... python backend/local_server.py --port 8767 &
-OTP_E2E_SIGNED_IN=1 OTP_E2E_URL=http://127.0.0.1:8767 OTP_E2E_PDF=/tmp/A101.pdf OTP_E2E_EVIDENCE=/tmp/journey-b \
-  node e2e/integration-journey.mjs
 ```
 
-Each step writes a screenshot and a line of `journey.json` to `OTP_E2E_EVIDENCE`. Part B needs the stand-in, so it runs
-in the private repository only.
+Each step writes a screenshot and a line of `journey.json` to `OTP_E2E_EVIDENCE`.
 
 `geometry-free-tools.mjs` drives the free geometry tools with no account and no Plan Indexer, on the fictional sheets of
 `geometry-plan.py` (72 / 28 / a scan; four rooms of known size), and checks every figure against what was drawn: Symbol

@@ -1,6 +1,6 @@
 // node scripts/test_qa_layout_and_errors.mjs — QA 2026-11-30 "also fix while here": Settings is not blank between 761
 // and 900 px, the condition's Duplicate / Merge / Delete row wraps instead of clipping Delete, the company email names its
-// field, and the Assistant says "sign in again" / "Kentucky AI had a problem" (server: backend/tests/test_chat_error_words.py).
+// field, and the Assistant says "sign in again" / "The AI service had a problem" (server: backend/tests/test_chat_error_words.py).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { errorView, ERROR_TEXT } from "../frontend/src/lib/assistantTurns.js";
@@ -27,10 +27,10 @@ assert.match(proposal, /const fields = e\?\.detail\?\.fields;/); n++;
 assert.match(proposal, /error=\{fieldErrs\.company_email \? tx\(fieldErrs\.company_email\) : ""\}/); n++;
 
 // the Assistant's words
-assert.equal(errorView({ code: "signed_out" }).title, "Your Kentucky AI sign-in ended"); n++;
+assert.equal(errorView({ code: "signed_out" }).title, "Your AI sign-in ended"); n++;
 assert.ok(ERROR_TEXT.signed_out.settings, "signed_out leads to Settings"); n++;
-assert.equal(errorView({ code: "service_error" }).title, "Kentucky AI had a problem"); n++;
+assert.equal(errorView({ code: "service_error" }).title, "The AI service had a problem"); n++;
 assert.ok(ERROR_TEXT.service_error.retry, "service_error offers a retry"); n++;
-assert.equal(errorView({ code: "service_error", message: "Kentucky AI had a problem. Try again in a moment; your work is saved." }).detail,
-  "Kentucky AI had a problem. Try again in a moment; your work is saved."); n++;
+assert.equal(errorView({ code: "service_error", message: "The AI service had a problem. Try again in a moment; your work is saved." }).detail,
+  "The AI service had a problem. Try again in a moment; your work is saved."); n++;
 console.log(`test_qa_layout_and_errors: ${n} assertions passed`);

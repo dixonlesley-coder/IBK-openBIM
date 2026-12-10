@@ -118,12 +118,9 @@ def test_reading_health_without_the_plan_indexer_gives_the_modes_not_a_402(monke
     """The canvas asks this on every open for the reading modes the free tools use (One-click on a scan, line trace).
     With no account / no Plan Indexer it answered 402, so the free tools ran on defaults that differ from the signed-in
     ones. Modes are settings: they are served, the sidecar probe (the Plan Indexer's) is not run."""
-    import kentucky_ai
     import plan_reading
     from reading import health
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: {
-        "signed_in": False, "account": None, "features": {n: False for n in kentucky_ai.FEATURES}, "teams": None,
-        "error": None})
+    monkeypatch.setenv("OTP_LOCAL_PLAN_INDEXER", "0")
     plan_reading.forget()
     def no_probe(*a, **kw):
         raise AssertionError("the reading sidecar must not run for a locked account")

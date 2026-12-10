@@ -1,6 +1,5 @@
-// The language picker (Settings › Account). One setting shared with the Kentucky AI platform: the choice is saved on the
-// Kentucky AI account (and cached on this computer), so the platform's pages follow it too. "Browser language" clears
-// the choice. Every language in ../locales is offered; adding one there adds it here.
+// The language picker (Settings › Account). Saved on this computer and on the signed-in account.
+// "Browser language" clears the choice. Every language in ../locales is offered; adding one there adds it here.
 import { useState } from "react";
 import { api } from "../api.js";
 import { tx, appLanguage, languageName } from "../i18n/index.js";
@@ -27,7 +26,7 @@ export default function LanguagePicker({ id = "ot-language" }) {
           return <option key={code} value={code} lang={code}>{own}{inHere && inHere.toLowerCase() !== own.toLowerCase() ? ` — ${inHere}` : ""}</option>;
         })}
       </select>
-      <p className="ot-help">{tx("Shared with your Kentucky AI account: the app and the Kentucky AI platform use the same language. Measurements keep their units.")}</p>
+      <p className="ot-help">{tx("Saved for this workspace. Measurements keep their units.")}</p>
     </div>
   );
 }

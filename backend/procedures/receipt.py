@@ -200,7 +200,7 @@ RECONCILE = (("rows_without_quantity", "in the documents, nothing measured"),
 
 
 def door_source_lines(r: dict) -> list[str]:
-    """Which source found the doors, and whether the Kentucky AI door model ran (said either way)."""
+    """Which source found the doors, and whether the AI door model ran."""
     out = []
     src = {k: v for k, v in (r.get("door_sources") or {}).items() if v}
     if src:

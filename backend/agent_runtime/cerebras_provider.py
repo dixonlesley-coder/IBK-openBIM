@@ -58,8 +58,7 @@ def provider_failure(error, message):
             pass
     failure = ProviderFailure(message, status, category)
     if status == 402 and response is not None:
-        # a billing refusal (Kentucky AI's monthly spending limit, a paused model): its own code and words reach the
-        # person, never the generic "the trial has ended ... Upgrade" (platform verification 2026-11-30)
+        # a quota/billing refusal: its own code and words reach the person
         try:
             err = (response.json() or {}).get("error") or {}
         except Exception:   # noqa: BLE001 - an unreadable body keeps the generic words
@@ -185,8 +184,8 @@ def tool_schema(schema):
 
 
 def token_expired(error) -> bool:
-    """The endpoint refused the bearer token as expired: 401, or 403 {"error": {"code": "unauthorized"}} (Kentucky AI's
-    answer to a 15-minute access token past its time). Any other 403 is a refusal."""
+    """The endpoint refused the bearer token as expired: 401, or 403 {"error": {"code": "unauthorized"}}.
+    Any other 403 is a refusal."""
     status = getattr(error, "status_code", None)
     if status == 401:
         return True

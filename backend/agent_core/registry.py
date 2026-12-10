@@ -1,10 +1,5 @@
-"""The one tool registry: the app's own tools (``agent_tools.TOOLS``) and the company's Kentucky AI catalogue (every model
-in My models and every extension) as one list, searched by capability, validated, repaired and run the same way for
-the in-app agent and for outside agents (the MCP server reads ``export()`` and calls ``execute``).
-
-Nothing here names a model. A catalogue entry becomes a tool by its own name, description, classes and input schema;
-running one goes through ``run_model`` (price shown and confirmed first, "Ask <owner> to add" when it is not in My
-models) and its answer becomes canvas suggestions through ``adapter``.
+"""The one tool registry: the app's own tools (``agent_tools.TOOLS``) and configured AI models,
+searched by capability, validated, repaired and run the same way for the in-app agent and for outside agents.
 """
 from __future__ import annotations
 
@@ -13,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from agent_core import adapter, catalogue
+from agent_core import adapter
 from agent_core.repair import repair_arguments
 
 # Asked often enough to be offered on every turn; everything else is found by search (BM25 over the registry) or by
@@ -215,15 +210,49 @@ class Context:
     def entries(self) -> tuple[list, dict]:
         if self.catalogue_source is not None:
             return self.catalogue_source()
-        return catalogue.fetch()
+        return [], {}
 
     def invoke(self, entry, inputs: dict) -> dict:
         if self.model_invoker is not None:
             return self.model_invoker(entry, inputs)
-        return catalogue.invoke(entry, inputs, self.project_id or "")
+        return {"error": {"code": "unavailable", "message": "External model catalogue is not configured."}}
 
 
 _TOOL_WORD = re.compile(r"(?<![\w.])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![\w.])")   # a snake_case word: a tool name's form
+
+
+class _SimpleBM25:
+    """Pure-Python BM25Okapi fallback when rank_bm25 is not installed."""
+
+    def __init__(self, corpus: list[list[str]], k1: float = 1.5, b: float = 0.75):
+        import math
+        from collections import Counter
+        self.k1, self.b = k1, b
+        self.n = len(corpus)
+        self.avgdl = (sum(len(d) for d in corpus) / self.n) if self.n else 1.0
+        self.doc_len = [len(d) for d in corpus]
+        self.tf = [Counter(d) for d in corpus]
+        df: Counter = Counter()
+        for c in self.tf:
+            for t in c:
+                df[t] += 1
+        self.idf = {t: math.log(self.n - f + 0.5) - math.log(f + 0.5) for t, f in df.items()}
+        avg_idf = (sum(self.idf.values()) / len(self.idf)) if self.idf else 0.0
+        for t, val in list(self.idf.items()):
+            if val < 0:
+                self.idf[t] = 0.25 * avg_idf
+
+    def get_scores(self, query: list[str]) -> list[float]:
+        scores = [0.0] * self.n
+        for i, c in enumerate(self.tf):
+            dl_norm = self.k1 * (1 - self.b + self.b * self.doc_len[i] / (self.avgdl or 1.0))
+            s = 0.0
+            for q in query:
+                f = c.get(q, 0)
+                if f:
+                    s += self.idf.get(q, 0.0) * (f * (self.k1 + 1)) / (f + dl_norm)
+            scores[i] = s
+        return scores
 
 
 class Registry:
@@ -261,7 +290,10 @@ class Registry:
             for n, e in self.models.items():
                 docs.append(("model", n, " ".join([n.replace("-", " "), e.title, e.description, e.task, e.kind,
                                                    " ".join(c.replace("_", " ") for c in e.classes)] * 2)))
-            from rank_bm25 import BM25Okapi
+            try:
+                from rank_bm25 import BM25Okapi
+            except ImportError:
+                BM25Okapi = _SimpleBM25
             tok = [_tokens(d[2]) for d in docs]
             self._index = (docs, BM25Okapi(tok) if tok else None)
         return self._index
@@ -292,10 +324,10 @@ class Registry:
         return out[:limit]
 
     def export(self) -> list[dict]:
-        """Every capability, for outside agents (MCP): local tools as they are, catalogue models as cards."""
+        """Every capability, for outside agents (MCP): local tools and configured model cards."""
         out = [{"name": n, "description": s["description"], "input_schema": s["input_schema"], "source": "app"}
                for n, s in self.local.items()]
-        out += [{**e.card(), "source": "kentucky_ai"} for e in self.models.values()]
+        out += [{**e.card(), "source": "ai_model"} for e in self.models.values()]
         return out
 
     # ── running ─────────────────────────────────────────────────────────────
@@ -401,15 +433,6 @@ class Registry:
     def _find(self, args) -> dict:
         q = str((args or {}).get("query") or "") if isinstance(args, dict) else str(args or "")
         hits = self.search(q, 8)
-        if not any(k == "model" for k, _ in hits) and self.ctx.catalogue_source is None and not self._refreshed:
-            # no model matched: a model the company added a moment ago may not be in the cached list yet (it is
-            # re-read at most once a minute): read it again now, once per turn
-            self._refreshed = True
-            entries, self.meta = catalogue.fetch(force=True)
-            self.models = {e.name: e for e in entries if e.kind != "extension"}
-            self.extensions = {e.name: e for e in entries if e.kind == "extension"}
-            self._index = None
-            hits = self.search(q, 8)
         tools, models = [], []
         for kind, n in hits:
             if kind == "model":
@@ -418,16 +441,14 @@ class Registry:
                 s = self.local[n]
                 tools.append({"name": n, "description": s["description"][:400]})
         owner = self.meta.get("owner_name") or "your account owner"
-        note = ("Models with access 'add' are not in My models: " +
-                ("add them in My models first." if self.meta.get("can_add_paid") else f"ask {owner} to add them in My models.")
+        note = ("Models with access 'add' are not enabled: " +
+                ("configure them in Settings → Account & AI." if self.meta.get("can_add_paid") else f"ask {owner} to enable them.")
                 if any(m["access"] == "add" for m in models) else "")
         return {"json": {"tools": tools, "models": models, **({"note": note} if note else {}),
                          "how": "call a tool by name; run a model with run_model(model, input)"},
                 "_activate": [t["name"] for t in tools]}
 
     def _paid_local_ask(self, name: str) -> dict | None:
-        """A local tool that runs one of the company's paid models (find_doors -> the door detector, one sheet per call) asks
-        for the cost first, exactly as run_model does: live 2026-12-01 find_doors billed $1 with no OK asked."""
         slug = PAID_LOCAL_TOOLS.get(name)
         if not slug:
             return None
@@ -449,27 +470,24 @@ class Registry:
         entry = self.models.get(name) or _closest(self.models, name)
         if entry is None:
             near = [n for k, n in self.search(name.replace("-", " "), 3, kinds=("model",))]
-            return _error(f"no model named {name!r} in the catalogue" + (f"; closest: {', '.join(near)}" if near else
-                                                                         "; use find_tools to see the models"))
+            return _error(f"no model named {name!r}" + (f"; closest: {', '.join(near)}" if near else
+                                                         "; use find_tools to see the available tools"))
         if entry.access != "use":
             owner = self.meta.get("owner_name") or "your account owner"
-            how = ("Add it in My models (Marketplace) to use it." if self.meta.get("can_add_paid")
-                   else f"Ask {owner} to add {entry.title} in My models.")
+            how = ("Enable it in Settings → Account & AI to use it." if self.meta.get("can_add_paid")
+                   else f"Ask {owner} to enable {entry.title}.")
             return {"json": {"status": "not_added", "model": entry.name, "title": entry.title,
-                             "price": entry.price_text(), "message": f"{entry.title} is not in your company's My models. {how}"}}
+                             "price": entry.price_text(), "message": f"{entry.title} is not enabled. {how}"}}
         inputs = args.get("input") if isinstance(args.get("input"), dict) else {
             k: v for k, v in args.items() if k not in ("model", "confirmed", "input")}
         slug = str((getattr(entry, "model", None) or {}).get("slug") or getattr(entry, "slug", "") or "")
         objects = takeoff_models()
         if slug in objects and self.ctx.project_id and _names_sheets(inputs):
-            # the wall / window model on the project's sheets: run_takeoff runs this same model and books every find to its
-            # type (wall types, window marks) under its trade, ready to price; a bare run left them under a generic
-            # "<model>: find items" condition (live 2026-12-01, "Run the window detector on A101")
             return _error(f"{entry.title} on the project's sheets: call takeoff with what '{objects[slug]}' "
                           f"(and the sheet, or none for the sheet on screen) instead: it runs {entry.title} on that sheet and "
                           "ties each find to its schedule or wall type.")
         from . import sheet_input
-        try:   # a picture model on the project's own sheets: each sheet drawn here and sent (checked per sheet below)
+        try:
             calls = sheet_input.plan(entry, inputs, self.ctx.project_id or "", self.ctx.screen_sheet)
         except sheet_input.SheetInputError as e:
             return _error(f"{entry.title}: {e}")
@@ -480,10 +498,7 @@ class Registry:
                 return _error(f"{entry.name}: {problem}. Its input schema: {json.dumps(entry.input_schema)[:1200]}")
         usd = float((entry.price or {}).get("usd") or 0)
         units = len(calls) if calls else _units(entry, inputs)
-        # the person's own words in this message decide ("yes" to a quote, "the cost is approved"): a model that asks
-        # again after the person approved, or forgets confirmed, never blocks the run; without them it never runs,
-        # unless the call costs no more than the company's per-call auto-approve amount (default $25; the owner may set 0)
-        auto = usd > 0 and usd <= self.ctx.auto_approve_usd()      # per call / per sheet; the monthly limit caps the total
+        auto = usd > 0 and usd <= self.ctx.auto_approve_usd()
         if usd > 0 and not self.ctx.approved and not auto:
             return {"json": {"status": "needs_confirmation", "model": entry.title, "price": entry.price_text(),
                              "units": units, "estimate_usd": round(units * float(entry.price["usd"]), 2),
@@ -493,7 +508,7 @@ class Registry:
                     "_needs_confirmation": True}
         if calls is None:
             answer = self.ctx.invoke(entry, inputs)
-        else:   # a picture model on the project's own sheets: each sheet drawn here and sent, one call per sheet
+        else:
             answer, found = {}, []
             for c in calls:
                 got = self.ctx.invoke(entry, c["inputs"])
@@ -506,12 +521,9 @@ class Registry:
         if answer.get("error"):
             err = answer["error"] if isinstance(answer["error"], dict) else {"message": str(answer["error"])}
             msg = f"{entry.title}: {err.get('message') or err.get('code')}"
-            # any per-tool 402/403 (not_added, spend_limit, payment_required, ...): the platform's code, catalogue.invoke
-            if (err.get("code") in ("paid_feature_locked", "http_402", "http_403", "payment_required", "forbidden")
-                    or err.get("status") in (402, 403)) and "Ask " not in msg:
-                owner = self.meta.get("owner_name") or "your account owner"
-                msg += (" Add it on the Marketplace or raise the spending limit." if self.meta.get("can_add_paid")
-                        else f" Ask {owner} to add this (on the Marketplace) or raise the spending limit.")
+            if (err.get("code") in ("ai_sign_in_required", "paid_feature_locked", "http_402", "http_403", "payment_required", "forbidden")
+                    or err.get("status") in (402, 403)) and "Settings" not in msg:
+                msg += " Check your Google / Claude sign-in in Settings → Account & AI."
             return _error(msg)
         sugs = adapter.suggestions(answer)
         placed = adapter.place(self.ctx.project_id or "", entry.title, sugs, self.ctx.run_local) if sugs else {"proposed": 0}

@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+import ai_features
 import config
-import kentucky_ai
 import main
 import store
 
@@ -39,10 +39,10 @@ def test_the_assistant_and_mcp_tool_descriptions_do_not_mention_it():
 
 
 def test_there_is_no_company_inbox_feature_or_address(tmp_path, monkeypatch):
-    assert "company_inbox" not in kentucky_ai.FEATURES
+    assert "company_inbox" not in ai_features.FEATURES
     monkeypatch.setattr(config, "WORKSPACE_DIR", tmp_path)
     monkeypatch.setattr(store, "PROJECTS_DIR", tmp_path / "projects")
     client = TestClient(main.app)
     listing = client.get("/api/inbox").json()
     assert "address" not in listing and set(listing) == {"messages", "unread", "total"}
-    assert "company_inbox" not in json.dumps(client.get("/api/ka/account").json())
+    assert "company_inbox" not in json.dumps(client.get("/api/ai/account").json())

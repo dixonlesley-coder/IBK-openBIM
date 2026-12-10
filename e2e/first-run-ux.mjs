@@ -1,14 +1,10 @@
-// First run, signed in to Kentucky AI (founder test 2026-11-25), in a real browser against the fake Kentucky AI platform
-// (backend/tests/fake_ka_platform.py) and a disposable local server (OTP_LOCAL=1). Every account and company is fictional.
+// First run UX in a real browser against a disposable local server (OTP_LOCAL=1). Every account and company is fictional.
 //
-//   1. one company and one person: a workspace on a default name ("Olive's Space") takes the account's company on
-//      sign-in; the person row is the account's name and role with the signed-in dot; there is no second account card.
-//      A company name the person set is never replaced.
-//   2. the empty Projects page leads with New project; plan files chosen or dropped there open the New project form
+//   1. the empty Projects page leads with New project; plan files chosen or dropped there open the New project form
 //      with them in its Plans box, and no project is made until the form is sent.
-//   3. the sidebar's nav scrolls under a pinned person row at 1440x900 and 1440x700: Help's items are reachable and
+//   2. the sidebar's nav scrolls under a pinned person row at 1440x900 and 1440x700: Help's items are reachable and
 //      never under the footer.
-//   4. no sidebar item changes the sidebar's open/collapsed state (Settings used to collapse it).
+//   3. no sidebar item changes the sidebar's open/collapsed state (Settings used to collapse it).
 //
 //   npm --prefix frontend run build && node e2e/first-run-ux.mjs
 //
@@ -43,12 +39,10 @@ function start(cmd, args, env, marker) {
 
 const workspace = mkdtempSync(join(tmpdir(), "otp-first-run-ux-"));
 const noProxy = { NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
-const fake = await start(PY, ["backend/tests/fake_ka_platform.py", "--port", "0", "--no-extensions"], noProxy, /FAKE_KA=(\S+)/);
-const KA = fake.value;
 process.env.OTP_LOCAL_TOKEN = randomBytes(24).toString("hex");
 await import("./lib/local_token.mjs");
 const app = await start(PY, ["backend/local_server.py", "--port", "0", "--log-level", "warning"], {
-  ...noProxy, OTP_LOCAL: "1", OTP_REQUIRE_SIGN_IN: "0", OTP_LOCAL_TOKEN: process.env.OTP_LOCAL_TOKEN, SPLINE_WORKSPACE: workspace, KENTUCKY_AI_URL: KA,
+  ...noProxy, OTP_LOCAL: "1", OTP_REQUIRE_SIGN_IN: "0", OTP_LOCAL_TOKEN: process.env.OTP_LOCAL_TOKEN, SPLINE_WORKSPACE: workspace,
   SPLINE_SESSION_SECRET: randomBytes(24).toString("hex"), OTP_SECRET_KEY: randomBytes(16).toString("hex"),
 }, /OTP_LOCAL_PORT=(\d+)/);
 const APP = `http://127.0.0.1:${app.value}`;
@@ -62,53 +56,19 @@ let failed = null;
 try {
   for (let i = 0; i < 60; i++) { try { if ((await fetch(`${APP}/api/account`)).ok) break; } catch { /* booting */ } await new Promise((r) => setTimeout(r, 500)); }
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  // the tour offer and the first-run company setup are other tests' business
   await ctx.addInitScript(() => { try { localStorage.setItem("spline_tour_seen", "1"); } catch { /* storage blocked */ } });
   const page = await ctx.newPage();
-  const signIn = async () => {
-    await fetch(`${KA}/__test/user?name=olive&allow=1`);
-    const { authorize_url } = await json("POST", "/api/account/start", { intent: "signin" });
-    const tab = await ctx.newPage();
-    await tab.goto(authorize_url);
-    await tab.locator("#continue").click();
-    await tab.waitForURL(/\/auth\/callback/);
-    await tab.close();
-  };
   const foot = page.locator(".ot-side-foot");
   const personRow = foot.locator("[data-user-menu-button]");
 
-  // ── signed out: today's local look (company card, the local seat, "Sign in with Kentucky AI")
   await json("POST", "/api/settings", { company_name: "Olive's Space" });
   await json("POST", "/api/account/skip");
   await page.goto(APP + "/");
   await page.locator('[data-first-project]').waitFor();
   await page.locator(".ot-workspace-name").filter({ hasText: "Olive's Space" }).waitFor();
-  await foot.getByTestId("account-chip").filter({ hasText: "Sign in with Kentucky AI" }).waitFor();
   assert.match(await personRow.innerText(), /Local estimator\s+Admin/);
 
-  // ── 1. sign in: the default company name becomes the account's company; one person row
-  await signIn();
-  await page.goto(APP + "/");
-  await page.locator(".ot-workspace-name").filter({ hasText: "Fictional Floors LLC" }).waitFor({ timeout: 20_000 });
-  for (let i = 0; i < 20 && (await json("GET", "/api/settings")).company_name !== "Fictional Floors LLC"; i++) await page.waitForTimeout(250);
-  assert.equal((await json("GET", "/api/settings")).company_name, "Fictional Floors LLC", "the adopted company name is saved");
-  await personRow.filter({ hasText: "Olive Owner" }).waitFor();
-  assert.match(await personRow.innerText(), /Olive Owner\s+Owner/);
-  assert.equal(await personRow.getAttribute("data-account"), "signed_in");
-  assert.equal(await personRow.locator(".ot-ka-dot").count(), 1, "the signed-in dot is on the person row");
-  assert.equal(await foot.getByTestId("account-chip").count(), 0, "no second account card");
-  assert.doesNotMatch(await page.locator(".ot-sidebar").innerText(), /Local estimator/);
-  // the person row's menu keeps the account and sign out
-  await personRow.click();
-  const menu = page.getByRole("menu", { name: "Account" });
-  await menu.getByRole("menuitem", { name: "Kentucky AI account" }).waitFor();
-  await menu.getByRole("menuitem", { name: "Sign out" }).waitFor();
-  assert.match(await menu.innerText(), /Kentucky AI · Fictional Floors LLC/);
-  await page.waitForTimeout(400);   // the menu's fade-in
-  await shot(page, "01-signed-in-menu-1440x900");
-  await page.keyboard.press("Escape");
-
-  // ── 2. the empty Projects page: New project leads; chosen plan files open the form with them in Plans
+  // ── 1. the empty Projects page: New project leads; chosen plan files open the form with them in Plans
   const empty = page.locator("[data-first-project]");
   const primary = empty.locator(".ot-btn-primary");
   assert.equal((await primary.innerText()).trim(), "New project");
@@ -144,7 +104,7 @@ try {
   await page.waitForURL(/\/projects\/(?!new)[^/]+/);
   assert.equal((await json("GET", "/api/projects")).length, 1);
 
-  // ── 3. the sidebar at a laptop height: the nav scrolls, the person row stays pinned, nothing overlaps
+  // ── 2. the sidebar at a laptop height: the nav scrolls, the person row stays pinned, nothing overlaps
   for (const [w, h] of [[1440, 900], [1440, 700]]) {
     await page.setViewportSize({ width: w, height: h });
     await page.goto(APP + "/");
@@ -166,7 +126,7 @@ try {
     await shot(page, `04-sidebar-${w}x${h}-scrolled`);
   }
 
-  // ── 4. no sidebar item changes the sidebar's open/collapsed state (Settings collapsed it)
+  // ── 3. no sidebar item changes the sidebar's open/collapsed state (Settings collapsed it)
   await page.setViewportSize({ width: 1440, height: 900 });
   const railed = () => page.locator("#ot-sidebar").evaluate((el) => el.classList.contains("is-rail"));
   for (const collapsed of [false, true]) {
@@ -184,26 +144,13 @@ try {
     }
     if (!collapsed) { await page.goto(APP + "/settings#company"); await page.locator(".st-nav").waitFor(); await shot(page, "05-settings-sidebar-open-1440x900"); }
   }
-
-  // ── a company name the person set is never replaced: sign out, name it, sign in again
-  await json("POST", "/api/account/signout");
-  await json("POST", "/api/settings", { company_name: "Harbor Tile & Stone" });
-  await signIn();
-  await page.goto(APP + "/");
-  await page.locator(".ot-side-scroll").waitFor();
-  if (await railed()) await page.getByRole("button", { name: "Expand sidebar" }).click();
-  await personRow.filter({ hasText: "Olive Owner" }).waitFor({ timeout: 20_000 });
-  await page.waitForTimeout(1000);
-  await page.locator(".ot-workspace-name").filter({ hasText: "Harbor Tile & Stone" }).waitFor();
-  assert.equal((await json("GET", "/api/settings")).company_name, "Harbor Tile & Stone");
-  await personRow.filter({ hasText: "Owner · Fictional Floors LLC" }).waitFor({ timeout: 10_000 });   // the account's company, when it differs
-  console.log(`first-run UX: one company and one person when signed in, New project from the empty state, the sidebar scrolls and keeps its state (${SHOTS})`);
+  console.log(`first-run UX: New project from the empty state, the sidebar scrolls and keeps its state (${SHOTS})`);
 } catch (e) {
   failed = e;
 } finally {
   await browser.close();
-  fake.child.kill(); app.child.kill();
-  await new Promise((r) => setTimeout(r, 500));   // the server lets go of its files
+  app.child.kill();
+  await new Promise((r) => setTimeout(r, 500));
   try { rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* a temp dir */ }
 }
 if (failed) { console.error(failed); process.exit(1); }

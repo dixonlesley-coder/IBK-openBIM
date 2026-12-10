@@ -16,7 +16,7 @@ pypdfium2>=5.9.0  # PDF-2 reader; PDFium BSD-3, wrapper Apache-2.0/BSD-3
 reportlab==5.1.0  # BSD-3 (the version the desktop lock ships; the licence check reviews exact versions); base-14 AFM metrics and PDF-4 overlays
 pymupdf>=1.28.2,<2   # rollback engine only (OTP_PDF_ENGINE=pymupdf/shadow, confined to pdfdoc.py) until PDF-6; 2.0 rewrote find_tables and pulls in an ONNX layout stack
 shapely>=2.2.0    # wall-fills room tier (wall_fills.py) — exact polygon geometry off the painted walls
-cryptography>=42   # the Kentucky AI sign-in and mailbox tokens, encrypted at rest (ka_account.py, sealed_store.py)
+cryptography>=42   # Google AI session and mailbox tokens, encrypted at rest (google_ai_account.py, sealed_store.py)
 httpx>=0.23,<1   # outbound HTTP (model providers, pricing fetch)
 psycopg[binary]==3.3.6   # optional Postgres collaboration store (DATABASE_URL); imported lazily by db.get_pool
 psycopg-pool==3.3.3

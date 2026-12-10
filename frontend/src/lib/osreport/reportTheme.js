@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib/reportTheme.js, AGPL-3.0) for the Report tab (components/ReportTab.jsx).
+// Copied from OpenTakeoff (upstream OpenTakeoff web/src/lib/reportTheme.js, AGPL-3.0) for the Report tab (components/ReportTab.jsx).
 // Report theme import — map an external design-token file (Claude Design's
 // DTCG-flavored tokens.json) onto the small internal theme model the report and
 // marked-set renderers consume, then project that model onto the app's real CSS

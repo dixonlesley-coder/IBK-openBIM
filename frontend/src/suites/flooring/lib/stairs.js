@@ -1,7 +1,7 @@
 // STAIR GEOMETRY for a plan-based takeoff — treads, risers, nosing LF, landings, stringers and
 // the runner surface, measured off a flight drawn on the plan.
 //
-// Based on the Tread shower/stair prototype (Kentucky-ai/tread, tread-standalone-app @8fc808c),
+// Based on the Tread shower/stair prototype (upstream Tread, tread-standalone-app @8fc808c),
 // lib/residential/stairs.js: stairMetrics — N treads over N+1 RISERS (the top riser steps up to
 // the floor or landing above and the runner has to cover it), waterfall vs Hollywood (+2" of
 // carpet per step), a landing carried as its own flat piece rather than a step. A nosing fix

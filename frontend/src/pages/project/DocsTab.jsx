@@ -4,7 +4,7 @@
 // - #46 a document is a button: it opens its sheet list (number, title, detected scale) from the sheet index (Plan Indexer),
 //   each with "Open on canvas" (DocumentList).
 // - #45 the two kinds of reading are named apart: "Sheet indexing · Free" runs on every upload with no AI; "AI document
-//   read" runs only when asked, on the pages picked, on Kentucky AI models, and says what it costs (ReadingChoices).
+//   read" runs only when asked, on the pages picked, using active Google Gemini / Claude AI, and says what it costs (ReadingChoices).
 // - #9 what could not be read is listed with "Re-read these pages" and "Open page" (UnreadPages).
 import { askEstimatingAssistant } from '../../lib/estimatingWorkspace.js';
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -29,7 +29,7 @@ import { EmptySheet, Section } from "./Workspace.jsx";
 import { Icon } from "../../brand/icons.jsx";
 import Notice from "../../components/Notice.jsx";
 import PaidFeatureLocked, { AddFeatureAction } from "../../components/PaidFeatureLocked.jsx";
-import { usePaidFeatures } from "../../hooks/useKentuckyExtensions.js";
+import { useAiAccount } from "../../hooks/useAiAccount.js";
 import UnreadPages from "../../components/UnreadPages.jsx";
 import { api } from "../../api.js";
 import SheetTitle from "../../components/SheetTitle.jsx";
@@ -191,14 +191,14 @@ export const READING_OPTIONS = [
 
 // The two kinds of reading, side by side: the sheet index (Plan Indexer, on every upload) and the AI document read (on request).
 export function ReadingChoices({ projectId, planIndex, estimate, claudeReady, isManager, canGenerate, generateWhy, onRead, aiSettings, setAiToggle, docsCount }) {
-  const kaIn = usePaidFeatures().signed_in;
+  const kaIn = useAiAccount().signed_in;
   const idx = planIndexStatus(planIndex);
   const cost = readCost(estimate);
   return (
     <div className="ot-readmodes" data-reading-choices>
       <section className="ot-readmode" aria-labelledby="rm-index">
-        <h3 id="rm-index"><Tx k={"Sheet indexing <0>Plan Indexer · 5¢ a drawing page</0>"} c={[<span className="ot-chip-tag" />]} /></h3>
-        <p>{tx("Free on this computer: sheet numbers, printed scales, page text, and finding and counting drawn doors. The Plan Indexer (5¢ a drawing page, 3¢ a spec page, $2 minimum per upload) reads sheet titles, every schedule, legends and specs, so the set is searchable and the Assistant can answer from it. The door suite (a box on each door, the review list and the door schedule match) is a paid Kentucky AI feature.")}</p>
+        <h3 id="rm-index"><Tx k={"Sheet indexing <0>Local Plan Indexer</0>"} c={[<span className="ot-chip-tag" />]} /></h3>
+        <p>{tx("Local Plan Indexer runs on this computer: sheet numbers, printed scales, page text, schedules, legends and specs are read automatically so the set is searchable and the Assistant can answer from it.")}</p>
         {idx?.locked ? <PaidFeatureLocked feature="plan_indexer" detail={idx.locked} compact /> : <p data-index-state={planIndex?.state || "none"}><b>{idx ? (idx.busy ? progressWords(idx) : idx.title) : docsCount ? tx("Waiting for the first upload to be read") : tx("Starts when you add the plan set")}</b>
           {idx && !idx.busy && idx.message ? ` · ${idx.message}` : ""}</p>}
         <div><Link to={canvasHref(projectId)} className="ot-btn ot-btn-sm">{tx("Open the plans")}</Link></div>

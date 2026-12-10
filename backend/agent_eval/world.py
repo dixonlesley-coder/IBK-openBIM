@@ -5,15 +5,17 @@ tool registry; ``World.run`` answers each call from this project's data at the s
 (``agent_tools.run_tool_v1`` for the old agents, ``agent_core.registry`` for the new one), so every agent sees the same
 tool behaviour and the evaluation measures the agent: which tools it picks, its arguments, its turns and its answer.
 
-The world also serves a Kentucky AI tool catalogue (``catalogue()``): one entry per model in My models plus the Plan
-Indexer, in the shape of ``GET /api/ka/v1/tools``, including models no agent has seen before.
+The world also serves a model catalogue (``catalogue()``) for evaluating ``find_tools`` and ``run_model``,
+including models no agent has seen before.
 """
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass, field
 import hashlib
 import json
 import re
+from typing import Any
 
 PROJECT = {
     "name": "Maple Street Clinic", "gc": "Northwind Builders", "architect": "Harbor Lane Architects",
@@ -106,7 +108,6 @@ ADDENDA = [{"addendum": "Addendum 1", "date": "2026-11-10", "pages": [
 COUNTS = {"receptacles": ("E1.01", 46), "switches": ("E1.01", 18), "light fixtures": ("A8.01", 32),
           "water closets": ("P1.01", 2), "lavatories": ("P1.01", 4), "sprinkler heads": ("FP1.01", 58)}
 DETECTIONS = {
-    # model id -> sheet number -> list of (class, count) — what each model in My models finds
     "door_detector": {"A1.01": [("door", 6), ("double_door", 1)], "A1.02": [("door", 4)]},
     "sprinkler_head_detector": {"FP1.01": [("pendant_head", 52), ("sidewall_head", 6)]},
     "receptacle_detector": {"E1.01": [("duplex_receptacle", 40), ("gfci_receptacle", 6)]},
@@ -115,11 +116,10 @@ DETECTIONS = {
     "parking_stall_detector": {"C1.01": [("parking_stall", 38), ("ada_stall", 2)]},
 }
 
-# Kentucky AI's per-company tool catalogue (GET /api/ka/v1/tools): one entry per model in My models plus extensions.
 _CATALOGUE = [
     {"name": "plan_indexer", "title": "Plan Indexer", "kind": "extension",
      "description": "Reads plan content: sheet numbers and titles, schedules, rooms, tags, specs and the project record.",
-     "classes": [], "price": {"usd": 0.03, "per": "page", "note": "billed once when a page is indexed"},
+     "classes": [], "price": {"usd": 0.03, "per": "page", "note": "local index pass"},
      "input_schema": {"type": "object", "properties": {}}, "output": "the project record (answered by the record tools)"},
     {"name": "door_detector", "title": "Door model", "kind": "detector", "task": "detect",
      "description": "Finds door swings and openings on architectural floor plans.",
@@ -167,14 +167,83 @@ def _sid(sec: str) -> str:
     return "section-" + hashlib.sha256(sec.encode()).hexdigest()
 
 
-LOCKED = {"code": "paid_feature_locked", "feature": "plan_indexer", "title": "Add Plan Indexer",
-          "message": "This read is the Plan Indexer on your Kentucky AI account. Without it the app reads each "
-                     "sheet's own text layer and linework for free."}
+LOCKED = {"code": "ai_sign_in_required", "feature": "plan_indexer", "title": "Sign in with Google or Claude",
+          "message": "Sign in with Google or Claude in Settings → Account & AI to use AI features."}
+
+
+@dataclass
+class EvalEntry:
+    name: str
+    title: str
+    description: str
+    kind: str
+    task: str
+    classes: list[str]
+    input_schema: dict[str, Any]
+    price: dict[str, Any]
+    access: str
+    slug: str
+    model: dict[str, Any]
+    http: dict[str, Any] = field(default_factory=dict)
+
+    def price_text(self) -> str:
+        usd = float((self.price or {}).get("usd") or 0)
+        if usd <= 0:
+            return "free"
+        per = (self.price or {}).get("per") or "call"
+        if usd < 1:
+            return f"{int(round(usd * 100))}¢ per {per}"
+        return f"${usd:.2f} per {per}"
+
+    def card(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "kind": self.kind,
+            "task": self.task,
+            "classes": list(self.classes),
+            "price": self.price_text(),
+            "access": self.access,
+            "slug": self.slug,
+        }
+
+
+def parse_catalogue(payload: dict[str, Any]) -> tuple[list[EvalEntry], dict[str, Any]]:
+    entries: list[EvalEntry] = []
+    for raw in payload.get("tools") or []:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()
+        if not name:
+            continue
+        model_info = raw.get("model") if isinstance(raw.get("model"), dict) else {}
+        price_val = model_info.get("price_per_call_usd")
+        price = {"usd": float(price_val), "per": "call"} if price_val is not None else {}
+        output = raw.get("output") if isinstance(raw.get("output"), dict) else {}
+        entries.append(EvalEntry(
+            name=name,
+            title=str(raw.get("title") or name),
+            description=str(raw.get("description") or ""),
+            kind=str(raw.get("kind") or ("extension" if not model_info else "detector")),
+            task=str(model_info.get("task") or raw.get("task") or ""),
+            classes=list(output.get("classes") or raw.get("classes") or []),
+            input_schema=dict(raw.get("input_schema") or {"type": "object", "properties": {}}),
+            price=price,
+            access=str(raw.get("access") or "use"),
+            slug=str(raw.get("slug") or model_info.get("slug") or name.replace("_", "-")),
+            model=dict(model_info),
+            http=dict(raw.get("http") or {}),
+        ))
+    meta = {
+        "owner_name": str(payload.get("owner_name") or ""),
+        "can_add_paid": bool(payload.get("can_add_paid")),
+    }
+    return entries, meta
 
 
 def catalogue(added: set[str], owner: str = "Dana Owner", can_add: bool = False) -> dict:
-    """The catalogue as GET /api/ka/v1/tools answers it (schema kentucky.tools.v1, platform 845ab63) for a company whose
-    My models holds ``added``: every entry with its http block, model and price per call."""
+    """Fictional model catalogue for agent evaluations."""
     tools = []
     for entry in _CATALOGUE:
         e = copy.deepcopy(entry)
@@ -189,25 +258,24 @@ def catalogue(added: set[str], owner: str = "Dana Owner", can_add: bool = False)
             "input_schema": e["input_schema"],
             "output": {"summary": e.get("output", ""), "classes": e.get("classes", [])},
             **({"model": {"slug": slug, "name": e["title"], "version": "1", "task": e.get("task", ""),
-                          "page_url": f"/ka/models/hosted/{slug}/", "price_per_call_usd": e["price"]["usd"]}}
+                          "price_per_call_usd": e["price"]["usd"]}}
                if is_model else {}),
-            "http": ({"method": "POST", "path": f"/api/ka/v1/models/{slug}/predict", "path_params": [], "body": "json"}
-                     if is_model else {"method": "POST", "path": "/api/ka/v1/indexer/jobs", "path_params": [], "body": "json"}),
+            "http": ({"method": "POST", "path": f"/api/ai/models/{slug}/predict", "path_params": [], "body": "json"}
+                     if is_model else {"method": "POST", "path": "/api/ai/indexer/jobs", "path_params": [], "body": "json"}),
         })
         if e["name"] == "plan_indexer":
             tools[-1]["name"] = "plan_indexer_submit"
-    body = {"schema": "kentucky.tools.v1", "version": "", "company_id": "co_fictional", "tools": tools,
+    body = {"schema": "opentakeoff.tools.v1", "version": "", "company_id": "co_fictional", "tools": tools,
             "owner_name": owner, "can_add_paid": can_add}
     body["version"] = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
     return body
 
 
 def invoke_path(world: "World", entry, inputs: dict) -> dict:
-    """What the platform answers a call built from the entry's http block (agent_core.catalogue.build_request)."""
-    from agent_core.catalogue import build_request
-    method, path, body = build_request(entry, inputs)
-    slug = path.split("/v1/models/", 1)[1].split("/", 1)[0] if "/v1/models/" in path else ""
-    return world.run_model(slug.replace("-", "_"), body or {})
+    """Invoke a fictional eval catalogue model against ``world``."""
+    path = str((getattr(entry, "http", None) or {}).get("path") or "")
+    slug = path.split("/models/", 1)[1].split("/", 1)[0] if "/models/" in path else getattr(entry, "slug", entry.name)
+    return world.run_model(slug.replace("-", "_"), inputs or {})
 
 
 def _sheet(ref: str) -> dict | None:
@@ -730,15 +798,15 @@ class World:
                          "questions": sh["questions"], "can_import": not sh["questions"],
                          "note": "nothing is in the library until the person presses Import in the chat"})
 
-    # ── Kentucky AI catalogue models (My models) ────────────────────────────
+    # ── Fictional eval models ───────────────────────────────────────────────
     def run_model(self, name: str, args: dict) -> dict:
-        """One call of a catalogue tool (what POST /api/ka/v1/tools/<name>/invoke answers)."""
+        """One call of an eval catalogue model."""
         self.calls.append({"name": "model:" + name, "args": dict(args or {})})
         entry = next((e for e in _CATALOGUE if e["name"] == name), None)
         if entry is None:
             return {"error": {"code": "unknown_tool", "message": f"no tool {name}"}}
         if name not in self.models:
-            return {"error": {"code": "paid_feature_locked", "message": f"{entry['title']} is not in My models"}}
+            return {"error": {"code": "ai_sign_in_required", "message": f"{entry['title']} is not enabled"}}
         sheets = args.get("sheets") or ([args["sheet"]] if args.get("sheet") else [])
         found = DETECTIONS.get(name, {})
         detections, pages = [], 0

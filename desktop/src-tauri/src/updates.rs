@@ -55,16 +55,13 @@ pub fn manifest_url(channel: Channel, repo: &str, base: Option<&str>) -> String 
     }
 }
 
-/// The Kentucky AI platform's update endpoint: the same Tauri manifest as GitHub's, served so the platform can count
-/// anonymous active installs. `{{target}}`, `{{arch}}` and `{{current_version}}` are filled in by the updater.
-pub const PLATFORM_UPDATES_URL: &str = "https://app.kentucky-ai.com/api/ka/v1/updates";
-/// The one request header that carries the anonymous install ID (only to the platform, never to GitHub).
+/// The one request header that carries the anonymous install ID (only to an explicit update server, never to GitHub).
 pub const INSTALL_HEADER: &str = "X-OT-Install";
-/// The platform is asked at most this often (seconds); the rest of the time updates come from GitHub directly.
+/// The update server is asked at most this often (seconds); the rest of the time updates come from GitHub directly.
 pub const PLATFORM_EVERY_S: u64 = 24 * 60 * 60;
 
-/// Where the platform endpoint is: only used when `OTP_UPDATE_PLATFORM_URL` is explicitly set (non-empty);
-/// production builds go straight to GitHub Releases with zero third-party platform traffic.
+/// Where a custom update server is: only used when `OTP_UPDATE_PLATFORM_URL` is explicitly set (non-empty);
+/// production builds go straight to GitHub Releases with zero third-party traffic.
 pub fn platform_base(env_platform: Option<&str>, _env_base: Option<&str>) -> Option<String> {
     env_platform.map(|v| v.trim().trim_end_matches('/')).filter(|v| !v.is_empty()).map(str::to_owned)
 }
@@ -77,7 +74,7 @@ pub fn platform_url(platform_base: &str, channel: Channel) -> String {
     )
 }
 
-/// Has a day passed since the platform was last asked? (A clock that went backwards counts as due.)
+/// Has a day passed since the update server was last asked? (A clock that went backwards counts as due.)
 pub fn platform_due(last_checked: Option<u64>, now: u64) -> bool {
     match last_checked {
         Some(last) if now >= last => now - last >= PLATFORM_EVERY_S,
@@ -85,7 +82,7 @@ pub fn platform_due(last_checked: Option<u64>, now: u64) -> bool {
     }
 }
 
-/// One place to ask for a channel's manifest. `install_id` is set only on the platform endpoint.
+/// One place to ask for a channel's manifest. `install_id` is set only on an explicit update server endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     pub url: String,
@@ -93,9 +90,8 @@ pub struct Endpoint {
     pub platform: bool,
 }
 
-/// The endpoints to try for a channel, in order: the platform first (with the install ID header) when the person
-/// allows it, has an ID, the platform is due and there is one to ask; GitHub (or the test base) always, without
-/// the header, so updates still work when the platform is down or the person opted out.
+/// The endpoints to try for a channel, in order: the custom update server first (when configured, allowed, and due);
+/// GitHub (or the test base) always, without the header, so updates still work when the server is down or opted out.
 pub fn endpoints(
     channel: Channel,
     repo: &str,
@@ -135,10 +131,10 @@ pub fn newest<'a>(offers: impl IntoIterator<Item = &'a str>) -> Option<&'a str> 
 /// What to say when no update was found: "up to date" only if every channel answered.
 pub fn no_update_message(current: &str, failed_channels: &[&str]) -> String {
     if failed_channels.is_empty() {
-        format!("OpenTakeoff {current} is up to date.")
+        format!("IBK-openBIM {current} is up to date.")
     } else {
         format!(
-            "Could not check for updates ({} unreachable); OpenTakeoff {current} keeps running. It tries again in 6 hours.",
+            "Could not check for updates ({} unreachable); IBK-openBIM {current} keeps running. It tries again in 6 hours.",
             failed_channels.join(", ")
         )
     }
@@ -164,7 +160,7 @@ pub fn banner_js(version: &str) -> String {
     + 'padding:10px 14px;border-radius:10px;background:#15191c;color:#e8eced;font:14px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;'
     + 'box-shadow:0 6px 24px rgba(0,0,0,.25)';
   var text = document.createElement('span');
-  text.textContent = 'Update available — OpenTakeoff {version}';
+  text.textContent = 'Update available — IBK-openBIM {version}';
   var go = document.createElement('a');
   go.href = '{APPLY_PATH}';
   go.textContent = 'Restart to update';
@@ -344,12 +340,12 @@ mod tests {
     #[test]
     fn manifests_live_on_github_releases_or_a_test_server() {
         assert_eq!(
-            manifest_url(Channel::Stable, "Kentucky-ai/opentakeoff", None),
-            "https://github.com/Kentucky-ai/opentakeoff/releases/latest/download/latest.json"
+            manifest_url(Channel::Stable, "dixonlesley-coder/IBK-openBIM", None),
+            "https://github.com/dixonlesley-coder/IBK-openBIM/releases/latest/download/latest.json"
         );
         assert_eq!(
-            manifest_url(Channel::Beta, "Kentucky-ai/opentakeoff", None),
-            "https://github.com/Kentucky-ai/opentakeoff/releases/download/updater-beta/beta.json"
+            manifest_url(Channel::Beta, "dixonlesley-coder/IBK-openBIM", None),
+            "https://github.com/dixonlesley-coder/IBK-openBIM/releases/download/updater-beta/beta.json"
         );
         assert_eq!(manifest_url(Channel::Beta, "x/y", Some("http://127.0.0.1:8900/")), "http://127.0.0.1:8900/beta.json");
         assert_eq!(manifest_url(Channel::Stable, "x/y", Some("")), "https://github.com/x/y/releases/latest/download/latest.json");
@@ -369,8 +365,8 @@ mod tests {
 
     #[test]
     fn a_failed_check_is_not_reported_as_up_to_date() {
-        assert_eq!(no_update_message("0.2.0", &[]), "OpenTakeoff 0.2.0 is up to date.");
-        let m = no_update_message("0.2.0", &["beta.json"]);
+        assert_eq!(no_update_message("1.4.0", &[]), "IBK-openBIM 1.4.0 is up to date.");
+        let m = no_update_message("1.4.0", &["beta.json"]);
         assert!(m.starts_with("Could not check for updates (beta.json unreachable)") && !m.contains("up to date"), "{m}");
     }
 
@@ -383,20 +379,20 @@ mod tests {
 
     #[test]
     fn banner_links_to_the_apply_path_and_cannot_be_injected_into() {
-        let js = banner_js("0.2.1-beta.3");
-        assert!(js.contains(APPLY_PATH) && js.contains("OpenTakeoff 0.2.1-beta.3") && js.contains("Restart to update"));
-        assert!(js.contains("window.__OTP_DESKTOP_UPDATE_READY = '0.2.1-beta.3';"));
+        let js = banner_js("1.4.1-beta.3");
+        assert!(js.contains(APPLY_PATH) && js.contains("IBK-openBIM 1.4.1-beta.3") && js.contains("Restart to update"));
+        assert!(js.contains("window.__OTP_DESKTOP_UPDATE_READY = '1.4.1-beta.3';"));
         assert!(js.contains("otp:desktop-update-ready"));
         assert!(js.contains("[data-testid=\"top-update-btn\"]"));
         let hostile = banner_js("1.0.0'</script><script>alert(1)//");
         assert!(!hostile.contains('\'') || !hostile.contains("alert(1)//'"), "{hostile}");
-        assert!(hostile.contains("OpenTakeoff 1.0.0scriptscriptalert1"));
+        assert!(hostile.contains("IBK-openBIM 1.0.0scriptscriptalert1"));
     }
 
     #[test]
     fn the_install_id_goes_only_to_the_platform_and_only_when_allowed_and_due() {
         let repo = "x/y";
-        let plat = Some("https://platform.test/api/ka/v1/updates");
+        let plat = Some("https://updates.example.test/v1/updates");
         let urls = |id: Option<&str>, due: bool, base: Option<&str>, platform: Option<&str>| {
             endpoints(Channel::Stable, repo, base, platform, id, due)
         };
@@ -406,7 +402,7 @@ mod tests {
         assert!(on[0].platform && on[0].install_id.as_deref() == Some("id-1"));
         assert_eq!(
             on[0].url,
-            "https://platform.test/api/ka/v1/updates/stable.json?target={{target}}&arch={{arch}}&version={{current_version}}"
+            "https://updates.example.test/v1/updates/stable.json?target={{target}}&arch={{arch}}&version={{current_version}}"
         );
         assert!(!on[1].platform && on[1].install_id.is_none() && on[1].url.contains("github.com"), "fallback has no header");
         // off (no ID to send): GitHub only, nothing for the platform
@@ -455,15 +451,15 @@ mod tests {
         let updates = dir.path().join("github-updates");
         std::fs::create_dir_all(&updates).unwrap();
         let payload = b"installer-bytes";
-        let installer = updates.join("OpenTakeoff_1.2.0.exe");
+        let installer = updates.join("IBK-openBIM_1.4.0.exe");
         std::fs::write(&installer, payload).unwrap();
         let digest = sha256_reader(std::io::Cursor::new(payload)).unwrap();
 
         std::fs::write(
             updates.join("pending.json"),
             serde_json::json!({
-                "version": "1.2.0",
-                "filename": "OpenTakeoff_1.2.0.exe",
+                "version": "1.4.0",
+                "filename": "IBK-openBIM_1.4.0.exe",
                 "sha256": digest,
                 "size": payload.len(),
             })
@@ -471,14 +467,14 @@ mod tests {
         )
         .unwrap();
         let (pending, path) = resolve_pending_installer(dir.path()).expect("valid pending update");
-        assert_eq!(pending.version, "1.2.0");
+        assert_eq!(pending.version, "1.4.0");
         assert_eq!(path, installer.canonicalize().unwrap());
 
         // Traversal rejected
         for bad in ["../evil.exe", "sub/file.exe", "a\\b.exe", "", ".."] {
             std::fs::write(
                 updates.join("pending.json"),
-                serde_json::json!({ "version": "1.2.0", "filename": bad, "sha256": "" }).to_string(),
+                serde_json::json!({ "version": "1.4.0", "filename": bad, "sha256": "" }).to_string(),
             )
             .unwrap();
             assert!(resolve_pending_installer(dir.path()).is_err(), "expected rejection for {bad:?}");
@@ -487,7 +483,7 @@ mod tests {
         // SHA-256 mismatch rejected
         std::fs::write(
             updates.join("pending.json"),
-            serde_json::json!({ "version": "1.2.0", "filename": "OpenTakeoff_1.2.0.exe", "sha256": "0000" }).to_string(),
+            serde_json::json!({ "version": "1.4.0", "filename": "IBK-openBIM_1.4.0.exe", "sha256": "0000" }).to_string(),
         )
         .unwrap();
         assert!(resolve_pending_installer(dir.path()).is_err());
@@ -495,7 +491,7 @@ mod tests {
         // Size mismatch rejected
         std::fs::write(
             updates.join("pending.json"),
-            serde_json::json!({ "version": "1.2.0", "filename": "OpenTakeoff_1.2.0.exe", "size": 999 }).to_string(),
+            serde_json::json!({ "version": "1.4.0", "filename": "IBK-openBIM_1.4.0.exe", "size": 999 }).to_string(),
         )
         .unwrap();
         assert!(resolve_pending_installer(dir.path()).is_err());

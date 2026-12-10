@@ -53,7 +53,7 @@ test("without the Plan Indexer the room binder shows the locked state and never 
   assert.equal(member.locked.action, "Ask Olive Owner to add this");
   member.onSelect();
   assert.equal(told[0], "Needs Plan Indexer. Ask Olive Owner to add this.");
-  // no owner name known (signed out of Kentucky AI): the role, never a blank
+  // no owner name known (signed out): the role, never a blank
   assert.equal(pick({ ...env, planIndexer: false, isAdmin: false }, "propose").locked.action, "Ask your company owner to add this");
   assert.equal(askOwner("  "), "Ask your company owner to add this");
   assert.deepEqual(ran, [], "a locked tile never runs the tool");

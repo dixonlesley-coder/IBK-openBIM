@@ -27,7 +27,7 @@ impl std::fmt::Display for LockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LockError::Busy { lock_file, holder } => {
-                write!(f, "this workspace is already open in another copy of OpenTakeoff")?;
+                write!(f, "this workspace is already open in another copy of IBK-openBIM")?;
                 if let Some(pid) = holder {
                     write!(f, " (process {pid})")?;
                 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Fail when a folder about to be uploaded as a CI or release artifact holds a loose macOS ``.app`` folder.
 
-Why (founder retest 2026-11-28): the CI build uploaded desktop/src-tauri/target/release/bundle/, loose OpenTakeoff.app
+Why (founder retest 2026-11-28): the CI build uploaded desktop/src-tauri/target/release/bundle/, loose IBK-openBIM.app
 included. upload-artifact zips it without hidden folders (the app's bundled Python keeps PIL/.dylibs there) and without
 symlinks and permissions, so the downloaded app crashed on start with libtiff missing. A macOS app ships as the .dmg (it
 keeps everything), or as the updater's .app.tar.gz; to put a .app in a zip, archive it with
-``ditto -c -k --keepParent OpenTakeoff.app OpenTakeoff.app.zip``. Nothing else is judged here.
+``ditto -c -k --keepParent IBK-openBIM.app IBK-openBIM.app.zip``. Nothing else is judged here.
 
     python3 desktop/scripts/check_artifacts.py DIR [DIR ...]
 """

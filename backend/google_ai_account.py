@@ -1,6 +1,6 @@
-"""Google Sign-In (OAuth 2.0 + PKCE) and local gcloud/Gemini CLI credential bridge for Vertex AI.
+"""Google Sign-In (OAuth 2.0 + PKCE) and local gcloud/Gemini CLI credential bridge for Vertex AI and Google Drive.
 
-Replaces Kentucky AI sign-in with direct Google Cloud / Vertex AI OAuth:
+Direct Google Cloud / Vertex AI OAuth:
 - No API keys are stored or accepted.
 - Desktop OAuth PKCE flow against official Google endpoints (accounts.google.com, oauth2.googleapis.com,
   openidconnect.googleapis.com, cloudresourcemanager.googleapis.com).
@@ -14,6 +14,7 @@ import configparser
 import hashlib
 import json
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -27,7 +28,6 @@ import httpx
 import config
 import durable
 
-ENV_VAR = "OTP_GOOGLE_AI"
 DEFAULT_MODEL = "gemini-2.5-flash"
 DEFAULT_LOCATION = "global"
 
@@ -152,7 +152,15 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 PROJECTS_URL = "https://cloudresourcemanager.googleapis.com/v1/projects"
-SCOPES = "openid email profile https://www.googleapis.com/auth/cloud-platform"
+DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+DEFAULT_SCOPES = (
+    "openid",
+    "email",
+    "profile",
+    "https://www.googleapis.com/auth/cloud-platform",
+    DRIVE_FILE_SCOPE,
+)
+SCOPES = " ".join(DEFAULT_SCOPES)
 
 FLOW_TTL_S = 10 * 60
 MAX_PENDING = 16
@@ -161,8 +169,8 @@ HTTP_TIMEOUT_S = 12.0
 
 
 def enabled() -> bool:
-    """True unless OTP_GOOGLE_AI is explicitly turned off (0/false/no/off)."""
-    return os.environ.get(ENV_VAR, "1").strip().lower() not in ("0", "false", "no", "off")
+    """Direct Google / Claude AI sign-in is always enabled."""
+    return True
 
 
 class GoogleAuthError(Exception):
@@ -661,6 +669,7 @@ def finish_oauth(
 
     now = time.time()
     expires_at = now + int(tok.get("expires_in") or 3600)
+    granted_scope = str(tok.get("scope") or SCOPES).strip()
     profile = _fetch_userinfo(access_tok)
     projects = list_gcp_projects(access_tok)
     detected_proj = detect_local_credentials().get("detected_project_id", "")
@@ -671,6 +680,7 @@ def finish_oauth(
         "access_token": access_tok,
         "refresh_token": refresh_tok,
         "expires_at": expires_at,
+        "scope": granted_scope,
         "client_id": flow["client_id"],
         "client_secret": flow.get("client_secret") or "",
         "profile": profile,
@@ -734,6 +744,12 @@ def sign_in_from_local_cli() -> dict[str, Any]:
     now = time.time()
     expires_at = now + int(tok.get("expires_in") or 3600)
     new_refresh = str(tok.get("refresh_token") or refresh_tok).strip()
+    cred_scopes = cred.get("scopes")
+    if isinstance(cred_scopes, list):
+        fallback_scope = " ".join(str(s).strip() for s in cred_scopes if s)
+    else:
+        fallback_scope = str(cred.get("scope") or "").strip()
+    granted_scope = str(tok.get("scope") or fallback_scope).strip()
     profile = _fetch_userinfo(
         access_tok,
         fallback={"email": "local-google-user", "name": "Google Cloud User", "picture": "", "hd": ""},
@@ -746,6 +762,7 @@ def sign_in_from_local_cli() -> dict[str, Any]:
         "access_token": access_tok,
         "refresh_token": new_refresh,
         "expires_at": expires_at,
+        "scope": granted_scope,
         "client_id": client_id,
         "client_secret": client_secret,
         "profile": profile,
@@ -806,6 +823,8 @@ def access_token(*, force_refresh: bool = False) -> str:
                 session["expires_at"] = now + int(body.get("expires_in") or 3600)
                 if body.get("refresh_token"):
                     session["refresh_token"] = str(body["refresh_token"]).strip()
+                if body.get("scope"):
+                    session["scope"] = str(body["scope"]).strip()
                 session["refreshed_at"] = now
                 _session_store().save(session)
                 _last_error.clear()
@@ -965,11 +984,168 @@ def account_dict() -> dict[str, Any] | None:
         "requires_project": source not in ("antigravity_cli", "claude_cli"),
         "project_id": project_id,
         "location": location,
+        "language": str(prefs().get("language") or ""),
+    }
+
+
+def get_oauth_client_config() -> tuple[str, str]:
+    """Return configured Google OAuth (client_id, client_secret)."""
+    raw = _raw_config()
+    return raw["client_id"], raw["client_secret"]
+
+
+def has_drive_scope() -> bool:
+    """Return True when the active Google OAuth/ADC session has the Google Drive drive.file scope."""
+    session = _session_store().load()
+    if not session:
+        return False
+    source = str(session.get("source") or "")
+    if source in ("claude_cli", "antigravity_cli") and not (
+        session.get("access_token") or session.get("refresh_token")
+    ):
+        return False
+    raw_scope = str(session.get("scope") or "").strip()
+    if not raw_scope:
+        return False
+    scopes = set(raw_scope.split())
+    return DRIVE_FILE_SCOPE in scopes or "https://www.googleapis.com/auth/drive" in scopes
+
+
+def get_drive_access_token() -> tuple[str | None, str | None]:
+    """Return (access_token, None) for Google Drive API v3, or (None, reason)."""
+    if not signed_in():
+        return None, "Sign in with Google in Settings → Account & AI to use Google Drive Backup."
+    session = _session_store().load() or {}
+    source = str(session.get("source") or "")
+    if source in ("claude_cli", "antigravity_cli") and not (
+        session.get("access_token") or session.get("refresh_token")
+    ):
+        return None, "Google Drive Backup requires signing in with Google OAuth in Settings → Account & AI."
+    if not has_drive_scope():
+        return None, "Google Drive access (drive.file scope) is not granted. Reconnect Google in Settings → Account & AI."
+    tok = access_token()
+    if not tok:
+        reason = str(_last_error.get("message") or "Your Google sign-in expired. Sign in again in Settings → Account & AI.")
+        return None, reason
+    return tok, None
+
+
+def _prefs_path() -> Path:
+    return Path(config.WORKSPACE_DIR) / "ai_account_prefs.json"
+
+
+def prefs() -> dict[str, Any]:
+    if _mem_store is not None:
+        raw = _mem_store.get("__prefs__")
+        return dict(raw) if isinstance(raw, dict) else {}
+    p = _prefs_path()
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def set_prefs(**changes: Any) -> dict[str, Any]:
+    with _lock:
+        current = {**prefs(), **changes}
+        if _mem_store is not None:
+            _mem_store["__prefs__"] = dict(current)
+            return current
+        p = _prefs_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix="ai-prefs-", dir=p.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(current, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            durable.replace(tmp, p)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        return current
+
+
+_LANGUAGE_RE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?")
+
+
+def clean_language(value: Any) -> str | None:
+    """Normalize a BCP-47 language code ('es', 'fr', 'pt-BR') or '' to follow the browser; None if invalid."""
+    if value is None:
+        return None
+    text = str(value).strip().replace("_", "-")
+    if text == "":
+        return ""
+    if not _LANGUAGE_RE.fullmatch(text):
+        return None
+    head, _, tail = text.partition("-")
+    fix = tail.upper() if len(tail) == 2 else tail.title() if len(tail) == 4 and tail.isalpha() else tail
+    return head.lower() + (f"-{fix}" if tail else "")
+
+
+def save_language(language: str) -> dict[str, Any]:
+    """Persist the user's preferred UI language locally."""
+    code = clean_language(language)
+    if code is None:
+        raise GoogleAuthError("bad_language", "That is not a language code.", status=400)
+    set_prefs(language=code)
+    return {"language": code, "synced": False}
+
+
+def mark_first_run_seen() -> dict[str, Any]:
+    set_prefs(first_run_done=True, skipped=True)
+    return status_view()
+
+
+def account_summary() -> dict[str, Any]:
+    """Normalized AI & Google Drive readiness summary used by /api/ai/account and UI."""
+    is_signed_in = signed_in()
+    source = session_source() if is_signed_in else ""
+    cfg = get_config()
+    acct = account_dict() if is_signed_in else None
+    drive_scope = has_drive_scope()
+    drive_ready = bool(
+        is_signed_in
+        and drive_scope
+        and source not in ("claude_cli", "antigravity_cli")
+    )
+    try:
+        from agent_runtime import provider_settings
+        model = str(provider_settings.selection().get("model") or DEFAULT_MODEL)
+    except Exception:  # noqa: BLE001
+        model = DEFAULT_MODEL
+    if not is_signed_in:
+        provider = ""
+    elif source == "claude_cli":
+        provider = "claude"
+    else:
+        provider = "google"
+    return {
+        "available": True,
+        "required": False,
+        "signed_in": is_signed_in,
+        "state": "signed_in" if is_signed_in else "signed_out",
+        "provider": provider,
+        "source": source,
+        "email": str((acct or {}).get("email") or ""),
+        "name": str((acct or {}).get("name") or ""),
+        "cloud_project": cfg["project_id"],
+        "location": cfg["location"],
+        "model": model,
+        "vision_ready": bool(ready()),
+        "drive_backup_ready": drive_ready,
+        "drive_scope_granted": drive_scope,
+        "language": str(prefs().get("language") or ""),
+        "first_run": False,
+        "skipped": True,
+        "profile": acct,
     }
 
 
 def status_view(*, refresh: bool = False) -> dict[str, Any]:
-    """Account status payload shaped compatibly with ka_account.status_view()."""
+    """Account status payload for GET /api/account."""
     if refresh and signed_in():
         tok = access_token()
         if tok:
@@ -991,19 +1167,32 @@ def status_view(*, refresh: bool = False) -> dict[str, Any]:
     source = session_source() if is_signed_in else ""
     cached_projects = list((session or {}).get("projects") or [])
     profile = account_dict() if is_signed_in else None
+    drive_scope = has_drive_scope()
+    drive_ready = bool(
+        is_signed_in
+        and drive_scope
+        and source not in ("claude_cli", "antigravity_cli")
+    )
+    vision_ok = bool(ready())
     out: dict[str, Any] = {
         "available": True,
         "state": "signed_in" if is_signed_in else "signed_out",
         "required": False,
         "first_run": False,
         "skipped": True,
+        "language": str(prefs().get("language") or ""),
+        "vision_ready": vision_ok,
+        "drive_backup_ready": drive_ready,
+        "drive_scope_granted": drive_scope,
         "profile": profile,
         "google": {
             **cfg,
-            "ready": ready(),
+            "ready": vision_ok,
             "projects": cached_projects,
             "source": source,
             "requires_project": source not in ("antigravity_cli", "claude_cli"),
+            "drive_scope_granted": drive_scope,
+            "drive_backup_ready": drive_ready,
         },
     }
     if not is_signed_in and _last_error.get("message"):
@@ -1020,3 +1209,7 @@ def forget(*, clear_config: bool = False) -> None:
         _session_store().clear()
         if clear_config:
             _config_store().clear()
+            if _mem_store is not None:
+                _mem_store.pop("__prefs__", None)
+            else:
+                _prefs_path().unlink(missing_ok=True)

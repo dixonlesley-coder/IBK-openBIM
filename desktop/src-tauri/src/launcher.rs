@@ -160,8 +160,7 @@ impl LaunchSpec {
             ("PYTHONUNBUFFERED".into(), "1".into()),
             ("PYTHONUTF8".into(), "1".into()),
             ("PYTHONDONTWRITEBYTECODE".into(), if self.runtime.bundled { "1" } else { "0" }.into()),
-            // The Marketplace opened Dec 1 (owner decision): the Plan Indexer, the Assistant and the Marketplace are on in the
-            // desktop app (backend kentucky_ai.marketplace_open). OTP_MARKETPLACE_OPEN=0 in the shell still closes it.
+            // Keep local features enabled in desktop mode; OTP_MARKETPLACE_OPEN=0 in the shell still closes optional extensions.
             ("OTP_MARKETPLACE_OPEN".into(), marketplace_open_value(std::env::var("OTP_MARKETPLACE_OPEN").ok().as_deref()).into()),
         ];
         for (name, value) in self.secrets.env() {
@@ -248,11 +247,11 @@ impl fmt::Display for LaunchError {
         match self {
             LaunchError::Spawn { python, error, .. } => write!(f, "could not start Python ({}): {error}", python.display()),
             LaunchError::Exited { status, .. } => match status {
-                Some(s) => write!(f, "the OpenTakeoff server stopped during start-up ({s})"),
-                None => write!(f, "the OpenTakeoff server stopped during start-up"),
+                Some(s) => write!(f, "the IBK-openBIM server stopped during start-up ({s})"),
+                None => write!(f, "the IBK-openBIM server stopped during start-up"),
             },
-            LaunchError::PortTimeout { .. } => write!(f, "the OpenTakeoff server did not report its port in time"),
-            LaunchError::HealthTimeout { port, .. } => write!(f, "the OpenTakeoff server on port {port} did not become healthy in time"),
+            LaunchError::PortTimeout { .. } => write!(f, "the IBK-openBIM server did not report its port in time"),
+            LaunchError::HealthTimeout { port, .. } => write!(f, "the IBK-openBIM server on port {port} did not become healthy in time"),
             LaunchError::Log(e, path) => write!(f, "could not write the server log {}: {e}", path.display()),
         }
     }

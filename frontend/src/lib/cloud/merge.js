@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
+// Copied from upstream OpenTakeoff (web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
 // Shape-level three-way merge (#313) — the conflict resolver that replaces
 // uniform remote-wins WHEN a common ancestor is known. Pure function of
 // (base, local, remote): no DOM, no store, no clock reads — every input that

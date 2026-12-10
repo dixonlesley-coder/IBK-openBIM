@@ -13,12 +13,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import ai_features
 import claude
 import cli_auth_bridge
 import google_ai_account
-import ka_account
-import kentucky_ai
-import kentucky_link
 import llm
 import main
 from agent_runtime import provider_settings, vertex_provider
@@ -35,7 +33,6 @@ def _write_exec(path: Path, body: str) -> Path:
 
 @pytest.fixture
 def cli_env(monkeypatch, tmp_path):
-    monkeypatch.setenv("OTP_GOOGLE_AI", "1")
     monkeypatch.setenv("OTP_LOCAL", "1")
     monkeypatch.setenv("OTP_SECRET_KEY", "test-cli-browser-auth-secret-key")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -55,23 +52,12 @@ def cli_env(monkeypatch, tmp_path):
     google_ai_account.set_memory_only_for_tests(mem)
     google_ai_account.forget(clear_config=True)
     cli_auth_bridge.clear_probe_cache()
-    llm._kentucky_client.cache_clear()
-
-    def _forbid_ka(*_a, **_kw):
-        raise AssertionError("Kentucky AI should never be called when OTP_GOOGLE_AI=1")
-
-    monkeypatch.setattr(kentucky_link, "extensions", _forbid_ka)
-    monkeypatch.setattr(kentucky_link, "rows", _forbid_ka)
-    monkeypatch.setattr(ka_account, "begin", _forbid_ka)
-    monkeypatch.setattr(ka_account, "status_view", _forbid_ka)
-    monkeypatch.setattr(kentucky_ai.httpx, "request", _forbid_ka)
 
     yield tmp_path
 
     google_ai_account.forget(clear_config=True)
     google_ai_account.set_memory_only_for_tests(None)
     cli_auth_bridge.clear_probe_cache()
-    llm._kentucky_client.cache_clear()
 
 
 @pytest.fixture
@@ -183,7 +169,7 @@ sys.exit(1)
     assert body["account"]["google"]["ready"] is True
     assert body["account"]["google"]["project_id"] == ""
     assert google_ai_account.ready() is True
-    assert kentucky_ai.has("hosted_models") is True
+    assert ai_features.has("hosted_models") is True
     assert provider_settings.status()["label"] == "Google Gemini (Browser Sign-In)"
     assert isinstance(claude.get_client(), CliProviderClient)
 
@@ -313,7 +299,7 @@ sys.exit(1)
     assert seen_env_file.read_text() == ""
     assert provider_settings.selection()["model"] == "claude-sonnet-4-5@20250929"
     assert provider_settings.status()["label"] == "Claude (Browser Sign-In)"
-    assert provider_settings.kentucky_credential() == ("cli:claude_cli", "claude_cli")
+    assert google_ai_account.session_source() == "claude_cli"
     assert isinstance(claude.get_client(), CliProviderClient)
 
     # Now sign out and test pending `claude auth login` + code submission

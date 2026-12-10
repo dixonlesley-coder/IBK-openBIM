@@ -97,7 +97,7 @@ def test_a_refused_request_is_not_called_an_outage():
     # the canonical refusal code and words (flooring 675579b2), with its status; the body's text is never shown
     assert code == "error" and "refused this model request (400)" in msg and "secret" not in msg
     assert chat_runtime.classify_error(failure(429, {}))[0] == "rate_limited"
-    assert chat_runtime.classify_error(failure(500, {}))[0] == "service_error"   # QA 2026-11-30: "Kentucky AI had a problem, try again"
+    assert chat_runtime.classify_error(failure(500, {}))[0] == "service_error"
 
 
 

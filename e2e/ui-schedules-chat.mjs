@@ -18,8 +18,8 @@ const browser = await chromium.launch({ executablePath: process.env.OTP_CHROMIUM
 const context = await browser.newContext({ storageState: path.join(root, 'session.json'), viewport: { width: 1600, height: 1000 } });
 await context.addInitScript(() => localStorage.setItem('spline_tour_seen', '1'));
 const page = await context.newPage(), errors = [], checks = [];
-// Schedules open only for a company that added the Plan Indexer on Kentucky AI: this run is one
-await context.route('**/api/ka/account', r => r.fulfill({ json: { signed_in: true, account: { email: 'estimator@example.invalid', name: 'E2E Estimator', company: 'Example Co' }, features: { plan_indexer: true, hosted_models: false, mail_ingestion: false, teams: false }, error: null, sign_in_url:'/marketplace', add_urls: {} } }));
+// Stub /api/ai/account with Plan Indexer enabled
+await context.route('**/api/ai/account', r => r.fulfill({ json: { signed_in: true, account: { email: 'estimator@example.invalid', name: 'E2E Estimator', company: 'Example Co' }, features: { plan_indexer: true, hosted_models: false, mail_ingestion: false, teams: false }, error: null } }));
 page.on('pageerror', e => errors.push(e.message)); page.setDefaultTimeout(20000);
 const canvasUrl = `${base}/projects/${pid}/canvas`;
 const schedules = page.getByRole('complementary', { name: 'Schedules', exact: true });
@@ -73,8 +73,8 @@ try {
 
   // ── one right-side panel at a time: opening the assistant closes Schedules, like tabs (lib/rightDock.js, owner
   // November 6: "it should open one at a time"; the earlier rule floated the second panel over the drawing) ──
-  // the assistant runs on Kentucky AI models: the account says it has them (re-read when the panel opens)
-  await page.route('**/api/ka/account', r => r.fulfill({ json: {signed_in:true,account:{email:'owner@example.invalid',name:'Fictional Owner',company:'Fictional Flooring',company_id:'fictional-co',can_add_features:true},features:{plan_indexer:true,hosted_models:true,mail_ingestion:false,teams:false},error:null,can_add_features:true,teams:null,sign_in_url:'/marketplace',add_urls:{}} }));
+  // the assistant runs on configured AI models (re-read when the panel opens)
+  await page.route('**/api/ai/account', r => r.fulfill({ json: { signed_in: true, account: { email: 'owner@example.invalid', name: 'Fictional Owner', company: 'Fictional Flooring', company_id: 'fictional-co', can_add_features: true }, features: { plan_indexer: true, hosted_models: true, mail_ingestion: false, teams: false }, error: null, can_add_features: true } }));
   await page.keyboard.press('Control+j'); await page.locator('.as-panel').waitFor();
   await schedules.waitFor({ state: 'detached' });
   assert.notEqual(await page.locator('.as-panel').getAttribute('data-floating'), 'true', 'the assistant docks in the place Schedules left');

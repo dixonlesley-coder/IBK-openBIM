@@ -3,8 +3,8 @@
 
 export const WIKI = [
   {
-    key: "index", title: "OpenTakeoff knowledge index",
-    text: `# OpenTakeoff knowledge index
+    key: "index", title: "IBK-openBIM knowledge index",
+    text: `# IBK-openBIM knowledge index
 
 Read the page that answers the current question.
 
@@ -13,7 +13,7 @@ Read the page that answers the current question.
 | How does a takeoff go, start to bid? | \`takeoff://wiki/workflow\` |
 | What will the app refuse, and what do I do then? | \`takeoff://wiki/guards\` |
 | Which coordinates do the tools use? | \`takeoff://wiki/coordinates\` |
-| What do Kentucky AI models and the Plan Indexer cost, and who can add them? | \`takeoff://wiki/kentucky-ai\` |
+| How do AI sign-in, vision features, and local indexing work? | \`takeoff://wiki/ai\` |
 | Which tools exist, in which stage? | \`takeoff://wiki/tool-index\` |
 
 Browse a project before measuring: \`takeoff://projects\` → \`takeoff://project/{project_id}/sheets\` →
@@ -81,26 +81,14 @@ displayed (\`verts_norm\`, \`crop\`, \`region\`: 0..1, origin top-left, y down) 
 image's pixel (x, y) maps to (x / width_px, y / height_px).`,
   },
   {
-    key: "kentucky-ai", title: "Kentucky AI from this server",
-    text: `# Kentucky AI
+    key: "ai", title: "AI sign-in and built-in vision features",
+    text: `# AI features in IBK-openBIM
 
-- Your own AI agent runs on your own subscription; OpenTakeoff charges nothing for that LLM. The app never takes
+- Your own AI agent runs on your own subscription; IBK-openBIM charges nothing for that LLM. The app never takes
   your AI key.
-- **The company's Kentucky AI tools come from its Kentucky AI account** and update by themselves: one per model in
-  My models (\`<model>_predict\`, \`_job\`, \`_batch\`), the Plan Indexer (\`plan_indexer_submit\`, \`_status\`,
-  \`_result\`) once the company added it, \`list_models\` and \`usage\`. \`list_kentucky_tools\` shows them with each
-  model's price per call. They are billed per use to your company, as in the app. There is no free indexing: anything
-  that reads plan content automatically is the Plan Indexer.
-- A model tool that takes an \`image\` also takes \`sheet_image\` {project_id, sheet_id, crop} (the app renders the
-  sheet) or \`image_path\` (a file on this computer); one that takes a \`pdf\` also takes \`pdf_path\`.
-- **The owner's spend control applies here too.** A model priced above what the company's owner lets an agent spend
-  without asking (default $0) answers \`needs_confirmation\` with a quote and runs nothing. Tell the person the price;
-  only after their yes, call the same tool again with the same arguments and \`confirmed: true\`. With the app closed
-  the owner's setting cannot be read, so every priced call is confirmed first.
-- Every member may use what the company added. Only someone who can add paid features adds a model or the Plan
-  Indexer, on the Marketplace page (\`page_url\`); these tools never add or buy anything.
-- Credential: a pasted Marketplace key (\`OPENTAKEOFF_KA_KEY\`), else the app's sign-in, else
-  \`kentucky_sign_in\`. \`kentucky_status\` says which is in use. A 402/403 says whom to ask to add the model.`,
+- Built-in multimodal vision features (sheet views, price list reading, door/window/wall/room detection) and Google Drive
+  backup run directly through the user's own Google Gemini (Vertex AI) or Claude sign-in configured in **Settings → Account & AI**.
+- Plan indexing and specification indexing run locally on this computer with no external paid platform or usage billing.`,
   },
 ];
 

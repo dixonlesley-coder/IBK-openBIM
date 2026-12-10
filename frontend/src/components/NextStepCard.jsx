@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/components/NextStepCard.jsx @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Adapted to Premium's server-index states and sheet-gallery navigation.
 import React from 'react';
 import { tx } from "../i18n/index.js";

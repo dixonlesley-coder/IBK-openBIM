@@ -1,11 +1,9 @@
 """The model read of one job message, for the messages the deterministic reader is not sure of.
 
-It runs on the company's Kentucky AI models through the gateway's Chat Completions route
-(``/api/ka/v1/chat/completions``, kentucky_ai.call with the company's models; billed as model use): one call, JSON out,
-the message trimmed to what decides (subject, sender, the new part and the forwarded original, attachment names and
-short attachment text) and the few jobs it might belong to. ``complete`` is replaceable (the evaluation points it at a
-stand-in endpoint). The answer is checked like any model output: a job id must be one of the candidates, every value
-must appear in the message, dates go through mail_ingest.when.
+Runs via the active Claude / Gemini client (``claude.get_client()``): one call, JSON out, the message trimmed to what
+decides and the few candidate jobs. ``complete`` is replaceable (the evaluation points it at a stand-in endpoint).
+The answer is checked like any model output: a job id must be one of the candidates, every value must appear in the
+message, dates go through mail_ingest.when.
 """
 from __future__ import annotations
 
@@ -15,24 +13,25 @@ import re
 from mail_ingest import when
 from mail_ingest.text import View
 
-MEASURED = "deepseek"              # the model family the evaluation measured (docs/mail-ingestion/REPORT.md)
+MEASURED = "deepseek"
 
 
 def model() -> str:
-    """The company's model for this read: the measured family when its My models has it, else the app's light model."""
+    """The configured model for job-mail reading."""
     import os
     if os.getenv("OTP_MAIL_INGEST_MODEL"):
         return os.environ["OTP_MAIL_INGEST_MODEL"]
     try:
-        import kentucky_link
-        ids = [str(r.get("id")) for r in kentucky_link.rows() if r.get("kind") != "extension" and r.get("id")]
-        hit = next((i for i in ids if MEASURED in i.lower() and "reason" not in i.lower()), "")
-        if hit:
-            return hit
-    except Exception:  # noqa: BLE001 - no model list: the light model
+        from agent_runtime import provider_settings
+        m = str(provider_settings.selection().get("model") or "").strip()
+        if m:
+            return m
+    except Exception:  # noqa: BLE001
         pass
     import claude
     return claude.MODEL_LIGHT
+
+
 MAX_TOKENS = 700
 
 SYSTEM = """You file email for a construction subcontractor's estimating team. Read one message and answer JSON only:
@@ -88,14 +87,17 @@ def prompt(v: View, candidates: list[dict]) -> str:
 
 
 def complete(system: str, user: str) -> str:
-    """The gateway call (in the app): Kentucky AI Chat Completions on the company's models."""
-    import kentucky_ai
-    r = kentucky_ai.call("hosted_models", "POST", "/v1/chat/completions", timeout=60, json_body={
-        "model": model(), "max_tokens": MAX_TOKENS, "temperature": 0, "response_format": {"type": "json_object"},
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
-    if r.status_code != 200:
-        raise kentucky_ai.PaidServiceError(f"Kentucky AI answered {r.status_code}")
-    return ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    """Call the active Claude/Gemini client directly."""
+    import ai_features
+    client, default_model = ai_features.require_ai_client("mail_ingestion")
+    chosen = model() or default_model
+    resp = client.messages.create(
+        model=chosen,
+        max_tokens=MAX_TOKENS,
+        system=system,
+        messages=[{"role": "user", "content": user}],
+    )
+    return ai_features._extract_response_text(resp)
 
 
 def _when(obj, v: View, state: str, city: str, zone_hint: str | None):

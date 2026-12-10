@@ -7,8 +7,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { AddFeatureAction } from "../PaidFeatureLocked.jsx";
-import { AddCardButton, AskOwnerButton } from "../AddCardCard.jsx";
-import { useBilling } from "../../lib/billing.js";
 import { attachRefusal, b64Bytes, MAX_IMAGES, MAX_PDF_BYTES } from "../../lib/assistantFrame.js";
 import { routeComposerFile } from "../../lib/assistantIntake.js";
 import { api } from "../../api.js";
@@ -41,8 +39,7 @@ const join = (...parts) => parts.map((p) => (p || "").trim()).filter(Boolean).jo
 
 const Composer = forwardRef(function Composer({ busy, disabled: offline, noKey = null, placeholder, onSend, onStop, onNotice, onAttachmentsChange, holdVoice, speaking, dropping,
   getMentionSources, onEditLast, editing, onCancelEdit, onPlanFiles = null }, ref) {
-  // Without Kentucky AI models nothing can be answered: the composer is off and Send becomes the way to add them (audit
-  // #58), instead of a send that fails with a red card and a 503. noKey = { signedOut } when the account has no hosted models.
+  // Without Google Gemini or Claude sign-in, the composer prompts to sign in / select a project instead of sending.
   const disabled = !!offline || !!noKey;
   const [text, setText] = useState("");
   // @ mentions and / commands (lib/composerTokens.js): the token under the caret, its options, the highlighted one
@@ -399,9 +396,7 @@ const Composer = forwardRef(function Composer({ busy, disabled: offline, noKey =
         {handsFree && <button type="button" className="as-status-pill" onClick={toggleHandsFree} title={tx("Hands-free: talk, pause, and it sends. Click to stop.")}>
           <span className="as-rec-dot" />{" "}{tx("Hands-free on · Stop")}</button>}
         <span className="as-toolbar-gap" />
-        {noKey?.needsCard ? (
-          <CardAction />
-        ) : noKey ? (
+        {noKey ? (
           <AddFeatureAction feature="hosted_models" className="as-send-key" label={noKey.signedOut ? tx("Sign in with Google") : tx("Choose Google Cloud project")} />
         ) : busy ? (
           <button type="button" className="as-send as-send-stop" onClick={onStop} aria-label={tx("Stop")} title={tx("Stop")}>{Ico.stop(14)}{" "}{tx("Stop")}</button>
@@ -412,14 +407,5 @@ const Composer = forwardRef(function Composer({ busy, disabled: offline, noKey =
     </div>
   );
 });
-
-// Send's place while no card is on file. A teammate who may not add the card asks the owner instead (e2e 2026-12-02: a
-// member was offered "Add a card"); billing is asked only here, where a card is missing.
-function CardAction() {
-  const billing = useBilling();
-  return billing?.can_add === false
-    ? <AskOwnerButton kind="assistant" ownerName={billing.owner_name} className="as-send-key" />
-    : <AddCardButton className="as-send-key" />;
-}
 
 export default Composer;

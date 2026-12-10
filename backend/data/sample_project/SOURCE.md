@@ -23,11 +23,9 @@ City of Porterville, under a permit there.
 
 ## Its index
 
-`index-result.json.gz` is the Plan Indexer's answer for this file (`kentucky.indexer.result.v1`): the Kentucky AI Plan
-Indexer service run once on the PDF above (`POST /v1/jobs`, `kind=drawings`; 40 native pages, every step ok), its result
-kept as returned except the `job` block, cut to its id, kind, outcome, steps and page counts. The sample project
-(`backend/modules/demo_tour.py`) stores it as an indexed set would be, so the sample opens indexed with nothing sent and
-nothing billed. Re-run it the same way when the result format changes.
+`index-result.json.gz` is the pre-built plan index result for this file (40 native pages, every step ok), shipped
+with the sample project (`backend/modules/demo_tour.py`) so the sample opens indexed immediately with nothing sent.
+Re-generate it with the local plan indexer when the result format changes.
 
 The sample's hand-entered sheet names (`demo_tour.SHEET_NAMES`) cover the 18 sheets whose numbers this index did not
 read (A3-101, T24-301 and the like); its recorded Assistant answers are the finish, door and window schedules as the

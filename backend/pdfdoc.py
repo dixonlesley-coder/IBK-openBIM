@@ -1,7 +1,7 @@
 """Backend PDF boundary. Geometry uses the saved, legacy top-left page frames.
 
 The word-device helpers below are adapted from OpenTakeoff's pdfiumtext.py.
-Copyright 2026 Kentucky AI and contributors. Licensed under Apache-2.0;
+Copyright 2026 OpenTakeoff contributors. Licensed under Apache-2.0;
 see docs/licenses/opentakeoff-APACHE-2.0.txt and THIRD-PARTY-NOTICES.md.
 """
 from __future__ import annotations

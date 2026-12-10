@@ -124,7 +124,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(claude, "hosted_url", lambda: "")      # no control plane: only the mailbox can send
     monkeypatch.setattr(inbox, "triage", lambda mid: None)       # the assistant's read is tested elsewhere
     from conftest import fake_job_mail
-    fake_job_mail(monkeypatch)                                   # the Kentucky AI job-mail filter, decided here
+    fake_job_mail(monkeypatch)                                   # the job-mail filter, decided here
     fake = FakeGmail()
     monkeypatch.setattr(mhttp, "TRANSPORT", httpx.MockTransport(fake))
     first_syncs = []

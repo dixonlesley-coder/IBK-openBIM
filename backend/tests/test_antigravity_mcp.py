@@ -288,7 +288,6 @@ def test_antigravity_route_refuses_agent_token(ws, monkeypatch):
 
 @pytest.mark.ka_signed_out_mcp
 def test_connectors_account_refusal_respects_google_ai_account(monkeypatch):
-    monkeypatch.setenv("OTP_GOOGLE_AI", "1")
     monkeypatch.delenv("OTP_REQUIRE_SIGN_IN", raising=False)
     monkeypatch.setattr(google_ai_account, "signed_in", lambda: False)
     assert connectors.account_refusal() is None

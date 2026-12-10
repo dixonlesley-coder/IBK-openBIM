@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """CI guard: the Plan Indexer's own code stays out of this repository (owner, 2026-11-24).
 
-The app reaches paid services only through their APIs: the Plan Indexer through ``backend/plan_indexer_client.py`` and
-``backend/served_reading.py`` (``kentucky_ai.call``), Kentucky AI models through ``llm.kentucky_client``, Teams through
+The app runs plan indexing locally (`backend/local_plan_indexer.py`) and reaches AI features through
+``backend/ai_features.py``. The legacy proprietary readers (the former test stand-in ``backend/indexer_standin``, the
 the relay (``teams_sync.py``). The Plan Indexer's readers (the former test stand-in ``backend/indexer_standin``, the
 private page readers, the reading engines and their tests and tools) were removed; ``scripts/paid_code_removed.txt``
 lists them. This check fails when

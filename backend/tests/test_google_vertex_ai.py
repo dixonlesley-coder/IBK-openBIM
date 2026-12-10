@@ -1,14 +1,12 @@
 """End-to-end tests for Google Sign-In + Google Cloud Vertex AI (Gemini & Claude).
 
-Runs with ``OTP_GOOGLE_AI=1`` and verifies:
-- Zero network calls or references to ``kentucky-ai.com``
-- Google OAuth PKCE start + ``/auth/callback`` exchange + userinfo + GCP project auto-discovery
+Verifies:
+- Google OAuth PKCE start + ``/auth/callback`` exchange + userinfo + GCP project auto-discovery + Drive scope
 - 1-click local ``gcloud`` ADC & Gemini CLI sign-in
-- ``/api/ka/account`` unlocking ``hosted_models`` & ``mail_ingestion`` once signed in + project configured
+- ``/api/ai/account``, ``/api/ai/extensions``, ``/api/ai/added-models`` readiness
 - Switching between Gemini (``gemini-2.5-pro``) and Claude (``claude-sonnet-4-5@20250929``) via ``PUT /api/settings/assistant-provider``
 - Full ``llm.complete``, streaming ``.messages.stream``, and multi-turn ``tool_use``/``tool_result`` with
   Gemini ``thoughtSignature`` preservation and Vertex Claude ``rawPredict`` / ``streamRawPredict`` SSE
-- Auxiliary Kentucky AI detectors & readers disabled cleanly
 """
 from __future__ import annotations
 
@@ -21,26 +19,17 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import ai_features
 import claude
-import door_detect
-import floor_model
 import google_ai_account
-import ka_account
-import kentucky_ai
-import kentucky_link
 import llm
 import main
-import plan_models
-import price_list_reader
-import views_vlm
 from agent_core import loop as agent_loop
 from agent_runtime import provider_settings, vertex_provider
-from mailboxes import oauth as mailbox_oauth
 
 
 @pytest.fixture
 def google_env(monkeypatch, tmp_path):
-    monkeypatch.setenv("OTP_GOOGLE_AI", "1")
     monkeypatch.setenv("OTP_LOCAL", "1")
     monkeypatch.setenv("OTP_SECRET_KEY", "test-google-vertex-secret-key-1234")
     monkeypatch.setenv("HOME", str(tmp_path / "empty_home"))
@@ -57,23 +46,11 @@ def google_env(monkeypatch, tmp_path):
     mem: dict = {}
     google_ai_account.set_memory_only_for_tests(mem)
     google_ai_account.forget(clear_config=True)
-    llm._kentucky_client.cache_clear()
-
-    # Guard: nothing in Google AI mode may ever call Kentucky AI endpoints.
-    def _forbid_ka(*_a, **_kw):
-        raise AssertionError("Kentucky AI should never be called when OTP_GOOGLE_AI=1")
-
-    monkeypatch.setattr(kentucky_link, "extensions", _forbid_ka)
-    monkeypatch.setattr(kentucky_link, "rows", _forbid_ka)
-    monkeypatch.setattr(ka_account, "begin", _forbid_ka)
-    monkeypatch.setattr(ka_account, "status_view", _forbid_ka)
-    monkeypatch.setattr(kentucky_ai.httpx, "request", _forbid_ka)
 
     yield tmp_path
 
     google_ai_account.forget(clear_config=True)
     google_ai_account.set_memory_only_for_tests(None)
-    llm._kentucky_client.cache_clear()
 
 
 @pytest.fixture
@@ -188,14 +165,17 @@ def test_google_oauth_pkce_flow_and_project_discovery(client, monkeypatch):
     assert "goog-at-initial" not in json.dumps(acct)
     assert "goog-rt-initial" not in json.dumps(acct)
 
-    # Project discovery & refresh & marketplace
+    # Project discovery & refresh & AI extensions
     projs = client.get("/api/account/google/projects").json()["projects"]
     assert [p["project_id"] for p in projs] == ["acme-vertex-prod", "acme-vertex-dev"]
-    refreshed = client.post("/api/kentucky/refresh").json()
+    refreshed = client.get("/api/account?refresh=true").json()
     assert refreshed["state"] == "signed_in"
-    mkt = client.get("/api/marketplace").json()
-    assert mkt["signed_in"] is True and mkt["can_add_paid"] is True and mkt["extensions"] == []
-    assert any(m["id"] == "claude-sonnet-4-5@20250929" for m in mkt["models"])
+    assert google_ai_account.has_drive_scope() is True
+    assert google_ai_account.get_drive_access_token()[0] == "goog-at-initial"
+    ext = client.get("/api/ai/extensions").json()
+    assert ext["signed_in"] is True and ext["vision_ready"] is True and ext["drive_backup_ready"] is True
+    models_res = client.get("/api/ai/added-models").json()
+    assert models_res["vision_ready"] is True and models_res["added"]["doors"] is True
 
     # Sign out revokes and clears
     out = client.post("/api/account/signout").json()
@@ -253,21 +233,19 @@ def test_local_cli_signin_gcloud_adc_and_gemini_cli(client, google_env, monkeypa
     assert b2["google"]["project_id"] == "proj-gemini"
 
 
-def test_ka_account_feature_flags_and_provider_switching(client, google_env, monkeypatch):
-    # Signed out: plan_indexer is local, hosted_models & mail_ingestion locked until Google Sign-In + project
-    ka = client.get("/api/ka/account").json()
-    assert ka["signed_in"] is False
-    assert ka["sign_in_url"] == "/settings#account-ai"
-    assert ka["can_add_features"] is True
-    assert ka["features"]["hosted_models"] is False
-    assert ka["features"]["mail_ingestion"] is False
+def test_ai_account_feature_flags_and_provider_switching(client, google_env, monkeypatch):
+    # Signed out: plan_indexer is local, hosted_models & mail_ingestion require Google Sign-In + project
+    acct = client.get("/api/ai/account").json()
+    assert acct["signed_in"] is False
+    assert acct["vision_ready"] is False
+    assert acct["drive_backup_ready"] is False
+    assert ai_features.has("plan_indexer") is True
 
-    with pytest.raises(kentucky_ai.PaidFeatureLocked) as exc_info:
-        kentucky_ai.require("hosted_models")
+    with pytest.raises(ai_features.AiSignInRequired) as exc_info:
+        ai_features.require("hosted_models")
     detail = exc_info.value.detail()
     assert "Sign in with Google" in detail["message"]
     assert detail["sign_in_url"] == "/settings#account-ai"
-    assert detail["can_add_paid"] is True
 
     # Sign in with Google, without a project_id yet -> signed_in=True, ready=False
     google_ai_account.save_config(client_id="cid.apps.googleusercontent.com")
@@ -279,22 +257,24 @@ def test_ka_account_feature_flags_and_provider_switching(client, google_env, mon
     assert google_ai_account.signed_in() is True
     assert google_ai_account.ready() is False
     assert "Select your Google Cloud project" in claude.no_ai_message()
-    ka2 = client.get("/api/ka/account").json()
-    assert ka2["signed_in"] is True
-    assert ka2["features"]["hosted_models"] is False
+    acct2 = client.get("/api/ai/account").json()
+    assert acct2["signed_in"] is True
+    assert acct2["vision_ready"] is False
 
     # Configure project_id -> hosted_models & mail_ingestion unlock
     client.put("/api/account/google/config", json={"project_id": "my-vertex-project", "location": "global"})
-    ka3 = client.get("/api/ka/account").json()
-    assert ka3["features"]["hosted_models"] is True
-    assert ka3["features"]["mail_ingestion"] is True
+    acct3 = client.get("/api/ai/account").json()
+    assert acct3["vision_ready"] is True
+    assert acct3["drive_backup_ready"] is True
+    assert ai_features.has("hosted_models") is True
+    assert ai_features.has("mail_ingestion") is True
     assert claude.account_choice() == "google_vertex"
     assert claude.is_configured() is True
 
-    # Legacy assistant_provider.json ("claude-sonnet-5-5") maps cleanly to gemini-2.5-flash and isn't wiped
-    provider_settings._path().write_text(json.dumps({"version": 3, "provider": "kentucky", "model": "claude-sonnet-5-5"}))
+    # Legacy assistant_provider.json maps cleanly to gemini-2.5-flash
+    provider_settings._path().write_text(json.dumps({"version": 3, "provider": "legacy_gateway", "model": "claude-sonnet-5-5"}))
     assert provider_settings.selection() == {"provider": "google_vertex", "model": "gemini-2.5-flash"}
-    assert provider_settings.clear_legacy_ai_keys() == []
+    assert provider_settings.clear_legacy_ai_keys() == ["provider_choice"]
 
     # Reject API keys with 409
     bad = client.put("/api/settings/assistant-provider", json={"provider": "google_vertex", "key": "AIzaFakeKey"})
@@ -532,16 +512,8 @@ def test_vertex_claude_raw_predict_and_streaming_sse(client, google_env, monkeyp
     assert final.usage.input_tokens == 15 and final.usage.output_tokens == 9
 
 
-def test_auxiliary_kentucky_detectors_and_prompt_disabled(google_env):
-    with pytest.raises(price_list_reader.Unreachable, match="local OCR active"):
-        price_list_reader.read(b"%PDF-1.7", ".pdf", 5)
-    assert views_vlm.settings() == ("", "", False)
-    assert floor_model.mode() == "off"
-    assert door_detect.mode() == "off"
-    assert door_detect.status()["available"] is False
-    assert plan_models.catalogue_models() == {}
-    assert plan_models.status("windows")["reason"] == "off"
-    assert mailbox_oauth.brokered("gmail") is False
+def test_system_prompt_has_no_legacy_platform_copy(google_env):
     prompt = agent_loop.system_prompt()
     assert "Google Cloud Vertex AI" in prompt
-    assert "Kentucky AI" not in prompt and "Marketplace" not in prompt
+    assert "Marketplace" not in prompt
+    assert "Plan Indexer" in prompt

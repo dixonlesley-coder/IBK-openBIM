@@ -195,7 +195,7 @@ export default function Login({ onClose }) {
         </div>
         <p className="pf-auth-lede"><Tx k={"<0>Takeoff, estimate and propose in one workspace.</0>Measure the real drawings for every trade you bid, price from your own library, and send a proposal your GC can read."} c={[<b />]} /></p>
       </DraftingGrid>
-      <footer className="pf-auth-foot"><span>© {new Date().getFullYear()} Kentucky AI</span><a href={prod.terms_url || "/terms"} target="_blank" rel="noreferrer">{tx("Terms of Service")}</a></footer>
+      <footer className="pf-auth-foot"><span>© {new Date().getFullYear()} {prod.name}</span><a href={prod.terms_url || "/terms"} target="_blank" rel="noreferrer">{tx("Terms of Service")}</a></footer>
     </div>
   );
 }

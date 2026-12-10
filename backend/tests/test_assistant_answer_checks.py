@@ -22,8 +22,8 @@ def test_the_demo_ceiling_says_so_instead_of_trial_ended():
 
 
 
-def test_the_companys_spending_limit_is_said_in_kentucky_ais_words_not_trial_ended():
-    """Platform e2e 2026-11-24: the company's own monthly limit on Kentucky AI read "the trial has ended ... Upgrade"."""
+def test_the_companys_spending_limit_is_said_in_providers_words_not_trial_ended():
+    """Monthly spending limit messages keep the provider's words instead of 'trial has ended'."""
     err = type("APIStatusError", (Exception,), {})("402")
     msg = "This would go over your monthly limit of $25.00: $43.57 is already used or set aside this month."
     err.status_code, err.body = 402, {"error": {"type": "insufficient_quota", "code": "spend_limit", "message": msg}}

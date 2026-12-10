@@ -510,24 +510,21 @@ export function historyFrom(turns, max = 6) {
     .flatMap((t) => [{ role: "user", content: t.ask || "(sent a screenshot)" }, { role: "assistant", content: t.reply }]);
 }
 
-// What each failure looks like in the panel. Every one has a next step (audit #59): retry, add Kentucky AI models
-// (`addModels`), the Kentucky AI account in Settings (`settings`), or
+// What each failure looks like in the panel. Every one has a next step (audit #59): retry, AI sign-in
+// (`addModels`), Account & AI in Settings (`settings`), or
 // `review` — open the canvas where anything already done is waiting — when running it again could repeat work.
 export const ERROR_TEXT = {
   // also a drawing image a step returned to a model that reads text only (full stack 2026-11-21: DeepSeek); the
   // server's sentence, shown as the detail, says which
   unsupported_capability: { title: tx("This model can't read that"), body: tx("The model can't read this kind of content (an attachment, or a drawing image a step returned). Nothing was dropped silently and no request was sent."), retry: true },
   incomplete_model_response: { title: tx("The answer was cut off"), body: tx("Nothing from the unfinished part was saved. Anything done before it is on the canvas."), retry: true, review: true },
-  // no_key is the backend's code for "this workspace has no Kentucky AI models"; there is no key of your own to add.
-  // Kentucky AI refused for want of a card (backend chat_runtime): Turn shows the "add a card" card, not a failure
-  card_required: { title: tx("The Assistant runs once a card is on file"), body: tx("Nothing was charged; everything you made is saved.") },
-  no_key: { title: tx("Add Kentucky AI models"), body: tx("The assistant runs on Kentucky AI models, and this account doesn't have them yet."), addModels: true },
-  key_rejected: { title: tx("Kentucky AI refused this account"), body: tx("Kentucky AI refused the sign-in. Sign in again in Settings › Account & AI."), settings: true },
-  // the Kentucky AI sign-in ended (a 401) and the platform failing (a 5xx), in words a person acts on (QA 2026-11-30:
-  // both read "Couldn't reach the AI service")
-  signed_out: { title: tx("Your Kentucky AI sign-in ended"), body: tx("Sign in again in Settings › Account & AI. Your work is saved."), settings: true },
-  service_error: { title: tx("Kentucky AI had a problem"), body: tx("Try again in a moment. Your work is saved."), retry: true },
-  rate_limited: { title: tx("Usage limit reached"), body: tx("Your Kentucky AI account hit its usage limit. Wait a minute, then retry."), retry: true },
+  // no_key is the backend's code for "no AI sign-in or project configured"; there is no API key of your own to add.
+  card_required: { title: tx("Sign in with Google or Claude to use the Assistant"), body: tx("Everything you made is saved.") },
+  no_key: { title: tx("Sign in with Google or Claude"), body: tx("The assistant runs on your Google Gemini or Claude account, and none is connected yet."), addModels: true },
+  key_rejected: { title: tx("AI sign-in was refused"), body: tx("Your Google or Claude sign-in was refused. Sign in again in Settings › Account & AI."), settings: true },
+  signed_out: { title: tx("Your AI sign-in ended"), body: tx("Sign in again in Settings › Account & AI. Your work is saved."), settings: true },
+  service_error: { title: tx("The AI service had a problem"), body: tx("Try again in a moment. Your work is saved."), retry: true },
+  rate_limited: { title: tx("Usage limit reached"), body: tx("Your AI account hit its usage limit. Wait a minute, then retry."), retry: true },
   overloaded: { title: tx("AI service busy"), body: tx("The AI service is busy right now. Retry in a moment."), retry: true },
   provider_unreachable: { title: tx("Couldn't reach the AI service"), body: tx("The server couldn't reach the AI service. Retry shortly."), retry: true },
   // The service answered and refused this request (a 4xx): it was reached, so "couldn't reach" would send people to
@@ -541,8 +538,7 @@ export const ERROR_TEXT = {
   turn_conflict: { title: tx("Already sent"), body: tx("This message is already being answered. Nothing new started."), review: true },
   forbidden: { title: tx("Not available on this seat"), body: tx("This seat can't use the assistant on this project. Ask your workspace admin for access.") },
   provider_refused: { title: tx("The AI service refused the connection"), body: tx("Contact support; manual takeoff keeps working.") },
-  // A Kentucky AI paid feature this workspace has not added (402 paid_feature_locked): Settings › AI & data adds it.
-  paid_feature_locked: { title: tx("This needs a Kentucky AI feature"), body: tx("Sign in to Kentucky AI, or add the feature in the Marketplace. Manual takeoff keeps working."), settings: true },
+  paid_feature_locked: { title: tx("Sign in with Google or Claude"), body: tx("Sign in in Settings › Account & AI to use this AI feature. Manual takeoff keeps working."), settings: true },
   error: { title: tx("Something went wrong"), body: tx("The assistant couldn't finish. Anything already suggested is on the canvas."), retry: true, review: true },
 };
 // The friendly body stays (it says what was saved, exactly when it matters); the server's own sentence is added when
@@ -608,7 +604,7 @@ export function currentActivity(steps, setup = null) {
   return setup ? { label: setup.label, elapsed_s: setup.elapsed_s } : null;
 }
 
-// Tools that run a Kentucky AI drawing model. Its service sleeps when nobody uses it, so the first run after a quiet
+// Tools that run an AI vision drawing model. Its service sleeps when nobody uses it, so the first run after a quiet
 // spell waits for it to start (measured 2026-12-02: about 3.5 min cold, about 6 s warm). Past MODEL_SLOW_S the work card
 // says so, instead of a bare timer that reads as a hang.
 export const MODEL_TOOLS = new Set(["find_doors", "floor_model_start", "floor_model_click"]);

@@ -31,12 +31,9 @@ import { api } from "../../api.js";
 import { turnCitations, sameCitationRow } from "../../lib/planEvidence.js";
 import SourcePeek, { usePeek } from "../SourcePeek.jsx";
 import { ChangeSetCard, QuestionCard } from "./ReviewCards.jsx";
-import { AddFeatureAction, SIGNED_OUT_AI } from "../PaidFeatureLocked.jsx";
-import AddCardCard from "../AddCardCard.jsx";
-import { useBilling } from "../../lib/billing.js";
-import { usePaidFeatures } from "../../hooks/useKentuckyExtensions.js";
-import { marketplacePath } from "../../lib/kaAccess.js";
-import { marketplaceOpenNow } from "../../lib/marketplace.js";
+import { AddFeatureAction } from "../PaidFeatureLocked.jsx";
+import { useAiAccount } from "../../hooks/useAiAccount.js";
+import { SETTINGS_AI_PATH } from "../../lib/aiAccess.js";
 import EstimateChangesCard from "../EstimateChangesCard.jsx";
 import { tx } from "../../i18n/index.js";
 import { Tx } from "../../i18n/Tx.jsx";
@@ -194,9 +191,8 @@ function FloorJobCard({ link, onOpenCanvas }) {
     setRetrying(true);
     try { await api.processFloorSheet(link.project_id, link.sheet_id); setAgain((n) => n + 1); }
     catch (e) {
-      if (e?.paidFeature && !marketplaceOpenNow()) toast.warn(tx("That isn't available yet. Connect your own AI agent under Settings › Account & AI."), { key: "floor-locked" });
-      else if (e?.paidFeature) toast.warn(`${e.paidFeature.title || tx("This needs a Kentucky AI feature")}: ${e.paidFeature.message || tx("see it in the Marketplace.")}`,
-        { key: "floor-locked", action: { label: tx("Open the Marketplace"), onClick: () => { window.location.assign(marketplacePath(e.paidFeature.feature || "hosted_models")); } } });
+      if (e?.paidFeature) toast.warn(e.paidFeature.message || tx("Sign in with Google or Claude in Settings › Account & AI to run AI features."),
+        { key: "floor-locked", action: { label: tx("Open Account & AI"), onClick: () => { window.location.assign(SETTINGS_AI_PATH); } } });
       else toast.error(tx("Couldn't start it again: {{plainError}}", { plainError: plainError(e) }), { action: { label: tx("Open the sheet"), onClick: () => onOpenCanvas(link.sheet_id) } });
     }
     finally { setRetrying(false); }
@@ -297,22 +293,8 @@ function offersByScale(offers) {
 
 const REPORT_REASONS = ["Wrong symbol or item", "Wrong scale or quantity", "Missed an area", "Wrong source sheet", "Didn't do what I asked"];
 
-// A question the Assistant refused for want of a card. Once a card is on file the refusal is history: it says so, and the last
-// one offers to ask again, instead of still asking for a card (launch review 2026-12-02).
-function CardRefusal({ isLast, busy, onRetry }) {
-  const billing = useBilling();
-  if (billing?.card_on_file !== true) return <AddCardCard kind="assistant" compact refresh />;
-  return (
-    <div className="as-error as-error-resolved" role="status">
-      <span className="as-error-ico">{Ico.check(16)}</span>
-      <div>
-        <strong>{tx("Card added")}</strong>
-        <p>{tx("This question was asked before the card was on file, so it was not answered. Nothing was charged.")}</p>
-        {isLast && onRetry && <div className="as-error-actions">
-          <button type="button" className="as-btn" onClick={onRetry} disabled={busy}>{Ico.retry(13)}{" "}{tx("Ask again")}</button></div>}
-      </div>
-    </div>
-  );
+function CardRefusal() {
+  return <AddFeatureAction feature="hosted_models" className="as-btn" />;
 }
 
 function Turn({ turn, details, isLast, busy, jobs, onRetry, onChip, onOpenCanvas, onOpenProject, onDownload, onSettings, canSettings, projectId, conversationId, onOpenCitation, who = "", sheetRefs = null }) {
@@ -364,7 +346,7 @@ function Turn({ turn, details, isLast, busy, jobs, onRetry, onChip, onOpenCanvas
   const answerProps = (q) => ({ q, busy: false, onChip: (reply, choice) => choose(q, choice, reply), answered: isAnswered(q),
                                 onAnswered: () => {} });
   const answer = turn.reply || turn.draft;
-  const kaSignedIn = usePaidFeatures().signed_in;
+  const kaSignedIn = useAiAccount().signed_in;
   const err0 = turn.error ? errorView(turn.error) : null;
   const err = err0 && err0.addModels
     ? (!kaSignedIn

@@ -15,7 +15,7 @@ import {
   useBrowserSignIn,
 } from "../lib/browserSignIn.js";
 import { signedInAs } from "../lib/signedInAs.js";
-import { refreshKentuckyExtensions, useKentuckyExtensions } from "../hooks/useKentuckyExtensions.js";
+import { refreshAiAccount, useAiAccount } from "../hooks/useAiAccount.js";
 import { useHostedWorkspace } from "../lib/hostedWorkspace.js";
 import "../styles/account.css";
 import { tx, appLocale } from "../i18n/index.js";
@@ -89,7 +89,7 @@ function BrowserAuthPending({ auth }) {
 }
 
 function AccountCard({ isAdmin, teams }) {
-  const view = useKentuckyExtensions();
+  const view = useAiAccount();
   const hosted = useHostedWorkspace();
   const a = useAccount();
   const [gcfg, setGcfg] = useState(null);
@@ -142,7 +142,7 @@ function AccountCard({ isAdmin, teams }) {
     try {
       await api.googleLocalSignIn();
       await refreshAccount(true);
-      await refreshKentuckyExtensions();
+      await refreshAiAccount();
       await loadGoogle();
       setMsg(tx("Signed in with local Google credentials."));
     } catch (e) { setErr(e.message); }
@@ -154,7 +154,7 @@ function AccountCard({ isAdmin, teams }) {
     try {
       await api.saveGoogleConfig({ project_id: projectId.trim(), location });
       await refreshAccount(true);
-      await refreshKentuckyExtensions();
+      await refreshAiAccount();
       await loadGoogle();
       setMsg(tx("Saved Google Cloud project settings."));
     } catch (e) { setErr(e.message); }
@@ -174,7 +174,7 @@ function AccountCard({ isAdmin, teams }) {
       await api.saveGoogleConfig(body);
       setClientSecret("");
       await refreshAccount(true);
-      await refreshKentuckyExtensions();
+      await refreshAiAccount();
       await loadGoogle();
       setMsg(tx("Saved Google OAuth settings."));
     } catch (e2) { setErr(e2.message); }
@@ -190,8 +190,8 @@ function AccountCard({ isAdmin, teams }) {
       sub={inside
         ? (isClaude
           ? tx("Signed in with Claude. All in-app AI features run through your Claude account.")
-          : tx("Signed in with Google. Gemini and in-app AI features are active with no API keys."))
-        : tx("Sign in with your Google account (for Gemini) or your Claude account directly in your browser — no API keys or manual OAuth Client ID setup needed.")}>
+          : tx("Signed in with Google. Gemini, in-app AI features, and Google Drive Backup scope are active with no API keys."))
+        : tx("Sign in with your Google account (for Gemini and Google Drive Backup) or your Claude account directly in your browser — no API keys or manual OAuth Client ID setup needed.")}>
       {inside ? (<>
         <dl className="aa-kv" data-testid="aa-who">
           <dt>{tx("Signed in as")}</dt><dd>{signedInAs(p)}</dd>
@@ -245,7 +245,7 @@ function AccountCard({ isAdmin, teams }) {
           )}
           <button type="button" className="ot-btn" disabled={busy || !!busyProvider} onClick={async () => {
             setBusy(true); setErr(""); setMsg(""); auth.clearNotice();
-            try { await signOut(); await refreshKentuckyExtensions(); await loadGoogle(); }
+            try { await signOut(); await refreshAiAccount(); await loadGoogle(); }
             catch (e) { setErr(e.message); }
             setBusy(false);
           }}>{tx("Sign out")}</button>
@@ -280,7 +280,7 @@ function AccountCard({ isAdmin, teams }) {
               <label className="ot-label" htmlFor="google-client-id">{tx("Google OAuth Client ID")}</label>
               <input id="google-client-id" className="ot-input" type="text" placeholder="xxxx.apps.googleusercontent.com"
                 value={clientId} onChange={(e) => setClientId(e.target.value)} />
-              <p className="ot-help">{tx("Desktop App OAuth 2.0 Client ID from Google Cloud Console (no API keys used).")}</p>
+              <p className="ot-help">{tx("Desktop App OAuth 2.0 Client ID from Google Cloud Console (no API keys used; includes Google Drive Backup permission).")}</p>
             </div>
             <div className="ot-field">
               <label className="ot-label" htmlFor="google-client-secret">{tx("Google OAuth Client Secret")} <span className="ot-opt">{tx("optional")}</span></label>
@@ -320,7 +320,7 @@ function AccountCard({ isAdmin, teams }) {
 
 function AiModel({ isAdmin }) {
   const a = useAccount();
-  const view = useKentuckyExtensions();
+  const view = useAiAccount();
   const [s, setS] = useState(null);
   const [model, setModel] = useState("gemini-2.5-flash");
   const [customMode, setCustomMode] = useState(false);
@@ -335,7 +335,7 @@ function AiModel({ isAdmin }) {
   useEffect(() => {
     api.assistantProviderStatus().then((v) => {
       setS(v);
-      const current = v.model || v.kentucky?.model || "gemini-2.5-flash";
+      const current = v.model || "gemini-2.5-flash";
       const list = v.models?.length ? v.models : VERTEX_MODELS;
       const inCatalog = list.some((m) => m.id === current);
       if (inCatalog) {

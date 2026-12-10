@@ -5,10 +5,9 @@
 // OTP_UI_ROOT. Local servers only.
 //
 //   python e2e/bootstrap.py <dir> && python e2e/phase5-fixtures.py <dir>
-//   The door model needs the Kentucky AI platform client (backend/kentucky_ai.py) signed in with the door detector in
-//   My models. Locally, run scripts/door_detect_local.py and put a stand-in kentucky_ai module whose predict forwards to
-//   it on PYTHONPATH, with OTP_RECORD_DOORS=on so the Plan Indexer reads the doors the model's finds merge with, and
-//   SPLINE_AGENT_TOKEN=<token> (the same value in OTP_E2E_AGENT_TOKEN) for the Assistant's route.
+//   The door model runs via backend/ai_features.py or locally with scripts/door_detect_local.py, with OTP_RECORD_DOORS=on
+//   so the Plan Indexer reads the doors the model's finds merge with, and SPLINE_AGENT_TOKEN=<token>
+//   (the same value in OTP_E2E_AGENT_TOKEN) for the Assistant's route.
 //   OTP_UI_ROOT=<dir> OTP_E2E_URL=http://127.0.0.1:8017 node e2e/ui-setup.mjs && node e2e/ui-phase5-canvas-tools.mjs
 import fs from 'node:fs';
 import path from 'node:path';

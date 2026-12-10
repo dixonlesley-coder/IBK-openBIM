@@ -30,31 +30,12 @@ import Login from "./pages/Login.jsx";
 import Settings from "./pages/Settings.jsx";
 import SetupFlow from "./pages/Setup/SetupFlow.jsx";   // /setup/:sheet — company setup sheets (redesign v2 §2)
 import Library from "./pages/Library.jsx";
-import Marketplace from "./pages/Marketplace.jsx";
-import { loadMarketplaceFlag, useMarketplaceOpen } from "./lib/marketplace.js";
 import { loadHostedWorkspaceFlag } from "./lib/hostedWorkspace.js";
 import { api } from "./api.js";
-import { startSignIn } from "./lib/account.js";
 import AgentApproval from "./pages/AgentApproval.jsx";
 import Inbox from "./pages/Inbox.jsx";
 import Bids from "./pages/Bids.jsx";
 import NotFound from "./pages/NotFound.jsx";
-// Closed until Dec 1 (lib/marketplace.js): an old link lands on a plain line, never an upsell.
-function MarketplaceGate() {
-  const open = useMarketplaceOpen();
-  const intent = new URLSearchParams(window.location.search).get("intent");
-  React.useEffect(() => {
-    // an old "sign in" link to /marketplace?intent=signin: the native-app sign-in, top-level (never this page's pane)
-    if (!open && (intent === "signin" || intent === "create")) startSignIn(intent).catch(() => {});
-  }, [open, intent]);
-  if (open) return <Marketplace />;
-  return (
-    <div style={{ padding: 32, maxWidth: 560 }} data-testid="marketplace-closed">
-      <h1 style={{ font: "600 20px/1.3 var(--f-display, inherit)", margin: "0 0 8px" }}>{tx("The Marketplace isn't open yet")}</h1>
-      <p className="ot-help" style={{ margin: 0 }}>{tx("Takeoff, estimates, proposals and your own AI agent all work now.")}</p>
-    </div>
-  );
-}
 const SetGallery = React.lazy(() => import("./pages/SetGallery.jsx"));   // /dev/set — the set foundation gallery
 import ErrorBoundary from "./components/ErrorBoundary.jsx";
 import { I18nextProvider } from "react-i18next";
@@ -65,9 +46,8 @@ import { tx } from "./i18n/index.js";
 
 initTheme();   // index.html set data-theme pre-paint; this keeps it live
 {
-  const config = api.authConfig();   // one request for both flags
+  const config = api.authConfig();
   config.catch(() => {});
-  loadMarketplaceFlag(() => config);   // Marketplace closed until the server says open
   loadHostedWorkspaceFlag(() => config);   // Teams (seats, roles, sharing) only in a hosted workspace (lib/hostedWorkspace.js)
 }
 initDrawStyle();      // drawing-style preference — cross-tab sync via `storage`
@@ -127,8 +107,7 @@ function Gate() {
         <Route path="/guide" element={<UserGuide />} />
         <Route path="/about" element={<About />} />
         <Route path="/library" element={<Library />} />
-        {/* Kentucky AI extensions and models (pages/Marketplace.jsx); signed out it shows prices and a sign-in button */}
-        <Route path="/marketplace" element={<MarketplaceGate />} />
+        <Route path="/marketplace" element={<Navigate to="/settings#account-ai" replace />} />
         <Route path="/inbox" element={<Inbox />} />
         {/* the review link an MCP-connected agent hands the person for an exact-action approval (pages/AgentApproval.jsx) */}
         <Route path="/approvals/:projectId/:approvalId" element={<AgentApproval />} />

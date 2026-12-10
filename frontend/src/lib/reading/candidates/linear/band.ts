@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/linear/band.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // A heavy line drawn as a shape. CAD exports a wide polyline either as its
 // closed outline (Tinker AFB IWCS C-sheet's new COMM trench: a 10 px strip,
 // one closed subpath, both long sides 10 px apart) or as a mesh of stroked

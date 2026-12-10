@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright 2026 Kentucky AI and the OpenTakeoff contributors. Ported from Kentucky-ai/opentakeoff (7e3986b);
+# Ported from upstream OpenTakeoff (7e3986b);
 # see THIRD-PARTY-NOTICES.md.
 """Live {{qty}} in a note's text, for the marked set (the canvas twin is frontend/src/lib/noteFields.js, ported from the
 open-source app 2026-11-20).

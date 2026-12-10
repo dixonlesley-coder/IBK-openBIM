@@ -8,7 +8,7 @@ import "./doorsPanel.css";
 import { hardwareColor, hardwareKey } from "../lib/doorScheduleLinks.js";
 import { cropImageUrl } from "../lib/decisionFocus.js";
 import PaidFeatureLocked, { AddFeatureAction, paidFeatureOf } from "./PaidFeatureLocked.jsx";
-import { usePaidFeatures } from "../hooks/useKentuckyExtensions.js";
+import { useAiAccount } from "../hooks/useAiAccount.js";
 import { drawnDoorCountLine, drawnDoorCounts, drawnDoorLabel, freeDoorHeld, plural } from "../lib/drawnDoors.js";
 import { tx } from "../i18n/index.js";
 import { Tx } from "../i18n/Tx.jsx";
@@ -21,7 +21,7 @@ export const isDoorsPackage = isDoorsTrade;
 export function useDoorSuite(projectId, active) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
-  const [locked, setLocked] = useState(null);     // 402 paid_feature_locked: doors, windows and hardware sets come from the Plan Indexer
+  const [locked, setLocked] = useState(null);
   const context = useRef({ projectId, active, seq: 0 });
   if (context.current.projectId !== projectId || context.current.active !== active) context.current = { projectId, active, seq: context.current.seq + 1 };
   const suite = result?.projectId === projectId && active ? result.suite : null;
@@ -32,21 +32,18 @@ export function useDoorSuite(projectId, active) {
   const [selectionTick, setSelectionTick] = useState(0);
   const selectDoor = useCallback(mark => { setPicked(mark); setHardware(null); setPanel(true); setSelectionTick(n => n + 1); }, []);
   const selectHardware = useCallback(set => { setHardware(hardwareKey(set)); setPicked(null); setPanel(true); setSelectionTick(n => n + 1); }, []);
-  // The open-source door reader (GET canvas/drawn-doors) still reads the doors DRAWN on each sheet for free (the
-  // Assistant's door count, snapping). The door suite on the canvas (boxes on each door, the review list, and with the
-  // Plan Indexer the schedule / hardware-set match) is a paid Kentucky AI feature (Michael 2026-12-04): it needs the
-  // company's hosted models, as walls and windows do.
-  const ka = usePaidFeatures();
-  const indexer = !!ka.plan_indexer;
-  const models = !!ka.features?.hosted_models;
+  // The open-source door reader (GET canvas/drawn-doors) reads the doors DRAWN on each sheet locally.
+  // The Door suite on the canvas uses the local Plan Indexer + active Google Gemini / Claude AI sign-in.
+  const ai = useAiAccount();
+  const indexer = !!ai.plan_indexer;
+  const models = !!ai.features?.hosted_models;
   const free = active && (!indexer || !!locked);
   const [drawn, setDrawn] = useState({});         // sheet key -> {status:"loading"|"done"|"error", reply?, error?}
   const asked = useRef(new Set());
   const [freeSheet, setFreeSheet] = useState(null);
   const [more, setMore] = useState({});           // sheet key -> {status:"running"|"done"|"error", reply?, error?}: Find more doors
   useEffect(() => { asked.current = new Set(); setDrawn({}); setFreeSheet(null); setMore({}); }, [projectId]);
-  // Find more doors: Kentucky AI's door model (v2, through the platform, billed per sheet) reads the sheet and answers the
-  // doors the door reader did not find. Nothing is written: each find is a suggestion to check on the plan.
+  // Find more doors: Claude/Gemini multimodal vision door detection fused with the local vector door reader.
   const findMore = useCallback(async (key) => {
     if (!projectId || !key) return;
     const pid = projectId;
@@ -158,14 +155,14 @@ function DrawnDoorOverlay({ doors, panelKey, w, h, scale, interactive = true }) 
 }
 
 // The Doors suite without the Plan Indexer: the doors drawn on the sheet (read by the open-source door reader), boxed
-// and reviewed here. The suite is paid: without the company's hosted models it says so and where to add them.
+// and reviewed here. The suite uses active Google Gemini / Claude AI sign-in.
 export function DrawnDoorsPanel({ doors, labelOf = k => k, onFocus, onClose }) {
   const { freeSheet, drawn, picked, selectDoor, readDrawn } = doors;
   if (!doors.open || !doors.free) return null;
   if (!doors.models) return <aside className="dw-review dw-free" aria-label={tx("Doors")} data-door-workspace="locked" data-testid="door-suite-locked">
     <header><strong>{tx("Doors")}</strong>
       {onClose && <button type="button" className="dw-free-x" aria-label={tx("Close the doors list")} onClick={onClose}>×</button>}</header>
-    <p>{tx("The door suite (a box on each door, the review list and the door schedule match) is a Kentucky AI feature, billed to your company's account per use. The Assistant can still find and count drawn doors.")}</p>
+    <p>{tx("The door suite (a box on each door, the review list and the door schedule match) runs with your Google Gemini or Claude sign-in. The Assistant can still find and count drawn doors.")}</p>
     <AddFeatureAction feature="hosted_models" className="ot-btn ot-btn-sm ot-btn-primary" />
   </aside>;
   const read = freeSheet ? drawn[freeSheet] : null;
@@ -192,14 +189,13 @@ export function DrawnDoorsPanel({ doors, labelOf = k => k, onFocus, onClose }) {
       })}</ol>
     </>}
     {freeSheet && <MoreDoors doors={doors} sheet={freeSheet} onFocus={onFocus} />}
-    <p className="ps-muted" data-testid="more-doors-locked">{tx("Matching doors to the door schedule and the hardware sets comes with the Plan Indexer.")}{" "}<AddFeatureAction feature="plan_indexer" className="ot-btn ot-btn-sm" label={tx("Add Plan Indexer")} /></p>
+    <p className="ps-muted" data-testid="more-doors-locked">{tx("Matching doors to the door schedule and the hardware sets comes with the Plan Indexer.")}{" "}<AddFeatureAction feature="plan_indexer" className="ot-btn ot-btn-sm" label={tx("Open Account & AI")} /></p>
   </aside>;
 }
 
-// Find more doors: Kentucky AI's door model (through the platform, billed per sheet) lists the doors the door reader did
-// not find, each a suggestion shown dashed on the plan. Shown only to an account with Kentucky AI models (no upsell).
+// Find more doors: Claude/Gemini multimodal vision door detection fused with the local vector door reader.
 function MoreDoors({ doors, sheet, onFocus }) {
-  const features = usePaidFeatures();
+  const features = useAiAccount();
   const { more, findMore, selectDoor, picked } = doors;
   if (!features.hosted_models) return null;
   const run = more?.[sheet];
@@ -207,7 +203,7 @@ function MoreDoors({ doors, sheet, onFocus }) {
   const show = (d, i) => { selectDoor(`${sheet}:m${i}`); const f = evidenceFocus([{ sheet_id: sheet, bbox_norm: d.box_norm, text: `Found door ${i + 1}` }], `Found door ${i + 1}`, 'Door'); if (f && onFocus) onFocus(f); };
   return <div className="dw-more" data-testid="find-more-doors">
     {(!run || run.status === "error" || run.status === "done") && <button type="button" className="ot-btn ot-btn-sm" onClick={() => findMore(sheet)}
-      title={tx("Runs Kentucky AI's door model on this sheet for doors the reader missed (scanned, untagged or unusual swings). It is billed per sheet.")}>
+      title={tx("Uses your Google Gemini or Claude sign-in to check this sheet for doors the vector reader missed (scanned, untagged or unusual swings).")}>
       {run?.status === "done" ? "Find more doors again" : "Find more doors"}</button>}
     {run?.status === "running" && <><p role="status">{tx("Finding more doors with the door model…")}</p><ModelStartingNote /></>}
     {run?.status === "error" && <p role="alert">{run.error}</p>}
@@ -282,7 +278,7 @@ const ANSWERS = {
 
 export function DoorWorkspace({ doors, onFocus, onSchedule, numberOf }) {
   const { suite, picked, byMark, order, hardware, selectDoor, selectHardware, answer } = doors;
-  const indexed = usePaidFeatures().plan_indexer;    // finding the doors not located yet reads the indexed set
+  const indexed = useAiAccount().plan_indexer;    // finding the doors not located yet reads the indexed set
   const o = picked ? byMark[String(picked).toUpperCase()] : null;
   const drawn = picked && (suite?.doors || []).find(d => d.id === picked);
   const activeSet = hardware || hardwareKey(o?.hardware_set);

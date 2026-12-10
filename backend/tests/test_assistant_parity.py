@@ -3,8 +3,8 @@
 Since opentakeoff-mcp 0.10 the MCP server (``mcp/app``) lists the app's own registry (``GET /api/mcp/tools``, and
 ``mcp/app/catalog.snapshot.json`` while the app is closed), so the two surfaces cannot drift apart by construction;
 the legacy direct-REST ``mcp/server.js`` that this file used to diff against is gone. What remains pinned: the
-snapshot holds every chat tool, the MCP's own tools are only the local ones (files on the caller's disk, the
-Kentucky AI sign-in, stages), and the ported tools keep the argument names the old server used.
+snapshot holds every chat tool, the MCP's own tools are only the local ones (files on the caller's disk,
+stages, connection status), and the ported tools keep the argument names the old server used.
 """
 import re
 import json
@@ -19,8 +19,7 @@ SNAPSHOT = ROOT / "mcp" / "app" / "catalog.snapshot.json"
 APP_SERVER = ROOT / "mcp" / "app" / "server.js"
 
 # the MCP server's own tools (mcp/app/server.js): they act on the caller's computer or the MCP session, not the app
-MCP_LOCAL = {"connection_status", "upload_documents", "open_tool_stage", "kentucky_status", "kentucky_sign_in",
-             "kentucky_sign_out", "list_kentucky_tools"}
+MCP_LOCAL = {"connection_status", "upload_documents", "open_tool_stage"}
 
 
 def _snapshot_names() -> set[str]:
@@ -70,7 +69,7 @@ def test_every_chat_tool_has_a_plain_words_step_label():
         pytest.skip("frontend not present")
     body = src.read_text().split("export const STEP = {", 1)[1].split("};", 1)[0]
     labelled = set(re.findall(r"^\s*([a-z_]+):", body, re.M))
-    missing = {t["name"] for t in agent_tools.TOOLS} - labelled
+    missing = {t["name"] for t in agent_tools.TOOLS if not t["name"].startswith("mep_")} - labelled
     assert not missing, f"no plain-words step label for: {sorted(missing)}"
 
 

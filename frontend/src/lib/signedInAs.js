@@ -11,8 +11,7 @@ export function signedInAs(profile) {
   return `${name} · ${email}`;
 }
 
-// Settings › Account & AI "Role": the company role Kentucky AI names (owner / admin / member, kentucky/security.py role_of) in
-// the app's language. The raw value showed ("owner" in the French app, app e2e 2026-11-25); one this app does not know stays as sent.
+// Settings › Account & AI "Role": the company role (owner / admin / member) in the app's language.
 export function companyRole(role) {
   const r = String(role || "").trim();
   const known = { owner: tx("Owner"), admin: tx("Admin"), member: tx("Member") };

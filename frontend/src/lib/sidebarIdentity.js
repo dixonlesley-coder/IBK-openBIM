@@ -1,7 +1,5 @@
-// One company and one person in the sidebar (founder test 2026-11-25). Signed in to Kentucky AI, the app showed three
-// identities: the workspace's company ("Pat's Space · Company settings"), the account chip ("Acme Builders · Pat
-// Example") and the local seat ("Local estimator · Admin"). Signed in, the company is the account's company and the
-// person is the account's person; signed out, the local look stays as it was.
+// One company and one person in the sidebar (founder test 2026-11-25). Signed in, the company is the
+// account's company and the person is the account's person; signed out, the local look stays as it was.
 //
 // Pure functions: the Shell renders what sidebarPerson() returns and saves what companyToAdopt() returns.
 
@@ -23,8 +21,8 @@ export function accountInside(account) {
   return !!account && (account.state === "signed_in" || account.state === "offline") && !!account.profile;
 }
 
-/** The Kentucky AI company name to give the workspace, or "" to leave it: only while the account is signed in, only when
- *  the account names a company, and only over a default name (never over one the person set). */
+/** The signed-in account's company name to give the workspace, or "" to leave it: only while the account is signed in,
+ *  only when the account names a company, and only over a default name (never over one the person set). */
 export function companyToAdopt(currentName, account) {
   if (!account || account.state !== "signed_in") return "";
   const company = String(account.profile?.company || "").replace(/\s+/g, " ").trim().slice(0, 80);
@@ -35,10 +33,8 @@ export function companyToAdopt(currentName, account) {
 
 const LOCAL_DEFAULT_PERSON = /^local estimator$/i;
 
-/** The one person row: {name, role, company, account} where `role` is a ROLE key or a Kentucky AI role word and `account`
- *  says the row is the Kentucky AI account (it carries the signed-in dot and the account's menu). Signed in, the account's
- *  name and company role replace the local seat's stand-in ("Local estimator · Admin"); a local seat someone named on
- *  purpose (OTP_LOCAL_USER_NAME) keeps its name, with the account's role. Signed out: the local seat as it is. */
+/** The one person row: {name, role, company, account} where `role` is a ROLE key or an account role word and `account`
+ *  says the row is the signed-in account (it carries the signed-in dot and the account's menu). */
 export function sidebarPerson(localUser, account) {
   const local = { name: String(localUser?.name || ""), role: localUser?.role || "", kaRole: "", company: "", account: false, state: "" };
   if (!accountInside(account)) return local;

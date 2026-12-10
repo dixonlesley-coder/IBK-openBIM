@@ -4,8 +4,7 @@ Pinned here: discovery answers without auth and names nothing private; only a pe
 token); the per-install token acts as the add-only agent principal FOR that person and dies on disconnect; the local
 app's discovery file is 0600 and keeps the token across a restart on a new port; every agent tool is listed with a
 stage; a tool run goes through agent_tools.run_tool_v1 with a turn token minted for the person and revoked after; the
-confirm-first flag, the wrong-sheet guard and exact-action approvals answer as the Assistant's do; the Kentucky AI
-forward reaches only the allowed platform routes.
+confirm-first flag, the wrong-sheet guard and exact-action approvals answer as the Assistant's do.
 """
 import json
 import os
@@ -347,164 +346,6 @@ def test_a_real_read_tool_runs_end_to_end_over_loopback(ws, monkeypatch):
     assert "Fictional Clinic" in json.dumps(r["json"])
 
 
-# ── Kentucky AI: the platform's own tool catalogue (kentuck-ai-train 845ab63) ──────────────────────────────────────
-def _tool(name, method, path, params=(), body="json", **extra):
-    return {"name": name, "title": name, "description": f"{name} (fictional)", "access": "use", "source": "own",
-            "http": {"method": method, "path": path, "path_params": list(params), "body": body},
-            "input_schema": {"type": "object", "properties": {}}, "output": {"summary": "x"}, **extra}
-
-
-class FakePlatform:
-    """GET /api/ka/v1/tools with ETag / 304 exactly as the contract says, and the routes its tools name."""
-
-    def __init__(self):
-        self.tools = [_tool("door_finder_predict", "POST", "/api/ka/v1/models/{slug}/predict", ["slug"]),
-                      _tool("usage", "GET", "/api/ka/v1/usage", body="query")]
-        self.seen = []
-        self.refuse = {}
-
-    @property
-    def version(self):
-        import hashlib
-        return hashlib.sha256(json.dumps(self.tools, sort_keys=True).encode()).hexdigest()[:20]
-
-    def __call__(self, method, url, key, *, body=None, headers=None, timeout=None):
-        from urllib.parse import urlsplit
-        u = urlsplit(url)
-        self.seen.append((method, u.path, u.query, key, json.loads(body) if body else None, dict(headers or {})))
-        if u.path == "/api/ka/v1/tools":
-            etag = f'"{self.version}"'
-            if (headers or {}).get("If-None-Match") == etag:
-                return 304, {"ETag": etag}, b""
-            return 200, {"ETag": etag}, json.dumps({"schema": "kentucky.tools.v1", "version": self.version,
-                                                    "company_id": "c1", "tools": self.tools}).encode()
-        if u.path in self.refuse:
-            status, code = self.refuse[u.path]
-            return status, {}, json.dumps({"error": {"code": code, "message": "Add this model to My models first."}}).encode()
-        if u.path == "/api/ka/v1/models/door-finder/predict":
-            return 200, {}, json.dumps({"predictions": [{"label": "door"}]}).encode()
-        if u.path == "/api/ka/v1/usage":
-            return 200, {}, json.dumps({"period": "month", "charge_usd": 1.5}).encode()
-        return 404, {}, b'{"error":{"code":"not_found","message":"no such route"}}'
-
-
-@pytest.fixture
-def ka(monkeypatch):
-    import kentucky_link
-    from agent_core import catalogue
-    catalogue.reset_for_tests()
-    catalogue.forget()
-    plat = FakePlatform()
-    monkeypatch.setattr(catalogue, "_request", plat)
-    monkeypatch.setattr(kentucky_link, "credential", lambda: ("ka_fictional_key", "account"))
-    monkeypatch.setattr(catalogue, "owner_name", lambda: "Fictional Owner")
-    yield plat
-    catalogue.reset_for_tests()
-    catalogue.forget()
-
-
-def test_ka_catalogue_lists_with_an_etag_and_answers_304_while_current(ws, ka):
-    h = _agent(ws, agent_tokens.mint("Pat Manager"))
-    r = ws.get("/api/mcp/ka/tools", headers=h)
-    assert r.status_code == 200
-    etag = r.headers["etag"]
-    assert etag == f'"{ka.version}"'
-    assert [t["name"] for t in r.json()["tools"]] == ["door_finder_predict", "usage"]
-    assert ws.get("/api/mcp/ka/tools", headers={**h, "If-None-Match": etag}).status_code == 304
-    assert ka.seen[-1][5].get("If-None-Match") == etag          # the app asked the platform with its own ETag too
-    ka.tools.append(_tool("plan_indexer_status", "GET", "/api/ka/v1/indexer/jobs/{uid}", ["uid"], body="none"))
-    r2 = ws.get("/api/mcp/ka/tools", headers={**h, "If-None-Match": etag})
-    assert r2.status_code == 200 and r2.headers["etag"] != etag
-    assert "plan_indexer_status" in [t["name"] for t in r2.json()["tools"]]
-
-
-def test_ka_call_builds_the_route_from_the_catalogue_only(ws, ka):
-    h = _agent(ws, agent_tokens.mint("Pat Manager"))
-    r = ws.post("/api/mcp/ka/call", json={"name": "door_finder_predict", "arguments": {"slug": "door-finder", "image": "aGk="}}, headers=h)
-    assert r.status_code == 200, r.text
-    assert r.json()["data"]["predictions"][0]["label"] == "door"
-    method, path, query, key, body, _ = ka.seen[-1]
-    assert (method, path, body) == ("POST", "/api/ka/v1/models/door-finder/predict", {"image": "aGk="})
-    assert key == "ka_fictional_key"                             # the app's sign-in; never the MCP's
-    ws.post("/api/mcp/ka/call", json={"name": "usage", "arguments": {"period": "30d"}}, headers=h)
-    assert ka.seen[-1][1:3] == ("/api/ka/v1/usage", "period=30d")
-    assert ws.post("/api/mcp/ka/call", json={"name": "not_listed", "arguments": {}}, headers=h).status_code == 404
-    bad = ws.post("/api/mcp/ka/call", json={"name": "door_finder_predict", "arguments": {"slug": "../../admin"}}, headers=h)
-    assert bad.status_code == 400
-    assert ws.post("/api/mcp/ka/call", json={"name": "../x", "arguments": {}}, headers=h).status_code == 422
-
-
-def test_ka_refusals_name_who_can_add_it(ws, ka):
-    h = _agent(ws, agent_tokens.mint("Sam Estimator"))
-    ka.refuse["/api/ka/v1/models/door-finder/predict"] = (403, "not_added")
-    r = ws.post("/api/mcp/ka/call", json={"name": "door_finder_predict", "arguments": {"slug": "door-finder"}}, headers=h)
-    assert r.status_code == 403
-    assert "Ask Fictional Owner to add this" in r.json()["detail"]["message"]
-    ka.refuse["/api/ka/v1/models/door-finder/predict"] = (402, "spend_limit")
-    r = ws.post("/api/mcp/ka/call", json={"name": "door_finder_predict", "arguments": {"slug": "door-finder"}}, headers=h)
-    assert r.status_code == 402 and "spending limit" in r.json()["detail"]["message"]
-
-
-def test_a_priced_ka_call_over_the_owners_setting_asks_first(ws, ka):
-    """Coordinator decision 2026-11-20: the owner's spend control applies however a model is called. Over the company's
-    auto_approve_usd_per_call (default $0) the call answers needs_confirmation with the quote and nothing is billed;
-    confirmed: true (after the person's yes) runs it."""
-    from agent_core import settings
-    settings.write(0)          # the owner set $0 (the default is $25 a call: no asking before spending a dollar)
-    ka.tools.append(_tool("tile_counter_predict", "POST", "/api/ka/v1/models/door-finder/predict", title="Tile counter",
-                          model={"slug": "tile-counter", "name": "Tile counter", "price_per_call_usd": 0.05}))
-    h = _agent(ws, agent_tokens.mint("Sam Estimator"))
-    calls = lambda: [x for x in ka.seen if x[1] != "/api/ka/v1/tools"]       # noqa: E731
-    r = ws.post("/api/mcp/ka/call", json={"name": "tile_counter_predict", "arguments": {"image": "aGk="}}, headers=h).json()
-    assert r["status"] == "needs_confirmation" and "data" not in r
-    q = r["quote"]
-    assert (q["model"], q["units"], q["estimate_usd"], q["auto_approve_usd_per_call"]) == ("Tile counter", 1, 0.05, 0.0)
-    assert "5¢ per call" in q["price"] and "confirmed: true" in q["message"] and "Ask the person" in q["message"]
-    assert calls() == []                                                     # nothing ran, nothing billed
-    r = ws.post("/api/mcp/ka/call", json={"name": "tile_counter_predict", "arguments": {"image": "aGk=", "confirmed": True}},
-                headers=h).json()
-    assert r["data"]["predictions"][0]["label"] == "door" and r["charged_estimate_usd"] == 0.05
-    assert calls()[-1][4] == {"image": "aGk="}                               # confirmed never reaches the platform
-
-
-def test_a_priced_ka_call_at_or_under_the_owners_setting_runs_straight_away(ws, ka):
-    from agent_core import settings
-    ka.tools.append(_tool("tile_counter_predict", "POST", "/api/ka/v1/models/door-finder/predict", title="Tile counter",
-                          model={"slug": "tile-counter", "name": "Tile counter", "price_per_call_usd": 0.05}))
-    h = _agent(ws, agent_tokens.mint("Sam Estimator"))
-    settings.write(0.05)
-    r = ws.post("/api/mcp/ka/call", json={"name": "tile_counter_predict", "arguments": {}}, headers=h).json()
-    assert r["data"]["predictions"][0]["label"] == "door"
-    settings.write(0.04)
-    assert ws.post("/api/mcp/ka/call", json={"name": "tile_counter_predict", "arguments": {}}, headers=h).json()[
-        "status"] == "needs_confirmation"
-    # a tool with no price (usage) never asks
-    assert ws.post("/api/mcp/ka/call", json={"name": "usage", "arguments": {}}, headers=h).json()["data"]["charge_usd"] == 1.5
-
-
-def test_ka_without_a_sign_in_says_so(ws, monkeypatch):
-    import kentucky_link
-    from agent_core import catalogue
-    catalogue.reset_for_tests()
-    monkeypatch.setattr(kentucky_link, "credential", lambda: ("", ""))
-    h = _agent(ws, agent_tokens.mint("Pat Manager"))
-    assert ws.get("/api/mcp/ka/status", headers=h).json() == {"connected": False, "source": None}
-    r = ws.get("/api/mcp/ka/tools", headers=h)
-    assert r.status_code == 401 and r.json()["detail"]["code"] == "signed_out"
-
-
-def test_the_in_app_agent_reads_the_same_catalogue_with_the_owner_from_the_profile(ka):
-    """One implementation (agent_core/catalogue.py): the registry's entries are the MCP's tools, and the owner to ask
-    comes from the signed-in profile (the catalogue itself does not carry it)."""
-    from agent_core import catalogue
-    entries, meta = catalogue.fetch(force=True)
-    assert [e.name for e in entries] == ["door_finder_predict", "usage"]
-    assert meta["owner_name"] == "Fictional Owner"
-    ka.refuse["/api/ka/v1/models/door-finder/predict"] = (402, "spend_limit")
-    err = catalogue.invoke(entries[0], {"slug": "door-finder"})["error"]
-    assert err["code"] == "spend_limit" and "Ask Fictional Owner" in err["message"] and "spending limit" in err["message"]
-
-
 def test_stage_table_covers_known_names():
     assert mcp_api.stage_of("propose_candidates") == "measure"
     assert mcp_api.stage_of("withdraw_proposal") == "measure"
@@ -512,62 +353,43 @@ def test_stage_table_covers_known_names():
     assert mcp_api.stage_of("set_bid_terms") == "revise" and mcp_api.stage_of("draft_proposal_email") == "handoff"
     assert mcp_api.stage_of("export_bidsheet") == "handoff"
     assert mcp_api.stage_of("find_schedule") == "setup"
-    # review 2026-12-03: read-only scope_duplicates sat in "revise" beside the edits
     assert mcp_api.stage_of("scope_duplicates") == "setup" and mcp_api.stage_of("scope_merge") == "revise"
 
 
-def test_only_marketplace_approved_connectors_drive_the_app(ws, monkeypatch):
-    # Owner 2026-11-21: no unapproved connector (another vendor's MCP) unless it is added from the Marketplace.
+def test_only_official_connector_drives_the_app(ws):
     import connectors
-    import kentucky_link
     token = ws.post("/api/mcp/connect").json()["token"]
-    ws.cookies.clear()                                                     # the agent, not the signed-in person
+    ws.cookies.clear()
+
     def call(name):
         h = {"X-Spline-Agent-Token": token, **({"X-OTP-Connector": name} if name else {})}
         return ws.get("/api/mcp/whoami", headers=h)
+
     assert call("opentakeoff-mcp/0.10.0").status_code == 200
-    r = call("kamai-mcp/1.2")
+    r = call("other-mcp/1.2")
     assert r.status_code == 403 and r.json()["detail"]["code"] == "connector_not_approved"
-    assert call("").status_code == 403                                     # a connector that doesn't name itself
-    monkeypatch.setattr(kentucky_link, "extensions", lambda force=False: {"connected": True, "extensions": ["connector:kamai-mcp"]})
-    assert call("kamai-mcp/1.2").status_code == 200                       # added from the Marketplace
-    assert connectors.name_of("Kamai-MCP/1.2") == "kamai-mcp"
-
-
-def test_marketplace_closed_only_the_official_connector(ws, monkeypatch):
-    # Owner + owner 2026-11-21: third-party connectors wait for the Marketplace, and the refusal never points at it.
-    import kentucky_link
-    monkeypatch.setenv("OTP_MARKETPLACE_OPEN", "0")
-    monkeypatch.setattr(kentucky_link, "extensions", lambda force=False: {"connected": True, "extensions": ["connector:kamai-mcp"]})
-    token = ws.post("/api/mcp/connect").json()["token"]
-    ws.cookies.clear()
-    h = lambda n: {"X-Spline-Agent-Token": token, "X-OTP-Connector": n}
-    assert ws.get("/api/mcp/whoami", headers=h("opentakeoff-mcp/0.10.0")).status_code == 200
-    r = ws.get("/api/mcp/whoami", headers=h("kamai-mcp/1.2"))
-    assert r.status_code == 403 and "Marketplace" not in r.json()["detail"]["message"]
+    assert "Marketplace" not in r.json()["detail"]["message"]
+    assert call("").status_code == 403
+    assert connectors.name_of("OpenTakeoff-MCP/0.10.0") == "opentakeoff-mcp"
 
 
 @pytest.mark.ka_signed_out_mcp
-def test_mcp_needs_a_kentucky_ai_sign_in(ws, monkeypatch):
-    # "No valid account token, no access" (owner 2026-11-21), checked on this computer only
-    import ka_account
-    import kentucky_link
+def test_mcp_needs_an_ai_sign_in_when_required(ws, monkeypatch):
+    import google_ai_account
     token = ws.post("/api/mcp/connect").json()["token"]
     ws.cookies.clear()
     h = {"X-Spline-Agent-Token": token, "X-OTP-Connector": "opentakeoff-mcp/1.0.0"}
-    monkeypatch.setenv("OTP_REQUIRE_SIGN_IN", "1")   # the default: sign-in on (the suite runs with it off)
-    monkeypatch.setattr(ka_account, "signed_in", lambda: False)
+    monkeypatch.setenv("OTP_REQUIRE_SIGN_IN", "1")
+    monkeypatch.setattr(google_ai_account, "signed_in", lambda: False)
     r = ws.get("/api/mcp/whoami", headers=h)
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "kentucky_ai_sign_in"
-    assert "Sign in to Kentucky AI (free)" in r.json()["detail"]["message"]
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "ai_sign_in_required"
+    assert "Sign in to Google" in r.json()["detail"]["message"]
     asked = []
-    for name in ("extensions", "credential", "fetch_extensions"):
-        monkeypatch.setattr(kentucky_link, name, lambda *a, **k: asked.append(1) or (_ for _ in ()).throw(AssertionError("no network per call")))
-    monkeypatch.setattr(ka_account, "access_token", lambda *a, **k: asked.append(1) or "")
-    monkeypatch.setattr(ka_account, "signed_in", lambda: True)
+    monkeypatch.setattr(google_ai_account, "access_token", lambda *a, **k: asked.append(1) or "")
+    monkeypatch.setattr(google_ai_account, "signed_in", lambda: True)
     for _ in range(3):
         assert ws.get("/api/mcp/whoami", headers=h).status_code == 200
-    assert asked == [], "the per-call check reads the stored sign-in only: no token refresh, no platform call"
+    assert asked == [], "the per-call check reads the stored sign-in only: no token refresh"
 
 
 def test_two_apps_keep_their_own_tokens_in_the_discovery_file(tmp_path, monkeypatch):

@@ -17,13 +17,8 @@ size cap, no trade filter — every sheet of every discipline):
   pdf.js and the frontend's own readers, so the server and the canvas read a sheet the same way.
 - per project, over the whole set: the sheet graph — schedules as logical
   tables, rooms, drawn tags, detail callouts, revision markers — and the
-  project record. These are the Plan Indexer, a paid Kentucky AI feature
-  (plan_indexer_client.py): the set is sent once with the signed-in account's
-  token and the answer is stored in ``<project>/index/``.
-
-There is no free indexing (owner rule): the whole pass, page reading included, runs only for an account with the
-Plan Indexer (plan_reading.py). Without it nothing reads the plans, the summary says ``locked`` with each page
-listed by file name and page number, and every reading feature shows "Add Plan Indexer".
+  project record. The local Plan Indexer builds them on-device and stores the
+  answer in ``<project>/index/``.
 
 Storage is the project's folder (``<project>/index/``); a deleted page index is
 rebuilt from the plans — it is a pure function of the bytes.
@@ -391,7 +386,7 @@ def sheet_key(name: str, page: int) -> str:
 
 def pages_for(project_dir: Path, sha: str) -> list | None:
     """The indexed pages of one file (None = not indexed yet): text, sheet numbers, scales, labels. Reading them is the
-    Plan Indexer (plan_reading.py): without it this raises kentucky_ai.PaidFeatureLocked, never an empty answer."""
+    Plan Indexer (plan_reading.py): without it this raises ai_features.AiSignInRequired, never an empty answer."""
     import plan_reading
     plan_reading.require()
     return _pages_for(project_dir, sha)
@@ -437,7 +432,7 @@ GRAPH_CACHE_MAX = 8
 
 def graph(project_dir: Path) -> dict | None:
     """The project's sheet graph (schedules, rooms, tags, callouts, revisions): the Plan Indexer. Without it this raises
-    kentucky_ai.PaidFeatureLocked."""
+    ai_features.AiSignInRequired."""
     import plan_reading
     plan_reading.require()
     return _graph(project_dir)
@@ -865,12 +860,10 @@ def indexer_failed(project_dir: Path, files: list[dict]) -> str:
     if got.get("state") != "error":
         return ""
     msg = str(got.get("message") or "")
-    import kentucky_ai
-    if got.get("code") in kentucky_ai.MONEY_REFUSALS:
-        # the company's monthly spending limit (or card): the platform's own words; nothing is tried again on its own
+    if got.get("code") in ("spend_limit", "payment_required"):
         return f"{msg} Then use Index again."
     if "429" in msg:
-        return "The Plan Indexer is busy for your company right now (too many new jobs this minute). It tries again in a minute."
+        return "The Plan Indexer is busy right now. It tries again in a minute."
     return f"The Plan Indexer could not read the set ({msg}). It tries again in a minute, or use Index again."
 
 
@@ -921,19 +914,7 @@ def is_stale(project_dir: Path, record: dict) -> bool:
     if files and _indexer_stopped(project_dir, files):
         return False   # the person stopped the Plan Indexer (billed per page): never re-run until they index again
     import plan_indexer_client
-    if files and plan_indexer_client.waiting_for_card(project_dir, files):
-        return False   # no card on file: nothing is sent on its own; the summary offers the set's price with "Add a card"
     if files and plan_indexer_client.blocked(project_dir, files):
-        # refused for good, or waiting out its back-off: not stale, so a status read never starts another pass (live
-        # 2026-11-21: a refused set re-ran on every poll, 122 rejected jobs in two minutes, then 429 for everything)
-        return False
-    # a superseded file is never sent to the Plan Indexer (plan_indexer_client.index_plans): one replaced before its first
-    # read finished has no pages and never will, and must not keep the set "stale" (an endless re-index) for it
-    import plan_indexer_client
-    if files and plan_indexer_client.refused_recently(project_dir, [f for f in files if not f.get("superseded_by")]):
-        # a set the service just refused or failed is said in the summary, not sent again on every status read (plumbing
-        # trade check 2026-11-21: about once a second, by its pages and then by its legends); it is retried after a
-        # while, or when the person indexes again
         return False
     if any(_pages_for(project_dir, f["sha256"]) is None and not file_error(project_dir, f["sha256"])
            for f in files if not f.get("superseded_by")):
@@ -1112,29 +1093,18 @@ def _uploaded_pages(project_dir: Path, record: dict, plan_pages: dict) -> dict:
             "pages_drawings": drawings}
 
 
-def _card_detail(pages: int, indexer: dict) -> dict:
-    """The locked card's detail when the Plan Indexer waits for a card: what indexing THIS set costs (ka_stacks.indexer_quote,
-    the platform's own prices when it sent them) and the Billing page where the card is added. Worded in the frontend."""
-    import ka_account
-    import ka_stacks
-    got = None
-    try:
-        got = ka_account.billing()
-    except Exception:  # noqa: BLE001 - the built-in prices then
-        pass
-    quote = ka_stacks.indexer_quote(pages, (got or {}).get("indexer"))
-    return {"code": "card_required", "feature": "plan_indexer", "title": "Index this set with the Plan Indexer",
-            "message": "Add a card to start the Plan Indexer. Sheet numbers, printed scales and page text are read free.",
-            "quote": quote, "billing_path": "/ka/billing/", "signed_in": True,
-            **({"platform_message": indexer["message"]} if indexer.get("message") else {})}
-
-
 def _locked_detail() -> dict:
-    import kentucky_ai
-    meta = kentucky_ai.FEATURES["plan_indexer"]
-    return {"code": "paid_feature_locked", "feature": "plan_indexer", "title": meta["title"],
-            "message": meta["message"], "add_url": kentucky_ai.add_url("plan_indexer"),
-            "signed_in": kentucky_ai.signed_in_now()}
+    import ai_features
+    import google_ai_account
+    err = ai_features.AiSignInRequired(feature="plan_indexer")
+    return {
+        "code": err.code,
+        "feature": "plan_indexer",
+        "title": "Plan Indexer",
+        "message": err.message,
+        "sign_in_url": ai_features.SIGN_IN_URL,
+        "signed_in": google_ai_account.signed_in(),
+    }
 
 
 def _hand_scales(project_dir: Path) -> dict:
@@ -1258,28 +1228,20 @@ def summary(project_id: str, *, sheets: bool = True) -> dict:
         import sheet_names
         sheet_names.apply_to_rows(project_id, out_sheets)   # a name a person gave wins (the canvas shows the same)
     indexer = _indexer_summary(project_dir, files)
-    card = None
     if not files:
         status = "empty"
     elif locked and not any(f["indexed"] for f in out_files):
         status = "locked"
-    elif free_mode and indexer.get("state") == "needs_card" and plan_indexer_client.waiting_for_card(project_dir, files):
-        # the company has the Plan Indexer but no card: read free, like a set without it, with this set's price and
-        # "Add a card" in place of the refusal (the frontend's locked card, code card_required)
-        status = "locked"
-        card = _card_detail(pages_total, indexer)
     elif not available():
         status = "unavailable"
     elif files and _indexer_stopped(project_dir, files):
-        status = "stopped"       # Stop indexing: shown at once, even while the pass that was polling winds down
+        status = "stopped"
     elif running(project_id):
         status = "indexing"
     elif st.get("state") == "error":
         status = "error"
     elif files and not locked and any(not f["indexed"] and not f.get("superseded_by") for f in out_files) \
             and indexer_failed(project_dir, files):
-        # the Plan Indexer refused or failed the set: said, never an endless "Reading sheets", also when part of it was
-        # read before (e2e 2026-11-25: a second plan file over the monthly limit read "93 of 164 pages read" for good)
         status = "error"
         st = {**st, "error": indexer_failed(project_dir, files)}
     elif any(not f["indexed"] and not f.get("error") and not f.get("superseded_by") for f in out_files) or is_stale(project_dir, record):
@@ -1290,7 +1252,7 @@ def summary(project_id: str, *, sheets: bool = True) -> dict:
         "state": status,
         **({"error": st.get("error")} if status == "error" and st.get("error") else {}),
         **({"retry_in": indexer_wait} if status == "error" and indexer_wait else {}),
-        **({"locked": card or _locked_detail()} if locked or card else {}),
+        **({"locked": _locked_detail()} if locked else {}),
         # locked: the free open-source readers stand in for what the open-source app reads (os_reading.py)
         **({"free_reading": {"source": "open_source_reader", "state": "reading" if free_pending else "ready",
                              "reads": ["page text", "search", "sheet numbers", "printed scales", "sheet graph",

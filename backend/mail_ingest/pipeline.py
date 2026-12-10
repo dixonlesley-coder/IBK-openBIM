@@ -97,21 +97,11 @@ def _set(message_id: str, **cols) -> None:
 
 
 def _bill(message_id: str) -> None:
-    """One recorded read per ledger key, at $0 (mail ingestion is free; the platform keeps the count); retried by ``resume`` if the
-    usage ledger could not be written."""
-    import kentucky_ai
+    """Mark one message read as recorded locally."""
     st = status(message_id) or {}
     if st.get("billed"):
         return
-    msg = inbox.get_message(message_id) or {}
-    with inbox.connection() as conn:
-        r = conn.execute("SELECT rfc_message_id FROM messages WHERE id=?", (message_id,)).fetchone()
-    rfc = (r["rfc_message_id"] if r else "") or f"<{message_id}@opentakeoff.local>"
-    kentucky_ai.record_usage(FEATURE, "message_read", st.get("key") or message_id, message_id=rfc,
-                             attachments=len(msg.get("files") or []))
-    if any(e.get("key") == (st.get("key") or message_id) and e.get("feature") == FEATURE
-           for e in kentucky_ai.usage_events()):
-        _set(message_id, billed=1)
+    _set(message_id, billed=1)
 
 
 # ── the job list and the message's thread ───────────────────────────────────
@@ -185,13 +175,13 @@ def keep_raw(message_id: str, raw: bytes) -> None:
 
 
 def _llm():
-    """The model reader for uncertain messages: only with the company's Kentucky AI models and the setting on."""
+    """The model reader for uncertain messages: only with an active AI sign-in and the setting on."""
     try:
         import settings
         if settings.get_settings().get("mail_ingest_model", "on") != "on":
             return None
-        import kentucky_ai
-        if not kentucky_ai.signed_in_now():
+        import ai_features
+        if not ai_features.vision_available():
             return None
     except Exception:  # noqa: BLE001
         return None
@@ -203,16 +193,10 @@ def _llm():
 
 def process(message_id: str, *, llm="auto") -> dict | None:
     """Read, decide and apply one queued message. Returns its ledger status. Safe to call again at any time."""
-    import kentucky_ai
     if status(message_id) is None:
         return None
     if not _claim(message_id):
         return status(message_id)
-    try:
-        kentucky_ai.require(FEATURE)
-    except kentucky_ai.PaidFeatureLocked:
-        _set(message_id, state="pending", lease_until=None, attempts=0)     # read once the feature is added
-        raise
     msg = inbox.get_message(message_id)
     if msg is None:
         _set(message_id, state="ignored", error="message gone")
@@ -377,9 +361,8 @@ def questions(limit: int = 50) -> list[dict]:
 
 
 def resume(limit: int = 200) -> int:
-    """After a restart, a crash or an offline spell: read what is still waiting, reclaim expired leases, retry failures
-    and any unbilled read. Returns how many messages were processed."""
-    import kentucky_ai
+    """After a restart, a crash or an offline spell: read what is still waiting, reclaim expired leases, retry failures.
+    Returns how many messages were processed."""
     now = time.time()
     with _conn() as conn:
         rows = conn.execute("SELECT message_id FROM ingest WHERE state='pending' OR (state='processing' AND lease_until<?) "
@@ -391,8 +374,6 @@ def resume(limit: int = 200) -> int:
         try:
             process(r["message_id"])
             n += 1
-        except kentucky_ai.PaidFeatureLocked:
-            break
         except Exception:  # noqa: BLE001 - one message never stops the rest
             log.warning("mail ingestion resume failed for %s", r["message_id"], exc_info=True)
     for r in unbilled:

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff (see THIRD-PARTY-NOTICES.md).
 // Split-screen reference pane — ported from OpenTakeoff web/src/lib/splitView.ts (phase 5).
 export const MIN_RATIO = .2;
 export const MAX_RATIO = .8;

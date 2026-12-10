@@ -6,10 +6,10 @@ read into rows of words in one bounded process (reading.launch.run_json), for th
       -> {"pages", "text_pages", "ocr_pages", "tables": [], "lines": [{"page", "ocr", "words"}], "needs_ocr": [page]}
 
 ``text`` (the default) reads the text layer only: each page's words, grouped into printed lines, with their boxes; the
-pages with no text layer (a scan, a photo) are listed in ``needs_ocr`` and not read. Those go to Kentucky AI's hosted
-price-list reader (price_list_reader.py: free for every account), which answers this same shape. ``os-ocr`` is the
-offline reading when the hosted reader cannot be reached: the text-less pages are read by the open-source app's on-device
-OCR (os_ocr.py, PaddleOCR PP-OCRv5 through the open-source code), and a photo held sideways or upside down is read turned
+pages with no text layer (a scan, a photo) are listed in ``needs_ocr`` and not read. Those go to the AI vision
+price-list reader (price_list_reader.py), which answers this same shape. ``os-ocr`` is the
+offline reading when AI vision is unavailable (e.g. signed out): the text-less pages are read on-device
+by open-source OCR (os_ocr.py, PaddleOCR PP-OCRv5 through the open-source code), and a photo held sideways or upside down is read turned
 until it is legible. Each word keeps its box and, from OCR, its confidence, so the parent can rebuild columns and flag
 what it could not read with certainty. Nothing is interpreted here: no prices, no units. No Plan Indexer reading code
 runs here (no table reader, no RapidOCR).

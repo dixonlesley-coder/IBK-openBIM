@@ -91,7 +91,6 @@ def test_the_route_reads_the_record_behind_the_plan_indexer(tmp_path, monkeypatc
 
     from fastapi.testclient import TestClient
 
-    import kentucky_ai
     import main
     import plan_reading
     import store

@@ -1,9 +1,8 @@
 """Local on-device Plan & Project Record Indexer.
 
 Indexes drawing sets, schedules, rooms, scales, title blocks, legends, doors,
-search units, project records, and CSI specification books locally on the
-user's computer without requiring registration or any network connection to
-Kentucky AI.
+search units, project records, and CSI specification books 100% locally on the
+user's computer without any external indexing service.
 """
 from __future__ import annotations
 
@@ -26,7 +25,7 @@ log = logging.getLogger("spline.local_plan_indexer")
 
 LOCAL_UID = "local-on-device"
 ENV_VAR = "OTP_LOCAL_PLAN_INDEXER"
-RESULT_SCHEMA = "kentucky.indexer.result.v1"
+RESULT_SCHEMA = "opentakeoff.indexer.result.v1"
 
 _DISABLED_VALUES = ("0", "false", "no", "off")
 _SHEET_NO_RE = re.compile(
@@ -79,23 +78,8 @@ def enabled() -> bool:
 
 
 def use_local_indexer() -> bool:
-    """True when local indexing is enabled and no paid cloud `plan-indexer` extension is active."""
-    if not enabled():
-        return False
-    try:
-        import kentucky_ai
-        import kentucky_link
-        if kentucky_ai.marketplace_open():
-            link = kentucky_link.extensions()
-            if (
-                bool(link.get("connected"))
-                and link.get("error") != "key_refused"
-                and "plan-indexer" in set(link.get("extensions") or ())
-            ):
-                return False
-    except Exception:  # noqa: BLE001
-        pass
-    return True
+    """Plan & spec indexing always runs locally on-device when enabled."""
+    return enabled()
 
 
 def _sheet_key(name: str, page_1based: int) -> str:
@@ -2081,7 +2065,7 @@ def index_drawings_locally(
     *,
     on_progress=None,
 ) -> dict:
-    """Index a plan set (and any unsplit specification PDFs) 100% locally into `kentucky.indexer.result.v1`."""
+    """Index a plan set (and any unsplit specification PDFs) 100% locally into ``opentakeoff.indexer.result.v1``."""
     import free_reading
     import legend_index
     import os_reading

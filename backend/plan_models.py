@@ -1,27 +1,9 @@
-"""Windows and walls from the company's Kentucky AI plan models (2026-12-01, windows & walls lane).
+"""Windows and walls via Claude/Gemini multimodal vision (``ai_features.vision_json``).
 
-The door model is Kentucky AI's door detector v2 (door_detect.py). The window & storefront detector and the wall detector do not
-ship with the app: they are Kentucky AI models the company adds in My models, and every call goes through the platform
-with the app's sign-in token, exactly like the hosted door path (``kentucky_ai.call("hosted_models", ...)``):
-
-  discovery  GET  /api/ka/v1/tools                      the company's catalogue; the model must be in My models
-  predict    POST /api/ka/v1/models/<slug>/predict       one rendered sheet in, the model's finds out
-
-The app holds no model key, no model host and no price: the platform meters the call (charged per sheet, on an answer
-only) and forwards it to wherever the model runs. The slugs are OTP_WINDOW_DETECT_MODEL (default ``window-detector``)
-and OTP_WALL_DETECT_MODEL (default ``wall-detector``).
-
-The contract the app sends and reads (the platform's adapter turns the model server's own answer into this shape):
-
-  request   {"inputs": {"image_png_b64": <the sheet rendered at px_per_ft>, "px_per_ft": <the model's scale>}}
-  windows   {"boxes": [[x0, y0, x1, y1, score, class], ...]}          render px; class 0 window, 1 storefront
-            (also read: {"windows": [{"box"|"bbox": [...], "score", "class"|"subtype"}]})
-  walls     {"walls": [{"points": [[x, y], ...], "score", "class"|"subtype", "thickness_px"?}]}   render px centrelines
-  floors    {"floors": [{"points": [[x, y], ...], "score", "class"|"label"|"finish"?}]}   render px outlines (also read:
-            {"polygons": [...]} / {"rooms": [...]}); the request also carries "pdf_page_b64", the sheet as a one-page PDF
-            (also read: {"segments": [[x0, y0, x1, y1, score, class(, thickness_px)], ...]} and
-             {"polygons": [{"points": [...], "score", "class"}]}: a wall's outline, reduced to its centreline here)
-  either may be wrapped in {"outputs": {...}}; ``charged_credits`` beside it is passed on.
+The window & storefront detector and the wall detector send rendered sheet PNGs to Claude/Gemini via
+``ai_features.vision_json("windows", ...)`` and ``ai_features.vision_json("walls", ...)``, converting normalized
+coordinates into standard pencil suggestions. When the user is signed out (``ai_features.vision_available()`` is False),
+free local vector takeoff tools remain available.
 
 What a sheet's read holds is kept beside the project (index/plan_models/<kind>.json), so opening the panel again costs
 nothing; "Find again" is the only thing that calls the model again. Nothing is written to the takeoff: the person
@@ -30,6 +12,7 @@ reviews the finds (project_record/model_suites.py links them to the window sched
 from __future__ import annotations
 
 import base64
+import io
 import json
 import logging
 import math
@@ -41,7 +24,7 @@ from pathlib import Path
 
 log = logging.getLogger("otp.plan_models")
 BENT_RATIO = 1.15     # a centreline this much longer than the model's length: the wall turns a corner
-TIMEOUT_S = 290.0     # the platform waits up to 240 s for a cold model; the web server allows 300 s
+TIMEOUT_S = 290.0
 MAX_PIXELS = 60_000_000
 STATUS_TTL_S = 60.0
 
@@ -49,25 +32,18 @@ MODELS: dict[str, dict] = {
     "windows": {"env": "OTP_WINDOW_DETECT_MODEL", "slug": "window-detector", "px_per_ft": 20.0, "shape": "boxes",
                 "classes": ["window", "storefront"], "noun": "window detector",
                 "trade": "doors_windows", "words": ("window", "windows", "storefront", "storefronts", "glazing")},
-    # the wall model reads the vector page (its service: "pdf_b64 (recommended)"; 5 channels drawn from the linework, its walls
-    # snapped to it): the sheet goes as a one-page PDF beside the picture and the platform sends the model the PDF (owner
-    # 2026-12-01: "we are not doing something the right way for the wall model to work")
     "walls": {"env": "OTP_WALL_DETECT_MODEL", "slug": "wall-detector", "px_per_ft": 24.0, "shape": "lines",
-              "classes": ["interior", "exterior", "existing_poche"], "noun": "wall detector", "pdf": True,
+              "classes": ["interior", "exterior", "existing_poche"], "noun": "wall detector", "pdf": False,
               "trade": "framing", "words": ("wall", "walls", "partition", "partitions", "framing", "drywall", "studs")},
 }
-# Ready for a floors model, not offered (owner 2026-12-01: there is no floors model yet). Adding one is moving this entry
-# into MODELS: the takeoff tool, the plan-model routes (main.PLAN_MODEL_KINDS) and the procedures take it from there.
+# Ready for a floors model; rooms run through floor_model.py.
 NOT_OFFERED = {
-    # the floors model reads the vector page itself (its /v1/health: "input: vector PDF page only"): the sheet goes as a
-    # one-page PDF beside the picture. Its areas' labels are the model's own (no fixed class list).
     "floors": {"env": "OTP_FLOOR_DETECT_MODEL", "slug": "floor-detector", "px_per_ft": 24.0, "shape": "areas",
-               "classes": [], "noun": "floor detector", "pdf": True,
+               "classes": [], "noun": "floor detector", "pdf": False,
                "trade": "floors", "words": ("floor", "floors", "flooring", "floor area", "floor areas")}
 }
-# The door detector is its own service (door_detect: its reads tie to the door schedule and swing); listed here so the
-# takeoff tool and the procedures find it the same way as the plan models.
-DOOR_MODEL = {"slug": "kai-door-detector", "noun": "door detector", "trade": "doors_windows",
+# The door detector is its own module (door_detect.py); listed here so the takeoff tool and procedures find it.
+DOOR_MODEL = {"slug": "claude-gemini-door-vision", "noun": "door detector", "trade": "doors_windows",
               "words": ("door", "doors", "door frames", "openings")}
 
 
@@ -156,16 +132,10 @@ def kind_for_trade(trade: str) -> str | None:
     return next((k for k, m in MODELS.items() if t in (k, m.get("trade"))), None)
 
 
-# ── any drawing model in the company's My models (owner 2026-12-03: "if i add an HVAC equipment and duct model tomorrow
-# that should just work on an m101 page that i call it on") ──────────────────────────────────────────────────────────
-# The platform describes every model in /v1/tools: its name, what it finds (output.classes), whether an item is a box or
-# an outline (output.shape) and whether it needs the image's scale (input_schema px_per_ft). Its answer is always the same
-# shape (predictions: label, confidence, bbox, polygon in the image's pixels). So a model nobody wrote code for runs a
-# takeoff: a box is 1 EA, a long thin outline its LF along its centreline, a large outline its SF, any other outline 1 EA.
 CATALOGUE_TTL_S = 120.0
-GENERIC_PX_PER_FT = 24.0          # the scale a model with no stated one is shown the sheet at
+GENERIC_PX_PER_FT = 24.0
 _STOP = set("""a an and the of for with on in to by from model models detector detectors detection finder segmenter
-segmentation counter count kai kentucky ai plan plans drawing drawings sheet sheets takeoff v1 v2 v3 v4 beta pro lite
+segmentation counter count ai plan plans drawing drawings sheet sheets takeoff v1 v2 v3 v4 beta pro lite
 yolo detr rf onnx ready made""".split())
 _cat = {"at": 0.0, "rows": {}}
 _cat_lock = threading.Lock()
@@ -176,8 +146,6 @@ def _plural(w: str) -> str:
 
 
 def model_words(name: str, slug_: str, classes) -> tuple[str, ...]:
-    """What a person calls a model's object: its name ("HVAC Equipment & Duct Detector" -> "hvac equipment duct", "hvac",
-    "equipment", "duct", "ducts"), its slug, and each class it finds ("supply_diffuser" -> "supply diffuser")."""
     words = []
     toks = [t for t in re.findall(r"[a-z0-9]+", f"{name}".lower()) if t not in _STOP and not t.isdigit()]
     if toks:
@@ -193,66 +161,17 @@ def _known_slugs() -> set[str]:
     return {DOOR_MODEL["slug"], *(slug(k) for k in MODELS), *(m["slug"] for m in NOT_OFFERED.values())}
 
 
-def _google_on() -> bool:
-    try:
-        import google_ai_account
-        return google_ai_account.enabled()
-    except ImportError:
-        return False
-
-
 def catalogue_models(fresh: bool = False) -> dict[str, dict]:
-    """{slug: {slug, noun, title, classes, out_shape: box|outline, px_per_ft, price_usd, words, description}}: every
-    drawing model in the company's My models that has no code of its own here. {} signed out, unreachable or on a
-    build without the platform client. Never raises."""
-    if _google_on():
-        return {}
-    now = time.monotonic()
-    with _cat_lock:
-        if not fresh and now - _cat["at"] < CATALOGUE_TTL_S:
-            return dict(_cat["rows"])
-    ka = _ka()
-    rows: dict[str, dict] = {}
-    try:
-        if ka is None or not ka.signed_in_now():
-            return {}                     # nothing kept: the catalogue is read again once signed in
-        r = ka.call("hosted_models", "GET", "/v1/tools", timeout=30.0)
-        if r.status_code >= 400:
-            return dict(_cat["rows"])     # a refused read keeps the last good one, and is tried again next time
-        js = r.json()
-        known = _known_slugs()
-        for row in (js.get("tools") if isinstance(js, dict) else js) or []:
-            if not isinstance(row, dict) or not isinstance(row.get("model"), dict):
-                continue
-            m, out = row["model"], row.get("output") if isinstance(row.get("output"), dict) else {}
-            s_ = str(m.get("slug") or row.get("slug") or "").strip()
-            if (not s_ or s_ in known or not str(row.get("name") or "").endswith("_predict")
-                    or out.get("shape") not in ("box", "outline")
-                    or not row.get("in_my_models", row.get("added", row.get("enabled", True)))):
-                continue
-            classes = [str(c) for c in out.get("classes") or [] if str(c).strip()]
-            noun = str(m.get("name") or row.get("title") or s_).strip()
-            props = (row.get("input_schema") or {}).get("properties") or {}
-            rows[s_] = {"slug": s_, "noun": noun, "title": noun, "classes": classes, "out_shape": out["shape"],
-                        "px_per_ft": GENERIC_PX_PER_FT, "needs_px_per_ft": "px_per_ft" in props,
-                        "price_usd": m.get("price_per_call_usd"), "description": str(row.get("description") or ""),
-                        "words": model_words(noun, s_, classes)}
-    except Exception:  # noqa: BLE001 - a catalogue that cannot be read offers no extra models; the built-in ones stand
-        log.warning("catalogue models not read", exc_info=True)
-        with _cat_lock:
-            return dict(_cat["rows"])
-    with _cat_lock:
-        _cat.update(at=now, rows=rows)
-    return dict(rows)
+    """Custom external catalogues are not used; built-in Claude/Gemini vision models stand."""
+    return {}
 
 
 def forget_catalogue() -> None:
     with _cat_lock:
-        _cat.update(at=0.0)
+        _cat.update(at=0.0, rows={})
+
+
 CACHE_VERSION = 1
-# a kind's saved reads move on only when that kind's read changes: walls 2 carry their whole network (branches_norm) and
-# faces (faces_norm, faces_ft); a windows read stays good (bumping one shared number made every saved window read stale,
-# and reading them again is billed)
 CACHE_VERSIONS = {"walls": 2}
 
 
@@ -278,7 +197,7 @@ def spec(kind: str) -> dict:
             "classes": c["classes"], "noun": c["noun"], "generic": True, "trade": "model:" + c["slug"], "words": c["words"]}
 
 
-_generic_seen: dict[str, dict] = {}     # a catalogue model once seen keeps its spec (its saved reads stay readable)
+_generic_seen: dict[str, dict] = {}
 
 
 def slug(kind: str) -> str:
@@ -290,95 +209,31 @@ def tool_name(kind: str) -> str:
     return slug(kind).replace("-", "_") + "_predict"
 
 
-def _ka():
-    try:
-        import kentucky_ai
-        return kentucky_ai
-    except ImportError:
-        return None
-
-
 # ── whether the model can run ───────────────────────────────────────────────────────────────────────────────────────
 _status_cache: dict = {}
 _status_lock = threading.Lock()
 
 
-def _catalogue_row(ka, kind: str) -> dict | None:
-    r = ka.call("hosted_models", "GET", "/v1/tools", timeout=30.0)
-    if r.status_code == 404:
-        return None
-    try:
-        js = r.json()
-    except ValueError as e:
-        raise ModelError(502, "Kentucky AI returned an unreadable tool catalogue") from e
-    rows = js.get("tools") if isinstance(js, dict) else js
-    for row in rows or []:
-        if isinstance(row, dict) and {slug(kind), tool_name(kind)} & {row.get("slug"), row.get("id"), row.get("name")}:
-            return row if row.get("in_my_models", row.get("added", row.get("enabled", True))) else None
-    return None
-
-
-def _not_added(ka, kind: str) -> dict:
-    add = ""
-    try:
-        if ka.can_add_paid():
-            add = ka.add_url("hosted_models")
-    except Exception:  # noqa: BLE001
-        pass
-    noun = spec(kind)["noun"]
-    if add:
-        msg = f"The {noun} is not in your company's My models. Add it in My models, then try again."
-    else:
-        import door_detect
-        msg = f"The {noun} is not in your company's My models. Ask {door_detect._owner()} to add this."
-    return {"reason": "not_added", "message": msg, "model": slug(kind), **({"add_url": add} if add else {})}
-
-
 def status(kind: str, fresh: bool = False) -> dict:
-    """{available, reason?, message?, model}. Never raises. Signed out, or a company without Kentucky AI models, reads
-    as ``signed_out`` / ``locked``: the panel then stays out of the way (no upsell on a free account)."""
-    if _google_on():
-        return {"available": False, "reason": "off", "model": slug(kind),
-                "message": "Hosted plan detector models are off; use the Assistant or local takeoff tools."}
-    ka = _ka()
-    if ka is None:
-        return {"available": False, "reason": "off", "model": slug(kind), "message": "This build has no Kentucky AI client."}
-    now = time.monotonic()
-    with _status_lock:
-        hit = _status_cache.get(kind)
-        if hit and not fresh and now - hit[0] < STATUS_TTL_S:
-            return hit[1]
+    """{available, reason?, message?, model}. Never raises."""
     try:
-        if not ka.signed_in_now():
-            out = {"available": False, "reason": "signed_out", "model": slug(kind),
-                   "message": f"The {spec(kind)['noun']} runs on your company's Kentucky AI models; sign in to use it."}
-        else:
-            row = _catalogue_row(ka, kind)
-            if row is None:
-                out = {"available": False, **_not_added(ka, kind)}
-            else:
-                m = row.get("model") if isinstance(row.get("model"), dict) else {}
-                out = {"available": True, "model": slug(kind), "title": m.get("name") or row.get("title") or spec(kind)["noun"],
-                       **({"price_usd": m["price_per_call_usd"]} if m.get("price_per_call_usd") not in (None, "") else {})}
-    except Exception as e:  # noqa: BLE001 - locked or unreachable: say so, offer nothing
-        locked = type(e).__name__ == "PaidFeatureLocked"
-        out = {"available": False, "reason": "locked" if locked else "unreachable", "model": slug(kind),
-               "message": str(e) or "Kentucky AI could not be reached; try again later."}
-    with _status_lock:
-        _status_cache[kind] = (now, out)
-    return out
+        import ai_features
+        ready = bool(ai_features.vision_available())
+    except Exception:  # noqa: BLE001
+        ready = False
+    if ready:
+        return {"available": True, "model": slug(kind), "title": spec(kind)["noun"]}
+    return {
+        "available": False,
+        "reason": "signed_out",
+        "model": slug(kind),
+        "message": f"Sign in with Google or Claude in Settings → Account & AI to run the {spec(kind)['noun']}; local vector takeoff tools remain available.",
+    }
 
 
 def warm(slug_: str) -> None:
-    """Start waking a plan model's service before a run (kentucky_ai.warm_model). Never raises, never waits."""
-    if _google_on():
-        return
-    try:
-        fn = getattr(_ka(), "warm_model", None)
-        if fn is not None:
-            fn(slug_)
-    except Exception:  # noqa: BLE001 - a warm-up that cannot be sent leaves the run only as slow as a cold start
-        log.debug("plan model warm-up not sent", exc_info=True)
+    """No-op for multimodal API vision."""
+    return None
 
 
 def forget_status() -> None:
@@ -1374,39 +1229,124 @@ def page_pdf(source, page: int) -> bytes:
     return buf.getvalue()
 
 
+_VISION_LONG_SIDE = 1800
+
+_WINDOW_SYSTEM = (
+    "You detect windows and storefront glazing on architectural floor plan sheets. Respond with JSON only."
+)
+_WINDOW_PROMPT = (
+    "Locate all windows and storefront glazing runs on this floor plan image. Return JSON in this exact shape:\n"
+    '{"windows": [{"bbox_norm": [x0, y0, x1, y1], "subtype": "window"|"storefront", "confidence": 0.0-1.0, "tag": "<mark or empty>"}]}\n'
+    "All bbox_norm coordinates must be normalized [0.0..1.0] of image width/height with x0 < x1 and y0 < y1."
+)
+
+_WALL_SYSTEM = (
+    "You detect architectural walls and partitions on floor plan sheets. Respond with JSON only."
+)
+_WALL_PROMPT = (
+    "Trace all walls visible on this floor plan image as centrelines or outlines. Return JSON in this exact shape:\n"
+    '{"walls": [{"points_norm": [[x, y], ...], "subtype": "interior"|"exterior"|"existing_poche", '
+    '"confidence": 0.0-1.0, "thickness_in": 6.0}]}\n'
+    "All points_norm coordinates must be normalized [0.0..1.0] of image width/height."
+)
+
+
+def _png_size(png: bytes) -> tuple[int, int]:
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(png)) as im:
+            return im.size
+    except Exception:  # noqa: BLE001
+        return 1000, 1000
+
+
+def _shrink_png(png: bytes, max_side: int = _VISION_LONG_SIDE) -> bytes:
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(png)) as im:
+            if max(im.size) <= max_side:
+                return png
+            copy = im.convert("RGB")
+            copy.thumbnail((max_side, max_side))
+            buf = io.BytesIO()
+            copy.save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception:  # noqa: BLE001
+        return png
+
+
 def predict(kind: str, png: bytes, px_per_ft: float, pdf: bytes | None = None) -> dict:
-    """POST /api/ka/v1/models/<slug>/predict -> the platform's JSON answer. Raises ModelError (402 when locked)."""
-    if _google_on():
-        raise ModelError(503, "hosted plan detector models are disabled when using Google Cloud Vertex AI")
-    ka = _ka()
-    if ka is None:
-        raise ModelError(503, "this build has no Kentucky AI platform client")
-    if spec(kind).get("generic"):
-        # any catalogue model: the platform's own predict body (an image, and the image's scale for a model that reads it)
-        body = {"image": base64.b64encode(png).decode(), "px_per_ft": px_per_ft}
-    else:
-        body = {"inputs": {"image_png_b64": base64.b64encode(png).decode(), "px_per_ft": px_per_ft,
-                           **({"pdf_page_b64": base64.b64encode(pdf).decode()} if pdf else {})}}
+    """Run Claude/Gemini multimodal vision on one rendered sheet PNG for 'windows' or 'walls'. Raises ModelError."""
+    import ai_features
+
+    if not ai_features.vision_available():
+        raise ModelError(
+            402,
+            "Sign in with Google or Claude in Settings → Account & AI to run AI plan models.",
+            {"code": "ai_sign_in_required", "sign_in_url": "/settings#account-ai", "feature": kind},
+        )
+
+    prompt = _WINDOW_PROMPT if kind == "windows" else _WALL_PROMPT
+    system = _WINDOW_SYSTEM if kind == "windows" else _WALL_SYSTEM
     try:
-        r = ka.call("hosted_models", "POST", f"/v1/models/{slug(kind)}/predict", json_body=body, timeout=TIMEOUT_S)
+        js = ai_features.vision_json(
+            kind,
+            _shrink_png(png),
+            "image/png",
+            prompt,
+            system=system,
+            max_tokens=4096,
+        )
+    except ai_features.AiSignInRequired as e:
+        raise ModelError(402, str(e), e.to_http_detail()) from None
+    except ai_features.AiFeatureError as e:
+        raise ModelError(e.status, str(e), e.to_http_detail()) from None
     except Exception as e:  # noqa: BLE001
-        if type(e).__name__ == "PaidFeatureLocked":
-            detail = e.detail() if callable(getattr(e, "detail", None)) else None
-            raise ModelError(402, str(e), detail) from None
-        raise ModelError(502, str(e) or "Kentucky AI could not be reached") from None
-    if r.status_code == 404:
-        na = _not_added(ka, kind)
-        forget_status()
-        raise ModelError(409, na["message"], {"status": "not_added", **na})
-    if r.status_code >= 400:
-        raise ModelError(r.status_code if r.status_code < 500 else 502, f"the {spec(kind)['noun']} answered {r.status_code}")
-    try:
-        js = r.json()
-    except ValueError as e:
-        raise ModelError(502, f"the {spec(kind)['noun']} returned an unreadable answer") from e
+        raise ModelError(502, str(e) or f"the {spec(kind)['noun']} could not complete") from None
+
     if not isinstance(js, dict):
         raise ModelError(502, f"the {spec(kind)['noun']} returned an invalid answer")
-    return js
+
+    img_w, img_h = _png_size(png)
+    out = dict(js)
+
+    if kind == "windows" and isinstance(out.get("windows"), list):
+        norm_windows = []
+        for w in out["windows"]:
+            if not isinstance(w, dict):
+                continue
+            nw = dict(w)
+            bn = nw.get("bbox_norm")
+            if isinstance(bn, (list, tuple)) and len(bn) == 4 and "box" not in nw and "bbox" not in nw:
+                nw["bbox"] = [float(bn[0]) * img_w, float(bn[1]) * img_h, float(bn[2]) * img_w, float(bn[3]) * img_h]
+            if "score" not in nw and "confidence" not in nw:
+                nw["score"] = 0.85
+            norm_windows.append(nw)
+        out["windows"] = norm_windows
+
+    if kind == "walls" and isinstance(out.get("walls"), list):
+        norm_walls = []
+        for w in out["walls"]:
+            if not isinstance(w, dict):
+                continue
+            nw = dict(w)
+            pn = nw.get("points_norm")
+            if isinstance(pn, (list, tuple)) and len(pn) >= 2 and "points" not in nw and "poly_pt" not in nw:
+                nw["points"] = [[float(p[0]) * img_w, float(p[1]) * img_h] for p in pn if isinstance(p, (list, tuple)) and len(p) >= 2]
+            on = nw.get("outline_norm")
+            if isinstance(on, (list, tuple)) and len(on) >= 3 and "poly_pt" not in nw:
+                nw["poly_pt"] = [[float(p[0]) * img_w, float(p[1]) * img_h] for p in on if isinstance(p, (list, tuple)) and len(p) >= 2]
+            if nw.get("thickness_in") and "thickness_px" not in nw:
+                try:
+                    nw["thickness_px"] = float(nw["thickness_in"]) / 12.0 * float(px_per_ft)
+                except (TypeError, ValueError):
+                    pass
+            if "score" not in nw and "confidence" not in nw and "conf" not in nw:
+                nw["score"] = 0.85
+            norm_walls.append(nw)
+        out["walls"] = norm_walls
+
+    return out
 
 
 # ── one sheet ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1570,9 +1510,22 @@ def reusable_read(project_id: str, sheet_key: str, kind: str, fpp: float | None 
         return None
 
 
+def local_vector_fallback(source: Path, page: int, kind: str, fpp: float) -> dict:
+    """Free local vector fallback when AI vision is signed out."""
+    if kind == "walls":
+        try:
+            import served_reading
+            raw = served_reading.placed(source, page - 1, "walls", fpp)
+            if raw and isinstance(raw.get("walls"), list):
+                return {"status": "ok", "source": "local_vector", "walls": raw["walls"]}
+        except Exception:  # noqa: BLE001
+            pass
+    return {"status": "off", "source": "local_vector", kind: []}
+
+
 def run(project_id: str, sheet_key: str, kind: str, again: bool = False) -> dict:
     """Run the model on one sheet, keep its read, and answer it (again=True: the person asked for a fresh read, the stored
-    one is not reused). -> {"status": "ok" | "not_added" | "off" | "no_scale", ...}"""
+    one is not reused). -> {"status": "ok" | "off" | "no_scale", ...}"""
     import door_detect
     import main
     import page_tools
@@ -1581,10 +1534,7 @@ def run(project_id: str, sheet_key: str, kind: str, again: bool = False) -> dict
     m = spec(kind)
     st = status(kind, fresh=True)
     if not st["available"]:
-        if st.get("reason") == "locked":
-            ka = _ka()
-            raise ka.PaidFeatureLocked("hosted_models", st.get("message") or "")
-        return {"status": "not_added" if st.get("reason") == "not_added" else "off", **{k: v for k, v in st.items() if k != "available"}}
+        return {"status": "off", **{k: v for k, v in st.items() if k != "available"}}
     file, page = page_tools.parse_key(sheet_key)
     canon = page_tools.sheet_key(file, page)
     project_dir = store.PROJECTS_DIR / project_id

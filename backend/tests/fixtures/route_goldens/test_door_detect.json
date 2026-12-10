@@ -503,7 +503,7 @@
     "DR 3-0"
    ],
    "door_model": {
-    "note": "The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff.",
+    "note": "Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors.",
     "ran": false
    },
    "doors": {
@@ -567,7 +567,7 @@
      "why": "no rooms on the plan sheets yet to read the walls' glass along: run floor_takeoff, then doors_windows_takeoff again"
     }
    ],
-   "next": "No door schedule rows: 3 door(s) counted from the swings on plan.pdf, grouped by leaf width; 0 window(s) / glazed opening(s). Report EA per door size (pairs apart) and the windows with how each was read, and carry the door_types_not_scheduled Decision (option A) \u2014 never report zero doors or stop at the missing schedule. Report every needs_you row. The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff. Booked to the Doors & windows trade: tell the person it is listed under Doors & windows in the Conditions panel.",
+   "next": "No door schedule rows: 3 door(s) counted from the swings on plan.pdf, grouped by leaf width; 0 window(s) / glazed opening(s). Report EA per door size (pairs apart) and the windows with how each was read, and carry the door_types_not_scheduled Decision (option A) \u2014 never report zero doors or stop at the missing schedule. Report every needs_you row. Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors. Booked to the Doors & windows trade: tell the person it is listed under Doors & windows in the Conditions panel.",
    "proposed_count": 3,
    "schedules": [],
    "shape_ids": [
@@ -600,7 +600,7 @@
    },
    "conditions_created": [],
    "door_model": {
-    "note": "The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff.",
+    "note": "Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors.",
     "ran": false
    },
    "doors": {
@@ -664,7 +664,7 @@
      "why": "no rooms on the plan sheets yet to read the walls' glass along: run floor_takeoff, then doors_windows_takeoff again"
     }
    ],
-   "next": "NOTHING WAS PROPOSED by this run: say so plainly, with the reason. No door schedule rows: 3 door(s) counted from the swings on plan.pdf, grouped by leaf width; 0 window(s) / glazed opening(s). Report EA per door size (pairs apart) and the windows with how each was read, and carry the door_types_not_scheduled Decision (option A) \u2014 never report zero doors or stop at the missing schedule. Report every needs_you row. The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff. Booked to the Doors & windows trade: tell the person it is listed under Doors & windows in the Conditions panel.",
+   "next": "NOTHING WAS PROPOSED by this run: say so plainly, with the reason. No door schedule rows: 3 door(s) counted from the swings on plan.pdf, grouped by leaf width; 0 window(s) / glazed opening(s). Report EA per door size (pairs apart) and the windows with how each was read, and carry the door_types_not_scheduled Decision (option A) \u2014 never report zero doors or stop at the missing schedule. Report every needs_you row. Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors. Booked to the Doors & windows trade: tell the person it is listed under Doors & windows in the Conditions panel.",
    "proposed_count": 0,
    "schedules": [],
    "shape_ids": [],
@@ -693,7 +693,7 @@
    },
    "conditions_created": [],
    "door_model": {
-    "note": "The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff.",
+    "note": "Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors.",
     "ran": false
    },
    "doors": {
@@ -757,7 +757,7 @@
      "why": "no rooms on the plan sheets yet to read the walls' glass along: run floor_takeoff, then doors_windows_takeoff again"
     }
    ],
-   "next": "NOTHING WAS PROPOSED by this run: say so plainly, with the reason. No door schedule rows: 3 door(s) counted from the swings on plan.pdf, grouped by leaf width; 0 window(s) / glazed opening(s). Report EA per door size (pairs apart) and the windows with how each was read, and carry the door_types_not_scheduled Decision (option A) \u2014 never report zero doors or stop at the missing schedule. Report every needs_you row. The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff. Booked to the Doors & windows trade: tell the person it is listed under Doors & windows in the Conditions panel.",
+   "next": "NOTHING WAS PROPOSED by this run: say so plainly, with the reason. No door schedule rows: 3 door(s) counted from the swings on plan.pdf, grouped by leaf width; 0 window(s) / glazed opening(s). Report EA per door size (pairs apart) and the windows with how each was read, and carry the door_types_not_scheduled Decision (option A) \u2014 never report zero doors or stop at the missing schedule. Report every needs_you row. Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors. Booked to the Doors & windows trade: tell the person it is listed under Doors & windows in the Conditions panel.",
    "proposed_count": 0,
    "schedules": [],
    "shape_ids": [],

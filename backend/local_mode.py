@@ -11,8 +11,8 @@ What changes in local mode (and nothing else — every hosted feature still work
   service's contract). When the shell sets OTP_LOCAL_TOKEN, the implicit identity additionally requires that
   token (``X-OTP-Local-Token`` header, or the cookie set by ``GET /api/local/session?token=…``), so another
   local user's process cannot drive the app.
-* No job-alert mail of its own (no SMTP). psycopg need not be installed. Paid features go through the signed-in
-  Kentucky AI account (kentucky_ai.py).
+* No job-alert mail of its own (no SMTP). psycopg need not be installed. AI features run via the signed-in
+  Google / Claude AI account (google_ai_account.py / ai_features.py).
 * Secrets come from the environment, which the shell provides: SPLINE_SESSION_SECRET (>= 32 chars) and
   OTP_SECRET_KEY (>= 16 chars) are required, as in production.
 """

@@ -26,7 +26,6 @@ from pathlib import Path
 import httpx
 
 import inbox
-import kentucky_ai
 from mailboxes import http, oauth, relevance, store, tokens
 
 log = logging.getLogger("spline.mailbox")
@@ -277,10 +276,6 @@ def _pass(mailbox_id: str) -> dict:
         store.update(row["id"], cursor=cursor, last_sync=now, last_ok=now, last_error="",
                      kept=int(row["kept"] or 0) + len(stored), skipped=int(row["skipped"] or 0) + skipped)
         return {"kept": len(stored), "skipped": skipped}
-    except kentucky_ai.PaidFeatureLocked as error:
-        # automatic job-mail ingestion is a paid feature: nothing is collected, the position is kept, the person is told
-        store.update(row["id"], last_error=f"{error.title}: {error.message}"[:300], last_sync=time.time())
-        raise
     except httpx.HTTPError as error:   # unreachable: the next pass retries from the same position (dedupe keeps one copy)
         store.update(row["id"], last_error=f"Provider unreachable ({type(error).__name__}); retrying.", last_sync=time.time())
         return {"kept": len(stored), "skipped": skipped, "error": "unreachable"}
@@ -300,11 +295,9 @@ def _pass(mailbox_id: str) -> dict:
 
 def first_sync(mailbox_id: str) -> None:
     """The pass that runs right after a mailbox connects, on its own thread. Whatever stops it is already on the mailbox's
-    record (``last_error``: the paid job-mail ingestion not added, the provider unreachable), so nothing is raised."""
+    record (``last_error``), so nothing is raised."""
     try:
         sync_mailbox(mailbox_id)
-    except kentucky_ai.PaidFeatureLocked:
-        pass
     except Exception:   # noqa: BLE001 - the next scheduled pass retries from the same position
         log.warning("mailbox %s first sync failed", mailbox_id, exc_info=True)
 
@@ -318,8 +311,6 @@ def sync_all() -> int:
         for row in store.connected():
             try:
                 kept += sync_mailbox(row["id"]).get("kept", 0)
-            except kentucky_ai.PaidFeatureLocked:
-                log.debug("mailbox %s: job-mail ingestion is not added; nothing collected", row["id"])   # the record says so
             except Exception:   # noqa: BLE001 - one mailbox's failure never stops the others
                 log.warning("mailbox %s sync failed", row["id"], exc_info=True)
         return kept

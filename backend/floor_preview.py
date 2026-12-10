@@ -1,5 +1,5 @@
 """The floor model's rooms, shown on the canvas the moment they come back. A floor takeoff then spends minutes on a dense
-sheet checking finishes, splitting merged rooms and proposing (live 2026-10-26, Kentucky AI team, Office Building A161A: the
+sheet checking finishes, splitting merged rooms and proposing (live 2026-10-26, Office Building A161A: the
 model answered in 38 s, the canvas showed 0 shapes for 2+ minutes and the person could not tell anything was happening).
 In memory only: a preview is what the model saw, never a quantity; the takeoff's own proposals replace it."""
 from __future__ import annotations

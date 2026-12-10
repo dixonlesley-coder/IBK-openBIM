@@ -22,8 +22,8 @@ APP_DIR = BACKEND_DIR.parent
 
 _load_dotenv(BACKEND_DIR / ".env")
 
-# NO AI PROVIDER KEYS. Every in-app model call runs on Kentucky AI hosted models through the Kentucky AI account
-# (kentucky_ai.py). A provider key in the environment (Anthropic, Gemini, OpenAI, Cerebras) is never read. Names present are
+# NO AI PROVIDER KEYS. Every in-app model call runs through Google Cloud Vertex AI or an official CLI session
+# (claude.py / ai_features.py). A provider key in the environment (Anthropic, Gemini, OpenAI, Cerebras) is never read. Names present are
 # reported (never their values) so a misplaced key is visible at startup and on /diag.
 SERVER_AI_KEY_VARS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "CEREBRAS_API_KEY")
 ANTHROPIC_API_KEY = ""

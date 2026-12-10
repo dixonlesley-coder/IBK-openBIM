@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright 2026 Kentucky AI and the OpenTakeoff contributors. Ported from Kentucky-ai/opentakeoff (7e3986b);
+// Copyright 2026 OpenTakeoff contributors. Ported from upstream OpenTakeoff (7e3986b);
 // see THIRD-PARTY-NOTICES.md.
 // Ported from the open-source app (web/test/noteFields.test.ts at 7e3986b; its report-JSON case is the open
 // app's report). The marked-set twin is backend/note_fields.py (tests/test_note_fields.py).

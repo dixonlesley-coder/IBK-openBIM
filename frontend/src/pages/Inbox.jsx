@@ -18,7 +18,7 @@ import { formatMoney } from "../lib/displayFormat.js";
 import { plural } from "../lib/vocabulary.js";
 import { toast } from "../lib/toast.js";
 import PaidFeatureLocked, { paidFeatureOf } from "../components/PaidFeatureLocked.jsx";
-import { usePaidFeatures } from "../hooks/useKentuckyExtensions.js";
+import { useAiAccount } from "../hooks/useAiAccount.js";
 import { PageFrame, StatusMark } from "../components/set/index.js";
 import { EmptyState, ErrorState, LoadingTable, ViewTabs, loadingCells } from "../components/set-states/index.jsx";
 import { tx, appLocale } from "../i18n/index.js";
@@ -223,10 +223,9 @@ export default function Inbox() {
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState({ sync: false, apply: false, triage: false, action: false });
   const [err, setErr] = useState("");
-  // Automatic job-mail ingestion (filing and reading job mail) is the Mail ingestion paid feature: a 402, or the
-  // account saying it is off, shows PaidFeatureLocked where the feature would be. Connecting, reading and sending from a mailbox stay free.
+  // Automatic job-mail ingestion uses the active Google Gemini / Claude AI sign-in.
   const [lock, setLock] = useState(null);
-  const ka = usePaidFeatures();
+  const ka = useAiAccount();
   const lockedOr = (e, fallback) => { if (paidFeatureOf(e)) { setLock(paidFeatureOf(e)); return true; } fallback?.(e); return false; };
   const [auto, setAuto] = useState(null);   // Settings → Mail → Auto-import (null until read)
   const [autoBusy, setAutoBusy] = useState(false);

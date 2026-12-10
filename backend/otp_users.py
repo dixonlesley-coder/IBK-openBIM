@@ -8,8 +8,7 @@ who opens the tenant URL, and a seat could be shared). A hosted tenant keeps its
     [{"email": "pat@acme.com", "name": "Pat Doe", "role": "precon_manager", "pw": "scrypt$..."}]
 
 ``precon_manager`` is the customer's admin seat; everyone else is ``estimator``. Seats are
-added with ``scripts/otp_user.py`` (Kentucky AI provisions them — the seat count is what the
-customer pays for) and the roster is read at startup into ``config.ROSTER`` so every
+added with ``scripts/otp_user.py`` and the roster is read at startup into ``config.ROSTER`` so every
 existing role check keeps working unchanged.
 """
 from __future__ import annotations

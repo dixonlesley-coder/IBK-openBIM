@@ -1,9 +1,9 @@
 {
   "name": "opentakeoff-mcp",
-  "version": "1.0.2",
-  "mcpName": "io.github.Kentucky-ai/opentakeoff",
+  "version": "1.4.0",
+  "mcpName": "io.github.dixonlesley-coder/ibk-openbim",
   "type": "module",
-  "description": "OpenTakeoff MCP server — connect your own AI agent (Claude Code, Codex, Cursor, Claude Desktop, ChatGPT) to the OpenTakeoff app on your computer.",
+  "description": "IBK-openBIM MCP server — connect your own AI agent (Claude Code, Codex, Cursor, Claude Desktop, ChatGPT) to the IBK-openBIM app on your computer.",
   "license": "AGPL-3.0-only",
   "engines": {
     "node": ">=20"
@@ -32,10 +32,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Kentucky-ai/opentakeoff.git",
+    "url": "git+https://github.com/dixonlesley-coder/IBK-openBIM.git",
     "directory": "mcp"
   },
-  "homepage": "https://github.com/Kentucky-ai/opentakeoff/tree/main/mcp",
+  "homepage": "https://github.com/dixonlesley-coder/IBK-openBIM/tree/main/mcp",
   "keywords": [
     "mcp",
     "model-context-protocol",
