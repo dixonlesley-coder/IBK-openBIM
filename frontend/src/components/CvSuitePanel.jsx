@@ -127,11 +127,20 @@ function Elevation({ e, color }) {
   );
 }
 
-const fi = (ft) => { if (ft == null) return ""; const t = Math.round(ft * 12 * 2) / 2; const f = Math.floor(t / 12), i = t - f * 12;
-  return `${f}'-${Number.isInteger(i) ? i : i.toFixed(1)}"`; };
+const M_PER_FT = 0.3048;
+const MM_PER_IN = 25.4;
+const fi = (ft, units = "metric") => {
+  if (ft == null) return "";
+  if (units === "metric") {
+    const m = ft * M_PER_FT;
+    return m >= 1 ? `${(Math.round(m * 100) / 100).toFixed(2)} m` : `${Math.round(ft * 304.8)} mm`;
+  }
+  const t = Math.round(ft * 12 * 2) / 2; const f = Math.floor(t / 12), i = t - f * 12;
+  return `${f}'-${Number.isInteger(i) ? i : i.toFixed(1)}"`;
+};
 
 // a window drawn from its schedule row: the wall from the floor, the window at its sill and head, how it opens
-function WindowElevation({ e, color }) {
+function WindowElevation({ e, color, units = "metric" }) {
   const W = 260, H = 210, pad = 30;
   if (/SKYLIGHT/.test(e.op)) {   // a skylight is seen from below: its opening in the ceiling
     const k = Math.min((W - 2 * pad) / e.w, (H - 2 * pad) / e.h), w = e.w * k, h = e.h * k, x = (W - w) / 2, y = (H - h) / 2;
@@ -139,8 +148,8 @@ function WindowElevation({ e, color }) {
       <svg className="ds-elev cv-elev" width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={tx("Skylight {{mark}} from its schedule row", { mark: e.mark })}>
         <rect x={x} y={y} width={w} height={h} fill="var(--paper-bright)" stroke={color} strokeWidth={2.4} />
         <path d={`M${x},${y} L${x + w},${y + h} M${x + w},${y} L${x},${y + h}`} stroke={color} strokeWidth={1} opacity={0.6} />
-        <text x={W / 2} y={y - 8} textAnchor="middle" fontSize={11} fill="currentColor">{fi(e.w)}</text>
-        <text x={x + w + 6} y={y + h / 2} fontSize={11} fill="currentColor" dominantBaseline="middle">{fi(e.h)}</text>
+        <text x={W / 2} y={y - 8} textAnchor="middle" fontSize={11} fill="currentColor">{fi(e.w, units)}</text>
+        <text x={x + w + 6} y={y + h / 2} fontSize={11} fill="currentColor" dominantBaseline="middle">{fi(e.h, units)}</text>
         <text x={W / 2} y={H - 6} textAnchor="middle" fontSize={11} fill="currentColor" opacity={0.75}>{tx("skylight, seen from below")}</text>
       </svg>
     );
@@ -166,11 +175,11 @@ function WindowElevation({ e, color }) {
         </g>;
       })}
       {/SLID/.test(e.op) && <path d={`M${wx + ww * 0.62},${wy + wh / 2} l${ww * 0.22},0 m-6,-4 l6,4 l-6,4`} stroke={color} strokeWidth={1.4} fill="none" />}
-      <text x={wx + ww / 2} y={wy - 8} textAnchor="middle" fontSize={11} fill="currentColor">{fi(e.w)}</text>
-      <text x={wx + ww + 8} y={wy + wh / 2} fontSize={11} fill="currentColor" dominantBaseline="middle">{fi(e.h)}</text>
+      <text x={wx + ww / 2} y={wy - 8} textAnchor="middle" fontSize={11} fill="currentColor">{fi(e.w, units)}</text>
+      <text x={wx + ww + 8} y={wy + wh / 2} fontSize={11} fill="currentColor" dominantBaseline="middle">{fi(e.h, units)}</text>
       {e.sill != null && <g opacity={0.8}>
         <line x1={wx - 12} y1={wy + wh} x2={wx - 12} y2={floorY} stroke="currentColor" strokeDasharray="3 3" />
-        <text x={wx - 16} y={(wy + wh + floorY) / 2} fontSize={10} fill="currentColor" textAnchor="end" dominantBaseline="middle">{tx("sill")} {fi(e.sill)}</text>
+        <text x={wx - 16} y={(wy + wh + floorY) / 2} fontSize={10} fill="currentColor" textAnchor="end" dominantBaseline="middle">{tx("sill")} {fi(e.sill, units)}</text>
       </g>}
       <text x={W - 6} y={14} fontSize={10.5} fill="currentColor" textAnchor="end" opacity={0.75}>{(e.op || tx("operation not given")).toLowerCase()}</text>
     </svg>
@@ -178,7 +187,7 @@ function WindowElevation({ e, color }) {
 }
 
 // a wall type cut through, from its legend: the board layers each side, the studs at their spacing, the thickness
-function WallSection({ e, color }) {
+function WallSection({ e, color, units = "metric" }) {
   const W = 280, H = 150, lenIn = 48;
   const board = 0.625, layers = Math.max(1, e.layersEach || 1);
   const stud = e.studIn || (e.thickIn ? Math.max(1.5, e.thickIn - 2 * layers * board) : 3.625);
@@ -187,6 +196,8 @@ function WallSection({ e, color }) {
   const x0 = (W - lenIn * k) / 2, y0 = 28, h = thick * k, cav = stud * k, bt = board * k;
   const spacing = e.spacingIn || 16;
   const studs = []; for (let x = spacing / 2; x < lenIn; x += spacing) studs.push(x);
+  const metric = units === "metric";
+  const fmtIn = (val) => (metric ? `${Math.round(val * MM_PER_IN)} mm` : `${Math.round(val * 8) / 8}"`);
   return (
     <svg className="ds-elev cv-elev" width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img"
       aria-label={tx("Wall type {{mark}} cut through, from the legend. A schematic.", { mark: e.mark })}>
@@ -202,13 +213,13 @@ function WallSection({ e, color }) {
           : <rect key={j} x={x} y={yA} width={1.5 * k} height={cav} fill={color} opacity={0.75} />;
       })}
       <line x1={x0 + lenIn * k + 8} y1={y0} x2={x0 + lenIn * k + 8} y2={y0 + h} stroke="currentColor" strokeWidth={1} />
-      <text x={x0 + lenIn * k + 12} y={y0 + h / 2} fontSize={11} fill="currentColor" dominantBaseline="middle">{Math.round(thick * 8) / 8}"</text>
+      <text x={x0 + lenIn * k + 12} y={y0 + h / 2} fontSize={11} fill="currentColor" dominantBaseline="middle">{fmtIn(thick)}</text>
       {studs.length > 1 && <g>
         <line x1={x0 + studs[0] * k} y1={y0 + h + 12} x2={x0 + studs[1] * k} y2={y0 + h + 12} stroke="currentColor" strokeWidth={1} />
-        <text x={x0 + (studs[0] + studs[1]) / 2 * k} y={y0 + h + 26} textAnchor="middle" fontSize={10.5} fill="currentColor">{spacing}" {tx("o.c.")}</text>
+        <text x={x0 + (studs[0] + studs[1]) / 2 * k} y={y0 + h + 26} textAnchor="middle" fontSize={10.5} fill="currentColor">{metric ? `${Math.round(spacing * MM_PER_IN)} mm` : `${spacing}"`} {tx("o.c.")}</text>
       </g>}
       <text x={W / 2} y={16} textAnchor="middle" fontSize={11} fill="currentColor" opacity={0.8}>
-        {[e.studIn ? `${Math.round(e.studIn * 1000) / 1000}" ${e.metal ? tx("steel studs") : tx("studs")}` : (e.metal ? tx("steel studs") : null),
+        {[e.studIn ? `${metric ? `${Math.round(e.studIn * MM_PER_IN)} mm` : `${Math.round(e.studIn * 1000) / 1000}"`} ${e.metal ? tx("steel studs") : tx("studs")}` : (e.metal ? tx("steel studs") : null),
           e.board ? `${layers}× ${e.board} ${tx("each side")}` : null].filter(Boolean).join(" · ") || tx("from the legend")}</text>
     </svg>
   );
@@ -278,19 +289,30 @@ export default function CvSuitePanel({
           </div>
         )}
         {s && <p className="cv-what">{s.countText}</p>}
-        {view.kind === "walls" && view.heightFrom && (
-          <label className="cv-height">
-            <span>{tx("Wall height")}</span>
-            <input type="number" min="1" max="60" step="0.5" defaultValue={view.wallHeight || ""} key={`${view.wallHeight}`}
-              onBlur={(e) => { const v = Number(e.target.value); if (v > 0 && v !== view.wallHeight) onAnswer("wall_height", String(v)); }}
-              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} aria-label={tx("Wall height in feet")} />
-            <span>{tx("ft")}</span>
-            <small className={view.heightFrom === "carried" || view.heightFrom === "none" ? "ds-warn" : "ds-muted"}>
-              {view.heightFrom === "yours" ? tx("yours") : view.heightFrom === "legend" ? tx("from the wall types") : view.heightFrom === "carried"
-                ? tx("carried: no wall height printed in the set, check the sections") : tx("no height yet: set one for wall area")}
-              {view.wallSf ? ` · ${view.wallSf.toLocaleString()} ${tx("SF of wall")}` : ""}</small>
-          </label>
-        )}
+        {view.kind === "walls" && view.heightFrom && (() => {
+          const metric = (view.units || "metric") === "metric";
+          const displayH = view.wallHeight ? (metric ? Math.round(view.wallHeight * M_PER_FT * 100) / 100 : view.wallHeight) : "";
+          return (
+            <label className="cv-height">
+              <span>{tx("Wall height")}</span>
+              <input type="number" min={metric ? "0.3" : "1"} max={metric ? "20" : "60"} step={metric ? "0.1" : "0.5"} defaultValue={displayH} key={`${view.wallHeight}:${metric ? "m" : "ft"}`}
+                onBlur={(e) => {
+                  const raw = Number(e.target.value);
+                  if (!(raw > 0)) return;
+                  const ftVal = metric ? Math.round((raw / M_PER_FT) * 1000) / 1000 : raw;
+                  if (Math.abs(ftVal - (view.wallHeight || 0)) > 1e-4) onAnswer("wall_height", String(ftVal));
+                }}
+                onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} aria-label={metric ? tx("Wall height in meters") : tx("Wall height in feet")} />
+              <span>{metric ? tx("m") : tx("ft")}</span>
+              <small className={view.heightFrom === "carried" || view.heightFrom === "none" ? "ds-warn" : "ds-muted"}>
+                {view.heightFrom === "yours" ? tx("yours") : view.heightFrom === "legend" ? tx("from the wall types") : view.heightFrom === "carried"
+                  ? tx("carried: no wall height printed in the set, check the sections") : tx("no height yet: set one for wall area")}
+                {metric
+                  ? (view.wallM2 ? ` · ${view.wallM2.toLocaleString()} ${tx("m² of wall")}` : "")
+                  : (view.wallSf ? ` · ${view.wallSf.toLocaleString()} ${tx("SF of wall")}` : "")}</small>
+            </label>
+          );
+        })()}
         {view.wallMode && onWallMode && (
           <div className="cv-mode" role="group" aria-label={tx("Take off walls as")}>
             <span>{tx("Take off as")}</span>
@@ -362,8 +384,8 @@ export default function CvSuitePanel({
             )}
             <div className="ds-card-grid">
               {card.elevation && <Elevation e={card.elevation} color={card.color} />}
-              {card.windowElevation && <WindowElevation e={card.windowElevation} color={card.color} />}
-              {card.wallSection && <WallSection e={card.wallSection} color={card.color} />}
+              {card.windowElevation && <WindowElevation e={card.windowElevation} color={card.color} units={view.units || "metric"} />}
+              {card.wallSection && <WallSection e={card.wallSection} color={card.color} units={view.units || "metric"} />}
               <dl>{card.details.map(([dt, dd, mono], i) => <React.Fragment key={i}><dt>{dt}</dt><dd className={mono ? "ds-mono" : undefined}>{dd}</dd></React.Fragment>)}</dl>
             </div>
             {card.setLine && <p className="ds-set-line" style={{ borderLeftColor: card.color }}><b>{card.setLine.title}:</b> {card.setLine.body}</p>}

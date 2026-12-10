@@ -238,6 +238,23 @@ console.log("the gates and the canvas");
   ok(/data-testid="cv-need-answer"/.test(panel) && /i\.review === "check"/.test(panel), "the need-your-answer tile filters the door list to its cards");
 }
 
+console.log("metric display (m, m², mm)");
+{
+  const wallsM = { kind: "walls", linking: "types", sheets: ["a.pdf"],
+    walls: [{ id: "wall:a.pdf:0", sheet: "a.pdf", points: [[0.1, 0.5], [0.4, 0.5]], kind: "interior", type: "WT-1", via: "tag", score: 0.9, length_ft: 100, thickness_in: 4.875 }],
+    types: [{ label: "WT-1", text: "3-5/8\" STUD", lf: 100, runs: 1, height_ft: 10, height_status: "carried" }], totals: {}, questions: [] };
+  const wm = modelView({ kind: "walls", suite: wallsM, sheet: "a.pdf", sheetLabel: "S-01", units: "metric" });
+  ok(wm.summary.countText === "1 wall runs · 30.5 m" && wm.add.label === "Add 30.5 m to estimate", "walls metric summary and add button in m", `${wm.summary.countText} | ${wm.add.label}`);
+  ok(wm.wallM2 === 92.9, "wall area in m²", String(wm.wallM2));
+  const wCard = wm.card("wall:a.pdf:0");
+  ok(wCard.countsAs === "30.5 m" && wCard.details.some(([k, v]) => k === "Thickness" && v === "124 mm"), "wall card metric length and mm thickness", JSON.stringify(wCard.details));
+
+  const floorsM = { kind: "floors", linking: "finishes", sheets: ["a.pdf"],
+    floors: [{ id: "floor:a.pdf:0", sheet: "a.pdf", points: [[0.1, 0.1], [0.3, 0.1], [0.3, 0.3], [0.1, 0.3]], kind: "floor", type: "CPT-1", via: "room", score: 0.88, area_sf: 100 }],
+    types: [{ label: "CPT-1", sf: 100, areas: 1 }], totals: {}, questions: [] };
+  const fm = modelView({ kind: "floors", suite: floorsM, sheet: "a.pdf", sheetLabel: "S-01", units: "metric" });
+  ok(fm.summary.countText === "1 floor areas · 9.3 m²" && fm.add.label === "Add 9.3 m² to estimate", "floors metric summary and add button in m²", `${fm.summary.countText} | ${fm.add.label}`);
+}
 
 if (failed) { console.error(`\n${failed} failed`); process.exit(1); }
 console.log("\nall passed");

@@ -237,7 +237,7 @@ export default function AddConditionDialog({ conditions = [], scopes = [], sched
                   title={tx("Adopt {{finish_tag}} — the condition takes this finish's tag, type and its place in the scope, so Send to Scope never creates a duplicate for it", { finish_tag: s.finish_tag })}>
                   <b>{s.finish_tag}</b>
                   <span className="cv-add-row-sub">{(s.flooring_type || "").replace(/_/g, " ")}</span>
-                  {s.measure?.area_sf ? <span className="cv-add-row-qty">{Math.round(s.measure.area_sf).toLocaleString(appLocale())} SF</span> : null}
+                  {s.measure?.area_sf ? <span className="cv-add-row-qty">{units === "metric" ? `${(Math.round(s.measure.area_sf * 0.09290304 * 10) / 10).toLocaleString(appLocale())} m²` : `${Math.round(s.measure.area_sf).toLocaleString(appLocale())} SF`}</span> : null}
                 </button>
               ))}
             </div>

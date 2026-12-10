@@ -147,6 +147,17 @@ CLI_MODELS: list[dict[str, Any]] = [
     },
 ]
 
+AGY_CLI_MODELS: list[dict[str, Any]] = [
+    {
+        "id": "agy-default",
+        "name": "Google Gemini (Default — Auto)",
+        "family": "gemini",
+        "publisher": "google",
+        "kind": "llm",
+        "capabilities": {"vision": True},
+    },
+]
+
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
@@ -882,12 +893,13 @@ def sign_in_with_cli_session(source: str, *, email: str = "", name: str = "") ->
         _last_error.clear()
 
     try:
-        from agent_runtime import provider_settings
+        from agent_runtime import cli_provider, provider_settings
+        cli_provider.clear_resolved_model_cache()
         cur_model = str(provider_settings.selection().get("model") or "").strip()
-        if src == "claude_cli" and cur_model.startswith("gemini-"):
-            provider_settings.set_provider(provider_settings.GOOGLE_PROVIDER, model="claude-sonnet-4-5@20250929")
-        elif src == "antigravity_cli" and cur_model.startswith("claude-"):
-            provider_settings.set_provider(provider_settings.GOOGLE_PROVIDER, model="gemini-2.5-flash")
+        if src == "claude_cli" and (cur_model.startswith("gemini-") or cur_model == "agy-default"):
+            provider_settings.set_provider(provider_settings.GOOGLE_PROVIDER, model="claude-sonnet-4-5")
+        elif src == "antigravity_cli" and cli_provider._is_vertex_api_model_id(cur_model):
+            provider_settings.set_provider(provider_settings.GOOGLE_PROVIDER, model="agy-default")
     except Exception:  # noqa: BLE001
         pass
 

@@ -23,6 +23,7 @@ ok(drawnDoorCountLine(drawnDoorCounts([doors[0]])) === "1 opening · 1 door leaf
 ok(freeDoorHeld(doors[2]) && !freeDoorHeld(doors[0]), "only the stall door is held (cutoff foundFirst)");
 ok(feetInches(3) === `3'-0"` && feetInches(2.875) === `2'-11"`, "feet and inches");
 ok(drawnDoorLabel(doors[1], 1) === `Door 2 · Pair · 6'-0" as drawn · dashed`, "a door's line names its width as drawn", drawnDoorLabel(doors[1], 1));
+ok(drawnDoorLabel(doors[1], 1, "metric") === `Door 2 · Pair · 1829 mm as drawn · dashed`, "a door's line names its width in mm when metric", drawnDoorLabel(doors[1], 1, "metric"));
 ok(drawnDoorLabel(doors[2], 2).endsWith("stall door (held out)"), "a stall door says it is held out");
 ok(drawnDoorCounts(null).openings === 0, "no read: nothing counted");
 

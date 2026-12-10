@@ -157,7 +157,7 @@ def empty_reason(data) -> str:
 
 
 def _measure_fields(data):
-    return tuple(export_units.measure(f, None, data.get("units") or "imperial")[0] for f in MEASURES)
+    return tuple(export_units.measure(f, None, data.get("units") or "metric")[0] for f in MEASURES)
 
 
 def rows(data):
@@ -197,7 +197,7 @@ def xlsx(data):
     keys = ("scope_item_ref", "finish_tag", "trade", *_measure_fields(data), "params")
     sheet(book, "Measures", [keys, *[[json.dumps(m[k]) if k == "params" else m[k] for k in keys] for m in data["measures"]]])
     summary = [["Field", "Value"], ["Project", data["project_id"]], ["Prices", data["prices"]],
-               ["Currency", data["currency"]], ["Units", data.get("units") or "imperial"], *[["Freeze " + k, v] for k, v in data["freeze"].items()]]
+               ["Currency", data["currency"]], ["Units", data.get("units") or "metric"], *[["Freeze " + k, v] for k, v in data["freeze"].items()]]
     if "totals" in data:
         summary.extend([[k, v] for k, v in data["totals"].items() if isinstance(v, (int, float))])
         summary.extend([["Note", data["note"]], ["Placeholder lines", data["placeholder_lines"]]])

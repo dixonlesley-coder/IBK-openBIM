@@ -40,15 +40,15 @@ def test_currency_codes_and_fallback():
 def test_company_defaults_only_seed_new_work():
     old = empty_model("old")
     pipeline.save_model("old", old)
-    settings.update_settings(currency="GBP", units_system="metric")
+    settings.update_settings(currency="GBP", units_system="imperial")
     new = pipeline.assemble({}, "new", "Fictional", [])
-    assert new.currency == "GBP" and new.units_system == "metric"
+    assert new.currency == "GBP" and new.units_system == "imperial"
     assert empty_model("another").currency == "GBP"
     again = pipeline.assemble({}, "old", "Fictional", [])
-    assert again.currency == "" and again.units_system == "imperial"
+    assert again.currency == "" and again.units_system == "metric"
     for bad in ("EURO", 0, None):
         assert settings.update_settings(currency=bad)["currency"] == "GBP"
-    assert settings.update_settings(units_system="yards")["units_system"] == "metric"
+    assert settings.update_settings(units_system="yards")["units_system"] == "imperial"
 
 
 def test_proposal_metric_measures_and_currency_keep_entered_costs(tmp_path):

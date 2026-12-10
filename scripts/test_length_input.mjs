@@ -46,5 +46,5 @@ assert.equal((dlg.match(/<LengthInput/g) || []).length, 2, "dialog height and de
 const lib = read("../frontend/src/components/ConditionLibraryPanel.jsx");
 assert.equal((lib.match(/<LengthInput/g) || []).length, 2, "library height and depth");
 assert.match(lib, /measureUnit\(r\.measure_kind, units\)/, "the Library table follows the company's units");
-assert.match(read("../frontend/src/pages/Library.jsx"), /units=\{data\.settings\?\.units_system === "metric"/, "the Library hands the company's units to the conditions");
+assert.match(read("../frontend/src/pages/Library.jsx"), /units=\{data\.settings\?\.units_system === "(?:imperial|metric)"/, "the Library hands the company's units to the conditions");
 console.log("length boxes wired: ok");

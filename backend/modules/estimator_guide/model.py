@@ -1295,7 +1295,7 @@ class WorksheetModel(_Tolerant):
     line_reviews: dict[str, dict] = Field(default_factory=dict)
     subcontract_quotes: list[dict] = Field(default_factory=list)
     currency: str = ""                # blank inherits the pricing source's currency
-    units_system: str = "imperial"
+    units_system: str = "metric"
     overhead_pct: float = Field(default_factory=lambda: _company_default("overhead_pct", 0.0))
     contingency_pct: float = Field(default_factory=lambda: _company_default("contingency_pct", 0.0))
     bond_pct: float = Field(default_factory=lambda: _company_default("bond_pct", 0.0))
@@ -1343,4 +1343,4 @@ def empty_model(project_id: str, project_name: str = "") -> WorksheetModel:
     import settings
     defaults = settings.get_settings()
     return WorksheetModel(project_id=project_id, project_name=project_name,
-                          currency=defaults.get("currency") or "", units_system=defaults.get("units_system") or "imperial")
+                          currency=defaults.get("currency") or "", units_system=defaults.get("units_system") or "metric")

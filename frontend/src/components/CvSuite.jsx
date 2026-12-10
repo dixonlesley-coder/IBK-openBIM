@@ -45,7 +45,7 @@ function useAnswers(projectId, kind, on) {
 }
 
 /** One suite on the canvas. `kind` doors | windows | walls | floors; `sheet` the sheet open on the canvas. */
-export function useCvSuite({ projectId, kind, active, sheet, labelOf = (k) => k }) {
+export function useCvSuite({ projectId, kind, active, sheet, labelOf = (k) => k, units = "metric" }) {
   const features = useAiAccount();
   const added = useAddedModels();
   const on = !!active && !!projectId && !!features.hosted_models && !!added[kind];
@@ -129,12 +129,12 @@ export function useCvSuite({ projectId, kind, active, sheet, labelOf = (k) => k 
             : docsBusy ? { docsBusy: true, note: tx("Reading the door schedule and the hardware spec in the loaded files…") }
               : {};
       const v = doorsSuite({ docs, read: rd ? { ...rd, sheet: doorKey } : null, answers, sheetLabel: labelOf(doorKey) });
-      return { ...doorsView({ view: v, docs, read: rd ? { ...rd, sheet: doorKey } : null, answers, sheetLabel: labelOf(doorKey || here), scheduleLabel: rowsSheetLabel(docs?.schedule?.key), status }), sheet: doorKey };
+      return { ...doorsView({ view: v, docs, read: rd ? { ...rd, sheet: doorKey } : null, answers, sheetLabel: labelOf(doorKey || here), scheduleLabel: rowsSheetLabel(docs?.schedule?.key), status, units }), sheet: doorKey };
     }
     const r = running[here];
     const status = r?.status === "running" ? { busy: true, text: kind === "walls" ? tx("Finding walls…") : kind === "floors" ? tx("Finding floors…") : tx("Finding windows…") } : {};
-    return { ...modelView({ kind, suite, sheet: here, sheetLabel: labelOf(here), answers, status, labelOf, wallMode }), sheet: here };
-  }, [on, kind, doorKey, reads, docs, answers, suite, running, here, hereLabel, wallMode]); // eslint-disable-line react-hooks/exhaustive-deps
+    return { ...modelView({ kind, suite, sheet: here, sheetLabel: labelOf(here), answers, status, labelOf, wallMode, units }), sheet: here };
+  }, [on, kind, doorKey, reads, docs, answers, suite, running, here, hereLabel, wallMode, units]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const answer = (id, a) => putAnswer(id, a);
   const undo = (id) => putAnswer(id, "");

@@ -166,8 +166,14 @@ export function doorReviewAnswers(view, item, verdict, answers = {}) {
     ...qs.filter((q) => !LEAVE_ANSWER[q.kind] && answers[q.id]).map((q) => [q.id, ""])];
 }
 
+const M_PER_FT = 0.3048;
+const M2_PER_SF = 0.09290304;
+const MM_PER_FT = 304.8;
+const MM_PER_IN = 25.4;
+const doorDimText = (ft, units = "imperial") => (units === "metric" ? `${Math.round((Number(ft) || 0) * MM_PER_FT)} mm` : feetInches(ft));
+
 /** Doors → SuiteView. */
-export function doorsView({ view, docs, read, answers = {}, sheetLabel, scheduleLabel, status }) {
+export function doorsView({ view, docs, read, answers = {}, sheetLabel, scheduleLabel, status, units = "imperial" }) {
   const order = doorSetOrder(docs);
   const rows = docs?.schedule?.rows || [];
   // a door's colour is its hardware set's; with no hardware sets read, its door type's (review 2026-12-03: colour by type)
@@ -194,7 +200,7 @@ export function doorsView({ view, docs, read, answers = {}, sheetLabel, schedule
     return {
       id: `d${o.door}`, index: o.door, mark: o.mark, color: o.row ? rowColor(o.row) : DOOR_NEUTRAL, dim: o.withheld,
       review, held, kindTag: q ? tx(QUESTION_TAG[q.kind] || q.kind) : null, source: o.added ? tx("door model") : o.row || o.existing ? tx("door schedule, Plan Indexer") : o.mark ? tx("tag on plan") : tx("drawn on plan"),
-      size: o.row ? `${o.row.width} × ${o.row.height}` : o.drawnFt != null ? tx("about {{w}} drawn", { w: feetInches(o.drawnFt) }) : null,
+      size: o.row ? `${o.row.width} × ${o.row.height}` : o.drawnFt != null ? tx("about {{w}} drawn", { w: doorDimText(o.drawnFt, units) }) : null,
       rowText: o.row ? [tx("Schedule row {{mark}}", { mark: o.row.mark }), o.row.doorType && tx("type {{t}}", { t: o.row.doorType }), o.row.material && o.row.frame && `${o.row.material}/${o.row.frame}`,
         o.row.hand, o.row.hwSet && tx("set {{set}}", { set: o.row.hwSet })].filter(Boolean).join(" · ")
         : o.existing ? [tx("Schedule row {{mark}}", { mark: o.mark }), tx("existing to remain")].join(" · ") : null,
@@ -207,7 +213,7 @@ export function doorsView({ view, docs, read, answers = {}, sheetLabel, schedule
   });
   const sets = new Map((docs?.sets || []).map((s) => [s.set, s]));
   return {
-    kind: "doors", title: tx("Doors on {{sheet}}", { sheet: sheetLabel }), status,
+    kind: "doors", units, title: tx("Doors on {{sheet}}", { sheet: sheetLabel }), status,
     summary: c ? { countText: countLine(c), matched: c.matched, matchedText: view?.linked ? tx("match the door schedule") : null } : null,
     add: c ? { n: c.openings, label: answers[`added:${read?.sheet || ""}`] ? tx("Update estimate") : c.openings === 1 ? tx("Add 1 opening to estimate") : tx("Add {{n}} openings to estimate", { n: c.openings }), ready: tx("{{what}} ready", { what: countLine(c) }), disabled: !c.openings } : null,
     allTab: tx("All doors ({{n}})", { n: items.length }), allColumns: [tx("Door"), tx("Type"), tx("Size"), tx("Set")],
@@ -233,12 +239,12 @@ export function doorsView({ view, docs, read, answers = {}, sheetLabel, schedule
         box: docs?.schedule ? [r.box[0] / docs.schedule.w, r.box[1] / docs.schedule.h, r.box[2] / docs.schedule.w, r.box[3] / docs.schedule.h] : null })),
       sheet: null,   // no schedule split for doors: each door shows its row inline (owner 2026-12-03)
     },
-    card: (id) => doorCard({ view, id, answers, order, sets, scheduleLabel }),
+    card: (id) => doorCard({ view, id, answers, order, sets, scheduleLabel, units }),
     estimate: () => estimateGroups(view?.openings || []),
   };
 }
 
-function doorCard({ view, id, answers, order, sets, scheduleLabel }) {
+function doorCard({ view, id, answers, order, sets, scheduleLabel, units = "imperial" }) {
   const o = view?.openings.find((x) => `d${x.door}` === id);
   if (!o) return null;
   const r = o.row;
@@ -256,7 +262,7 @@ function doorCard({ view, id, answers, order, sets, scheduleLabel }) {
     details: [
       [tx("Door"), `${o.pair ? tx("Pair (2 leaves)") : tx("Single")}${r?.doorType ? ` · ${tx("type {{t}}", { t: r.doorType })}` : ""}`],
       [tx("Size"), r ? `${r.width} × ${r.height}` : ns, true],
-      ...(o.drawnFt != null ? [[tx("Drawn width"), tx("about {{w}} on the plan", { w: feetInches(o.drawnFt) }), true]] : []),
+      ...(o.drawnFt != null ? [[tx("Drawn width"), tx("about {{w}} on the plan", { w: doorDimText(o.drawnFt, units) }), true]] : []),
       [tx("Material"), r ? [r.material, r.finish].filter(Boolean).join(", ") || tx("Not stated") : ns],
       [tx("Glass"), r ? (r.glass && r.glass !== "-" ? r.glass : tx("None")) : ns],
       [tx("Frame"), r ? [r.frameType, r.frameMaterial, r.frameFinish].filter((x) => x && x !== "-").join(", ") || tx("Not stated") : ns],
@@ -277,8 +283,17 @@ const fmt = (v, unit) => {
   const n = Math.round((Number(v) || 0) * 10) / 10;
   return `${Number.isInteger(n) ? n : n.toFixed(1)} ${unit}`;
 };
-export const lfText = (v) => fmt(v, "LF");
-export const sfText = (v) => fmt(v, "SF");
+export const lfText = (v, units = "imperial") => (units === "metric" ? fmt((Number(v) || 0) * M_PER_FT, "m") : fmt(v, "LF"));
+export const sfText = (v, units = "imperial") => (units === "metric" ? fmt((Number(v) || 0) * M2_PER_SF, "m²") : fmt(v, "SF"));
+const widthText = (ft, units = "imperial") => {
+  if (!ft) return "—";
+  if (units === "metric") {
+    const m = ft * M_PER_FT;
+    return m >= 1 ? `${Math.round(m * 100) / 100} m` : `${Math.round(ft * MM_PER_FT)} mm`;
+  }
+  return `${Math.round(ft * 10) / 10}'`;
+};
+const thickText = (inches, units = "imperial") => (units === "metric" ? `${Math.round((Number(inches) || 0) * MM_PER_IN)} mm` : `${inches}"`);
 // i18n: translate values
 // a wall with no wall type is coloured by what it is, so exterior and interior read apart on the plan instead of one grey
 // (review 2026-12-03). Not amber: dashed amber already means a schedule row with nothing found (MISSING).
@@ -287,7 +302,7 @@ const KIND_WORD = { window: "window", storefront: "storefront", interior: "inter
 const kindWord = (k) => (KIND_WORD[k] ? tx(KIND_WORD[k]) : String(k || "").replace(/_/g, " "));
 
 /** Windows / walls / floors (GET plan-models/<kind>) → SuiteView. */
-export function modelView({ kind, suite, sheet, sheetLabel, answers = {}, status, scheduleLabel, labelOf = (k) => k, wallMode = "centreline" }) {
+export function modelView({ kind, suite, sheet, sheetLabel, answers = {}, status, scheduleLabel, labelOf = (k) => k, wallMode = "centreline", units = "imperial" }) {
   const list = (kind === "walls" ? suite?.walls : kind === "floors" ? suite?.floors : suite?.windows) || [];
   const here = list.filter((x) => String(x.sheet || "").replace(/#1$/, "") === String(sheet || "").replace(/#1$/, ""));
   const keyOf = (x) => (kind === "windows" ? x.mark : x.type) || null;
@@ -300,7 +315,7 @@ export function modelView({ kind, suite, sheet, sheetLabel, answers = {}, status
   const items = here.map((x, i) => {
     const key = keyOf(x);
     const q = qOf(x);
-    const measured = kind === "walls" ? lfText(x.length_ft) : kind === "floors" ? sfText(x.area_sf) : x.width_ft ? `${Math.round(x.width_ft * 10) / 10}'` : "—";
+    const measured = kind === "walls" ? lfText(x.length_ft, units) : kind === "floors" ? sfText(x.area_sf, units) : widthText(x.width_ft, units);
     return {
       id: x.id, color: key || kind !== "walls" ? typeColor(key, order) : (WALL_KIND_COLOR[x.kind] || DOOR_NEUTRAL), dim: band(x.score) === "low",
       label: key || (kind === "windows" ? tx("no mark") : tx("no type")), out: !!x.left_out,
@@ -327,9 +342,9 @@ export function modelView({ kind, suite, sheet, sheetLabel, answers = {}, status
   const heightFrom = kind !== "walls" ? null : Number(answers.wall_height) > 0 ? "yours" : !legendH ? "none" : legendH.height_status === "read" ? "legend" : "carried";
   const facesMode = hasFaces && wallMode === "faces";
   const countText = kind === "walls" ? (hasFaces
-    ? tx("{{n}} walls · {{c}} centreline · {{f}} faces", { n: counted.length, c: lfText(wallLf(false)), f: lfText(wallLf(true)) })
-    : tx("{{n}} wall runs · {{lf}}", { n: counted.length, lf: lfText(wallLf(false)) }))
-    : kind === "floors" ? tx("{{n}} floor areas · {{sf}}", { n: counted.length, sf: sfText(counted.reduce((s, x) => s + (here.find((y) => y.id === x.id)?.area_sf || 0), 0)) })
+    ? tx("{{n}} walls · {{c}} centreline · {{f}} faces", { n: counted.length, c: lfText(wallLf(false), units), f: lfText(wallLf(true), units) })
+    : tx("{{n}} wall runs · {{lf}}", { n: counted.length, lf: lfText(wallLf(false), units) }))
+    : kind === "floors" ? tx("{{n}} floor areas · {{sf}}", { n: counted.length, sf: sfText(counted.reduce((s, x) => s + (here.find((y) => y.id === x.id)?.area_sf || 0), 0), units) })
       : tx("{{n}} windows ({{s}} storefront)", { n: counted.length, s: counted.filter((x) => here.find((y) => y.id === x.id)?.kind === "storefront").length });
   const linked = counted.filter((x) => x.mark).length;
   // walls: how many carry their own tag and how many only the set's default type note (triage 2026-12-02: "34 match the
@@ -347,18 +362,26 @@ export function modelView({ kind, suite, sheet, sheetLabel, answers = {}, status
     return { key, label: key, sub, placed, color: placed ? typeColor(key, order) : MISSING, box: sheetOf(t) === rowsSheet ? rowBox(kind, t) : null };
   });
   const unit = MEASURE[kind];
-  const addN = kind === "walls" ? Math.round(wallLf(facesMode))
-    : kind === "floors" ? Math.round(counted.reduce((s, x) => s + (here.find((y) => y.id === x.id)?.area_sf || 0), 0)) : counted.length;
+  const metric = units === "metric";
+  const rawWalls = wallLf(facesMode);
+  const rawFloors = counted.reduce((s, x) => s + (here.find((y) => y.id === x.id)?.area_sf || 0), 0);
+  const addN = kind === "walls" ? (metric ? Math.round(rawWalls * M_PER_FT * 10) / 10 : Math.round(rawWalls))
+    : kind === "floors" ? (metric ? Math.round(rawFloors * M2_PER_SF * 10) / 10 : Math.round(rawFloors)) : counted.length;
+  const wallSfVal = wallHeight ? Math.round(wallLf(false) * wallHeight) : null;
+  const wallM2Val = wallHeight ? Math.round(wallLf(false) * wallHeight * M2_PER_SF * 10) / 10 : null;
   return {
-    kind, title: kind === "walls" ? tx("Walls on {{sheet}}", { sheet: sheetLabel }) : kind === "floors" ? tx("Floors on {{sheet}}", { sheet: sheetLabel }) : tx("Windows on {{sheet}}", { sheet: sheetLabel }), status,
+    kind, units, title: kind === "walls" ? tx("Walls on {{sheet}}", { sheet: sheetLabel }) : kind === "floors" ? tx("Floors on {{sheet}}", { sheet: sheetLabel }) : tx("Windows on {{sheet}}", { sheet: sheetLabel }), status,
     summary: { countText, matched: linked, matchedText: suite?.linking === "no_index" ? tx("linked (the Plan Indexer links them)")
       : kind === "windows" ? tx("match the window schedule")
         : kind === "walls" ? (byNote ? tx("typed: {{t}} by their tag, {{n}} by the default note ({{type}})", { t: linked - byNote, n: byNote, type: noteType || tx("default type") }) : tx("match the wall type legend"))
           : tx("match the finish schedule") },
     wallMode: hasFaces ? (facesMode ? "faces" : "centreline") : null, added: !!answers[`added:${sheet || ""}`],
-    wallHeight, heightFrom, wallSf: wallHeight ? Math.round(wallLf(false) * wallHeight) : null,
-    add: { n: addN, label: kind === "walls" && hasFaces ? (facesMode ? tx("Add {{n}} LF of wall faces", { n: addN }) : tx("Add {{n}} LF of wall centreline", { n: addN }))
-      : unit === "lf" ? tx("Add {{n}} LF to estimate", { n: addN }) : unit === "sf" ? tx("Add {{n}} SF to estimate", { n: addN }) : addN === 1 ? tx("Add 1 window to estimate") : tx("Add {{n}} windows to estimate", { n: addN }),
+    wallHeight, heightFrom, wallSf: wallSfVal, wallM2: wallM2Val,
+    add: { n: addN, label: kind === "walls" && hasFaces ? (facesMode ? (metric ? tx("Add {{n}} m of wall faces", { n: addN }) : tx("Add {{n}} LF of wall faces", { n: addN }))
+      : (metric ? tx("Add {{n}} m of wall centreline", { n: addN }) : tx("Add {{n}} LF of wall centreline", { n: addN })))
+      : unit === "lf" ? (metric ? tx("Add {{n}} m to estimate", { n: addN }) : tx("Add {{n}} LF to estimate", { n: addN }))
+      : unit === "sf" ? (metric ? tx("Add {{n}} m² to estimate", { n: addN }) : tx("Add {{n}} SF to estimate", { n: addN }))
+      : addN === 1 ? tx("Add 1 window to estimate") : tx("Add {{n}} windows to estimate", { n: addN }),
       ready: tx("{{what}} ready", { what: countText }), disabled: !addN },
     allTab: kind === "walls" ? tx("All walls ({{n}})", { n: items.length }) : kind === "floors" ? tx("All floors ({{n}})", { n: items.length }) : tx("All windows ({{n}})", { n: items.length }),
     allColumns: [kind === "windows" ? tx("Mark") : tx("Type"), tx("Kind"), kind === "walls" ? tx("Length") : kind === "floors" ? tx("Area") : tx("Width"), tx("Confidence")],
@@ -370,14 +393,14 @@ export function modelView({ kind, suite, sheet, sheetLabel, answers = {}, status
       note: suite?.linking === "no_index" ? tx("Types come from the schedule or legend the Plan Indexer reads; without it, finds are counted by kind.") : "",
       list: types.map((t) => {
         const key = t.mark || t.label;
-        const q = kind === "windows" ? (t.found === 1 ? tx("1 window") : tx("{{n}} windows", { n: t.found })) : kind === "walls" ? lfText(t.lf) : sfText(t.sf);
+        const q = kind === "windows" ? (t.found === 1 ? tx("1 window") : tx("{{n}} windows", { n: t.found })) : kind === "walls" ? lfText(t.lf, units) : sfText(t.sf, units);
         return { key, title: key, sub: kind === "windows" ? t.type || "" : t.default_for === "interior" ? tx("default for interior walls") : "", count: q, body: kind === "windows" ? t.size : t.text, color: typeColor(key, order), rows: [key] };
       }),
     },
     rows: { tab: kind === "windows" ? tx("Schedule") : tx("Legend"), source: rowsSheet ? labelOf(rowsSheet) : scheduleLabel, list: rowsList, sheet: rowsList.some((r) => r.box) ? rowsSheet : null,
       note: kind === "windows" ? tx("Each window schedule row in its type's color; dashed amber means no window was found tagged with it.") : tx("Each wall type in its color; dashed amber means no wall run was found with it."),
       closedNote: "" },
-    card: (id) => modelCard({ kind, item: here.find((x) => x.id === id), questions, answers, order, types }),
+    card: (id) => modelCard({ kind, item: here.find((x) => x.id === id), questions, answers, order, types, units }),
   };
 }
 
@@ -396,14 +419,14 @@ function answerPair(kind, q) {
   return kind === "walls" ? ["Count it", "Not a wall, leave out"] : kind === "floors" ? ["Count it", "Not a floor area, leave out"] : ["Count it", "Not a window, leave out"];
 }
 
-function modelCard({ kind, item: x, questions, answers, order, types = [] }) {
+function modelCard({ kind, item: x, questions, answers, order, types = [], units = "imperial" }) {
   if (!x) return null;
   const key = (kind === "windows" ? x.mark : x.type) || null;
   const q = questions.find((y) => y.item === x.id && !answers[y.id] && !y.answer) || null;
   const noun = kind === "walls" ? tx("Wall run") : kind === "floors" ? tx("Floor area") : x.kind === "storefront" ? tx("Storefront") : tx("Window");
   return {
     color: typeColor(key, order), title: key ? `${noun} ${key}` : noun, state: q ? tx("Needs your answer") : key ? tx("On the plan, linked") : tx("On the plan, not linked"),
-    countsAs: kind === "walls" ? lfText(x.length_ft) : kind === "floors" ? sfText(x.area_sf) : tx("1 window"),
+    countsAs: kind === "walls" ? lfText(x.length_ft, units) : kind === "floors" ? sfText(x.area_sf, units) : tx("1 window"),
     question: q, confidence: x.score,
     ...(() => {
       const t = key ? types.find((y) => (kind === "windows" ? y.mark : y.label) === key) : null;
@@ -413,12 +436,12 @@ function modelCard({ kind, item: x, questions, answers, order, types = [] }) {
     })(),
     details: [
       [tx("Kind"), kindWord(x.kind)],
-      ...(kind === "windows" ? [[tx("Drawn width"), x.width_ft ? `${Math.round(x.width_ft * 10) / 10}'` : "—", true]] : []),
-      ...(kind === "walls" ? [[tx("Length"), lfText(x.length_ft), true], ...(x.thickness_in ? [[tx("Thickness"), `${x.thickness_in}"`, true]] : []),
-        ...(x.faces_ft ? [[tx("Faces"), lfText(x.faces_ft), true]] : []),
+      ...(kind === "windows" ? [[tx("Drawn width"), widthText(x.width_ft, units), true]] : []),
+      ...(kind === "walls" ? [[tx("Length"), lfText(x.length_ft, units), true], ...(x.thickness_in ? [[tx("Thickness"), thickText(x.thickness_in, units), true]] : []),
+        ...(x.faces_ft ? [[tx("Faces"), lfText(x.faces_ft, units), true]] : []),
         ...(x.branches?.length > 1 ? [[tx("Runs"), tx("{{n}} connected runs", { n: x.branches.length })]] : []),
-        ...(x.model_length_ft && Math.abs(x.model_length_ft - x.length_ft) > 0.5 ? [[tx("Model's own length"), lfText(x.model_length_ft), true]] : [])] : []),
-      ...(kind === "floors" ? [[tx("Area"), sfText(x.area_sf), true]] : []),
+        ...(x.model_length_ft && Math.abs(x.model_length_ft - x.length_ft) > 0.5 ? [[tx("Model's own length"), lfText(x.model_length_ft, units), true]] : [])] : []),
+      ...(kind === "floors" ? [[tx("Area"), sfText(x.area_sf, units), true]] : []),
       [tx("Linked by"), x.via === "tag" ? tx("the tag beside it") : x.via === "note" ? tx("the set's default note") : x.via === "room" ? tx("the room tag inside it") : tx("not linked")],
       [tx("Confidence"), `${pct(x.score) || "—"}${band(x.score) ? ` · ${tx(band(x.score))}` : ""}`],
       // what the documents say about it: the window's schedule row as printed, the wall type's assembly from the legend

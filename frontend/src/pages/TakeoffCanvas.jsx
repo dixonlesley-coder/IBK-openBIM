@@ -1090,8 +1090,9 @@ export default function TakeoffCanvas() {
   const [pendingLen, setPendingLen] = useState("");
   // display unit system — internal math stays feet; the project's annotations
   // carry it (an EU planset is metric for the whole team), localStorage seeds new ones
-  const [units, setUnits] = useState(() => (localStorage.getItem("spline_units") === "metric" ? "metric" : "imperial"));
-  useEffect(() => { try { localStorage.setItem("spline_units", units); } catch { /* private mode */ } }, [units]);
+  const [units, setUnits] = useState(() => (localStorage.getItem("spline_units_v2") === "imperial" ? "imperial" : "metric"));
+  const [unitsExplicit, setUnitsExplicit] = useState(() => localStorage.getItem("spline_units_v2") === "imperial");
+  useEffect(() => { try { localStorage.setItem("spline_units_v2", units); localStorage.setItem("spline_units", units); } catch { /* private mode */ } }, [units]);
   const [check, setCheck] = useState([]);             // Check tool: 0–2 stage-px points along a printed dimension
   const [checkStated, setCheckStated] = useState(""); // what the drawing says that dimension is
   const [scaleGuide, setScaleGuide] = useState(null); // ephemeral calibrated ruler {key, feet, px, label, at:[x,y]} — never persisted
@@ -2570,8 +2571,9 @@ export default function TakeoffCanvas() {
       setFillAids(fa);
       if (a.sheet_levels && typeof a.sheet_levels === "object") setSheetLevelsRaw(a.sheet_levels);
       if (a.sheet_names && typeof a.sheet_names === "object") setSheetNames(a.sheet_names);
-      if (a.units === "metric" || a.units === "imperial") setUnits(a.units);
-      else if (company.units_system === "metric") setUnits("metric");
+      if (a.units === "metric") { setUnits("metric"); setUnitsExplicit(!!a.units_explicit); }
+      else if (a.units === "imperial" && a.units_explicit) { setUnits("imperial"); setUnitsExplicit(true); }
+      else { setUnits(company.units_system === "imperial" ? "imperial" : "metric"); setUnitsExplicit(false); }
       setCompanyTrades(Array.isArray(company.trades_in_scope) ? company.trades_in_scope : []);
       // hydrate replaced the conditions the panel's transient view state (its
       // filter) described — bump the epoch and it clears in place (the active
@@ -2608,7 +2610,7 @@ export default function TakeoffCanvas() {
       setRfis(m?.rfis || []);
       setParsedRooms(m?.rooms || []);
       setParsedScopes(m?.scope_items || []);
-      setQuoteMetric(m?.units_system === "metric");
+      setQuoteMetric(m?.units_system !== "imperial");
       setParsedUnitTypes(m?.unit_types || []);
       setBidAlternates(m?.alternates || []);
     }).catch(() => { if (active) { setRfis([]); setParsedRooms([]); setParsedScopes([]); setParsedUnitTypes([]); setBidAlternates([]); } });
@@ -2653,9 +2655,9 @@ export default function TakeoffCanvas() {
   const suiteKind = suiteKinds.includes(suiteChoice) ? suiteChoice : suiteKinds[0] || null;
   const suiteLabelRef = useRef(sheetBaseLabel);     // the sheet number when the set prints one (nameOf, defined below)
   const cvSheetLabel = (k) => suiteLabelRef.current(k);
-  const cvDoors = useCvSuite({ projectId: id, kind: "doors", active: suiteKind === "doors" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel });
-  const cvWindows = useCvSuite({ projectId: id, kind: "windows", active: suiteKind === "windows" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel });
-  const cvWalls = useCvSuite({ projectId: id, kind: "walls", active: suiteKind === "walls" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel });
+  const cvDoors = useCvSuite({ projectId: id, kind: "doors", active: suiteKind === "doors" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel, units });
+  const cvWindows = useCvSuite({ projectId: id, kind: "windows", active: suiteKind === "windows" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel, units });
+  const cvWalls = useCvSuite({ projectId: id, kind: "walls", active: suiteKind === "walls" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel, units });
   const cvSuite = { doors: cvDoors, windows: cvWindows, walls: cvWalls }[suiteKind] || null;
   const cvShownKinds = suiteKinds.filter((k) => ({ doors: cvDoors, windows: cvWindows, walls: cvWalls })[k]?.models);
   const [cvRefFocus, setCvRefFocus] = useState(null);
@@ -3557,6 +3559,7 @@ export default function TakeoffCanvas() {
       : conditions;
     return stampPayloadEpoch({
       units,
+      ...(unitsExplicit ? { units_explicit: true } : {}),
       // Counts need source identity but no scale. Merely opening a source sheet
       // registers its key; never invent units_per_px to make count proposals work.
       sheets: [...new Set([...Object.keys(scales), ...Object.keys(sheetCalibrations), ...JSON.parse(openSheetRegistrationKey)])].map((sheet_id) => (
@@ -14033,8 +14036,8 @@ export default function TakeoffCanvas() {
     { id: "units", custom: (
       <div className="cv-menu-row cv-menu-field" role="group" aria-label={tx("Units")}>{tx("Units")}
         <span className="ot-seg cv-units-seg">
-          <button type="button" aria-pressed={units !== "metric"} onClick={() => setUnits("imperial")}>{tx("ft · SF")}</button>
-          <button type="button" aria-pressed={units === "metric"} onClick={() => setUnits("metric")}>{tx("m · m²")}</button>
+          <button type="button" aria-pressed={units === "metric"} onClick={() => { setUnitsExplicit(true); setUnits("metric"); }}>{tx("m · m²")}</button>
+          <button type="button" aria-pressed={units !== "metric"} onClick={() => { setUnitsExplicit(true); setUnits("imperial"); }}>{tx("ft · SF")}</button>
         </span>
       </div>) },
     ...(resolveCalibration(calibrationFor(focusPanel.key)).status === "unsupported" ? [{ note: tx("This scale needs straight geometry: whole-sheet tools are unavailable here; counts still work.") }] : []),
@@ -15139,7 +15142,7 @@ export default function TakeoffCanvas() {
           <ChangeTints projectId={id} enabled={!!syncSeed?.collab && view === "canvas"} sheetKey={focusKey || sheetKey} panels={panels} transform={tf} />
           <CanvasQualityLayer ref={qaLayerRef} projectId={id} panels={panels} transform={tf} shapes={shapes} conditions={conditions}
             me={authUser?.user_id || ""} collab={!!syncSeed?.collab} canEdit={!readOnly} onTrim={trimOverlap} onReviewChange={setQaReviewOpen} />
-          {tool === "runpick" && <RunPickPanel pick={netPick} liking={netLiking} condTag={aCond?.finish_tag} conditions={conditions} activeCond={activeCond}
+          {tool === "runpick" && <RunPickPanel pick={netPick} liking={netLiking} condTag={aCond?.finish_tag} conditions={conditions} activeCond={activeCond} units={units}
             onAcceptBySystem={() => acceptNetPick(null, true)}
             onToggle={(nid) => setNetPick((t) => t && { ...t, items: t.items.map((it) => it.id === nid ? { ...it, on: !it.on } : it) })}
             onFocus={setNetFocus} onLike={likeThis} onAccept={acceptNetPick} onClear={() => { setNetPick(null); setNetFocus(null); }} />}
@@ -15181,7 +15184,7 @@ export default function TakeoffCanvas() {
             const desiredLeft=right+300<(box?.clientWidth||900)?right:roomLeft>8?roomLeft:right;
             const left=Math.max(8,Math.min(desiredLeft,(box?.clientWidth||900)-312));
             const top=Math.max(8,Math.min(anchor[1]*tf.scale+tf.y+20,(box?.clientHeight||600)-210));
-            return <ManualPreviewCard left={left} top={top} tag={aCond?.finish_tag} area={area} evidence={evidence} message={preview.message}
+            return <ManualPreviewCard left={left} top={top} tag={aCond?.finish_tag} area={area} evidence={evidence} message={preview.message} units={units}
               staged={!!staged} canCorrect={tool==="oneclick"} canUndo={!!proposal?.regions?.at(-1)?.manualCorrection||!!aidHistoryRef.current.length}
               onCorrect={armManualCorrection} onUndo={undoManualCorrection}
               onTraceBoundary={()=>{setProposal(null);setManualPreview(null);manualPreviewRef.current=null;setTool("area");setCommitMsg(tx("Trace the room boundary with Area; click its corners, then Enter. The selected condition stays active."));}}/>;
@@ -17169,7 +17172,7 @@ export default function TakeoffCanvas() {
           takeoff={scheduleTakeoff} onImportRows={rows => { setImportRows(rows); setImportExtra(null); }} onFloatingChange={setSchedulesFloating}
           trades={personTrades({ packages: capabilities?.work_packages, company: companyTrades })}
           onClose={() => setSchedulesOpen(false)} onFocus={f => { decisionZoomedRef.current = ""; setDecisionFocus(f); setView("canvas"); if (window.innerWidth < 760) setSchedulesOpen(false); }} />
-        {view === "canvas" && !cvSuite?.open && <DrawnDoorsPanel doors={doorSuite} labelOf={sheetBaseLabel}
+        {view === "canvas" && !cvSuite?.open && <DrawnDoorsPanel doors={doorSuite} labelOf={sheetBaseLabel} units={units}
           onFocus={f => { decisionZoomedRef.current = ""; setDecisionFocus(f); }} />}
         {/* Read page text / Read picture text: the open-source on-device OCR on a scan or a sheet's pictures, free */}
         <OcrReadControl projectId={id} sheetKey={sheetKey} active={view === "canvas" && openTabs.length > 0 && !!sheetKey}
@@ -17386,7 +17389,7 @@ export default function TakeoffCanvas() {
         </ErrorBoundary>
       )}
       {show3d && sheetDims[show3d.sheetId]?.w > 0 && uppFor(show3d.sheetId) > 0 && (
-        <Lazy3D projectId={id} initialMode={mepMode ? "mep" : undefined} shapes={shapes} conditions={conditions} sheetId={show3d.sheetId}
+        <Lazy3D projectId={id} initialMode={mepMode ? "mep" : undefined} units={units} shapes={shapes} conditions={conditions} sheetId={show3d.sheetId}
           sheet={{ widthPx: sheetDims[show3d.sheetId].w, heightPx: sheetDims[show3d.sheetId].h, upp: uppFor(show3d.sheetId) }}
           sheetLabel={sheetBaseLabel(show3d.sheetId)} projectName={wallSources?.projectName || ""}
           scaleLabel={STANDARD_SCALES.find((x) => Math.abs(x.upp - uppFor(show3d.sheetId)) < 1e-9)?.label || ""}

@@ -195,7 +195,7 @@ export default function Library() {
             canEdit={canEdit} book={book} setBook={data.updateBook} reload={data.reloadBook} loadError={data.bookError} onRetry={data.retryBook} currency={currency} />}
           {section === "assembly" && <AssemblyLibraryPanel canEdit={canEdit} book={book} currency={currency} params={params} setParams={setParams} trades={companyTrades} tradeIds={settings?.trades_in_scope || []}
             onConditionsMade={() => api.libraryConditions().then(data.setConditions).catch(() => {})} />}
-          {section === "conditions" && <ConditionLibraryPanel units={data.settings?.units_system === "metric" ? "metric" : "imperial"} book={book} params={params} setParams={setParams} onChanged={data.setConditions} onImport={canEdit ? () => openImport("items") : null} />}
+          {section === "conditions" && <ConditionLibraryPanel units={data.settings?.units_system === "imperial" ? "imperial" : "metric"} book={book} params={params} setParams={setParams} onChanged={data.setConditions} onImport={canEdit ? () => openImport("items") : null} />}
           {section === "cost_codes" && <CostbookPanel kinds={["cost_codes"]} number="06" title={tx("Cost codes")} lead={tx("Your cost-code tree. An item's trade is the trade of its cost code, so trades filter the price book.")}
             canEdit={canEdit} book={book} setBook={data.updateBook} reload={data.reloadBook} loadError={data.bookError} onRetry={data.retryBook} currency={currency} />}
           {section === "imports" && <ImportsSection canEdit={canEdit} batches={data.batches} reloadBatches={data.reloadBatches} onImport={openImport} reloadBook={data.reloadBook} error={data.batchError} />}

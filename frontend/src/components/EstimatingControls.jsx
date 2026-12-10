@@ -116,7 +116,7 @@ export default function EstimatingControls({ id, model, project = {}, priced, on
         <p className="ot-help">{tx("Tax (rate or jurisdiction) and every markup rate are set in Markups (the Markups figure in the totals bar opens them). The order they run in is set here.")}</p>
         <div className="ot-grid-2" style={{ marginTop: 14 }}>
           <label className="ot-label">{tx("Currency")}<input className="ot-input" aria-label={tx("Project currency")} maxLength={3} key={model.currency || "source"} defaultValue={model.currency || ""} placeholder={currency + " " + tx("· price source")} onBlur={(e) => { const value = e.target.value.trim().toUpperCase(); if (value !== (model.currency || "")) commit("markup", { currency: value }); }} /></label>
-          <label className="ot-label">{tx("Measured units")}<select className="ot-input" aria-label={tx("Project measured units")} value={model.units_system || "imperial"} onChange={(e) => commit("markup", { units_system: e.target.value })}><option value="imperial">{tx("Imperial")}</option><option value="metric">{tx("Metric")}</option></select></label>
+          <label className="ot-label">{tx("Measured units")}<select className="ot-input" aria-label={tx("Project measured units")} value={model.units_system || "metric"} onChange={(e) => commit("markup", { units_system: e.target.value })}><option value="metric">{tx("Metric")}</option><option value="imperial">{tx("Imperial")}</option></select></label>
         </div>
         <p className="ot-help">{tx("Currency labels entered amounts; no exchange conversion. Measured display changes only; quoted quantities and unit prices keep their stated units.")}</p>
         <div className="ot-grid-2" style={{ marginTop: 14 }}>

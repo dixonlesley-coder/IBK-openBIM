@@ -254,7 +254,7 @@ def list_overlaps(project_id: str, request: Request) -> dict:
     rates = _rates(project_id, ann, compute=True)
     pairs, summary = pairs_for(project_id, ann, rates=rates)
     return {"overlaps": pairs, "summary": summary, "rev": ann.get("rev"),
-            "units": ann.get("units") or "imperial", "can_review": can_access(project_id, user, "edit")}
+            "units": ann.get("units") or "metric", "can_review": can_access(project_id, user, "edit")}
 
 
 class _Shape(BaseModel):

@@ -109,8 +109,10 @@ function TakeoffView3D({
   shapes, conditions, sheetId, sheet, sheetLabel, projectName, scaleLabel, wallModel, rollPlan, membranePlan, tileLayout,
   planSkin, hiddenConds, initialSelectedId, onSelectShape, onClose,
   levelSheets = [], upperSheetId = null, upperSkin = null, onPickUpperSheet = null,
-  viewModeToggle = null,
+  viewModeToggle = null, units = "metric",
 }) {
+  const metric = units === "metric";
+  const M_PER_FT = 0.3048;
   const mountRef = useRef(null);
   const engineRef = useRef(null);
   const layerGroupsRef = useRef(new Map());
@@ -524,7 +526,7 @@ function TakeoffView3D({
       ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, cv.width, cv.height);
       ctx.drawImage(img, 0, 0);
       ctx.fillStyle = "#0d1526"; ctx.font = "bold 14px sans-serif";
-      ctx.fillText(`${projectName || ""}${projectName ? " · " : ""}${sheetLabel || sheetId} · ${scaleLabel || `${sheet.upp} ft/px`} · ${new Date().toLocaleDateString(appLocale())}${focus.ids ? ` · ${focus.label}` : ""}`, 14, img.height + 20);
+      ctx.fillText(`${projectName || ""}${projectName ? " · " : ""}${sheetLabel || sheetId} · ${scaleLabel || (metric ? `${(sheet.upp * M_PER_FT).toFixed(4)} m/px` : `${sheet.upp} ft/px`)} · ${new Date().toLocaleDateString(appLocale())}${focus.ids ? ` · ${focus.label}` : ""}`, 14, img.height + 20);
       ctx.font = "12px sans-serif"; ctx.fillStyle = "#44506a";
       ctx.fillText(EXPORT_CAVEAT, 14, img.height + 38);
       reviewNotes.forEach((n, i) => ctx.fillText(n.text, 14, img.height + 56 + i * 20, img.width - 28));
@@ -613,13 +615,19 @@ function TakeoffView3D({
                     {levelSheets.filter((x) => x.id !== sheetId).map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
                   </select>
                 </label>
-                <label style={row}>{tx("floor-to-floor (ft)")}
-                  <input type="number" step="0.25" min="0" style={{ width: 64, fontSize: 11 }} value={levelFt ?? ""} placeholder={scene?.stairs?.topFt ? String(scene.stairs.topFt) : ""}
-                    onChange={(ev) => setLevelFt(ev.target.value === "" ? null : Number(ev.target.value))} />
+                <label style={row}>{metric ? tx("floor-to-floor (m)") : tx("floor-to-floor (ft)")}
+                  <input type="number" step={metric ? "0.1" : "0.25"} min="0" style={{ width: 64, fontSize: 11 }}
+                    value={levelFt == null ? "" : (metric ? Math.round(levelFt * M_PER_FT * 100) / 100 : levelFt)}
+                    placeholder={scene?.stairs?.topFt ? String(metric ? Math.round(scene.stairs.topFt * M_PER_FT * 100) / 100 : scene.stairs.topFt) : ""}
+                    onChange={(ev) => setLevelFt(ev.target.value === "" ? null : (metric ? Number(ev.target.value) / M_PER_FT : Number(ev.target.value)))} />
                 </label>
                 <label style={row}>{tx("opacity")}{" "}<input type="range" min="0.05" max="1" step="0.05" value={upperOpacity} onChange={(ev) => setUpperOpacity(Number(ev.target.value))} /></label>
                 <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
-                  {levelAt > 0 ? tx("at {{levelAt}}' {{v1}}", { levelAt, v1: levelFt > 0 ? tx("(typed)") : tx("(top of the stair)") }) : tx("no stair top yet — type the floor-to-floor")}
+                  {levelAt > 0
+                    ? (metric
+                      ? tx("at {{levelAt}} m {{v1}}", { levelAt: Math.round(levelAt * M_PER_FT * 100) / 100, v1: levelFt > 0 ? tx("(typed)") : tx("(top of the stair)") })
+                      : tx("at {{levelAt}}' {{v1}}", { levelAt, v1: levelFt > 0 ? tx("(typed)") : tx("(top of the stair)") }))
+                    : tx("no stair top yet — type the floor-to-floor")}
                   {upperSheetId ? (upperSkin?.canvas ? " " + tx("· stacked by page position: the stair lines should meet; if they don't, the sheets are drawn in different places") : " " + tx("· loading…")) : ""}
                 </div>
               </div>
@@ -638,14 +646,16 @@ function TakeoffView3D({
               <div style={S.panelSection}>
                 <div style={S.monoLabel}>{tx("Trims on this sheet")}</div>
                 {trimLegend.map((t) => (
-                  <div key={t.family} style={row}><span style={{ width: 18, height: 5, background: PROFILE_COLORS[t.family] || t.color, display: "inline-block" }} />{familyLabel(t.family)} · {t.edges}{" "}{tx("edge")}{t.edges === 1 ? "" : "s"} · {Math.round(t.lf * 10) / 10} LF</div>
+                  <div key={t.family} style={row}><span style={{ width: 18, height: 5, background: PROFILE_COLORS[t.family] || t.color, display: "inline-block" }} />{familyLabel(t.family)} · {t.edges}{" "}{tx("edge")}{t.edges === 1 ? "" : "s"} · {metric ? `${Math.round(t.lf * M_PER_FT * 10) / 10} m` : `${Math.round(t.lf * 10) / 10} LF`}</div>
                 ))}
               </div>
             )}
             <div style={S.panelSection}>
               <div style={S.monoLabel}>{tx("On this sheet")}</div>
               <div style={{ fontSize: 11.5, lineHeight: 1.6, fontFamily: "var(--f-mono)" }}>
-                {st.floors} {" "}<Tx k={"floors<0/> · <1/> wall faces · <2/> trim edges<3/><4/> roll lanes · <5/> seams · <6/> repeat ticks<7/><8/> membrane drops · <9/> splices<10/>seams drawn <11/> LF / priced <12/> LF<13/>build <14/> + <15/> ms · <16/> fps · <17/> draws · <18/>k tris"} c={[st.ceilings ? " " + tx("· {{ceilings}} ceilings", { ceilings: st.ceilings }) : '', st.faces, st.trims, <br />, st.lanes, st.seams, st.ticks, <br />, st.membraneDrops, st.splices, <br />, st.seamLfDrawn, st.seamLfPriced, <br />, perf.sceneMs, perf.meshMs, perf.fps || 0, perf.calls, Math.round((perf.triangles || 0) / 1000)]} />
+                {st.floors} {" "}{metric
+                  ? <Tx k={"floors<0/> · <1/> wall faces · <2/> trim edges<3/><4/> roll lanes · <5/> seams · <6/> repeat ticks<7/><8/> membrane drops · <9/> splices<10/>seams drawn <11/> m / priced <12/> m<13/>build <14/> + <15/> ms · <16/> fps · <17/> draws · <18/>k tris"} c={[st.ceilings ? " " + tx("· {{ceilings}} ceilings", { ceilings: st.ceilings }) : '', st.faces, st.trims, <br />, st.lanes, st.seams, st.ticks, <br />, st.membraneDrops, st.splices, <br />, Math.round((st.seamLfDrawn || 0) * M_PER_FT * 10) / 10, Math.round((st.seamLfPriced || 0) * M_PER_FT * 10) / 10, <br />, perf.sceneMs, perf.meshMs, perf.fps || 0, perf.calls, Math.round((perf.triangles || 0) / 1000)]} />
+                  : <Tx k={"floors<0/> · <1/> wall faces · <2/> trim edges<3/><4/> roll lanes · <5/> seams · <6/> repeat ticks<7/><8/> membrane drops · <9/> splices<10/>seams drawn <11/> LF / priced <12/> LF<13/>build <14/> + <15/> ms · <16/> fps · <17/> draws · <18/>k tris"} c={[st.ceilings ? " " + tx("· {{ceilings}} ceilings", { ceilings: st.ceilings }) : '', st.faces, st.trims, <br />, st.lanes, st.seams, st.ticks, <br />, st.membraneDrops, st.splices, <br />, st.seamLfDrawn, st.seamLfPriced, <br />, perf.sceneMs, perf.meshMs, perf.fps || 0, perf.calls, Math.round((perf.triangles || 0) / 1000)]} />}
               </div>
             </div>
             {scene.notes.length > 0 && (

@@ -1079,9 +1079,11 @@ function ConditionAppearanceEditor({ cond: c, onUpdateCond, onEditSettings, roll
               const extraQty = plainFt != null ? Math.max(0, qty - rollQtyForUnit(plainFt, pl.rollWidthFt, pl.priceUnit)) : 0;
               return (
                 <div data-roll-figured style={{ fontSize: 11, color: "var(--ink)", background: "var(--paper-cream)", padding: "4px 6px" }}>
-                  {rollMeta.oversize || pl.offColumnLanes > 0 ? <b role="status">{tx("Cut plan cannot be ordered: correct stock length and pattern alignment.")}</b> : <><Tx k={"Figured: order <0><1/> ft</0> · <2/> on a <3><4/> roll</3>"} c={[<b />, Math.ceil(rollFtPlan), <b>{fmt(qty)} {unit}</b>, <b data-roll-width />, ftIn(pl.rollWidthFt)]} /> ({ROLL_WIDTH_SOURCE[pl.rollWidthSource] || tx("condition setup")})</>}
+                  {rollMeta.oversize || pl.offColumnLanes > 0 ? <b role="status">{tx("Cut plan cannot be ordered: correct stock length and pattern alignment.")}</b> : units === "metric"
+                    ? <>{tx("Figured: order")} <b>{(Math.ceil(rollFtPlan * 0.3048 * 10) / 10).toFixed(1)} m</b> · <b>{fmt(qty)} {unit}</b> {tx("on a")} <b data-roll-width>{(pl.rollWidthFt * 0.3048).toFixed(2)} m</b> {tx("roll")} ({ROLL_WIDTH_SOURCE[pl.rollWidthSource] || tx("condition setup")})</>
+                    : <><Tx k={"Figured: order <0><1/> ft</0> · <2/> on a <3><4/> roll</3>"} c={[<b />, Math.ceil(rollFtPlan), <b>{fmt(qty)} {unit}</b>, <b data-roll-width />, ftIn(pl.rollWidthFt)]} /> ({ROLL_WIDTH_SOURCE[pl.rollWidthSource] || tx("condition setup")})</>}
                   {!rollMeta.oversize && !pl.offColumnLanes && pl.netQty > 0 ? <>{" "}{tx("· net")}{" "}{fmt(pl.netQty)} {unit} (+{((qty / pl.netQty - 1) * 100).toFixed(1)}%)</> : null}
-                  {rollMeta && rollMeta.rollLenFt > 0 ? <> · <b>{rollMeta.rolls}{" "}{tx("roll")}{rollMeta.rolls === 1 ? "" : "s"}</b> @ {rollMeta.rollLenFt} ft</> : null}
+                  {rollMeta && rollMeta.rollLenFt > 0 ? <> · <b>{rollMeta.rolls}{" "}{tx("roll")}{rollMeta.rolls === 1 ? "" : "s"}</b> @ {units === "metric" ? `${Math.round(rollMeta.rollLenFt * 0.3048 * 10) / 10} m` : `${rollMeta.rollLenFt} ft`}</> : null}
                   <div data-roll-plan style={{ marginTop: 2, color: "var(--ink-secondary)" }}
                     title={tx("The cut plan the estimate prices: every room of every condition in this family, each ×N unit nested on the roll N times. Runs are chosen per room — fewest seams first, then least footage. A border, frame or L/U corridor at most half its bounding box is laid as straight bands, each along its own length.")}>
                     {pl.condCount > 1 ? tx("family of {{condCount}} ·", { condCount: pl.condCount }) + " " : ""}{pl.units} {" "}<Tx k={"unit<0/> · <1/> room<2/> nested · <3/> cut<4/> · <5/> seamed room<6/><7/> · runs <8/> N/S ·"} c={[pl.units === 1 ? "" : "s", pl.roomCopies, pl.roomCopies === 1 ? "" : "s", pl.cuts, pl.cuts === 1 ? "" : "s", pl.seamedRooms, pl.seamedRooms === 1 ? "" : "s", pl.onePieceRooms ? " " + tx("· {{onePieceRooms}} one piece at the roll width", { onePieceRooms: pl.onePieceRooms }) : "", pl.runs.ns]} />{" "} {pl.runs.ew} {tx("E/W")}{pl.runs.bands ? " " + tx("· {{bands}} in bands", { bands: pl.runs.bands }) : ""}
@@ -1333,7 +1335,7 @@ function TakeoffsPanel({
     { basis: "area_sf", qty: baseForBasis("area_sf"), text: fa(baseForBasis("area_sf")) },
     { basis: "wall_sf", qty: visRow?.wall_sf || 0, text: tx("{{fa}} of wall", { fa: fa(visRow?.wall_sf || 0) }) },
     { basis: "perimeter_lf", qty: visRow?.lf || 0, text: fl(visRow?.lf || 0) },
-    { basis: "seam_lf", qty: rollSeamByCond[activeCond] || 0, text: tx("{{num}} LF of seams", { num: num(rollSeamByCond[activeCond] || 0) }) },
+    { basis: "seam_lf", qty: rollSeamByCond[activeCond] || 0, text: tx("{{fl}} of seams", { fl: fl(rollSeamByCond[activeCond] || 0) }) },
     { basis: "count", qty: visRow?.ea || 0, text: `${num(visRow?.ea || 0)} EA` },
     // a stairs condition's figured flights (lib/stairs.js): the bases its labor / nosing rows read
     ...(visRow?.stair ? STAIR_BASIS_KEYS.map((b) => ({ basis: b, qty: Number(visRow.stair[b]) || 0, text: `${num(Number(visRow.stair[b]) || 0)} ${BASIS_LABEL[b] || b}` })) : []),

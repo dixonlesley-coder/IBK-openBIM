@@ -166,11 +166,12 @@ def test_unit_system_follows_project_then_canvas_then_company():
     import export_units
     m = WorksheetModel(project_id="u", units_system="metric")
     assert export_units.system(m, {}, {}) == "metric"
-    imp = WorksheetModel(project_id="u")
+    imp = WorksheetModel(project_id="u", units_system="imperial")
     assert export_units.system(imp, {"units": "metric"}, {}) == "metric"
     assert export_units.system(imp, {}, {"units_system": "metric"}) == "metric"
     assert export_units.system(imp, {"units": "imperial"}, {"units_system": "metric"}) == "imperial"
     assert export_units.system(imp, {}, {}) == "imperial"
+    assert export_units.system(None, {}, {}) == "metric"
     assert math.isclose(export_units.price(3.5, "sf", "metric") * export_units.qty(100, "sf", "metric")[0], 350)
 
 

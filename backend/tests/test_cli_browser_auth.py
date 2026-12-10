@@ -19,7 +19,7 @@ import cli_auth_bridge
 import google_ai_account
 import llm
 import main
-from agent_runtime import provider_settings, vertex_provider
+from agent_runtime import cli_provider, provider_settings, vertex_provider
 from agent_runtime.cerebras_provider import ProviderFailure
 from agent_runtime.cli_provider import CliProviderClient
 
@@ -297,7 +297,7 @@ sys.exit(1)
     assert body["account"]["profile"]["requires_project"] is False
     assert body["account"]["google"]["ready"] is True
     assert seen_env_file.read_text() == ""
-    assert provider_settings.selection()["model"] == "claude-sonnet-4-5@20250929"
+    assert provider_settings.selection()["model"] == "claude-sonnet-4-5"
     assert provider_settings.status()["label"] == "Claude (Browser Sign-In)"
     assert google_ai_account.session_source() == "claude_cli"
     assert isinstance(claude.get_client(), CliProviderClient)
@@ -567,10 +567,12 @@ print(json.dumps({{"response": "Gemini CLI OK", "usage": {{"input_tokens": 7, "o
     )
     monkeypatch.setenv("OTP_AGY_BIN", str(fake_agy))
 
+    cli_provider.clear_resolved_model_cache()
     c = CliProviderClient(backend="antigravity", model="claude-sonnet-4-5@20250929")
     msg = c.messages.create(max_tokens=128, messages=[{"role": "user", "content": "Hi"}])
     assert msg.content[0].text == "Gemini CLI OK"
-    assert json.loads(record_file.read_text().splitlines()[-1])["model"] == "gemini-2.5-flash"
+    # Vertex REST API IDs must omit --model so `agy` uses its own configured default cleanly.
+    assert json.loads(record_file.read_text().splitlines()[-1])["model"] == ""
 
     with c.messages.stream(
         model="gemini-2.5-pro",
@@ -581,7 +583,16 @@ print(json.dumps({{"response": "Gemini CLI OK", "usage": {{"input_tokens": 7, "o
         final = st.get_final_message()
     assert chunks == ["Streamed ", "Gemini!"]
     assert final.content[0].text == "Streamed Gemini!"
-    assert json.loads(record_file.read_text().splitlines()[-1])["model"] == "gemini-2.5-pro"
+    assert json.loads(record_file.read_text().splitlines()[-1])["model"] == ""
+
+    # Genuine Antigravity display model names pass through to --model unchanged.
+    msg_named = c.messages.create(
+        model="Gemini 4 Carbon (High)",
+        max_tokens=128,
+        messages=[{"role": "user", "content": "Hi named"}],
+    )
+    assert msg_named.content[0].text == "Gemini CLI OK"
+    assert json.loads(record_file.read_text().splitlines()[-1])["model"] == "Gemini 4 Carbon (High)"
 
     tools = [{"name": "measure_area", "description": "Measure", "input_schema": {
         "type": "object", "properties": {"room": {"type": "string"}},
@@ -595,6 +606,86 @@ print(json.dumps({{"response": "Gemini CLI OK", "usage": {{"input_tokens": 7, "o
     )
     assert t_msg.stop_reason == "tool_use"
     assert t_msg.content[0].name == "measure_area" and t_msg.content[0].input == {"room": "101"}
+
+
+def test_cli_provider_antigravity_invalid_model_auto_recovery(cli_env, monkeypatch, tmp_path):
+    """If `agy` rejects a model with `invalid model selection ... Available models: ...`, recover automatically."""
+    cli_provider.clear_resolved_model_cache()
+    record_file = tmp_path / "agy_recovery.jsonl"
+    avail_str = (
+        "Available models: Gemini 4 Neon (High) Gemini 4 Neon (XHigh) Gemini 4 Neon (Medium) "
+        "Gemini 4 Neon (Low) Gemini 4 Carbon (Medium) Gemini 4 Carbon (High) Gemini 4 Carbon (Low) "
+        "Gemini 4 Hydrogen (High) Gemini 4 Hydrogen (XHigh) Gemini 4 Hydrogen (Medium) Gemini 4 Hydrogen (Low) "
+        "Orchestrator (Neon) Orchestrator (Carbon) Orchestrator (Argon) "
+        "Claude Opus 5.5 (Low) Claude Opus 5.5 (Medium) Claude Opus 5.5 (High) "
+        "Claude Sonnet 5.5 (Low) Claude Sonnet 5.5 (Medium) Claude Sonnet 5.5 (High)"
+    )
+    fake_agy = _write_exec(
+        tmp_path / "fake_agy_strict.py",
+        f"""
+import json, sys
+from pathlib import Path
+
+rec_path = Path({str(record_file)!r})
+args = sys.argv[1:]
+def arg_val(flag):
+    if flag in args:
+        i = args.index(flag)
+        if i + 1 < len(args):
+            return args[i + 1]
+    return ""
+
+model = arg_val("--model")
+out_fmt = arg_val("--output-format")
+with rec_path.open("a") as fh:
+    fh.write(json.dumps({{"model": model, "out_fmt": out_fmt}}) + "\\n")
+
+valid_models = {{"Gemini 4 Carbon (Medium)", "Gemini 4 Neon (Medium)", "Gemini 4 Carbon (High)", "Claude Sonnet 5.5 (Medium)"}}
+if model not in valid_models:
+    sys.stderr.write(
+        f'error: invalid model selection (--model "{{model}}" --effort ""): '
+        f'model {{model or "<empty>"}} is not recognized as a known model or custom model in settings '
+        f'{avail_str}\\n'
+    )
+    sys.exit(1)
+
+if out_fmt == "stream-json":
+    print(json.dumps({{"event": "step_update", "step_update": {{"text_delta": "Recovered stream!"}}}}), flush=True)
+    print(json.dumps({{"event": "result", "result": {{"response": "Recovered stream!"}}}}), flush=True)
+    sys.exit(0)
+
+print(json.dumps({{"response": '{{"walls": []}}', "usage": {{"input_tokens": 11, "output_tokens": 4}}}}))
+""",
+    )
+    monkeypatch.setenv("OTP_AGY_BIN", str(fake_agy))
+
+    c = CliProviderClient(backend="antigravity", model="gemini-2.5-flash")
+    # 1) Create call: first tries empty --model, gets Available models error, parses & retries with valid Gemini model!
+    msg = c.messages.create(max_tokens=128, messages=[{"role": "user", "content": "Find walls"}])
+    assert msg.content[0].text == '{"walls": []}'
+    calls = [json.loads(ln) for ln in record_file.read_text().splitlines()]
+    assert len(calls) == 2
+    assert calls[0]["model"] == ""
+    assert calls[1]["model"] in ("Gemini 4 Carbon (Medium)", "Gemini 4 Neon (Medium)")
+
+    # 2) Second call uses the cached working model directly (only 1 subprocess call)!
+    msg2 = c.messages.create(max_tokens=128, messages=[{"role": "user", "content": "Find walls sheet 2"}])
+    assert msg2.content[0].text == '{"walls": []}'
+    calls2 = [json.loads(ln) for ln in record_file.read_text().splitlines()]
+    assert len(calls2) == 3
+    assert calls2[2]["model"] == calls[1]["model"]
+
+    # 3) Streaming call also recovers automatically when starting from an unrecognized custom model!
+    cli_provider.clear_resolved_model_cache()
+    with c.messages.stream(
+        model="Custom Unknown Model",
+        max_tokens=128,
+        messages=[{"role": "user", "content": "Stream walls"}],
+    ) as st:
+        chunks = list(st.text_stream)
+        final = st.get_final_message()
+    assert chunks == ["Recovered stream!"]
+    assert final.content[0].text == "Recovered stream!"
 
 
 def test_x_goog_user_project_header_vertex_and_list_projects(cli_env, monkeypatch):

@@ -156,7 +156,7 @@ function DrawnDoorOverlay({ doors, panelKey, w, h, scale, interactive = true }) 
 
 // The Doors suite without the Plan Indexer: the doors drawn on the sheet (read by the open-source door reader), boxed
 // and reviewed here. The suite uses active Google Gemini / Claude AI sign-in.
-export function DrawnDoorsPanel({ doors, labelOf = k => k, onFocus, onClose }) {
+export function DrawnDoorsPanel({ doors, labelOf = k => k, onFocus, onClose, units = "metric" }) {
   const { freeSheet, drawn, picked, selectDoor, readDrawn } = doors;
   if (!doors.open || !doors.free) return null;
   if (!doors.models) return <aside className="dw-review dw-free" aria-label={tx("Doors")} data-door-workspace="locked" data-testid="door-suite-locked">
@@ -183,7 +183,7 @@ export function DrawnDoorsPanel({ doors, labelOf = k => k, onFocus, onClose }) {
       <ol className="dw-free-list">{list.map((d, i) => {
         const id = `${freeSheet}:${i}`;
         return <li key={id} aria-current={picked === id ? "true" : undefined}>
-          <button type="button" onClick={() => show(d, i)} title={tx("Show on plan")}>{drawnDoorLabel(d, i)}</button>
+          <button type="button" onClick={() => show(d, i)} title={tx("Show on plan")}>{drawnDoorLabel(d, i, units)}</button>
           {picked === id && d.doubts?.length > 0 && <p className="ps-muted">{tx("Why it may not be a door:")}{" "}{d.doubts.join("; ")}.</p>}
         </li>;
       })}</ol>

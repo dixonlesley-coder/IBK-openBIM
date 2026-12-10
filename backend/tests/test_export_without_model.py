@@ -66,13 +66,13 @@ def test_every_export_and_build_estimate_work_on_a_takeoff_nobody_indexed(drawn)
     data = r.json()
     assert pipeline.load_model("p1") is not None, "the model was seeded from the canvas"
     by_tag = {m["finish_tag"]: m for m in data["measures"]}
-    assert by_tag["CPT-1"]["area_sf"] == 650.5            # the two accepted rooms; the pencil one (999 SF) is not sent
-    assert by_tag["RB-1"]["perimeter_lf"] == 120.0
+    assert by_tag["CPT-1"]["area_m2"] == round(650.5 * 0.09290304, 2)   # the two accepted rooms; the pencil one is not sent
+    assert by_tag["RB-1"]["perimeter_m"] == round(120.0 * 0.3048, 2)
     assert by_tag["FD-1"]["count"] == 2
     # the company's units and currency, as a parsed model starts with
     import settings
     model = pipeline.load_model("p1")
-    assert model.units_system == (settings.get_settings().get("units_system") or "imperial")
+    assert model.units_system == (settings.get_settings().get("units_system") or "metric")
     assert model.currency == (settings.get_settings().get("currency") or "")
     assert model.project_name == "Hand Drawn Clinic"
     # the other documents, each from the same seeded model

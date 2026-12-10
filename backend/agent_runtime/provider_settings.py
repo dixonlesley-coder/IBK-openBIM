@@ -123,11 +123,20 @@ def status():
     src = google_ai_account.session_source()
     if src == "claude_cli":
         label = "Claude (Browser Sign-In)"
+        models = google_ai_account.CLI_MODELS
     elif src == "antigravity_cli":
         label = "Google Gemini (Browser Sign-In)"
+        models = google_ai_account.AGY_CLI_MODELS
+        # Legacy Vertex REST API IDs (e.g. "gemini-2.5-flash") map to agy's own default model.
+        try:
+            from agent_runtime.cli_provider import _is_vertex_api_model_id
+            if _is_vertex_api_model_id(selected.get("model") or ""):
+                selected = {**selected, "model": "agy-default"}
+        except ImportError:
+            pass
     else:
         label = GOOGLE_LABEL
-    models = google_ai_account.CLI_MODELS if src == "claude_cli" else google_ai_account.VERTEX_MODELS
+        models = google_ai_account.VERTEX_MODELS
     return {
         **selected,
         "label": label,
