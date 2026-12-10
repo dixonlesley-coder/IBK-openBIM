@@ -1,6 +1,6 @@
 name: Desktop release
 
-# Builds the IBK-openBIM desktop app for Windows, macOS and Linux and publishes it on GitHub Releases with the
+# Builds the IBK-openBIM desktop app for Windows x64 and publishes it on GitHub Releases with the
 # manifests the in-app updater reads (see desktop/RELEASING.md).
 #
 #   stable  tag vX.Y.Z (X.Y.Z = desktop/src-tauri/tauri.conf.json "version")  -> release vX.Y.Z + latest.json
@@ -14,8 +14,6 @@ name: Desktop release
 # Secrets (repository settings -> Secrets and variables -> Actions):
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD   updater signatures (required for latest.json/beta.json)
 #   SIGNPATH_API_TOKEN                                             optional: Windows code signing via SignPath Foundation
-#   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
-#   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID                        optional: macOS signing + notarisation (paid)
 # Variables: SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG,
 #            SIGNPATH_ARTIFACT_CONFIGURATION_SLUG (used only when SIGNPATH_API_TOKEN is set)
 
@@ -85,30 +83,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x86_64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            bundles: appimage,deb
           - name: windows-x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: msi,nsis
-          - name: macos-aarch64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            arch: aarch64
-            bundles: app,dmg
-          - name: macos-x86_64
-            os: macos-15-intel
-            target: x86_64-apple-darwin
-            arch: x86_64
-            bundles: app        # its disk image is made by the step after Build (no mount)
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
       id-token: write
-    # The Intel Mac runner's hdiutil detach times out intermittently; it never blocks the other installers.
-    continue-on-error: ${{ matrix.name == 'macos-x86_64' }}
     timeout-minutes: 120
     defaults:
       run:
@@ -364,8 +346,7 @@ jobs:
           {
             echo "IBK-openBIM $VERSION ($CHANNEL) built from ${GITHUB_SHA::12}."
             echo
-            echo "Windows: *-setup.exe (or .msi). macOS: .dmg for your Mac (aarch64 = Apple silicon, x64 = Intel)."
-            echo "Linux: .AppImage or .deb. Unsigned builds: see the first-launch notes in desktop/RELEASING.md."
+            echo "Windows x64: *-setup.exe (recommended) or .msi. Unsigned builds: see the first-launch notes in desktop/RELEASING.md."
           } > notes.md
       - name: Update manifest
         if: needs.plan.outputs.signed == 'true'

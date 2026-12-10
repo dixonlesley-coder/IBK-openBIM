@@ -93,9 +93,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, script: 'desktop/scripts/assemble-resources.sh', bundles: 'deb,appimage' }
           - { os: windows-latest, script: 'pwsh desktop/scripts/assemble-resources.ps1', bundles: 'msi,nsis' }
-          - { os: macos-latest, script: 'desktop/scripts/assemble-resources.sh', bundles: 'app,dmg' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
