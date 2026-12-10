@@ -175,3 +175,310 @@ def test_multilingual_helpers_collapse_spaced_shx_and_classify_indonesian_schedu
     assert classify.classify_schedule("DAFTAR GAMBAR STRUKTUR", ["NO.", "NO.GAMBAR", "JUDUL GAMBAR"], ["S-00"]) == "sheet_index"
     assert classify.classify_schedule("DAFTAR KOLOM", ["TIPE", "DIMENSI", "TULANGAN"], ["K1", "K2"]) == "structural"
     assert classify.classify_schedule("DAFTAR PINTU", ["KODE", "LEBAR", "TINGGI", "BAHAN"], ["P1", "P2"]) == "door"
+
+
+def _build_three_page_vector_shx_pdf(path: Path) -> Path:
+    """Create a 3-page vector-only PDF simulating S-00 (cover/NTS), S-01 (1:100 plan), S-02 (1:50 plan)."""
+    doc = fitz.open()
+    for _ in range(3):
+        p = doc.new_page(width=1190, height=842)
+        p.draw_rect((40, 40, 1140, 800), width=1.0)
+        p.draw_line((960, 40), (960, 800), width=0.8)
+    doc.save(path)
+    return path
+
+
+def test_ai_vision_indexing_auto_sets_metric_scales_and_skips_nts_cover(tmp_path, monkeypatch):
+    """Full plan_index.build() uses AI Vision by default, extracts metric scales (1:100, 1:50),
+    skips NTS cover sheets (S-00), auto-sets annotations.json (via=auto_vision), and preserves human scales."""
+    from fastapi.testclient import TestClient
+    import auto_scale
+    import floor_auto
+    import main
+    import plan_index
+    import plan_indexer_client as pic
+    import scale_labels
+    import scale_reads
+    import served_reading as sr
+    import store
+    import takeoff_warm
+
+    monkeypatch.setattr(store, "PROJECTS_DIR", tmp_path)
+    monkeypatch.setattr(pic, "STANDIN", None)
+    monkeypatch.setattr(pic, "REFRESH_STANDIN", None)
+    monkeypatch.setattr(sr, "STANDIN", None)
+    monkeypatch.setattr(sr, "JOB_STANDIN", None)
+    sr._MEM.clear()
+    monkeypatch.setenv("OTP_INDEX_PREWARM", "0")
+    monkeypatch.setattr(floor_auto, "on_index_ready", lambda pid, key: False)
+    monkeypatch.setattr(takeoff_warm, "on_index_ready", lambda pid: False)
+    monkeypatch.delenv(lpi.VISION_INDEX_ENV, raising=False)
+    monkeypatch.delenv(auto_scale.VISION_SCALE_ENV, raising=False)
+
+    pid = store.create_project("AI Vision Auto Scale", "", "", "")["id"]
+    pdir = store.PROJECTS_DIR / pid
+    pdf_path = _build_three_page_vector_shx_pdf(pdir / "source" / "struktur_set.pdf")
+    sha = _sha256(pdf_path)
+
+    # Record file metadata in project.json via upload-style registration
+    store.update_project(pid, source_files=[{"name": "struktur_set.pdf", "sha256": sha}])
+
+    # Pre-confirm S-02? No: pre-confirm an extra page? Let's test human scale preservation using a 4th test below;
+    # here test S-00 (NTS cover), S-01 (1:100), S-02 (1:50) + extra S-02 pre-confirm test!
+    vision_replies = [
+        {
+            "sheet_no": "S-00",
+            "sheet_title": "DAFTAR GAMBAR STRUKTUR",
+            "scale": "NTS",
+            "scale_where": "title block (TANPA SKALA)",
+            "is_not_to_scale": True,
+            "scale_views": [],
+            "tables": [],
+            "rooms": [],
+            "legends": [],
+        },
+        {
+            "sheet_no": "S-01",
+            "sheet_title": "DENAH PONDASI & TIE BEAM",
+            "scale": "SKALA 1:100",
+            "scale_where": "title block (SKALA 1:100)",
+            "is_not_to_scale": False,
+            "scale_views": [{"title": "DENAH PONDASI", "scale": "1:100", "is_plan": True}],
+            "tables": [],
+            "rooms": [],
+            "legends": [],
+        },
+        {
+            "sheet_no": "S-02",
+            "sheet_title": "DENAH KOLOM & BALOK",
+            "scale": "1:50",
+            "scale_where": "view title (DENAH KOLOM 1:50)",
+            "is_not_to_scale": False,
+            "scale_views": [],
+            "tables": [],
+            "rooms": [],
+            "legends": [],
+        },
+    ]
+    monkeypatch.setattr(ai_features, "vision_available", lambda: True)
+
+    # Because executor uses threads and as_completed, key by page bytes or return deterministic sheet by order:
+    # Let's key by image size / render deterministic reply using sequential page mock:
+    page_counter = {"lock": __import__("threading").Lock(), "calls": []}
+    orig_render = lpi.pdfdoc.render_png
+
+    def tracked_render(path, page=1, *, scale=1):
+        # Encode the 1-based page number into trailing comment bytes won't work cleanly, so tag via thread-local!
+        png = orig_render(path, page=page, scale=scale)
+        return png + f":PAGE={page}".encode()
+
+    def keyed_vision_json(feature, image_bytes, mime_type, prompt, **kwargs):
+        marker = image_bytes.rsplit(b":PAGE=", 1)[-1]
+        pno = int(marker.decode())
+        with page_counter["lock"]:
+            page_counter["calls"].append((feature, pno))
+        return vision_replies[pno - 1]
+
+    monkeypatch.setattr(lpi.pdfdoc, "render_png", tracked_render)
+    monkeypatch.setattr(ai_features, "vision_json", keyed_vision_json)
+
+    st = plan_index.build(pid, pdir)
+    assert st["state"] == "ready"
+    assert len(page_counter["calls"]) == 3
+    assert all(feat == "plan_indexer" for feat, _ in page_counter["calls"])
+
+    # Verify scale_reads populated
+    f0, r0 = scale_reads.lookup(pid, "struktur_set.pdf")
+    f1, r1 = scale_reads.lookup(pid, "struktur_set.pdf#2")
+    f2, r2 = scale_reads.lookup(pid, "struktur_set.pdf#3")
+    assert r0 is None
+    assert f1 and r1["label"] == "1:100" and r1["source"] == "ai_vision"
+    assert f2 and r2["label"] == "1:50" and r2["source"] == "ai_vision"
+
+    # Verify annotations.json had S-01 (struktur_set.pdf#2) and S-02 (struktur_set.pdf#3) auto-set, and NOT S-00
+    ann = main._read_annotations(pid)
+    by_sheet = {s["sheet_id"]: s for s in ann.get("sheets") or []}
+    assert "struktur_set.pdf" not in by_sheet and "struktur_set.pdf#1" not in by_sheet
+    s1 = by_sheet["struktur_set.pdf#2"]
+    assert s1["units_per_px"] == pytest.approx(scale_labels.label_upp("1:100"))
+    assert s1["scale_origin"]["via"] == "auto_vision"
+    assert s1["scale_origin"]["selected_label"] == "1:100"
+    assert s1["scale_origin"]["confirmed"] is True
+    assert s1["scale_origin"]["ai_vision"] is True
+
+    s2 = by_sheet["struktur_set.pdf#3"]
+    assert s2["units_per_px"] == pytest.approx(scale_labels.label_upp("1:50"))
+    assert s2["scale_origin"]["via"] == "auto_vision"
+
+    # Verify stale canvas autosave omitting units_per_px preserves auto_vision scale, while 0 clears it
+    client = TestClient(main.app)
+    stale_ann = {
+        "sheets": [{"sheet_id": "struktur_set.pdf#2"}],
+        "base_rev": ann.get("rev", 0),
+    }
+    put_res = client.put(f"/api/projects/{pid}/canvas/annotations", json=stale_ann)
+    assert put_res.status_code == 200, put_res.text
+    after_stale = next(s for s in main._read_annotations(pid)["sheets"] if s["sheet_id"] == "struktur_set.pdf#2")
+    assert after_stale["units_per_px"] == pytest.approx(scale_labels.label_upp("1:100"))
+
+    clear_ann = {
+        "sheets": [{"sheet_id": "struktur_set.pdf#2", "units_per_px": 0}],
+        "base_rev": main._read_annotations(pid).get("rev", 0),
+    }
+    assert client.put(f"/api/projects/{pid}/canvas/annotations", json=clear_ann).status_code == 200
+    after_clear = next(s for s in main._read_annotations(pid)["sheets"] if s["sheet_id"] == "struktur_set.pdf#2")
+    assert after_clear["units_per_px"] == 0
+
+
+def test_on_demand_auto_scales_uses_ai_vision_cache_and_boxes_multi_views(tmp_path, monkeypatch):
+    """POST /canvas/auto-scales on an unindexed vector-only SHX sheet calls AI Vision, caches it,
+    auto-sets single scales, boxes multi-view sheets on person click, and never overwrites human scales."""
+    from fastapi.testclient import TestClient
+    import auto_scale
+    import floor_auto
+    import main
+    import scale_labels
+    import store
+
+    monkeypatch.setattr(store, "PROJECTS_DIR", tmp_path)
+    monkeypatch.setattr(floor_auto, "on_scale_confirmed", lambda pid, sheets: None)
+    monkeypatch.delenv(auto_scale.VISION_SCALE_ENV, raising=False)
+
+    pid = store.create_project("OnDemand AutoScale", "", "", "")["id"]
+    pdir = store.PROJECTS_DIR / pid
+    pdf_path = _build_three_page_vector_shx_pdf(pdir / "source" / "plans.pdf")
+    sha = _sha256(pdf_path)
+    store.update_project(pid, source_files=[{"name": "plans.pdf", "sha256": sha}])
+
+    # Human already confirmed page 3 -> must never be overwritten!
+    main._set_sheet_scale(
+        pid,
+        "plans.pdf#3",
+        scale_labels.label_upp("1:200"),
+        {"selected_label": "1:200", "actor": "estimator", "via": "standard_select", "confirmed": True},
+    )
+
+    vision_calls = []
+
+    def fake_vision_scale(feature, image_bytes, mime_type, prompt, **kwargs):
+        vision_calls.append(feature)
+        return {
+            "scale": "1:100",
+            "scale_where": "title block (SKALA 1:100)",
+            "is_not_to_scale": False,
+            "scale_views": [],
+        }
+
+    monkeypatch.setattr(ai_features, "vision_available", lambda: True)
+    monkeypatch.setattr(ai_features, "vision_json", fake_vision_scale)
+
+    client = TestClient(main.app)
+    r1 = client.post(f"/api/projects/{pid}/canvas/auto-scales", json={"apply": True, "sheet_ids": ["plans.pdf"], "confirm_views": True})
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()
+    assert len(d1["applied"]) == 1
+    assert d1["applied"][0]["label"] == "1:100"
+    assert d1["applied"][0]["ai_vision"] is True
+    assert d1["applied"][0]["source"] == "auto_vision"
+    assert "AI Vision" in d1["applied"][0]["said"]
+    assert len(vision_calls) == 1
+
+    # Second call reuses vision_scale_cache -> kept, 0 extra vision calls
+    r1_again = client.post(f"/api/projects/{pid}/canvas/auto-scales", json={"apply": True, "sheet_ids": ["plans.pdf"]})
+    assert r1_again.status_code == 200
+    assert len(r1_again.json()["kept"]) == 1 and not r1_again.json()["applied"]
+    assert len(vision_calls) == 1
+
+    # Page 3 stays 1:200 (human confirmed never overwritten)
+    s3 = next(s for s in main._read_annotations(pid)["sheets"] if s["sheet_id"] == "plans.pdf#3")
+    assert s3["units_per_px"] == pytest.approx(scale_labels.label_upp("1:200"))
+
+    # Page 2 returns multiple views -> ask when person=False, boxed calibration_regions when confirm_views=True
+    def fake_multi_vision(feature, image_bytes, mime_type, prompt, **kwargs):
+        return {
+            "scale": None,
+            "is_not_to_scale": False,
+            "scale_views": [
+                {"title": "DENAH LT. 1", "scale": "1:100", "is_plan": True, "bbox": [0.05, 0.08, 0.48, 0.85]},
+                {"title": "DETAIL PONDASI", "scale": "1:20", "is_plan": False, "bbox": [0.52, 0.08, 0.90, 0.85]},
+            ],
+        }
+
+    monkeypatch.setattr(ai_features, "vision_json", fake_multi_vision)
+    r_agent = client.post(f"/api/projects/{pid}/canvas/auto-scales", json={"apply": True, "sheet_ids": ["plans.pdf#2"], "confirm_views": False})
+    assert r_agent.status_code == 200
+    assert r_agent.json()["ask"][0]["reason"] == "views"
+    assert len(r_agent.json()["ask"][0]["views"]) == 2
+
+    r_person = client.post(f"/api/projects/{pid}/canvas/auto-scales", json={"apply": True, "sheet_ids": ["plans.pdf#2"], "confirm_views": True})
+    assert r_person.status_code == 200
+    assert len(r_person.json()["applied"]) == 1
+    assert r_person.json()["applied"][0]["source"] == "auto_vision"
+    s2 = next(s for s in main._read_annotations(pid)["sheets"] if s["sheet_id"] == "plans.pdf#2")
+    assert len(s2["calibration_regions"]) == 2
+    assert s2["calibration_regions"][0]["units_per_px"] == pytest.approx(scale_labels.label_upp("1:100"))
+    assert s2["calibration_regions"][1]["units_per_px"] == pytest.approx(scale_labels.label_upp("1:20"))
+
+
+def test_local_metric_fallback_drawing_index_skala_and_ai_scale_offer_metric(tmp_path, monkeypatch):
+    """Offline/local fallback parses Indonesian 'DENAH PONDASI' + 'SKALA 1:100', drawing-index SKALA column populates
+    page scales, and main._ai_scale_offer accepts metric ratios like '1:100'."""
+    import auto_scale
+    import claude
+    import main
+    import scale_labels
+    import sheet_image
+
+    # 1. Local Indonesian metric plan sheet decision (0 vision calls)
+    W, H = 1190.0, 842.0
+    lines = [
+        {"text": "DENAH PONDASI & SLOOF", "bbox": [0.15, 0.80, 0.40, 0.82]},
+        {"text": "SKALA 1:100", "bbox": [0.15, 0.825, 0.30, 0.84]},
+    ]
+    d = auto_scale.decide_from(lines, [], W, H)
+    assert d["decision"] == "apply"
+    assert d["label"] == "1:100"
+    assert d["units_per_px"] == pytest.approx(scale_labels.label_upp("1:100"))
+
+    # 2. Drawing-index SKALA column populates fallback scale on unscaled sheet S-03
+    doc = fitz.open()
+    p1 = doc.new_page(width=1190, height=842)
+    p1.insert_text((360, 72), "DAFTAR GAMBAR STRUKTUR", fontsize=14)
+    xs = [60, 140, 280, 720]
+    for ri, row in enumerate([
+        ("NO.", "NO.GAMBAR", "JUDUL GAMBAR", "SKALA"),
+        ("1.", "S-00", "DAFTAR GAMBAR STRUKTUR", "NTS"),
+        ("2.", "S-03", "DETAIL TANGGA", "1:200"),
+    ]):
+        for ci, val in enumerate(row):
+            p1.insert_text((xs[ci], 110 + ri * 24), val, fontsize=10)
+    p1.insert_text((1040, 780), "S-00", fontsize=16)
+
+    p2 = doc.new_page(width=1190, height=842)
+    p2.insert_text((1040, 780), "S-03", fontsize=16)
+    pdir = tmp_path / "idx_skala"
+    (pdir / "source").mkdir(parents=True)
+    pdf_path = pdir / "source" / "idx.pdf"
+    doc.save(pdf_path)
+    sha = _sha256(pdf_path)
+
+    monkeypatch.setenv(lpi.VISION_INDEX_ENV, "0")
+    res = lpi.index_drawings_locally("idx_skala", pdir, [{"name": "idx.pdf", "sha256": sha}])
+    assert res["drawings"]["scale_reads"]["reads"][f"{sha}:1"]["label"] == "1:200"
+    assert res["drawings"]["scale_reads"]["reads"][f"{sha}:1"]["source"] == "drawing_index"
+
+    # 3. _ai_scale_offer accepts metric scale responses
+    import types
+
+    class Msgs:
+        def create(self, **kw):
+            return types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text="1:100")], usage=None)
+
+    monkeypatch.setattr(claude, "is_configured", lambda: True)
+    monkeypatch.setattr(claude, "get_client", lambda: types.SimpleNamespace(messages=Msgs()))
+    monkeypatch.setattr(main, "_ai_settings", lambda rec: {"scale_read": True})
+    monkeypatch.setattr(main.store, "get_project", lambda pid: {"id": pid})
+    monkeypatch.setattr(sheet_image, "render_sheet_image", lambda *a, **k: (b"\x89PNG fake", {}))
+    offer = main._ai_scale_offer("idx_skala", "idx.pdf#2")
+    assert offer is not None and offer["label"] == "1:100" and offer["ai"] is True
+

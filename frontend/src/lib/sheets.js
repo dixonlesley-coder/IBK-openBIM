@@ -49,15 +49,18 @@ export const STANDARD_SCALES = [
   { label: '1" = 300\'', upp: eng(300) },
   { label: '1" = 400\'', upp: eng(400) },
   { label: '1" = 500\'', upp: eng(500) },
+  { label: "1:10", upp: metric(10) },
   { label: "1:20", upp: metric(20) },
   { label: "1:25", upp: metric(25) },
   { label: "1:50", upp: metric(50) },
   { label: "1:75", upp: metric(75) },
   { label: "1:100", upp: metric(100) },
   { label: "1:125", upp: metric(125) },
+  { label: "1:150", upp: metric(150) },
   { label: "1:200", upp: metric(200) },
   { label: "1:250", upp: metric(250) },
   { label: "1:500", upp: metric(500) },
+  { label: "1:1000", upp: metric(1000) },
 ];
 
 /** The scale a sheet was set to on the canvas, as words: the standard scale it equals (within 0.5 %), else "Calibrated".

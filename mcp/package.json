@@ -1,6 +1,6 @@
 {
   "name": "opentakeoff-mcp",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "mcpName": "io.github.dixonlesley-coder/ibk-openbim",
   "type": "module",
   "description": "IBK-openBIM MCP server — connect your own AI agent (Claude Code, Codex, Cursor, Claude Desktop, ChatGPT) to the IBK-openBIM app on your computer.",

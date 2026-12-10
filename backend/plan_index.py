@@ -731,6 +731,12 @@ def _build(project_id: str, project_dir: Path | None = None) -> dict:
         except ProjectGone:
             return {}
         if rebuilt and st.get("state") == "ready":
+            # Auto-set unambiguous scales parsed by AI Vision / printed notes right after indexing finishes.
+            try:
+                import auto_scale
+                auto_scale.apply_after_index(project_id)
+            except Exception:   # noqa: BLE001
+                log.warning("auto-scale after index failed for %s", project_id, exc_info=True)
             # The plans were (re)read: the automatic floor takeoff queues in the background for this index version
             # (owner 2026-10-18: "make sure it should be happened when plans are first read/parsed"). It never
             # raises and never waits; a graph that did not change does not re-run it.

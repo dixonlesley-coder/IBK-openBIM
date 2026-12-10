@@ -5046,8 +5046,13 @@ def _stamp_scale_origins(body: dict, prior: dict, user: dict) -> None:
         if not isinstance(s, dict) or not s.get("sheet_id"):
             continue
         p = prior_by.get(s["sheet_id"])
+        if p and "units_per_px" not in s and p.get("units_per_px") \
+                and isinstance(p.get("scale_origin"), dict) and p["scale_origin"].get("via") in ("auto_printed", "auto_vision"):
+            # preserve server auto-set scales if the canvas sends an autosave before adopting the reload
+            s["units_per_px"] = p["units_per_px"]
+            s["scale_origin"] = p["scale_origin"]
         if p and "calibration_regions" not in s and p.get("calibration_regions") \
-                and isinstance(p.get("scale_origin"), dict) and p["scale_origin"].get("via") == "auto_printed":
+                and isinstance(p.get("scale_origin"), dict) and p["scale_origin"].get("via") in ("auto_printed", "auto_vision"):
             # the views "Confirm all printed scales" just boxed: a canvas that saves before it has loaded them sends no
             # regions at all (removing them sends an empty list), so they stay with the sheet's scale
             s["calibration_regions"] = p["calibration_regions"]
@@ -20215,7 +20220,7 @@ _MAX_SCALE_LABEL_LEN = 40
 
 def _scale_read_prompt(labels: list[str]) -> str:
     return ("This image is the title block region of a construction drawing. Find the stated "
-            "drawing scale (usually after the word SCALE). Reply with exactly one of the following "
+            "drawing scale (usually after the word SCALE or SKALA). Reply with exactly one of the following "
             "labels, character for character, or the single word UNKNOWN if no scale is stated. "
             f"Labels: {' | '.join(labels)}. Reply with the label only — no other words.")
 
@@ -20434,7 +20439,7 @@ def _ai_scale_offer(project_id: str, sheet_id: str) -> dict | None:
     rec = store.get_project(project_id) or {}
     if not claude.is_configured() or not _ai_settings(rec).get("scale_read"):
         return None
-    labels = list(scale_labels.SCALES)
+    labels = list(scale_labels.NOTE_SCALES)
     try:
         crops = [(0.76, 0.55, 1.0, 1.0), (0.0, 0.74, 0.4, 1.0), (0.3, 0.74, 0.7, 1.0), (0.6, 0.74, 1.0, 1.0)]
         images = [sheet_image.render_sheet_image(store.PROJECTS_DIR / project_id / "source", sheet_id, crop=c, px=1400)[0]
@@ -20449,7 +20454,8 @@ def _ai_scale_offer(project_id: str, sheet_id: str) -> dict | None:
                                                  "data": base64.b64encode(b).decode()}} for b in images]
         content.append({"type": "text", "text": (
             "These images are crops of ONE construction drawing sheet: its title block and the bottom band where view titles "
-            "sit. Find the drawing scale of the main floor or finish PLAN view (never a detail's or an enlarged plan's). "
+            "sit. Find the drawing scale of the main floor or finish PLAN view (never a detail's or an enlarged plan's), "
+            "including metric ratios (e.g. 1:100, 1:50) or imperial scales. "
             "Reply with exactly one of these labels, character for character, or the single word UNKNOWN. "
             f"Labels: {' | '.join(labels)}. Reply with the label only.")})
         with ai_log.timed_call(model=model, kind="scale_read", project_id=project_id) as _b:
@@ -20461,9 +20467,10 @@ def _ai_scale_offer(project_id: str, sheet_id: str) -> dict | None:
     except Exception:  # noqa: BLE001 - a suggestion; never fail the caller on it
         log.warning("AI scale read failed for %s %s", project_id, sheet_id, exc_info=True)
         return None
-    if label not in scale_labels.SCALES:
+    canon = scale_labels.canonical_scale(label)
+    if not canon:
         return None
-    return {"label": label, "sheet_id": sheet_id, "ai": True, "source": "ai", "printed": True,
+    return {"label": canon, "sheet_id": sheet_id, "ai": True, "source": "ai", "printed": True,
             "why": "read by AI from the sheet image (the scale is not in the sheet's text): check one dimension before you rely on it"}
 
 

@@ -721,6 +721,16 @@ export default function TakeoffCanvas() {
   // the locked Plan Indexer card shown on this visit (doors' rule: once shown it is closed for the next visit, in the one
   // store lib/nextStepCard.js closeLockedCard keeps; this visit keeps it until it is closed)
   const lockedShownRef = useRef("");
+  // Reload annotations when plan indexing finishes so scales auto-set by AI Vision appear immediately.
+  const prevPlanIndexStateRef = useRef(planIndex?.state);
+  useEffect(() => {
+    const prev = prevPlanIndexStateRef.current;
+    prevPlanIndexStateRef.current = planIndex?.state;
+    if (prev && prev !== "ready" && planIndex?.state === "ready") {
+      autoScaleTriedRef.current.clear();
+      window.dispatchEvent(new CustomEvent("otp:assistant-wrote", { detail: { projectId: id } }));
+    }
+  }, [planIndex?.state, id]);
   // "Your drawings are ready" is news once per reading of a set, not on every open (e2e3 #33): the first time it
   // shows (or is hidden) for this set it is remembered in this browser
   const readyCardSeen = (key) => { try { return localStorage.getItem(`otp.readyCard.${id}`) === key; } catch { return false; } };
@@ -6105,11 +6115,35 @@ export default function TakeoffCanvas() {
   // auto-applied — the human still clicks "use", and the guide bar shows.
   async function readScaleWithAi() {
     const key = focusPanel.key;
-    setAiScaleBusy(key);   // the printed scale note is a free read; the AI read of the title block is hosted_models
+    setAiScaleBusy(key);
     try {
-      // First the sheet itself: the scale printed under the PLAN view (never a detail's), read off the text and the
-      // plan index and checked against the dimension strings, rotated or not (backend plan_scale.py; no model call).
-      // Live 2026-10-19: the title-block snapshot alone missed USDA A1.1 (sideways note) and Restaurant A110 (three notes).
+      // First run full-sheet AI Vision auto-scale so ambiguous/SHX/metric scales set immediately.
+      try {
+        const autoRes = await api.autoScales(id, true, [key], true);
+        const applied = (autoRes?.applied || [])[0];
+        if (applied) {
+          window.dispatchEvent(new CustomEvent("otp:assistant-wrote", { detail: { projectId: id } }));
+          toast.success(applied.said || tx("Scale set to {{label}}", { label: applied.label }), { key: `auto-scale-${key}`, duration: 9000 });
+          setScaleCard(null);
+          return;
+        }
+        const asked = (autoRes?.ask || [])[0];
+        if (asked?.reason === "nts") {
+          setCommitMsg(NTS_WARNING, { tone: "warn" });
+          return;
+        }
+        if (asked && ((asked.views || []).length || (asked.choices || []).length)) {
+          const reload = () => window.dispatchEvent(new CustomEvent("otp:assistant-wrote", { detail: { projectId: id } }));
+          await confirmDialog({
+            title: tx("Choose scale for {{sheet}}", { sheet: asked.sheet || nameOf(key).full }),
+            body: <ScaleAskList projectId={id} ask={[asked]} onSet={reload} />,
+            confirmLabel: tx("Done"),
+            cancelLabel: tx("Later"),
+          });
+          return;
+        }
+      } catch (e) { if (isPlanIndexerLocked(e)) throw e; }
+
       let det = null;
       try {
         const planned = await api.planScale(id, key);
@@ -6128,10 +6162,7 @@ export default function TakeoffCanvas() {
         if (det) break;
       }
       if (det) {
-        setDetectedScales((d) => ({ ...d, [key]: { ...det, ai: true } }));
-        // capture v4: the suggestion is SHOWN — open a pending scale-read
-        // lifecycle entry for this sheet (rides buildPayload as scale_reads)
-        setScaleReads((m) => ({ ...m, [key]: { sheet_id: key, proposed_label: det.label, proposed_upp: det.upp, shown_ts: new Date().toISOString(), resolution: "pending" } }));
+        applySheetScale(key, det.upp, "ai_read", det.label, true);
       }
       else setCommitMsg(tx("AI couldn't read a scale off {{labelFor}} — calibrate against a known dimension instead.", { labelFor: labelFor(panelByKey(key)) }));
     } catch (e) {
@@ -13999,16 +14030,20 @@ export default function TakeoffCanvas() {
       title: focusDet.multi ? tx("This sheet shows several scales — details are often larger. Check against a known dimension.") : tx("A guide bar shows on the sheet so you can sanity-check it"),
       onHover: (on) => { if (on) showScaleGuide(focusPanel.key, focusDet.upp, focusDet.label); else if (!scales[focusPanel.key]) { clearTimeout(scaleGuideTimerRef.current); setScaleGuide(null); } },
       onSelect: () => applySheetScale(focusPanel.key, focusDet.upp, focusDet.ai ? "ai_read" : "detected", focusDet.label, focusDet.ai) }] : []),
-    ...(!focusDet && !unitsPerPx && scaleReadOn && status === "ready" ? [{ id: "ai-scale", icon: "target", label: aiScaleBusy === focusPanel.key ? tx("Reading the title block…") : tx("Read the scale with AI"),
-      disabled: aiScaleBusy === focusPanel.key, title: tx("Sends one snapshot of the title block to the AI reader; you confirm what it reads."), onSelect: readScaleWithAi }] : []),
+    ...(!readOnly && !unitsPerPx && (scaleReadOn || aiReady) && status === "ready" ? [{ id: "ai-scale", icon: "target", label: aiScaleBusy === focusPanel.key ? tx("Reading scale with AI Vision…") : tx("Auto-set scale with AI Vision"),
+      disabled: aiScaleBusy === focusPanel.key, title: tx("Parse the sheet with AI Vision and set its scale automatically."), onSelect: readScaleWithAi }] : []),
     ...(scaleMismatch ? [{ note: tx("The plan notes {{label}}; this sheet is set to {{scaleText}}. Check a known dimension (K) before tracing.", { label: focusDet.label, scaleText }) }] : []),
     ...((scaleOrigins[focusPanel.key]?.views || []).length ? [{ note: tx("Each view is at its own printed scale: {{list}}. A measurement uses the scale of the view it is drawn in.", {
       list: scaleOrigins[focusPanel.key].views.map((v) => `${v.title || tx("view")} ${v.label}`).join("; ") }) }] : []),
-    ...(scales[focusPanel.key] > 0 && scaleOrigins[focusPanel.key]?.via === "auto_printed" && !(scaleOrigins[focusPanel.key]?.views || []).length
-      ? [{ note: tx("Set automatically: {{label}} read from {{where}}{{single}}. Choosing a scale here or calibrating makes it yours.", {
-          label: scaleOrigins[focusPanel.key]?.selected_label || scaleText,
-          where: scaleOrigins[focusPanel.key]?.auto_read?.view_title ? tx("the view title {{title}}", { title: scaleOrigins[focusPanel.key].auto_read.view_title }) : tx("the sheet's scale note"),
-          single: scaleOrigins[focusPanel.key]?.auto_read?.single_source ? tx(" (single source: no dimension checked it)") : "" }) }] : []),
+    ...(scales[focusPanel.key] > 0 && (scaleOrigins[focusPanel.key]?.via === "auto_printed" || scaleOrigins[focusPanel.key]?.via === "auto_vision") && !(scaleOrigins[focusPanel.key]?.views || []).length
+      ? [{ note: scaleOrigins[focusPanel.key]?.via === "auto_vision"
+          ? tx("Set automatically by AI Vision: {{label}} read from {{where}}. Choosing a scale here or calibrating makes it yours.", {
+              label: scaleOrigins[focusPanel.key]?.selected_label || scaleText,
+              where: scaleOrigins[focusPanel.key]?.auto_read?.where || scaleOrigins[focusPanel.key]?.auto_read?.view_title || tx("the sheet image") })
+          : tx("Set automatically: {{label}} read from {{where}}{{single}}. Choosing a scale here or calibrating makes it yours.", {
+              label: scaleOrigins[focusPanel.key]?.selected_label || scaleText,
+              where: scaleOrigins[focusPanel.key]?.auto_read?.view_title ? tx("the view title {{title}}", { title: scaleOrigins[focusPanel.key].auto_read.view_title }) : tx("the sheet's scale note"),
+              single: scaleOrigins[focusPanel.key]?.auto_read?.single_source ? tx(" (single source: no dimension checked it)") : "" }) }] : []),
     ...(scales[focusPanel.key] > 0 && scaleOrigins[focusPanel.key]?.confirmed === true && scaleOrigins[focusPanel.key]?.via === "mcp/agent"
       ? [{ note: tx("The agent confirmed this scale, not a person. Check it against a known dimension (K); choosing a scale here makes it yours.") }] : []),
     ...(scales[focusPanel.key] > 0 && scaleOrigins[focusPanel.key]?.confirmed === false ? [{ id: "confirm-agent", icon: "warning",
@@ -14026,8 +14061,8 @@ export default function TakeoffCanvas() {
         </select>
       </label>) },
     { id: "calibrate", icon: "calibrate", label: tx("Calibrate from a known length"), shortcut: "⇧K", active: tool === "calibrate", disabled: readOnly, onSelect: armCalibrate },
-    { id: "confirm-printed", icon: "check", label: autoScaleBusy ? tx("Reading the printed scales…") : tx("Confirm all printed scales"), disabled: readOnly || autoScaleBusy,
-      title: tx("Every sheet with no confirmed scale gets the scale printed on it, where the sheet leaves no doubt (one plan scale, checked against its dimensions where it has any). Sheets that print several scales, none, or NTS are listed for you to pick. A scale already confirmed is never changed."),
+    { id: "confirm-printed", icon: "check", label: autoScaleBusy ? tx("Auto-setting scales with AI Vision…") : tx("Auto-set all scales with AI Vision"), disabled: readOnly || autoScaleBusy,
+      title: tx("Every sheet with no confirmed scale is parsed (using AI Vision when signed in, and printed scale notes/dimensions) and set automatically where unambiguous. Sheets with multiple views, no scale, or NTS are listed for you to pick. A scale already confirmed is never changed."),
       onSelect: confirmPrintedScales },
     { id: "check", icon: "check", label: tx("Check a dimension"), shortcut: "K", active: tool === "check", onSelect: () => setTool("check") },
     { id: "viewport", icon: "regionScale", label: tx("Viewport scale — box a detail"), active: tool === "viewport",

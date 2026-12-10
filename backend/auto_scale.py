@@ -20,8 +20,11 @@ person's own pick or calibration replaces like any other scale.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
 import logging
 import math
+import os
 import re
 from pathlib import Path
 
@@ -29,6 +32,10 @@ log = logging.getLogger(__name__)
 
 VIA = "auto_printed"
 ORIGIN_SAID = "auto (printed)"
+VIA_VISION = "auto_vision"
+ORIGIN_VISION_SAID = "auto (AI Vision)"
+VISION_SCALE_ENV = "OTP_VISION_SCALE"
+_DISABLED_VALUES = ("0", "false", "no", "off")
 
 AS_NOTED = re.compile(r"\bAS\s+(NOTED|SHOWN|INDICATED)\b", re.I)
 NOT_TO_SCALE = re.compile(r"\bNOT\s+TO\s+SCALE\b|(?<![A-Za-z])N\.?\s?T\.?\s?S\.?(?![A-Za-z])", re.I)
@@ -113,14 +120,17 @@ def notes(lines: list[dict]) -> list[dict]:
     title just above it, or on its own line), ``plan`` whether that title names a plan view (not a detail, section,
     elevation, enlarged or key plan)."""
     import scale_labels
-    titles = [ln for ln in lines if scale_labels.is_view_title(ln["text"])]
+    from reading.text_tables import _collapse_spaced_letters
+
+    titles = [ln for ln in lines if scale_labels.is_view_title(_collapse_spaced_letters(ln["text"]))]
     out = []
     for ln in lines:
-        for label in scale_labels.scales_in(ln["text"]):
-            if label not in scale_labels.SCALES:
-                continue                      # a metric ratio: the dimension check measures feet and inches only
+        norm_text = _collapse_spaced_letters(ln["text"])
+        for label in scale_labels.scales_in(norm_text):
+            if label not in scale_labels.NOTE_SCALES:
+                continue
             bx = ln["bbox"]
-            near = ln if scale_labels.is_view_title(ln["text"]) else None
+            near = ln if scale_labels.is_view_title(norm_text) else None
             if near is None:
                 best = None
                 for t in titles:
@@ -130,9 +140,9 @@ def notes(lines: list[dict]) -> list[dict]:
                     if -0.005 <= dy <= 0.04 and overlap > -0.02 and (best is None or dy < best[0]):
                         best = (dy, t)
                 near = best[1] if best else None
-            title = re.sub(r"\s+", " ", near["text"]).strip() if near is not None else ""
+            title = re.sub(r"\s+", " ", _collapse_spaced_letters(near["text"])).strip() if near is not None else ""
             if near is ln:
-                title = re.split(r"\bSCALE\b|\d+/?\d*\s*[\"”]\s*=", title, flags=re.I)[0].strip(" :-") or title
+                title = re.split(r"\b(?:SCALE|SKALA)\b|\d+/?\d*\s*[\"”]\s*=|(?<![\d.:/])1\s*:\s*\d{2,4}", title, flags=re.I)[0].strip(" :-") or title
             plan = (bool(title) and bool(scale_labels.PLAN_TITLE.search(title)) and not scale_labels.NOT_PLAN.search(title)
                     and not NOTE_WORDS.search(title))
             tb = near["bbox"] if near is not None else bx
@@ -288,12 +298,12 @@ def dimension_vote(lines: list[dict], segs: list[tuple], W: float, H: float, can
     and VOTE_MARGIN times the runner-up."""
     import scale_labels
     labels = candidates or [lab for _inch, lab in scale_labels.ARCH]
-    dims = dimension_strings(lines, W, H)
     counts = {lab: 0 for lab in labels}
-    if not dims or not segs:
+    fpp = {lab: scale_labels.SCALES[lab] for lab in labels if lab in scale_labels.SCALES}     # feet per point
+    dims = dimension_strings(lines, W, H) if fpp else []
+    if not dims or not segs or not fpp:
         return {"counts": counts, "read": 0, "winner": None}
     grid = _Grid(segs)
-    fpp = {lab: scale_labels.SCALES[lab] for lab in labels}     # feet per point
     read = 0
     for d in dims:
         lens = _lengths(grid, d)
@@ -310,6 +320,292 @@ def dimension_vote(lines: list[dict], segs: list[tuple], W: float, H: float, can
     winner = top if n >= VOTE_MIN and n >= VOTE_SHARE * read and n >= VOTE_MARGIN * max(second, 0.34) else None
     return {"counts": counts, "read": read, "winner": winner,
             **({"agree": f"{n} of {read} dimension lines agree"} if winner else {})}
+
+
+# ── AI Vision scale parsing ──────────────────────────────────────────────────────────────────────────────────────────
+_VISION_SCALE_PROMPT = """Analyze this construction / architectural / structural / MEP drawing sheet image.
+Read ALL printed drawing scale(s) from the title block (e.g. SCALE, SKALA) AND from every plan/section/elevation/detail view title in ANY language (including AutoCAD SHX vector text, rotated text, or scanned pages).
+
+Return ONLY a valid JSON object with this exact shape:
+{
+  "scale": "Primary plan drawing scale (e.g. '1:100', '1:50', '1/4\\" = 1\\'-0\\"', '1\\" = 20\\'', 'NTS') or null",
+  "scale_where": "Short note of where it was read (e.g. 'title block (SKALA 1:100)' or 'view title (DENAH PONDASI 1:100)') or null",
+  "is_not_to_scale": false,
+  "scale_views": [
+    {"title": "View title", "scale": "1:100", "is_plan": true, "bbox": [x0, y0, x1, y1]}
+  ]
+}
+
+Rules:
+- For "scale": return the primary plan scale cleanly (e.g. "1:100", "1:50", "1:200", '1/4" = 1\\'-0"', '1/8" = 1\\'-0"', '1" = 20\\'').
+- If the title block says "AS NOTED" / "SESUAI GAMBAR" / "VARIES" and there is a single main plan scale, return that main plan scale.
+- If multiple views on the sheet use DIFFERENT scales, return each view in "scale_views" with normalized [x0, y0, x1, y1] coordinates in [0.0, 1.0] (top-left origin) and set "scale" to null unless one main plan scale applies to the whole sheet.
+- Set "is_not_to_scale": true and "scale": "NTS" when the sheet says NOT TO SCALE / NTS / TANPA SKALA or is a cover/drawing-list/notes/schedule sheet with no scaled drawing view.
+"""
+
+
+def vision_scale_enabled() -> bool:
+    """True unless OTP_VISION_SCALE disables it, whenever an AI Vision model (Claude/Gemini) is signed in."""
+    if os.environ.get(VISION_SCALE_ENV, "").strip().lower() in _DISABLED_VALUES:
+        return False
+    try:
+        import ai_features
+        return bool(ai_features.vision_available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _clamp_vision_box(box) -> list[float] | None:
+    if not isinstance(box, (list, tuple)) or len(box) != 4:
+        return None
+    try:
+        vals = [float(v) for v in box]
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in vals):
+        return None
+    mx = max(abs(v) for v in vals)
+    if 1.0 < mx <= 100.0:
+        vals = [v / 100.0 for v in vals]
+    elif 100.0 < mx <= 1000.0:
+        vals = [v / 1000.0 for v in vals]
+    x0 = max(0.0, min(1.0, min(vals[0], vals[2])))
+    y0 = max(0.0, min(1.0, min(vals[1], vals[3])))
+    x1 = max(0.0, min(1.0, max(vals[0], vals[2])))
+    y1 = max(0.0, min(1.0, max(vals[1], vals[3])))
+    if x1 - x0 < 0.03 or y1 - y0 < 0.03:
+        return None
+    return [round(x0, 5), round(y0, 5), round(x1, 5), round(y1, 5)]
+
+
+def vision_parse_scale(project_id: str, sheet_id: str) -> dict | None:
+    """Parse a sheet's scale via AI Vision (reusing plan_index_vision_cache or vision_scale_cache when available)."""
+    import ai_features
+    import local_plan_indexer as lpi
+    import pdfdoc
+    import scale_labels
+    import scale_reads
+    import store
+
+    try:
+        path, page_no = _source(project_id, sheet_id)
+        if not path.is_file():
+            return None
+        project_dir = store.PROJECTS_DIR / project_id
+        sha = scale_reads._sha(project_id, sheet_id) or lpi._file_sha256(path)
+        p_1based = page_no + 1
+
+        idx_cache = project_dir / "index" / lpi.VISION_CACHE_DIRNAME / f"{sha}_p{p_1based}.v{lpi.VISION_CACHE_VERSION}.json"
+        scale_cache = project_dir / "index" / lpi.VISION_SCALE_CACHE_DIRNAME / f"{sha}_p{p_1based}.v1.json"
+        for cpath in (idx_cache, scale_cache):
+            if cpath.is_file():
+                try:
+                    cached = json.loads(cpath.read_text(encoding="utf-8"))
+                    if isinstance(cached, dict) and (
+                        "scale" in cached or "scale_views" in cached or "is_not_to_scale" in cached
+                    ):
+                        return cached
+                except (OSError, ValueError):
+                    pass
+
+        if not vision_scale_enabled():
+            return None
+
+        w, h = pdfdoc.page_size(path, p_1based)
+        long_edge = max(1.0, float(w), float(h))
+        render_scale = min(2.0, max(0.75, 1800.0 / long_edge))
+        png = pdfdoc.render_png(path, page=p_1based, scale=render_scale)
+        raw = ai_features.vision_json("scale_read", png, "image/png", _VISION_SCALE_PROMPT, max_tokens=1024)
+        if not isinstance(raw, dict):
+            return None
+
+        out = {
+            "version": 1,
+            "sheet_id": sheet_id,
+            "scale": str(raw.get("scale") or "").strip() or None,
+            "scale_where": str(raw.get("scale_where") or "").strip() or None,
+            "is_not_to_scale": bool(raw.get("is_not_to_scale")),
+            "scale_views": raw.get("scale_views") if isinstance(raw.get("scale_views"), list) else [],
+        }
+        try:
+            scale_cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp = scale_cache.with_name(f".{scale_cache.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, scale_cache)
+        except OSError:
+            log.debug("vision scale cache write skipped for %s %s", project_id, sheet_id, exc_info=True)
+
+        canon_lbl, canon_upp = scale_labels.vision_scale_upp(out.get("scale"))
+        if canon_lbl and canon_upp:
+            where = out.get("scale_where") or ""
+            scale_reads.remember(
+                project_id,
+                sheet_id,
+                {
+                    "label": canon_lbl,
+                    "source": "ai_vision",
+                    "why": f"AI Vision read {canon_lbl}" + (f" from {where}" if where else " from sheet image"),
+                    "where": where,
+                    "view_title": where,
+                    "ft_per_pt": canon_upp * scale_labels.PX_PER_PT,
+                    "upp": canon_upp,
+                    "dims": {"measured": 0, "agree": 0},
+                    "verified": False,
+                    "printed": True,
+                    "ai": True,
+                },
+                indexed=False,
+            )
+        return out
+    except Exception:  # noqa: BLE001 - never crash scaling on a vision failure
+        log.warning("AI Vision scale parse failed for %s %s", project_id, sheet_id, exc_info=True)
+        return None
+
+
+def _decide_from_vision(
+    vdata: dict,
+    lines: list[dict],
+    segs: list[tuple] | None,
+    W: float,
+    H: float,
+) -> dict | None:
+    """Turn an AI Vision / drawing-index scale payload into an auto_scale decide() verdict."""
+    import scale_labels
+
+    if not isinstance(vdata, dict):
+        return None
+    is_ai_vision = vdata.get("source") != "drawing_index"
+    norm_views: list[dict] = []
+    for sv in vdata.get("scale_views") or vdata.get("views") or []:
+        if not isinstance(sv, dict):
+            continue
+        sv_lbl, sv_upp = scale_labels.vision_scale_upp(sv.get("scale") or sv.get("label"))
+        if not sv_lbl or not sv_upp:
+            continue
+        title_s = str(sv.get("title") or "").strip()
+        box = _clamp_vision_box(sv.get("bounds_norm") or sv.get("bbox"))
+        is_plan = bool(sv.get("is_plan")) or (
+            bool(title_s)
+            and bool(scale_labels.PLAN_TITLE.search(title_s))
+            and not scale_labels.NOT_PLAN.search(title_s)
+        )
+        norm_views.append({
+            "label": sv_lbl,
+            "upp": sv_upp,
+            "title": title_s,
+            "is_plan": is_plan,
+            **({"bounds_norm": box} if box else {}),
+        })
+
+    raw_scale = vdata.get("scale") or vdata.get("label")
+    canon_label, canon_upp = scale_labels.vision_scale_upp(raw_scale)
+    is_nts = bool(vdata.get("is_not_to_scale")) or scale_labels.is_nts_text(raw_scale)
+
+    if is_nts and not norm_views and not canon_label:
+        return {
+            "decision": "ask",
+            "reason": "nts",
+            "choices": [],
+            "ai_vision": is_ai_vision,
+            "why": "AI Vision read NOT TO SCALE",
+        }
+
+    distinct_view_labels = list(dict.fromkeys(v["label"] for v in norm_views))
+    seen_ch, choices = set(), []
+    for v in sorted(norm_views, key=lambda item: (not item["is_plan"], item["label"])):
+        k = (v["label"], v["title"])
+        if k not in seen_ch:
+            seen_ch.add(k)
+            choices.append({"label": v["label"], "title": v["title"]})
+
+    if len(distinct_view_labels) > 1:
+        if all(v.get("bounds_norm") for v in norm_views):
+            boxed = [
+                {"label": v["label"], "title": v["title"], "bounds_norm": v["bounds_norm"]}
+                for v in norm_views
+            ]
+            overlaps = any(
+                a["bounds_norm"][0] < b["bounds_norm"][2]
+                and b["bounds_norm"][0] < a["bounds_norm"][2]
+                and a["bounds_norm"][1] < b["bounds_norm"][3]
+                and b["bounds_norm"][1] < a["bounds_norm"][3]
+                for i, a in enumerate(boxed)
+                for b in boxed[i + 1 :]
+            )
+            if not overlaps:
+                from agent_runtime.calibration import regions_supported
+
+                plain = [
+                    {
+                        "schema_version": "opentakeoff.calibration_region.v1",
+                        "id": f"vision-{i + 1}",
+                        "bounds_norm": v["bounds_norm"],
+                        "units_per_px": norm_views[i]["upp"],
+                        "confirmed": True,
+                    }
+                    for i, v in enumerate(boxed)
+                ]
+                if regions_supported(plain):
+                    return {
+                        "decision": "ask",
+                        "reason": "views",
+                        "choices": choices,
+                        "views": boxed,
+                        "ai_vision": is_ai_vision,
+                        "why": f"AI Vision read {len(distinct_view_labels)} scales across {len(boxed)} views",
+                    }
+        return {
+            "decision": "ask",
+            "reason": "several",
+            "choices": choices,
+            "ai_vision": is_ai_vision,
+            "why": f"AI Vision read {len(distinct_view_labels)} scales across views",
+        }
+
+    if not canon_label and len(distinct_view_labels) == 1:
+        canon_label = norm_views[0]["label"]
+        canon_upp = norm_views[0]["upp"]
+
+    if not canon_label or not canon_upp:
+        return None
+
+    where = str(vdata.get("scale_where") or vdata.get("where") or "").strip()
+    view_title = str(vdata.get("view_title") or (norm_views[0]["title"] if len(norm_views) == 1 else "") or "").strip()
+    signals = ["AI Vision"] if is_ai_vision else ["drawing index"]
+    agree = ""
+    if segs is not None and lines and canon_label in scale_labels.SCALES:
+        vote = dimension_vote(lines, segs, W, H)
+        if vote.get("winner"):
+            if vote["winner"] != canon_label:
+                return {
+                    "decision": "ask",
+                    "reason": "conflict",
+                    "choices": [{"label": canon_label, "title": view_title or where}, {"label": vote["winner"], "title": "measured from the dimensions"}],
+                    "ai_vision": is_ai_vision,
+                    "why": f"AI Vision read {canon_label} but dimensions measure {vote['winner']}",
+                    "vote": vote,
+                }
+            signals.append("dimension strings")
+            agree = vote.get("agree", "")
+
+    single_choice = [{"label": canon_label, "title": view_title or where}]
+    why_prefix = (f"AI Vision read {canon_label}" + (f" from {where}" if where else " from sheet image")) if is_ai_vision else (
+        f"read from drawing index ({canon_label})"
+    )
+    return {
+        "decision": "apply",
+        "label": canon_label,
+        "units_per_px": canon_upp,
+        "title": view_title,
+        "as_noted": False,
+        "signals": signals,
+        "single_source": len(signals) < 2,
+        "agree": agree,
+        "choices": choices or single_choice,
+        "ai_vision": is_ai_vision,
+        "where": where,
+        "why": why_prefix + (f"; {agree}" if agree else ""),
+    }
 
 
 # ── the decision ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -333,7 +629,7 @@ def decide_from(lines: list[dict], segs: list[tuple] | None, W: float, H: float,
 
     choices = views(sorted(found, key=lambda n: (not n["plan"], n["label"])))
     if not labels:
-        nts = bool(NOT_TO_SCALE.search(texts))
+        nts = scale_labels.is_nts_text(texts)
         return {"decision": "ask", "reason": "nts" if nts else "none", "choices": [],
                 "why": "marked NOT TO SCALE" if nts else "no printed scale"}
     if len(labels) > 1:
@@ -392,12 +688,14 @@ def decide_from(lines: list[dict], segs: list[tuple] | None, W: float, H: float,
 
 
 def decide(project_id: str, sheet_id: str) -> dict:
-    """decide_from for a sheet of the project. Never raises: a sheet that cannot be read asks."""
+    """decide_from for a sheet of the project, with AI Vision parsing fallback/default when needed."""
+    lines, W, H = [], 0.0, 0.0
+    lines_error = False
     try:
         lines, W, H = page_lines(project_id, sheet_id)
-    except Exception:  # noqa: BLE001 - unread: ask
+    except Exception:  # noqa: BLE001 - unread locally: AI Vision can still read the rendered sheet
         log.debug("auto scale: lines unread for %s %s", project_id, sheet_id, exc_info=True)
-        return {"decision": "ask", "reason": "unread", "choices": [], "why": "the sheet's text could not be read"}
+        lines_error = True
     segs = None
     if any(scale_labels_in(ln["text"]) for ln in lines):
         try:
@@ -411,7 +709,25 @@ def decide(project_id: str, sheet_id: str) -> dict:
         _found, read = scale_reads.lookup(project_id, sheet_id)
     except Exception:  # noqa: BLE001
         read = None
-    return decide_from(lines, segs, W, H, read if isinstance(read, dict) and not read.get("ai") else None)
+    local_read = read if isinstance(read, dict) and not read.get("ai") and read.get("source") != "drawing_index" else None
+    local_d = (
+        decide_from(lines, segs, W, H, local_read)
+        if not lines_error
+        else {"decision": "ask", "reason": "unread", "choices": [], "why": "the sheet's text could not be read"}
+    )
+    if local_d.get("decision") == "apply":
+        return local_d
+    if isinstance(read, dict) and read.get("source") in ("ai_vision", "drawing_index"):
+        vd = _decide_from_vision(read, lines, segs, W, H)
+        if vd is not None:
+            return vd
+    if vision_scale_enabled():
+        vdata = vision_parse_scale(project_id, sheet_id)
+        if isinstance(vdata, dict):
+            vd = _decide_from_vision(vdata, lines, segs, W, H)
+            if vd is not None:
+                return vd
+    return local_d
 
 
 def scale_labels_in(text: str) -> list[str]:
@@ -420,8 +736,13 @@ def scale_labels_in(text: str) -> list[str]:
 
 
 def said(label: str, sheet: str, d: dict) -> str:
-    """The card's line: 'Scale 3/32" = 1'-0" read from A-101C's view title (FIRST FLOOR PLAN), 12 of 14 dimension lines
-    agree'."""
+    """Human-readable provenance for an auto-applied scale."""
+    if d.get("ai_vision"):
+        where = str(d.get("where") or d.get("title") or "").strip()
+        tail = f" ({d['agree']})" if d.get("agree") else ""
+        if where:
+            return f"Scale {label} set by AI Vision ({where}){tail}"
+        return f"Scale {label} set by AI Vision from {sheet}{tail}"
     where = f"{sheet}'s view title ({d['title']})" if d.get("title") else f"{sheet}'s scale note"
     tail = f", {d['agree']}" if d.get("agree") else (", single source: no dimension string checked it" if d.get("single_source") else "")
     return f"Scale {label} read from {where}{tail}"
@@ -433,10 +754,8 @@ def _origin_of(entry: dict | None) -> dict:
 
 
 def ensure(project_id: str, sheet_id: str, *, sheet_label: str = "") -> dict | None:
-    """Apply the printed scale to a sheet with none confirmed when decide() says apply. Returns {sheet_id, label,
-    units_per_px, confirmed, auto, said, ...} when applied, None otherwise. A confirmed scale (a person's, the agent's,
-    an earlier auto one) is never overwritten; an unconfirmed one the Assistant set from the same printed note is
-    upgraded."""
+    """Apply the printed / AI Vision scale to a sheet with none confirmed when decide() says apply.
+    A confirmed scale (a person's, the agent's, an earlier auto one) is never overwritten."""
     import main
     sid = sheet_id.removesuffix("#1")
     with main.project_write_lock(project_id), main._ANN_LOCK:
@@ -454,24 +773,34 @@ def ensure(project_id: str, sheet_id: str, *, sheet_label: str = "") -> dict | N
     if cur and cur.get("units_per_px") and _origin_of(cur).get("selected_label") not in (None, d["label"]):
         return None                           # an unconfirmed scale of another value: the person's one click decides
     sheet = sheet_label or main._sheet_said_label(project_id, sid)
-    origin = {"selected_label": d["label"], "units_per_px": d["units_per_px"], "actor": "assistant", "via": VIA,
-              "confirmed": True, "auto": True, "printed": True, "origin": ORIGIN_SAID,
-              "auto_read": {"sheet": sheet, "view_title": d.get("title") or "", "signals": d.get("signals") or [],
-                            "single_source": bool(d.get("single_source")), "why": d.get("why") or ""}}
+    is_vision = bool(d.get("ai_vision"))
+    via = VIA_VISION if is_vision else VIA
+    origin_said = ORIGIN_VISION_SAID if is_vision else ORIGIN_SAID
+    origin = {"selected_label": d["label"], "units_per_px": d["units_per_px"], "actor": "assistant", "via": via,
+              "confirmed": True, "auto": True, "printed": True, "origin": origin_said,
+              **({"ai_vision": True} if is_vision else {}),
+              "auto_read": {"sheet": sheet, "view_title": d.get("title") or "", "where": d.get("where") or "",
+                            "signals": d.get("signals") or [], "single_source": bool(d.get("single_source")),
+                            "why": d.get("why") or ""}}
     entry, _rev = main._set_sheet_scale(project_id, sid, d["units_per_px"], origin)
     return {"sheet_id": entry["sheet_id"], "label": d["label"], "units_per_px": d["units_per_px"], "confirmed": True,
-            "printed": True, "confirmed_by": "assistant", "auto": True, "origin": ORIGIN_SAID,
-            "view_title": d.get("title") or "", "single_source": bool(d.get("single_source")),
-            "signals": d.get("signals") or [], "why": d.get("why") or "", "said": said(d["label"], sheet, d),
-            "source": VIA}
+            "printed": True, "confirmed_by": "assistant", "auto": True, "origin": origin_said,
+            **({"ai_vision": True} if is_vision else {}),
+            "view_title": d.get("title") or "", "where": d.get("where") or "",
+            "single_source": bool(d.get("single_source")), "signals": d.get("signals") or [],
+            "why": d.get("why") or "", "said": said(d["label"], sheet, d), "source": via}
 
 
-def apply_views(project_id: str, sheet_id: str, views: list[dict], *, sheet_label: str = "") -> dict | None:
-    """A person's one click on a sheet with several scaled views: each view's own printed scale in its own box
-    (calibration_regions, confirmed by that click), so a measurement inside the enlarged plan uses the enlarged plan's
-    scale and one in a detail the detail's; a point outside every box has no scale (the measurement is refused, never
-    guessed). The sheet's own value is the largest view's, for the whole-sheet tools that leave the boxes out. A sheet
-    that already has a confirmed scale or boxes is never touched."""
+def apply_views(
+    project_id: str,
+    sheet_id: str,
+    views: list[dict],
+    *,
+    sheet_label: str = "",
+    ai_vision: bool = False,
+) -> dict | None:
+    """A person's one click on a sheet with several scaled views: each view's own scale in its own box
+    (calibration_regions, confirmed by that click)."""
     import main
     import re as _re
     import scale_labels
@@ -479,8 +808,11 @@ def apply_views(project_id: str, sheet_id: str, views: list[dict], *, sheet_labe
     rows = []
     for i, v in enumerate(views):
         slug = _re.sub(r"[^a-zA-Z0-9]+", "-", v.get("title") or "view").strip("-")[:40] or "view"
+        upp = scale_labels.label_upp(v["label"]) or scale_labels.vision_scale_upp(v["label"])[1]
+        if not upp:
+            return None
         rows.append({"schema_version": "opentakeoff.calibration_region.v1", "id": f"auto-{i + 1}-{slug}",
-                     "bounds_norm": list(v["bounds_norm"]), "units_per_px": scale_labels.label_upp(v["label"]),
+                     "bounds_norm": list(v["bounds_norm"]), "units_per_px": upp,
                      "confirmed": True, "label": v["label"], "title": v.get("title") or ""})
     from agent_runtime.calibration import regions_supported
     plain = [{k: r[k] for k in ("schema_version", "id", "bounds_norm", "units_per_px", "confirmed")} for r in rows]
@@ -488,6 +820,8 @@ def apply_views(project_id: str, sheet_id: str, views: list[dict], *, sheet_labe
         return None
     main_view = max(views, key=lambda v: (v["bounds_norm"][2] - v["bounds_norm"][0]) * (v["bounds_norm"][3] - v["bounds_norm"][1]))
     sheet = sheet_label or main._sheet_said_label(project_id, sid)
+    via = VIA_VISION if ai_vision else VIA
+    origin_said = ORIGIN_VISION_SAID if ai_vision else ORIGIN_SAID
     with main.project_write_lock(project_id), main._ANN_LOCK:
         ann = main._read_annotations(project_id)
         entry = next((x for x in ann.setdefault("sheets", []) if isinstance(x, dict) and x.get("sheet_id") in (sid, sid + "#1")), None)
@@ -497,27 +831,52 @@ def apply_views(project_id: str, sheet_id: str, views: list[dict], *, sheet_labe
         if entry is None:
             entry = {"sheet_id": sid}
             ann["sheets"].append(entry)
-        upp = scale_labels.label_upp(main_view["label"])
+        upp = scale_labels.label_upp(main_view["label"]) or scale_labels.vision_scale_upp(main_view["label"])[1]
         entry["units_per_px"] = upp
         entry["calibration_regions"] = plain
-        entry["scale_origin"] = {"selected_label": main_view["label"], "units_per_px": upp, "actor": "user", "via": VIA,
-                                 "confirmed": True, "auto": True, "printed": True, "origin": ORIGIN_SAID,
+        entry["scale_origin"] = {"selected_label": main_view["label"], "units_per_px": upp, "actor": "user", "via": via,
+                                 "confirmed": True, "auto": True, "printed": True, "origin": origin_said,
+                                 **({"ai_vision": True} if ai_vision else {}),
                                  "views": [{k: r[k] for k in ("id", "label", "title", "bounds_norm")} for r in rows],
-                                 "auto_read": {"sheet": sheet, "view_title": main_view.get("title") or "", "signals": ["printed notes"],
-                                               "single_source": True, "why": f"{len(rows)} views, each at its own printed scale"},
+                                 "auto_read": {"sheet": sheet, "view_title": main_view.get("title") or "",
+                                               "signals": ["AI Vision"] if ai_vision else ["printed notes"],
+                                               "single_source": True, "why": f"{len(rows)} views, each at its own scale"},
                                  "ts": main.datetime.now(main.timezone.utc).isoformat()}
         main._write_annotations(project_id, ann)
     listing = "; ".join(f"{r['title']} {r['label']}" for r in rows)
     return {"sheet_id": sid, "label": main_view["label"], "units_per_px": upp, "confirmed": True, "printed": True,
-            "auto": True, "origin": ORIGIN_SAID, "views": [{k: r[k] for k in ("id", "label", "title", "bounds_norm")} for r in rows],
-            "said": f"Scales read from {sheet}'s {len(rows)} view titles, each view at its own: {listing}", "source": VIA}
+            "auto": True, "origin": origin_said, **({"ai_vision": True} if ai_vision else {}),
+            "views": [{k: r[k] for k in ("id", "label", "title", "bounds_norm")} for r in rows],
+            "said": f"Scales read from {sheet}'s {len(rows)} view titles, each view at its own: {listing}", "source": via}
 
 
 def survey(project_id: str, sheet_ids: list[str], *, apply: bool = True, person: bool = False) -> dict:
-    """Every sheet of a set at once (the "Confirm all printed scales" action): {applied, kept, ask, summary}. ``ask``
-    groups the sheets that need a person into one question with one-click choices per sheet."""
+    """Every sheet of a set at once: {applied, kept, ask, summary}."""
     import main
     import floor_auto
+    import scale_reads
+
+    # Pre-warm uncached unscaled sheets concurrently when AI Vision scaling is active.
+    if vision_scale_enabled() and len(sheet_ids) > 1:
+        to_warm: list[str] = []
+        for sid in sheet_ids[:40]:
+            try:
+                if not floor_auto.scale_missing(project_id, sid):
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+            found, got = scale_reads.lookup(project_id, sid)
+            if not (found and isinstance(got, dict) and got.get("label")):
+                to_warm.append(sid)
+        if len(to_warm) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(to_warm)), thread_name_prefix="vision-scale") as pool:
+                futs = [pool.submit(vision_parse_scale, project_id, sid) for sid in to_warm]
+                for fut in as_completed(futs):
+                    try:
+                        fut.result()
+                    except Exception:  # noqa: BLE001
+                        pass
+
     applied, kept, ask = [], [], []
     for sid in sheet_ids:
         label = main._sheet_said_label(project_id, sid)
@@ -534,7 +893,7 @@ def survey(project_id: str, sheet_ids: list[str], *, apply: bool = True, person:
             continue
         d = decide(project_id, sid)
         if d.get("reason") == "views" and apply and person:
-            got = apply_views(project_id, sid, d["views"], sheet_label=label)
+            got = apply_views(project_id, sid, d["views"], sheet_label=label, ai_vision=bool(d.get("ai_vision")))
             if got:
                 applied.append({**got, "sheet": label})
                 continue
@@ -548,6 +907,24 @@ def survey(project_id: str, sheet_ids: list[str], *, apply: bool = True, person:
     order = {"views": 0, "conflict": 0, "several": 1, "unchecked": 2, "nts": 3, "none": 4}
     ask.sort(key=lambda a: order.get(a.get("reason") or "", 5))
     return {"applied": applied, "kept": kept, "ask": ask, "summary": ask_summary(ask)}
+
+
+def apply_after_index(project_id: str) -> dict:
+    """Automatically set scales on every unambiguous sheet right after plan indexing finishes."""
+    import plan_index
+    import plan_indexer_client
+
+    if not project_id or project_id == plan_indexer_client.SAMPLE_PROJECT_ID:
+        return {"applied": [], "kept": [], "ask": [], "summary": ""}
+    summary = plan_index.summary(project_id, sheets=True) or {}
+    sheet_ids = list(dict.fromkeys(
+        str(s.get("sheet_id") or "").removesuffix("#1")
+        for s in (summary.get("sheets") or [])
+        if isinstance(s, dict) and s.get("sheet_id") and not s.get("superseded_by")
+    ))
+    if not sheet_ids:
+        return {"applied": [], "kept": [], "ask": [], "summary": ""}
+    return survey(project_id, sheet_ids[:400], apply=True, person=False)
 
 
 def ask_summary(ask: list[dict], shown: int = 8) -> str:

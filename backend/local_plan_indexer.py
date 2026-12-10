@@ -30,7 +30,8 @@ ENV_VAR = "OTP_LOCAL_PLAN_INDEXER"
 VISION_INDEX_ENV = "OTP_VISION_INDEX"
 VISION_MAX_PAGES_ENV = "OTP_VISION_INDEX_MAX_PAGES"
 VISION_CACHE_DIRNAME = "plan_index_vision_cache"
-VISION_CACHE_VERSION = 1
+VISION_SCALE_CACHE_DIRNAME = "vision_scale_cache"
+VISION_CACHE_VERSION = 2
 RESULT_SCHEMA = "opentakeoff.indexer.result.v1"
 
 _DISABLED_VALUES = ("0", "false", "no", "off")
@@ -2095,15 +2096,20 @@ _VISION_SCHEDULE_HINT_RE = re.compile(
     re.I,
 )
 _VISION_INDEX_PROMPT = """Analyze this construction / architectural / structural / MEP drawing sheet image.
-Read EVERY schedule, table, drawing index / sheet list, legend table, and specification/rebar/equipment table in ANY language
-(including English, Indonesian such as DAFTAR GAMBAR, DAFTAR KOLOM, DAFTAR BALOK, DAFTAR PONDASI, DAFTAR PINTU, DAFTAR JENDELA, TABEL, JADWAL, LEGENDA, etc.),
-including AutoCAD single-stroke SHX fonts and scanned drawings.
+Read EVERY schedule, table, drawing index / sheet list, legend table, specification/rebar/equipment table, AND the drawing's printed scale(s) in ANY language
+(including English SCALE, Indonesian SKALA / TANPA SKALA, DAFTAR GAMBAR, DAFTAR KOLOM, DAFTAR BALOK, DAFTAR PONDASI, DAFTAR PINTU, DAFTAR JENDELA, TABEL, JADWAL, LEGENDA, etc.),
+including AutoCAD single-stroke SHX fonts, rotated text, and scanned drawings.
 
 Return ONLY a valid JSON object with this exact shape:
 {
   "sheet_no": "Sheet number from title block (e.g. S-00, A-101, M-101) or null",
-  "sheet_title": "Sheet title from title block or main heading (e.g. DAFTAR GAMBAR STRUKTUR, FIRST FLOOR PLAN) or null",
-  "scale": "Primary printed scale (e.g. 1:100, 1/4\\" = 1'-0\\", NTS) or null",
+  "sheet_title": "Sheet title from title block or main heading (e.g. DAFTAR GAMBAR STRUKTUR, FIRST FLOOR PLAN, DENAH PONDASI) or null",
+  "scale": "Primary plan drawing scale (e.g. 1:100, 1:50, 1/4\\" = 1'-0\\", 1\\" = 20', NTS) or null",
+  "scale_where": "Where the primary scale was read (e.g. 'title block (SKALA 1:100)' or 'view title (DENAH PONDASI 1:100)') or null",
+  "is_not_to_scale": false,
+  "scale_views": [
+    {"title": "View title (e.g. DENAH PONDASI, DETAIL A)", "scale": "1:100", "is_plan": true, "bbox": [x0, y0, x1, y1]}
+  ],
   "tables": [
     {
       "title": "Exact printed heading/title of the schedule or table",
@@ -2124,6 +2130,9 @@ Return ONLY a valid JSON object with this exact shape:
 }
 
 Rules:
+- Read BOTH the title block (SCALE / SKALA) AND view titles under plans, elevations, sections, or details.
+- For "scale": return the primary plan scale cleanly (e.g. "1:100", "1:50", "1:200", '1/4" = 1\\'-0"', '1/8" = 1\\'-0"', '1" = 20\\''). If the title block says AS NOTED / SESUAI GAMBAR and there is one main plan view scale, return that main plan scale. If multiple views on the sheet have DIFFERENT scales, list EVERY scaled view in "scale_views" with its normalized [x0, y0, x1, y1] bounding box and set "scale" to null (unless one clear main plan scale applies).
+- Set "is_not_to_scale": true and "scale": "NTS" when the sheet says NTS / NOT TO SCALE / TANPA SKALA or is a cover/schedule/notes-only sheet with no scaled drawing view.
 - bbox coordinates MUST be normalized page fractions in [0.0, 1.0] with top-left origin [x0, y0, x1, y1].
 - Extract EVERY row of every schedule/table completely; never omit or abbreviate rows with "...".
 - Preserve exact printed column headers, codes, sheet numbers, and metric dimensions.
@@ -2150,10 +2159,11 @@ def _vision_cache_dir(project_dir: Path) -> Path:
 
 
 def clear_vision_cache(project_dir: Path) -> None:
-    """Remove cached AI Vision per-sheet indexing JSON so a forced re-index reads every page fresh."""
-    cdir = _vision_cache_dir(project_dir)
-    if cdir.is_dir():
-        shutil.rmtree(cdir, ignore_errors=True)
+    """Remove cached AI Vision per-sheet indexing & scale JSON so a forced re-index reads every page fresh."""
+    for dirname in (VISION_CACHE_DIRNAME, VISION_SCALE_CACHE_DIRNAME):
+        cdir = Path(project_dir) / "index" / dirname
+        if cdir.is_dir():
+            shutil.rmtree(cdir, ignore_errors=True)
 
 
 def _clamp_bbox_norm(box: Any, fallback: list[float] | None = None) -> list[float] | None:
@@ -2221,6 +2231,9 @@ def _vision_index_sheet(
         "sheet_no": str(raw.get("sheet_no") or "").strip() or None,
         "sheet_title": str(raw.get("sheet_title") or "").strip() or None,
         "scale": str(raw.get("scale") or "").strip() or None,
+        "scale_where": str(raw.get("scale_where") or "").strip() or None,
+        "is_not_to_scale": bool(raw.get("is_not_to_scale")),
+        "scale_views": raw.get("scale_views") if isinstance(raw.get("scale_views"), list) else [],
         "tables": raw.get("tables") if isinstance(raw.get("tables"), list) else [],
         "rooms": raw.get("rooms") if isinstance(raw.get("rooms"), list) else [],
         "legends": raw.get("legends") if isinstance(raw.get("legends"), list) else [],
@@ -2850,24 +2863,94 @@ def index_drawings_locally(
                 v_title = str(vdata.get("sheet_title") or "").strip()
                 if v_title:
                     vision_titles_by_sheet[skey_v] = v_title
-                v_scale = str(vdata.get("scale") or "").strip()
-                if v_scale and not pr.get("scale"):
-                    upp = scale_labels.label_upp(v_scale)
-                    if upp:
-                        pr["scale"] = {"label": v_scale, "upp": upp, "source": "ai_vision"}
-                        scale_reads_map[f"{sha_v}:{p_1based - 1}"] = {
-                            "label": v_scale,
-                            "source": "ai_vision",
-                            "why": "AI Vision title-block scale read",
-                            "ft_per_pt": scale_labels.NOTE_SCALES.get(v_scale),
-                            "upp": upp,
-                            "dims": {"measured": 0, "agree": 0},
-                            "verified": False,
-                            "printed": True,
-                        }
+
+                v_scale_raw = str(vdata.get("scale") or "").strip()
+                v_where = str(vdata.get("scale_where") or "").strip()
+                norm_views: list[dict[str, Any]] = []
+                for sv in vdata.get("scale_views") or []:
+                    if not isinstance(sv, dict):
+                        continue
+                    sv_lbl, sv_upp = scale_labels.vision_scale_upp(sv.get("scale"))
+                    if not sv_lbl or not sv_upp:
+                        continue
+                    sv_box = _clamp_bbox_norm(sv.get("bbox"))
+                    norm_views.append({
+                        "title": str(sv.get("title") or "").strip(),
+                        "label": sv_lbl,
+                        "upp": sv_upp,
+                        "is_plan": bool(sv.get("is_plan")) or bool(
+                            sv.get("title")
+                            and scale_labels.PLAN_TITLE.search(str(sv.get("title")))
+                            and not scale_labels.NOT_PLAN.search(str(sv.get("title")))
+                        ),
+                        **({"bounds_norm": sv_box} if sv_box else {}),
+                    })
+
+                canon_label, canon_upp = scale_labels.vision_scale_upp(v_scale_raw)
+                distinct_view_labels = list(dict.fromkeys(v["label"] for v in norm_views))
+                multi_views = len(distinct_view_labels) > 1
+                is_nts = bool(vdata.get("is_not_to_scale")) or scale_labels.is_nts_text(v_scale_raw)
+
+                if not canon_label and len(distinct_view_labels) == 1:
+                    canon_label = norm_views[0]["label"]
+                    canon_upp = norm_views[0]["upp"]
+                    v_where = v_where or norm_views[0].get("title") or ""
+                elif not canon_label and norm_views:
+                    plan_vs = [v for v in norm_views if v["is_plan"]]
+                    if len({v["label"] for v in plan_vs}) == 1:
+                        canon_label = plan_vs[0]["label"]
+                        canon_upp = plan_vs[0]["upp"]
+                        v_where = v_where or plan_vs[0].get("title") or ""
+
+                if is_nts and not norm_views and not canon_label:
+                    pr["not_to_scale"] = True
+                    scale_reads_map[f"{sha_v}:{p_1based - 1}"] = None
+                elif canon_label and canon_upp:
+                    # Override missing or unverified local scale so AI Vision wins on SHX/metric/scanned sheets.
+                    pr["not_to_scale"] = False
+                    pr["scale"] = {
+                        "label": canon_label,
+                        "upp": canon_upp,
+                        "source": "ai_vision",
+                        **({"multi": True} if multi_views else {}),
+                    }
+                    view_title = v_where or (norm_views[0]["title"] if len(norm_views) == 1 else "")
+                    why = f"AI Vision read {canon_label}" + (f" from {v_where}" if v_where else " from sheet image")
+                    scale_reads_map[f"{sha_v}:{p_1based - 1}"] = {
+                        "label": canon_label,
+                        "source": "ai_vision",
+                        "why": why,
+                        "where": v_where,
+                        "view_title": view_title,
+                        "ft_per_pt": canon_upp * scale_labels.PX_PER_PT,
+                        "upp": canon_upp,
+                        "dims": {"measured": 0, "agree": 0},
+                        "verified": False,
+                        "printed": True,
+                        "ai": True,
+                        **({"multi": True} if multi_views else {}),
+                        **({"views": norm_views} if norm_views else {}),
+                    }
+                elif multi_views and norm_views:
+                    scale_reads_map[f"{sha_v}:{p_1based - 1}"] = {
+                        "label": norm_views[0]["label"],
+                        "source": "ai_vision",
+                        "why": f"AI Vision found {len(distinct_view_labels)} view scales on this sheet",
+                        "where": v_where,
+                        "view_title": norm_views[0]["title"],
+                        "ft_per_pt": norm_views[0]["upp"] * scale_labels.PX_PER_PT,
+                        "upp": norm_views[0]["upp"],
+                        "dims": {"measured": 0, "agree": 0},
+                        "verified": False,
+                        "printed": True,
+                        "ai": True,
+                        "multi": True,
+                        "views": norm_views,
+                    }
+
                 engines = (pr.setdefault("reading", {})).setdefault("engines", [])
                 engines.append({"engine": "ai_vision", "version": "1.0", "mode": "on", "status": "read"})
-                if not pr.get("has_text") and (vdata.get("tables") or v_sno or v_title):
+                if not pr.get("has_text") and (vdata.get("tables") or v_sno or v_title or canon_label or norm_views):
                     pr["has_text"] = True
                     if skey_v in not_searched_sheets:
                         not_searched_sheets.remove(skey_v)
@@ -2984,8 +3067,9 @@ def index_drawings_locally(
     graph["vision_used"] = bool(vision_by_sheet)
     graph["vision_indexed_sheets"] = len(vision_by_sheet)
 
-    # Collect drawing-index titles so sheet_index & record have accurate titles from cover sheet indexes.
+    # Collect drawing-index titles and scales so sheet_index & unscaled pages get metadata from cover indexes.
     drawing_index_titles: dict[str, str] = {}
+    drawing_index_scales: dict[str, str] = {}
     for tbl in graph["tables"]:
         if sheet_set.is_drawing_index_title(_table_title_str(tbl)) or tbl.get("schedule_type") == "drawing-index":
             for r in tbl.get("rows") or []:
@@ -2993,9 +3077,40 @@ def index_drawings_locally(
                 if not rk:
                     continue
                 for hname, cell in (r.get("cells") or {}).items():
-                    if re.search(r"TITLE|DESCRIPTION|JUDUL|NAME|COL2", str(hname), re.I) and isinstance(cell, dict) and cell.get("text"):
+                    if not (isinstance(cell, dict) and cell.get("text")):
+                        continue
+                    if re.search(r"TITLE|DESCRIPTION|JUDUL|NAME|COL2", str(hname), re.I):
                         drawing_index_titles.setdefault(rk, str(cell["text"]).strip())
-                        break
+                    elif re.search(r"SCALE|SKALA", str(hname), re.I):
+                        drawing_index_scales.setdefault(rk, str(cell["text"]).strip())
+
+    # Apply drawing-index SKALA/SCALE fallback for pages that still lack a scale and are not NTS.
+    for rf in resolved_files:
+        sha = rf["sha256"]
+        for pr in pages_out[sha]["pages"]:
+            if pr.get("scale") or pr.get("not_to_scale"):
+                continue
+            rk = _norm_sheet_no(pr.get("sheet_no"))
+            if not rk or rk not in drawing_index_scales:
+                continue
+            canon_lbl, canon_upp = scale_labels.vision_scale_upp(drawing_index_scales[rk])
+            if not canon_lbl or not canon_upp:
+                continue
+            p_1based = int(pr["page"])
+            pr["scale"] = {"label": canon_lbl, "upp": canon_upp, "source": "drawing_index"}
+            scale_reads_map[f"{sha}:{p_1based - 1}"] = {
+                "label": canon_lbl,
+                "source": "drawing_index",
+                "why": f"Read from drawing index schedule ({canon_lbl})",
+                "where": "drawing index table",
+                "view_title": drawing_index_titles.get(rk, ""),
+                "ft_per_pt": canon_upp * scale_labels.PX_PER_PT,
+                "upp": canon_upp,
+                "dims": {"measured": 0, "agree": 0},
+                "verified": False,
+                "printed": True,
+                "ai": False,
+            }
 
     # Populate sheet_index[sha] and legends.files[sha] now that tables and drawing_index_titles are ready.
     tables_by_sheet: dict[str, list[dict]] = defaultdict(list)

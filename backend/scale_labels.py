@@ -25,16 +25,22 @@ SCALES = {label: 1.0 / (72.0 * inch) for inch, label in ARCH} | {label: ft / 72.
 # Service fix 6: metric ratio notes ("SCALE 1:100"), the ones lib/sheets.js STANDARD_SCALES already offers: 1:R is one paper
 # inch to R real inches. Notes only: the dimension checks (SCALES) measure feet-and-inch strings, and 1:100 lies 4 % from
 # 1/8", so a metric label never takes an imperial sheet's vote.
-METRIC = {f"1:{r}": r / 12.0 / 72.0 for r in (20, 25, 50, 75, 100, 125, 200, 250, 500)}
+METRIC = {f"1:{r}": r / 12.0 / 72.0 for r in (10, 20, 25, 50, 75, 100, 125, 150, 200, 250, 500, 1000)}
 NOTE_SCALES = SCALES | METRIC
+_EXTRA_METRIC_RATIOS = frozenset({1, 2, 5, 15, 30, 40, 60, 80, 300, 400, 750, 2000})
 # a ratio that states a slope or a time, never a drawing scale: "1:20 MAX SLOPE", "1:12 RAMP", "1:20PM"
-METRIC_RE = re.compile(r"(?<![\d.:/])1\s*:\s*(\d{2,3})(?![\d.:])")
+METRIC_RE = re.compile(r"(?<![\d.:/])1\s*:\s*(\d{2,4})(?![\d.:])")
+_ANY_RATIO_RE = re.compile(r"(?<![\d.:/])1\s*:\s*(\d{1,4})(?![\d.:])")
 NOT_SCALE_RATIO = re.compile(r"\b(SLOPES?|SLOPED|RAMPS?|GRADES?|GRADIENT|PITCH|FALLS?|RISE|BATTER|TAPER|MAX\.?|MIN\.?|"
                              r"[AP]\.?M\.?)\b", re.I)
+NTS_RE = re.compile(
+    r"\b(?:NOT\s+TO\s+SCALE|TANPA\s+SKALA|TIDAK\s+BERSKALA)\b|(?<![A-Za-z])N\.?\s?T\.?\s?S\.?(?![A-Za-z])",
+    re.I,
+)
 
-PLAN_TITLE = re.compile(r"\bPLANS?\b", re.I)
+PLAN_TITLE = re.compile(r"\b(?:PLANS?|DENAH|SITE\s*PLAN|LAYOUT)\b", re.I)
 NOT_PLAN = re.compile(r"\b(DETAILS?|SECTIONS?|ELEVATIONS?|ENLARGED|WALL\s+BASE|TYP\.?|TYPICAL|PROFILE|SCHEDULES?|"
-                      r"KEY\s*PLAN|VICINITY|LOCATION\s+MAP|SITE\s+PLAN)\b", re.I)
+                      r"KEY\s*PLAN|VICINITY|LOCATION\s+MAP|SITE\s+PLAN|POTONGAN|TAMPAK|DAFTAR|JADWAL|TABEL)\b", re.I)
 SITE_PLAN = re.compile(r"\bSITE\s+PLAN\b", re.I)
 NOT_PLAN_BUT_SITE = re.compile(NOT_PLAN.pattern.replace(r"|SITE\s+PLAN", ""), re.I)
 
@@ -104,6 +110,44 @@ def label_upp(label: str) -> float | None:
     """units_per_px of a standard label (the canvas frame, 2 px per point); None for a label not in the list."""
     f = NOTE_SCALES.get(label)
     return f / PX_PER_PT if f else None
+
+
+def is_nts_text(text: str | None) -> bool:
+    """True when text states the drawing is not to scale (English or Indonesian)."""
+    s = str(text or "").strip()
+    return bool(s and NTS_RE.search(s))
+
+
+def canonical_scale(text: str | None) -> str | None:
+    """Return the unique canonical scale label in NOTE_SCALES represented by ``text``, else None."""
+    s = str(text or "").strip()
+    if not s or is_nts_text(s):
+        return None
+    if s in NOTE_SCALES:
+        return s
+    compact = re.sub(r"\s+", "", s)
+    if compact in NOTE_SCALES:
+        return compact
+    found = scales_in(s)
+    uniq = list(dict.fromkeys(found))
+    return uniq[0] if len(uniq) == 1 else None
+
+
+def vision_scale_upp(text: str | None) -> tuple[str | None, float | None]:
+    """Resolve an AI Vision scale string (standard list or clean CAD metric ratio 1:R) into (label, upp)."""
+    s = str(text or "").strip()
+    if not s or is_nts_text(s):
+        return None, None
+    canon = canonical_scale(s)
+    if canon:
+        return canon, label_upp(canon)
+    if not NOT_SCALE_RATIO.search(s):
+        ratios = [int(m.group(1)) for m in _ANY_RATIO_RE.finditer(s)]
+        uniq_r = list(dict.fromkeys(ratios))
+        if len(uniq_r) == 1 and uniq_r[0] in _EXTRA_METRIC_RATIOS:
+            r = uniq_r[0]
+            return f"1:{r}", (r / 12.0 / 72.0) / PX_PER_PT
+    return None, None
 
 
 NOTE_START = re.compile(r"^\s*(\d+\.\s*)?(SEE|REFER|NOTE|PROVIDE|VERIFY|COORDINATE|CONTRACTOR|ALL|DIMENSIONS)\b", re.I)
