@@ -211,25 +211,31 @@ if [ "$BUILD_FRONTEND" = 1 ]; then
 fi
 [ -f "$ROOT/backend/static/index.html" ] || { echo "backend/static has no built frontend" >&2; exit 1; }
 
-echo "== the door detector model (free, runs on this computer; backend/door_detect.py reads app/models/door-detector)"
-# Never in git: fetched from the public Hugging Face release at the revision pinned in door_detect_settings.json and
-# checked against its sha256, so the installed app finds doors offline from the first launch.
-read -r DM_URL DM_FILE DM_SHA < <("$PY" -c 'import json,sys;m=json.load(open(sys.argv[1]))["model"];print("https://huggingface.co/%s/resolve/%s/%s" % (m["repo"], m["revision"], m["file"]), m["file"].split("/")[-1], m["sha256"])' "$ROOT/backend/door_detect_settings.json")
-fetch "${OTP_DOOR_MODEL_URL:-$DM_URL}" "$DM_FILE"
-[ "$(sha256 "$CACHE/$DM_FILE")" = "$DM_SHA" ] || { echo "door model sha256 mismatch: $CACHE/$DM_FILE" >&2; rm -f "${CACHE:?}/$DM_FILE"; exit 1; }
+if [ -n "${OTP_DOOR_MODEL_URL:-}" ]; then
+  echo "== optional door-detector ONNX weights from OTP_DOOR_MODEL_URL"
+  read -r DM_FILE DM_SHA < <("$PY" -c 'import json,sys;m=json.load(open(sys.argv[1]))["model"];print(m["file"].split("/")[-1], m["sha256"])' "$ROOT/backend/door_detect_settings.json")
+  fetch "$OTP_DOOR_MODEL_URL" "$DM_FILE"
+  [ "$(sha256 "$CACHE/$DM_FILE")" = "$DM_SHA" ] || { echo "door model sha256 mismatch: $CACHE/$DM_FILE" >&2; rm -f "${CACHE:?}/$DM_FILE"; exit 1; }
+else
+  echo "== skipping optional external door-detector weights (using local vector + Claude/Gemini vision)"
+  DM_FILE=""
+fi
 
 echo "== copying tracked app files"
 # Staged first (tar keeps the working tree's mtimes), then mirrored into app/: only what changed is copied, what is
 # gone is deleted, and the production node_modules below and the compiled __pycache__ are left in place.
 STAGE="$BUILD/app-stage"
-rm -rf "${BUILD:?}/app-stage"; mkdir -p "$STAGE/desktop" "$STAGE/models/door-detector"
+rm -rf "${BUILD:?}/app-stage"; mkdir -p "$STAGE/desktop"
 (cd "$ROOT" && git ls-files -z backend rules mcp frontend/src frontend/package.json frontend/package-lock.json \
   | grep -zv -E '^(backend/tests/|mcp/test/|backend/.*\.env$)' \
   | tar --null -T - -cf -) | tar -xf - -C "$STAGE"
 cp -Rp "$ROOT/backend/static" "$STAGE/backend/static"
 cp -p "$DESKTOP/python/otp_desktop_entry.py" "$STAGE/desktop/"
 cp -p "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES.md" "$STAGE/"
-cp -p "$CACHE/$DM_FILE" "$STAGE/models/door-detector/"
+if [ -n "$DM_FILE" ] && [ -f "$CACHE/$DM_FILE" ]; then
+  mkdir -p "$STAGE/models/door-detector"
+  cp -p "$CACHE/$DM_FILE" "$STAGE/models/door-detector/"
+fi
 bc sync "$STAGE" "$OUT/app" --keep mcp/node_modules --keep frontend/node_modules --keep-name __pycache__
 rm -rf "${BUILD:?}/app-stage"
 bc prune-pyc "$OUT/app"

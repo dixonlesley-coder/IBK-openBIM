@@ -20,13 +20,11 @@ async function upload(name,bytes) {
   const r=await ctx.request.post(`${base}/api/projects/${pid}/upload`,{multipart:{files:{name,mimeType:'application/pdf',buffer:bytes}}});
   assert.equal(r.status(),200);
 }
-// When Plan Indexer is off in this test build, the real upload answers "locked" with the card, never a silent "indexing"
-// that never ends; the progress states below are then driven with replies shaped like a ready index.
-async function lockedIndex(nFiles) {
-  const index=await call('get',`/api/projects/${pid}/plan-index`);
-  assert.equal(index.state,'locked',`a build without the Plan Indexer answers locked (got ${index.state})`);
-  assert.equal(index.locked?.code,'paid_feature_locked');
-  assert.equal(index.locked?.feature,'plan_indexer');
+// The Plan Indexer always runs locally on-device; verify initial index upload is accepted and then drive
+// the progress states below with controlled replies.
+async function localIndexShape(nFiles) {
+  let index = await call('get',`/api/projects/${pid}/plan-index`);
+  assert.ok(['queued','indexing','ready'].includes(index.state),`expected local indexer state (got ${index.state})`);
   assert.ok(index.pages_total>0,'the upload is counted');
   const per=index.pages_total/nFiles;
   const files=Array.from({length:nFiles},(_,i)=>({name:i?'second.pdf':'schedule.pdf',pages:per,pages_indexed:per}));
@@ -37,7 +35,7 @@ try {
   await call('post','/api/login',{name:seats[0].email,password:seats[0].password,accept_terms:true});
   pid=(await call('post','/api/projects',{name:'Synthetic Index Progress'})).id;
   await upload('schedule.pdf',pdf);
-  const first=await lockedIndex(1);
+  const first=await localIndexShape(1);
   assert.equal(first.pages_indexed,first.pages_total);
   assert.ok(first.graph.tables>0);
   const ann=await call('get',`/api/projects/${pid}/canvas/annotations`);
@@ -71,7 +69,7 @@ try {
   // Add another actual PDF while this ready canvas remains mounted. The hook
   // must discover it without a project switch or remount.
   await upload('second.pdf',Buffer.concat([pdf,Buffer.from('\n% second synthetic source\n')]));
-  const second=await lockedIndex(2);
+  const second=await localIndexShape(2);
   assert.equal(second.files.length,2);
   assert.equal(second.pages_total,2*first.pages_total);
   reply={...second,state:'indexing',pages_read:first.pages_total,progress:{stage:'pages',file:'second.pdf',done:0,total:first.pages_total}};
@@ -96,7 +94,7 @@ try {
   await page.getByRole('tab',{name:/^AI reading/}).or(page.getByRole('button',{name:/^AI reading/})).first().click();   // the Documents stage's reading view
   await page.locator('[data-index-state]:visible').filter({hasText:/^Drawings read · no schedules found/}).first().waitFor();
   assert.deepEqual(errors,[]);
-  console.log('Index progress UI: real upload answers locked without the Plan Indexer, page and schedule states, second upload without remount, incomplete/no-schedule states, dismissal and gallery/Docs verified');
+  console.log('Index progress UI: local indexer upload, page and schedule states, second upload without remount, incomplete/no-schedule states, dismissal and gallery/Docs verified');
 } finally {
   if(pid)await ctx.request.delete(`${base}/api/projects/${pid}`);
   await browser.close();

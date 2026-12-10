@@ -142,15 +142,18 @@ Assert-Exit "npm ci (app\mcp)"
 npm --prefix (Join-Path $Out "app\frontend") ci --omit=dev --ignore-scripts --no-audit --no-fund
 Assert-Exit "npm ci (app\frontend)"
 
-Write-Host "== the door detector model (free, runs on this computer; backend\door_detect.py reads app\models\door-detector)"
-$DoorModel = (Get-Content (Join-Path $Root "backend\door_detect_settings.json") -Raw | ConvertFrom-Json).model
-$DoorFile = ($DoorModel.file -split "/")[-1]
-$DoorUrl = if ($env:OTP_DOOR_MODEL_URL) { $env:OTP_DOOR_MODEL_URL } else { "https://huggingface.co/$($DoorModel.repo)/resolve/$($DoorModel.revision)/$($DoorModel.file)" }
-Fetch $DoorUrl $DoorFile
-$DoorCached = Join-Path $Cache $DoorFile
-if ((Get-FileHash -Algorithm SHA256 $DoorCached).Hash.ToLower() -ne $DoorModel.sha256) { Remove-Item -Force $DoorCached; throw "door model sha256 mismatch" }
-New-Item -ItemType Directory -Force -Path (Join-Path $Out "app\models\door-detector") | Out-Null
-Copy-Item $DoorCached (Join-Path $Out "app\models\door-detector\")
+if ($env:OTP_DOOR_MODEL_URL) {
+  Write-Host "== optional door-detector ONNX weights from OTP_DOOR_MODEL_URL"
+  $DoorModel = (Get-Content (Join-Path $Root "backend\door_detect_settings.json") -Raw | ConvertFrom-Json).model
+  $DoorFile = ($DoorModel.file -split "/")[-1]
+  Fetch $env:OTP_DOOR_MODEL_URL $DoorFile
+  $DoorCached = Join-Path $Cache $DoorFile
+  if ((Get-FileHash -Algorithm SHA256 $DoorCached).Hash.ToLower() -ne $DoorModel.sha256) { Remove-Item -Force $DoorCached; throw "door model sha256 mismatch" }
+  New-Item -ItemType Directory -Force -Path (Join-Path $Out "app\models\door-detector") | Out-Null
+  Copy-Item $DoorCached (Join-Path $Out "app\models\door-detector\")
+} else {
+  Write-Host "== skipping optional external door-detector weights (using local vector + Claude/Gemini vision)"
+}
 
 Write-Host "== the opentakeoff-mcp server: self-contained copy for offline use (backend gets OTP_MCP_BUNDLE_DIR)"
 $McpSrc = if ($env:OTP_MCP_SOURCE) { $env:OTP_MCP_SOURCE } else { Join-Path $Root "mcp" }
