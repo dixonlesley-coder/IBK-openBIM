@@ -21,7 +21,7 @@ httpx>=0.23,<1   # outbound HTTP (model providers, pricing fetch)
 psycopg[binary]==3.3.6   # optional Postgres collaboration store (DATABASE_URL); imported lazily by db.get_pool
 psycopg-pool==3.3.3
 
-openai>=3.27.0  # GPT extraction leg/fallback (backend/gpt.py); needs the Responses API (>=1.66); dormant until OPENAI_API_KEY is set
+openai>=3.65.0  # GPT extraction leg/fallback (backend/gpt.py); needs the Responses API (>=1.66); dormant until OPENAI_API_KEY is set
 
 # bid-sheet export (bidsheet_export.py) — read/write .xlsx templates
 openpyxl>=3.1
