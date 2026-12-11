@@ -687,8 +687,96 @@ def decide_from(lines: list[dict], segs: list[tuple] | None, W: float, H: float,
                       f"; checked by {signals[1]}")}
 
 
+VIA_CAD = "auto_cad"
+ORIGIN_CAD_SAID = "auto (CAD geometry)"
+VIA_CAD_VISION = "auto_cad_vision"
+ORIGIN_CAD_VISION_SAID = "auto (CAD + AI Vision)"
+
+
+def _cad_sheet_meta(project_id: str, sheet_id: str) -> dict | None:
+    """Return sibling .cad_meta.json page metadata when this sheet originated from a DWG/DXF."""
+    try:
+        import store
+        from canvas_export import _parse_key
+        fname, page_no = _parse_key(sheet_id)
+        meta_path = store.PROJECTS_DIR / project_id / "source" / f"{Path(fname).stem}.cad_meta.json"
+        if not meta_path.is_file():
+            return None
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+        sheets = payload.get("sheets") or []
+        if 0 <= page_no < len(sheets) and isinstance(sheets[page_no], dict):
+            return sheets[page_no]
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _decide_with_cad_meta(
+    cad_meta: dict,
+    vision_data: dict | None,
+    lines: list[dict],
+    segs: list[tuple] | None,
+    W: float,
+    H: float,
+) -> dict | None:
+    cad_upp = cad_meta.get("units_per_px")
+    conf = str(cad_meta.get("confidence") or "low")
+    if not isinstance(cad_upp, (int, float)) or cad_upp <= 0 or conf not in ("high", "medium"):
+        return None
+    cad_upp = float(cad_upp)
+    cad_lbl = str(cad_meta.get("cad_scale_label") or "").strip()
+
+    if isinstance(vision_data, dict):
+        vd = _decide_from_vision(vision_data, lines, segs, W, H)
+        if vd is not None:
+            if vd.get("reason") in ("views", "several"):
+                return vd
+            if vd.get("decision") == "apply" and isinstance(vd.get("units_per_px"), (int, float)) and vd["units_per_px"] > 0:
+                v_upp = float(vd["units_per_px"])
+                rel_diff = abs(v_upp - cad_upp) / max(1e-9, cad_upp)
+                if rel_diff <= 0.08 or conf == "high":
+                    lbl = cad_lbl or vd.get("label") or "CAD 1:1"
+                    where = vd.get("where") or cad_meta.get("layout") or "CAD + AI Vision"
+                    return {
+                        "decision": "apply",
+                        "label": lbl,
+                        "units_per_px": cad_upp,
+                        "title": vd.get("title") or cad_meta.get("sheet_title") or "",
+                        "as_noted": False,
+                        "signals": ["CAD geometry", "AI Vision"],
+                        "single_source": False,
+                        "agree": f"CAD geometry matches Vision ({lbl})" if rel_diff <= 0.08 else "",
+                        "choices": [{"label": lbl, "title": str(where)}],
+                        "ai_vision": True,
+                        "cad_geometry": True,
+                        "where": str(where),
+                        "why": f"Exact CAD geometry calibrated at {lbl} and verified with AI Vision",
+                    }
+                return vd
+
+    if conf == "high":
+        lbl = cad_lbl or "CAD 1:1"
+        layout_name = str(cad_meta.get("layout") or "CAD")
+        return {
+            "decision": "apply",
+            "label": lbl,
+            "units_per_px": cad_upp,
+            "title": str(cad_meta.get("sheet_title") or ""),
+            "as_noted": False,
+            "signals": ["CAD geometry"],
+            "single_source": True,
+            "agree": "",
+            "choices": [{"label": lbl, "title": layout_name}],
+            "ai_vision": False,
+            "cad_geometry": True,
+            "where": f"CAD {cad_meta.get('split_mode') or 'geometry'} ({cad_meta.get('insunits') or 'units'})",
+            "why": f"Exact CAD geometry scale {lbl} from {layout_name}",
+        }
+    return None
+
+
 def decide(project_id: str, sheet_id: str) -> dict:
-    """decide_from for a sheet of the project, with AI Vision parsing fallback/default when needed."""
+    """decide_from for a sheet of the project, combining CAD geometry + AI Vision when available."""
     lines, W, H = [], 0.0, 0.0
     lines_error = False
     try:
@@ -709,6 +797,16 @@ def decide(project_id: str, sheet_id: str) -> dict:
         _found, read = scale_reads.lookup(project_id, sheet_id)
     except Exception:  # noqa: BLE001
         read = None
+
+    cad_meta = _cad_sheet_meta(project_id, sheet_id)
+    vdata = read if isinstance(read, dict) and read.get("source") in ("ai_vision", "drawing_index") else None
+    if cad_meta is not None:
+        if vdata is None and vision_scale_enabled():
+            vdata = vision_parse_scale(project_id, sheet_id)
+        cad_d = _decide_with_cad_meta(cad_meta, vdata, lines, segs, W, H)
+        if cad_d is not None:
+            return cad_d
+
     local_read = read if isinstance(read, dict) and not read.get("ai") and read.get("source") != "drawing_index" else None
     local_d = (
         decide_from(lines, segs, W, H, local_read)
@@ -737,6 +835,12 @@ def scale_labels_in(text: str) -> list[str]:
 
 def said(label: str, sheet: str, d: dict) -> str:
     """Human-readable provenance for an auto-applied scale."""
+    if d.get("cad_geometry") and d.get("ai_vision"):
+        where = str(d.get("where") or d.get("title") or sheet).strip()
+        return f"Scale {label} set from exact CAD geometry + AI Vision ({where})"
+    if d.get("cad_geometry"):
+        where = str(d.get("where") or d.get("title") or sheet).strip()
+        return f"Scale {label} set from exact CAD geometry ({where})"
     if d.get("ai_vision"):
         where = str(d.get("where") or d.get("title") or "").strip()
         tail = f" ({d['agree']})" if d.get("agree") else ""
@@ -754,7 +858,7 @@ def _origin_of(entry: dict | None) -> dict:
 
 
 def ensure(project_id: str, sheet_id: str, *, sheet_label: str = "") -> dict | None:
-    """Apply the printed / AI Vision scale to a sheet with none confirmed when decide() says apply.
+    """Apply the printed / CAD / AI Vision scale to a sheet with none confirmed when decide() says apply.
     A confirmed scale (a person's, the agent's, an earlier auto one) is never overwritten."""
     import main
     sid = sheet_id.removesuffix("#1")
@@ -773,12 +877,24 @@ def ensure(project_id: str, sheet_id: str, *, sheet_label: str = "") -> dict | N
     if cur and cur.get("units_per_px") and _origin_of(cur).get("selected_label") not in (None, d["label"]):
         return None                           # an unconfirmed scale of another value: the person's one click decides
     sheet = sheet_label or main._sheet_said_label(project_id, sid)
+    is_cad = bool(d.get("cad_geometry"))
     is_vision = bool(d.get("ai_vision"))
-    via = VIA_VISION if is_vision else VIA
-    origin_said = ORIGIN_VISION_SAID if is_vision else ORIGIN_SAID
+    if is_cad and is_vision:
+        via = VIA_CAD_VISION
+        origin_said = ORIGIN_CAD_VISION_SAID
+    elif is_cad:
+        via = VIA_CAD
+        origin_said = ORIGIN_CAD_SAID
+    elif is_vision:
+        via = VIA_VISION
+        origin_said = ORIGIN_VISION_SAID
+    else:
+        via = VIA
+        origin_said = ORIGIN_SAID
     origin = {"selected_label": d["label"], "units_per_px": d["units_per_px"], "actor": "assistant", "via": via,
               "confirmed": True, "auto": True, "printed": True, "origin": origin_said,
               **({"ai_vision": True} if is_vision else {}),
+              **({"cad_geometry": True} if is_cad else {}),
               "auto_read": {"sheet": sheet, "view_title": d.get("title") or "", "where": d.get("where") or "",
                             "signals": d.get("signals") or [], "single_source": bool(d.get("single_source")),
                             "why": d.get("why") or ""}}
@@ -786,6 +902,7 @@ def ensure(project_id: str, sheet_id: str, *, sheet_label: str = "") -> dict | N
     return {"sheet_id": entry["sheet_id"], "label": d["label"], "units_per_px": d["units_per_px"], "confirmed": True,
             "printed": True, "confirmed_by": "assistant", "auto": True, "origin": origin_said,
             **({"ai_vision": True} if is_vision else {}),
+            **({"cad_geometry": True} if is_cad else {}),
             "view_title": d.get("title") or "", "where": d.get("where") or "",
             "single_source": bool(d.get("single_source")), "signals": d.get("signals") or [],
             "why": d.get("why") or "", "said": said(d["label"], sheet, d), "source": via}

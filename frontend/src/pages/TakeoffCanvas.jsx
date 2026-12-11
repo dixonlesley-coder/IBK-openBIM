@@ -742,6 +742,7 @@ export default function TakeoffCanvas() {
   const [pageCount, setPageCount] = useState(1); // pages in the active PDF
   const [view, setView] = useState("canvas");    // "gallery" overlays the canvas (gallery-first on empty projects)
   const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const [schedulesTab, setSchedulesTab] = useState("schedules");
   // An AI feature an action on the canvas needed (402, e.g. conditions from the documents): one card over the canvas
   // says so, in place of a generic "failed" line.
   const [paidLock, setPaidLock] = useState(null);
@@ -2693,9 +2694,26 @@ export default function TakeoffCanvas() {
   const suiteRan = !!suiteForced && !!cvSuite;
   const toggleSchedules = () => {
     if (cvPanelOn) { cvSuite.setPanel(false); return; }
-    if (schedulesOpen) { setSchedulesOpen(false); return; }
+    if (schedulesOpen && schedulesTab === "schedules") { setSchedulesOpen(false); return; }
     if (suiteRan) { cvSuite.setPanel(true); return; }
+    setSchedulesTab("schedules");
     setSchedulesOpen(true);
+  };
+  const openRebarPanel = () => {
+    if (cvPanelOn) cvSuite.setPanel(false);
+    if (schedulesOpen && schedulesTab === "rebar") { setSchedulesOpen(false); return; }
+    setSchedulesTab("rebar");
+    setView("canvas");
+    setSchedulesOpen(true);
+  };
+  const handleRebarConditionsSynced = async () => {
+    const server = await api.getAnnotations(id);
+    serverRevRef.current = Number.isInteger(server?.rev) ? server.rev : serverRevRef.current;
+    adoptCanvasDocumentRef.current?.(server, true);
+    serverBaseRef.current = snapshotDoc(new Map(), server);
+    serverDocRef.current = server;
+    intentDocRef.current = server;
+    knownShapeIdsRef.current = learnDocIds(new Set(), server);
   };
   // A model's review is easy to lose once closed (Michael 2026-12-04): what it still waits on shows as a count on Run
   // models, its menu reopens the review where it was left (answers are saved on the project), and closing it with
@@ -14464,6 +14482,12 @@ export default function TakeoffCanvas() {
             {!sheetGroup.length && lastGroup.length >= 2 && (
               <button type="button" onClick={regroup} className="ot-btn ot-btn-sm" title={tx("Side-by-side again with the same {{length}} sheets — each keeps its own scale, takeoffs and markups", { length: lastGroup.length })}>{tx("Regroup (")}{lastGroup.length})</button>
             )}
+            {openTabs.length > 0 && !quick && (
+              <button type="button" className="ot-btn ot-btn-sm" data-rebar-toggle aria-pressed={schedulesOpen && schedulesTab === "rebar"}
+                onClick={openRebarPanel}
+                title={tx("Rebar & Structural — extract beam/column/footing/slab steel factors (kg/m, kg/m²) and sync to takeoff")}>
+                <Icon name="layers" size={14} />{tx("Rebar")}</button>
+            )}
           </span>
         </div>
       )}
@@ -17124,7 +17148,7 @@ export default function TakeoffCanvas() {
            docks its Doors suite panel (doorsSuitePanel.css .ds-panel: a flex column at the canvas's right edge) */}
        {view === "canvas" && cvSuite && <CvSuiteDock suite={cvSuite} sheet={sheetKey}
          switcher={<>{schedulesOn && suiteKind !== "doors" && <button type="button" className="cv-chip" data-testid="suite-to-schedules"
-           onClick={() => { cvSuite.setPanel(false); setSchedulesOpen(true); }}>{tx("All schedules")}</button>}
+           onClick={() => { cvSuite.setPanel(false); setSchedulesTab("schedules"); setSchedulesOpen(true); }}>{tx("All schedules")}</button>}
            <SuiteSwitcher kinds={cvShownKinds} value={suiteKind} onChange={setSuiteChoice} /></>}
          canvas={{
            onFocus: (f) => { decisionZoomedRef.current = ""; setDecisionFocus(f); },
@@ -17218,7 +17242,9 @@ export default function TakeoffCanvas() {
           />
         )}
         <PlanSchedules projectId={id} index={planIndex} doorSuite={doorSuite}
-          modelResults={suiteRan ? { label: cvSuite.view?.title || tx("Model results"), open: () => { setSchedulesOpen(false); cvSuite.setPanel(true); } } : null} open={schedulesOn && schedulesOpen && view === "canvas"} labelOf={sheetBaseLabel}
+          modelResults={suiteRan ? { label: cvSuite.view?.title || tx("Model results"), open: () => { setSchedulesOpen(false); cvSuite.setPanel(true); } } : null}
+          open={(schedulesOn || schedulesTab === "rebar") && schedulesOpen && view === "canvas"} labelOf={sheetBaseLabel}
+          tab={schedulesTab} onTabChange={setSchedulesTab} activeSheetId={sheetKey} onConditionsSynced={handleRebarConditionsSynced}
           sheetTitleOf={(k) => { const n = nameOf(k); return n.number && n.title ? `${n.number} · ${n.title}` : n.full; }}
           takeoff={scheduleTakeoff} onImportRows={rows => { setImportRows(rows); setImportExtra(null); }} onFloatingChange={setSchedulesFloating}
           trades={personTrades({ packages: capabilities?.work_packages, company: companyTrades })}

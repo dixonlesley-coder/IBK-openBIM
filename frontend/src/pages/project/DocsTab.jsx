@@ -481,7 +481,7 @@ export default function DocumentsStage({ id, project, model, docs, planIndex, jo
         <div className="ds-first">
           <DropZone onFiles={(files) => uploadMore(files, "unknown")} accept="" disabled={uploading} busy={uploading}
             title={tx("Drop the plan set here, or click to choose")}
-            hint={tx("Plan sets and specs as PDF, CAD drawings as DXF, plan scans as PNG or JPG, or a .zip. Every page is listed as a sheet.")} />
+            hint={tx("Plan sets and specs as PDF, CAD drawings as DWG or DXF, plan scans as PNG or JPG, or a .zip. Every page is listed as a sheet.")} />
           {uploadMsg && <p className="pw-note" role="status">{uploadMsg}</p>}
         </div>
       ) : <>
@@ -534,7 +534,7 @@ export default function DocumentsStage({ id, project, model, docs, planIndex, jo
       </select></label>}>
         <DropZone onFiles={(files) => uploadMore(files, documentType)} accept="" disabled={uploading} busy={uploading}
           title={tx("Drop more files here, or click to choose")}
-          hint={tx("Plan sets and specs as PDF, CAD drawings as DXF, plan scans as PNG or JPG, or a .zip. Other files are kept for reference.")} />
+          hint={tx("Plan sets and specs as PDF, CAD drawings as DWG or DXF, plan scans as PNG or JPG, or a .zip. Other files are kept for reference.")} />
       </Section>
       <Section id="files" title={tx("Files")} count={docs.length || null}>
         {docs.length === 0 ? <p className="pw-note">{tx("No files yet.")}</p>

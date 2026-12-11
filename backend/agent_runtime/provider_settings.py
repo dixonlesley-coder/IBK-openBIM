@@ -1,4 +1,4 @@
-"""Assistant model selection for Google Cloud Vertex AI and official CLI sessions.
+"""Assistant & per-job model selection for Google Cloud Vertex AI and official CLI sessions.
 
 The app accepts no AI provider API keys; credentials come from Google OAuth / Vertex AI
 or the user's signed-in official ``claude`` / ``agy`` CLI session.
@@ -16,6 +16,80 @@ PROVIDER = GOOGLE_PROVIDER
 LEGACY_FILES = ("anthropic_key.enc", "cerebras_key.enc")
 GOOGLE_LABEL = "Google Cloud Vertex AI"
 LABEL = GOOGLE_LABEL
+
+AI_JOBS: tuple[dict[str, str], ...] = (
+    {
+        "id": "assistant",
+        "label": "Assistant Chat & Takeoff Agent",
+        "description": "In-app chat assistant, agentic takeoff workflows, and Q&A.",
+    },
+    {
+        "id": "plan_indexer",
+        "label": "Plan Indexing & Schedule Extraction",
+        "description": "Reading drawing lists, title blocks, rooms, legends, and schedules.",
+    },
+    {
+        "id": "scale_read",
+        "label": "Auto-Scale & DWG Sheet Verification",
+        "description": "Reading drawing scales, multi-view detail boxes, and Model-Space sheet frames.",
+    },
+    {
+        "id": "rebar_detail",
+        "label": "Structural Rebar & Detail Extraction",
+        "description": "Parsing columns, beams, tie beams, footings, slabs, bar specs, and stirrups.",
+    },
+    {
+        "id": "vision_takeoff",
+        "label": "AI Vision Takeoff",
+        "description": "Detecting doors, windows, walls, rooms, and sheet views on plans.",
+    },
+    {
+        "id": "document_extract",
+        "label": "Specs, Price Lists & Mail Extraction",
+        "description": "Reading specification manuals, supplier quotes, and job-mail bid documents.",
+    },
+    {
+        "id": "reasoning",
+        "label": "Estimate & Scope Reasoning",
+        "description": "Normalizing scope, estimating reasoning, and bid assembly decisions.",
+    },
+)
+
+VALID_JOB_IDS: frozenset[str] = frozenset(j["id"] for j in AI_JOBS)
+
+FEATURE_TO_JOB: dict[str, str] = {
+    "assistant": "assistant",
+    "assistant_question": "assistant",
+    "hosted_models": "assistant",
+    "plan_indexer": "plan_indexer",
+    "scale_read": "scale_read",
+    "dwg_frames": "scale_read",
+    "rebar_detail": "rebar_detail",
+    "structural_rebar": "rebar_detail",
+    "doors": "vision_takeoff",
+    "windows": "vision_takeoff",
+    "walls": "vision_takeoff",
+    "rooms": "vision_takeoff",
+    "views": "vision_takeoff",
+    "vision_takeoff": "vision_takeoff",
+    "vision": "vision_takeoff",
+    "price_list": "document_extract",
+    "mail_ingestion": "document_extract",
+    "document_extract": "document_extract",
+    "extract": "document_extract",
+    "reasoning": "reasoning",
+    "reason": "reasoning",
+    "normalize": "reasoning",
+    "summarize": "reasoning",
+    "filter": "reasoning",
+}
+
+
+def job_for_feature(feature: str | None) -> str:
+    key = str(feature or "").strip().lower()
+    if key in VALID_JOB_IDS:
+        return key
+    return FEATURE_TO_JOB.get(key, "assistant")
 
 
 def _google_default_model() -> str:
@@ -43,6 +117,20 @@ def _record():
     return record if record.get("provider") == GOOGLE_PROVIDER else None
 
 
+def _clean_job_models(raw) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        job = str(k or "").strip()
+        if job not in VALID_JOB_IDS:
+            continue
+        val = str(v or "").strip()[:200]
+        if val:
+            out[job] = val
+    return out
+
+
 def _google_model(record):
     default = _google_default_model()
     if not isinstance(record, dict):
@@ -66,11 +154,64 @@ def selection():
     return {"provider": GOOGLE_PROVIDER, "model": _google_model(_record())}
 
 
-def set_provider(provider, *, model=None):
+def job_models() -> dict[str, str]:
+    """Sparse mapping of job_id -> configured override model ID."""
+    return _clean_job_models((_record() or {}).get("job_models"))
+
+
+def _effective_model_for_cli(chosen: str) -> str:
+    """Apply the antigravity CLI guard only when the resolved backend for this model is agy."""
+    try:
+        import google_ai_account
+        src = google_ai_account.session_source()
+        if src == "antigravity_cli":
+            # Keep Claude CLI models intact when Claude CLI is also signed in (cross-CLI routing).
+            low = str(chosen or "").lower()
+            looks_claude_cli = (
+                low in ("sonnet", "opus", "haiku") or (low.startswith("claude-") and "@" not in low)
+            )
+            claude_ready = False
+            if looks_claude_cli:
+                try:
+                    import cli_auth_bridge
+                    claude_ready = bool((cli_auth_bridge.detect_cli_tools().get("claude") or {}).get("signed_in"))
+                except Exception:  # noqa: BLE001
+                    claude_ready = False
+            if not claude_ready:
+                from agent_runtime.cli_provider import _is_vertex_api_model_id
+                if _is_vertex_api_model_id(chosen):
+                    return "agy-default"
+    except Exception:  # noqa: BLE001
+        pass
+    return chosen
+
+
+def model_for(job_or_feature: str | None = None) -> str:
+    """Resolve the active model ID for ``job_or_feature``, falling back to the global default model."""
+    job = job_for_feature(job_or_feature)
+    override = job_models().get(job)
+    if override:
+        return override
+    return str(selection().get("model") or _google_default_model())
+
+
+def set_provider(provider, *, model=None, job_models=None):
     if provider != GOOGLE_PROVIDER:
         raise ValueError("unsupported provider")
-    chosen = str(model).strip()[:200] if model else _google_default_model()
-    record = {"version": 4, "provider": GOOGLE_PROVIDER, "model": chosen}
+    prev = _record() or {}
+    if model is not None and str(model).strip():
+        chosen = str(model).strip()[:200]
+    elif str(prev.get("model") or "").strip():
+        chosen = str(prev["model"]).strip()[:200]
+    else:
+        chosen = _google_default_model()
+    if job_models is None:
+        cleaned_jobs = _clean_job_models(prev.get("job_models"))
+    else:
+        cleaned_jobs = _clean_job_models(job_models)
+    record = {"version": 5, "provider": GOOGLE_PROVIDER, "model": chosen}
+    if cleaned_jobs:
+        record["job_models"] = cleaned_jobs
     path = _path()
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, tmp = tempfile.mkstemp(prefix="assistant-provider-", dir=path.parent)
@@ -116,27 +257,85 @@ def clear_legacy_ai_keys():
     return removed
 
 
+def _available_models_and_backends(src: str) -> tuple[list[dict], list[str]]:
+    import google_ai_account
+    tools: dict[str, dict] = {}
+    try:
+        import cli_auth_bridge
+        tools = cli_auth_bridge.detect_cli_tools() or {}
+    except Exception:  # noqa: BLE001
+        tools = {}
+
+    backends: list[str] = []
+    pools: list[list[dict]] = []
+
+    if src == "claude_cli":
+        label_src = "claude_cli"
+        backends.append("claude_cli")
+        pools.append(google_ai_account.CLI_MODELS)
+        if (tools.get("agy") or {}).get("signed_in"):
+            backends.append("antigravity_cli")
+            pools.append(google_ai_account.AGY_CLI_MODELS)
+    elif src == "antigravity_cli":
+        label_src = "antigravity_cli"
+        backends.append("antigravity_cli")
+        pools.append(google_ai_account.AGY_CLI_MODELS)
+        if (tools.get("claude") or {}).get("signed_in"):
+            backends.append("claude_cli")
+            pools.append(google_ai_account.CLI_MODELS)
+    else:
+        label_src = "vertex"
+        backends.append("vertex")
+        pools.append(google_ai_account.VERTEX_MODELS)
+
+    # Also expose Vertex models if Google OAuth + GCP project is active alongside a CLI session.
+    if label_src in ("claude_cli", "antigravity_cli") and (google_ai_account.get_config().get("project_id") or "").strip():
+        try:
+            sess = google_ai_account._session_store().load() or {}
+            if sess.get("access_token") or sess.get("refresh_token"):
+                backends.append("vertex")
+                pools.append(google_ai_account.VERTEX_MODELS)
+        except Exception:  # noqa: BLE001
+            pass
+
+    merged: list[dict] = []
+    seen_ids: set[str] = set()
+    for pool in pools:
+        for item in pool:
+            mid = str(item.get("id") or "")
+            if mid and mid not in seen_ids:
+                seen_ids.add(mid)
+                merged.append(item)
+    return merged, backends
+
+
 def status():
     import google_ai_account
     selected = selection()
     ready = google_ai_account.ready()
     src = google_ai_account.session_source()
+    models, backends = _available_models_and_backends(src)
     if src == "claude_cli":
         label = "Claude (Browser Sign-In)"
-        models = google_ai_account.CLI_MODELS
     elif src == "antigravity_cli":
         label = "Google Gemini (Browser Sign-In)"
-        models = google_ai_account.AGY_CLI_MODELS
-        # Legacy Vertex REST API IDs (e.g. "gemini-2.5-flash") map to agy's own default model.
-        try:
-            from agent_runtime.cli_provider import _is_vertex_api_model_id
-            if _is_vertex_api_model_id(selected.get("model") or ""):
-                selected = {**selected, "model": "agy-default"}
-        except ImportError:
-            pass
+        selected = {**selected, "model": _effective_model_for_cli(selected.get("model") or "")}
     else:
         label = GOOGLE_LABEL
-        models = google_ai_account.VERTEX_MODELS
+
+    overrides = job_models()
+    jobs_out = [
+        {
+            **job,
+            "model": overrides.get(job["id"], ""),
+            "effective_model": (
+                overrides[job["id"]]
+                if overrides.get(job["id"])
+                else selected.get("model") or _google_default_model()
+            ),
+        }
+        for job in AI_JOBS
+    ]
     return {
         **selected,
         "label": label,
@@ -145,5 +344,8 @@ def status():
         "supports_images": True,
         "local": True,
         "models": models,
+        "job_models": overrides,
+        "jobs": jobs_out,
+        "available_backends": backends,
         "google": google_ai_account.get_config(),
     }

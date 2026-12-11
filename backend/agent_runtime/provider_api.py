@@ -15,6 +15,7 @@ class ProviderBody(BaseModel):
     model_config = ConfigDict(extra="allow")
     provider: Literal["google_vertex"] | str
     model: str | None = None
+    job_models: dict[str, str | None] | None = None
 
 
 def admin(request):
@@ -38,5 +39,5 @@ def configure_provider(body: ProviderBody, request: Request, _: None = Depends(r
             409,
             "No API keys are used: sign in with Google or Claude under Settings → Account & AI to run Gemini and Claude.",
         )
-    provider_settings.set_provider(body.provider, model=body.model)
+    provider_settings.set_provider(body.provider, model=body.model, job_models=body.job_models)
     return provider_settings.status()

@@ -333,6 +333,7 @@ function makeApi(sendRequest = req) {
   // one click into Google Antigravity or Claude Desktop (desktop app only): status, and install / merge config file
   antigravityStatus: () => sendRequest("/mcp/connect/antigravity"),
   antigravityConnect: () => sendRequest("/mcp/connect/antigravity", { method: "POST", body: JSON.stringify({}) }),
+  antigravityVerify: () => sendRequest("/mcp/connect/antigravity/verify", { method: "POST", body: JSON.stringify({}) }),
   claudeDesktopStatus: () => sendRequest("/mcp/connect/claude-desktop"),
   claudeDesktopConnect: (method = "auto") => sendRequest("/mcp/connect/claude-desktop", { method: "POST", body: JSON.stringify({ method }) }),
   // which Gemini or Claude model in-app AI tasks use: GET {configured, provider, model, label, models}
@@ -632,6 +633,12 @@ function makeApi(sendRequest = req) {
   downloadMarkedSet: (id) => download(`/projects/${id}/canvas/export`, "Marked set.pdf"),
   // CAD: one .dxf for one sheet, a .zip of per-sheet drawings for several (main.py canvas/dxf)
   exportDxf: (id) => download(`/projects/${id}/canvas/dxf`, "Takeoff.dxf"),
+  // Structural Rebar Details, kg/m & kg/m² factors, AI Vision extraction, and Canvas sync
+  rebarDetails: (id) => sendRequest(`/projects/${id}/rebar-details`),
+  saveRebarDetails: (id, body) => sendRequest(`/projects/${id}/rebar-details`, { method: "PUT", body: JSON.stringify(body) }),
+  extractRebarDetails: (id, sheetIds = null) => sendRequest(`/projects/${id}/rebar-details/extract`, { method: "POST", body: JSON.stringify(sheetIds ? { sheet_ids: sheetIds } : {}) }),
+  autoCountRebarTags: (id, sheetIds = null) => sendRequest(`/projects/${id}/rebar-details/auto-count`, { method: "POST", body: JSON.stringify(sheetIds ? { sheet_ids: sheetIds } : {}) }),
+  syncRebarToCanvas: (id) => sendRequest(`/projects/${id}/rebar-details/sync-canvas`, { method: "POST" }),
   exportProposalHtml: (id, { draft = false, open = [] } = {}) => download(`/projects/${id}/proposal?format=html${draft ? "&draft=1" : ""}${openParam(draft, open)}`, "Proposal.html"),
   accountingPreset: (profile) => sendRequest(`/library/accounting-presets/${profile}`),
   saveAccountingPreset: (profile, preset) => sendRequest(`/library/accounting-presets/${profile}`, { method: "PUT", body: JSON.stringify(preset) }),

@@ -364,26 +364,128 @@ def write_pdf(path: str, pages: list[tuple[float, float, bytes, str, list[str]]]
         fh.write(buf)
 
 
-def sheets_of(doc) -> list:
-    """Paper-space layouts holding more than their own main viewport, in tab order; else model space."""
+def sheets_of(doc) -> tuple[list, str]:
+    """Real paper-space layouts (with a viewport or drawn entities) in tab order; else model space."""
+    import cad_sheets
+
     layouts = [doc.layouts.get(name) for name in doc.layouts.names_in_taborder() if name != "Model"]
-    layouts = [lay for lay in layouts if len(lay) > 1]
-    return layouts or [doc.modelspace()]
+    real = [lay for lay in layouts if cad_sheets.is_real_paper_layout(lay)]
+    if real:
+        return real, "paper_space"
+    return [doc.modelspace()], "model_single"
 
 
-def convert(src: str, dst: str, texts_out: str | None = None) -> dict:
+def _emit_sheet_page(
+    doc,
+    lay,
+    rec_lines: list,
+    rec_fills: list,
+    texts: list[dict],
+    layer_tag,
+    layers: list[str],
+    *,
+    bbox_override: tuple[float, float, float, float] | None = None,
+    frame_index: int = 0,
+    frame_name: str = "",
+    sheet_no: str = "",
+    sheet_title: str = "",
+    split_mode: str = "paper_space",
+    skipped: list[str] | None = None,
+    pictures: int = 0,
+) -> tuple[tuple[float, float, bytes, str, list[str]], dict, dict, dict] | None:
+    import cad_sheets
+
+    if bbox_override is not None:
+        ox, oy, mx, my = bbox_override
+    else:
+        corners = [c for t in texts for c in text_corners(t)]
+        xs = (
+            [x for _w, pts, _l in rec_lines for x, _y in pts]
+            + [x for rings, _l in rec_fills for pts in rings for x, _y in pts]
+            + [x for x, _y in corners]
+        )
+        ys = (
+            [y for _w, pts, _l in rec_lines for _x, y in pts]
+            + [y for rings, _l in rec_fills for pts in rings for _x, y in pts]
+            + [y for _x, y in corners]
+        )
+        if not xs:
+            return None
+        ox, oy, mx, my = min(xs), min(ys), max(xs), max(ys)
+
+    span = max(mx - ox, my - oy, 1e-9)
+    if lay.name == "Model":
+        k = MODEL_SHEET_IN * 72 / span
+    else:
+        k = PAPER_PT.get(lay.dxf_layout.dxf.get("plot_paper_units", 0), 72.0)
+    k = min(k, (PDF_MAX_PT - 2 * MARGIN_PT) / span)
+    w, h = (mx - ox) * k + 2 * MARGIN_PT, (my - oy) * k + 2 * MARGIN_PT
+
+    rec_box = Recorder()
+    rec_box.lines = rec_lines
+    rec_box.fills = rec_fills
+    stream = page_stream(rec_box, texts, k, ox, oy, layer_tag)
+    used = list(dict.fromkeys([layer for _r, layer in rec_fills] + [layer for _w, _p, layer in rec_lines] + [t["layer"] for t in texts]))
+    page_label = frame_name or lay.name
+    page_tuple = (w, h, stream, page_label, used)
+    dump_entry = {"layout": page_label, "texts": [t["text"] for t in texts]}
+    rep_entry = {
+        "layout": page_label,
+        "text_lines": len(texts),
+        "line_paths": len(rec_lines),
+        "fills": len(rec_fills),
+        "layers": len(used),
+        "pictures": pictures,
+        "width_in": round(w / 72, 2),
+        "height_in": round(h / 72, 2),
+        **({"skipped": skipped[:20], "skipped_count": len(skipped)} if skipped else {}),
+    }
+    meta_entry = cad_sheets.compute_sheet_cad_meta(
+        doc,
+        lay,
+        (ox, oy, mx, my),
+        k,
+        w,
+        h,
+        texts,
+        used,
+        frame_index=frame_index,
+        frame_name=frame_name,
+        sheet_no=sheet_no,
+        sheet_title=sheet_title,
+        split_mode=split_mode,
+    )
+    return page_tuple, dump_entry, rep_entry, meta_entry
+
+
+def convert(
+    src: str,
+    dst: str,
+    texts_out: str | None = None,
+    meta_out: str | None = None,
+    explicit_norm_frames: list[list[float]] | None = None,
+) -> dict:
     from pathlib import Path
     import tempfile
+    import cad_sheets
 
     src_path = Path(src)
     if src_path.suffix.lower() == ".dwg":
-        import dwg_converter
+        from reading.cad import dwg_to_dxf
+        data = src_path.read_bytes()
+        dxf_bytes, dwg_rep = dwg_to_dxf(data)
         with tempfile.TemporaryDirectory(prefix="otp-dwg2dxf-") as td:
-            res = dwg_converter.OdaDwgConverter().to_dxf(src_path, td)
-            if not res.is_ok or not res.dxf_path:
-                raise ValueError(res.message or "DWG conversion failed")
-            report = convert(res.dxf_path, dst, texts_out=texts_out)
+            dxf_p = Path(td) / "converted.dxf"
+            dxf_p.write_bytes(dxf_bytes)
+            report = convert(
+                str(dxf_p),
+                dst,
+                texts_out=texts_out,
+                meta_out=meta_out,
+                explicit_norm_frames=explicit_norm_frames,
+            )
             report["converted_from"] = "dwg"
+            report["dwg"] = dwg_rep
             return report
 
     recovered = 0
@@ -394,7 +496,7 @@ def convert(src: str, dst: str, texts_out: str | None = None) -> dict:
         recovered = len(auditor.errors)
     unwrap_degenerate_mtext(doc)
     plain_of = plain_lookup(doc)
-    pages, report, dumped = [], [], []
+    pages, report, dumped, meta_sheets = [], [], [], []
     layers: list[str] = []   # every layer drawn on any sheet, in the order the drawing first draws them
 
     def layer_tag(name: str) -> bytes:
@@ -402,37 +504,114 @@ def convert(src: str, dst: str, texts_out: str | None = None) -> dict:
             layers.append(name)
         return b"L%d" % layers.index(name)
 
-    for lay in sheets_of(doc):
+    selected_layouts, split_mode = sheets_of(doc)
+    for lay in selected_layouts:
         rec, pipe = render_layout(doc, lay)
         texts = merge_words(pipe.texts, plain_of)
-        corners = [c for t in texts for c in text_corners(t)]   # a line's whole extent is on the sheet, not only its start
-        xs = [x for _w, pts, _l in rec.lines for x, _y in pts] + [x for rings, _l in rec.fills for pts in rings for x, _y in pts] + [x for x, _y in corners]
-        ys = [y for _w, pts, _l in rec.lines for _x, y in pts] + [y for rings, _l in rec.fills for pts in rings for _x, y in pts] + [y for _x, y in corners]
-        if not xs:
+
+        # In Model Space, detect side-by-side title-block frames and emit 1 PDF page per frame
+        if lay.name == "Model":
+            frames = []
+            if explicit_norm_frames and len(explicit_norm_frames) >= 2:
+                bounds = cad_sheets.content_bounds(rec.lines, rec.fills, texts)
+                if bounds is not None:
+                    ax0, ay0, ax1, ay1 = bounds
+                    aw, ah = max(1e-6, ax1 - ax0), max(1e-6, ay1 - ay0)
+                    for idx, nf in enumerate(explicit_norm_frames):
+                        if len(nf) != 4:
+                            continue
+                        nx0, ny0, nx1, ny1 = [max(0.0, min(1.0, float(v))) for v in nf]
+                        # Note: image normalized coords use top-left origin; CAD Y increases upward
+                        cx0 = ax0 + min(nx0, nx1) * aw
+                        cx1 = ax0 + max(nx0, nx1) * aw
+                        cy0 = ay1 - max(ny0, ny1) * ah
+                        cy1 = ay1 - min(ny0, ny1) * ah
+                        if cx1 > cx0 and cy1 > cy0:
+                            frames.append({
+                                "frame_index": idx,
+                                "bbox": [cx0, cy0, cx1, cy1],
+                                "name": f"Sheet-{idx + 1}",
+                                "sheet_no": "",
+                                "sheet_title": "",
+                                "source": "vision_frames",
+                            })
+            if not frames:
+                frames = cad_sheets.detect_model_frames(doc, rec, texts)
+
+            if len(frames) >= 2:
+                split_mode = "model_frames"
+                for fr in frames:
+                    fb = tuple(fr["bbox"])
+                    f_lines, f_fills, f_texts = cad_sheets.crop_sheet_geometry(rec.lines, rec.fills, texts, fb)
+                    if not f_lines and not f_fills and not f_texts:
+                        continue
+                    emitted = _emit_sheet_page(
+                        doc,
+                        lay,
+                        f_lines,
+                        f_fills,
+                        f_texts,
+                        layer_tag,
+                        layers,
+                        bbox_override=fb,
+                        frame_index=int(fr.get("frame_index") or 0),
+                        frame_name=str(fr.get("name") or ""),
+                        sheet_no=str(fr.get("sheet_no") or ""),
+                        sheet_title=str(fr.get("sheet_title") or ""),
+                        split_mode=split_mode,
+                        skipped=rec.skipped,
+                        pictures=rec.pictures,
+                    )
+                    if emitted is not None:
+                        pt, de, re_row, me = emitted
+                        pages.append(pt)
+                        dumped.append(de)
+                        report.append(re_row)
+                        meta_sheets.append(me)
+                continue
+
+        emitted = _emit_sheet_page(
+            doc,
+            lay,
+            rec.lines,
+            rec.fills,
+            texts,
+            layer_tag,
+            layers,
+            frame_index=len(pages),
+            frame_name=lay.name,
+            split_mode=split_mode,
+            skipped=rec.skipped,
+            pictures=rec.pictures,
+        )
+        if emitted is None:
             report.append({"layout": lay.name, "empty": True})
             continue
-        ox, oy, mx, my = min(xs), min(ys), max(xs), max(ys)
-        span = max(mx - ox, my - oy, 1e-9)
-        if lay.name == "Model":
-            k = MODEL_SHEET_IN * 72 / span
-        else:
-            k = PAPER_PT.get(lay.dxf_layout.dxf.get("plot_paper_units", 0), 72.0)
-        k = min(k, (PDF_MAX_PT - 2 * MARGIN_PT) / span)
-        w, h = (mx - ox) * k + 2 * MARGIN_PT, (my - oy) * k + 2 * MARGIN_PT
-        stream = page_stream(rec, texts, k, ox, oy, layer_tag)
-        used = list(dict.fromkeys([layer for _r, layer in rec.fills] + [layer for _w, _p, layer in rec.lines] + [t["layer"] for t in texts]))
-        pages.append((w, h, stream, lay.name, used))
-        dumped.append({"layout": lay.name, "texts": [t["text"] for t in texts]})
-        report.append({"layout": lay.name, "text_lines": len(texts), "line_paths": len(rec.lines), "fills": len(rec.fills), "layers": len(used),
-                       "pictures": rec.pictures, "width_in": round(w / 72, 2), "height_in": round(h / 72, 2),
-                       **({"skipped": rec.skipped[:20], "skipped_count": len(rec.skipped)} if rec.skipped else {})})
+        pt, de, re_row, me = emitted
+        pages.append(pt)
+        dumped.append(de)
+        report.append(re_row)
+        meta_sheets.append(me)
+
     if not pages:
         raise ValueError("the drawing has nothing to draw on any layout or in model space")
     write_pdf(dst, pages, src.replace("\\", "/").rsplit("/", 1)[-1], layers)
     if texts_out:
         with open(texts_out, "w") as fh:
             json.dump(dumped, fh)
-    return {"dxf_version": doc.dxfversion, "recovered_errors": recovered, "sheets": report}
+    if meta_out:
+        insunits_code = int(doc.header.get("$INSUNITS", 0) or 0)
+        cad_meta_payload = {
+            "version": 1,
+            "dxf_version": doc.dxfversion,
+            "insunits_code": insunits_code,
+            "insunits": cad_sheets.INSUNITS_MAP.get(insunits_code, ("unitless", None))[0],
+            "split_mode": split_mode,
+            "sheets": meta_sheets,
+        }
+        with open(meta_out, "w", encoding="utf-8") as fh:
+            json.dump(cad_meta_payload, fh, ensure_ascii=False)
+    return {"dxf_version": doc.dxfversion, "recovered_errors": recovered, "split_mode": split_mode, "sheets": report}
 
 
 def main() -> None:
@@ -442,13 +621,24 @@ def main() -> None:
         i = args.index("--texts")
         texts_out = args[i + 1]
         del args[i:i + 2]
+    meta_out = None
+    if "--meta" in args:
+        i = args.index("--meta")
+        meta_out = args[i + 1]
+        del args[i:i + 2]
+    explicit_frames = None
+    if "--frames-json" in args:
+        i = args.index("--frames-json")
+        with open(args[i + 1], encoding="utf-8") as fh:
+            explicit_frames = json.load(fh)
+        del args[i:i + 2]
     global MAX_PATHS
     if "--max-paths" in args:
         i = args.index("--max-paths")
         MAX_PATHS = int(args[i + 1])
         del args[i:i + 2]
     try:
-        print(json.dumps({"ok": True, **convert(args[0], args[1], texts_out)}))
+        print(json.dumps({"ok": True, **convert(args[0], args[1], texts_out, meta_out=meta_out, explicit_norm_frames=explicit_frames)}))
     except TooComplex as e:
         print(json.dumps({"ok": False, "error": str(e)}))
         sys.exit(1)

@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -471,7 +472,7 @@ def antigravity_status(request: Request) -> dict:
 @router.post("/api/mcp/connect/antigravity")
 def antigravity_connect(request: Request, body: AntigravityBody | None = None) -> dict:
     """Connect (or update) Google Antigravity: ensure this person has an agent token in the discovery file, then merge
-    the OpenTakeoff MCP server into ~/.gemini/config/mcp_config.json (backed up first)."""
+    the OpenTakeoff MCP server into both ~/.gemini/antigravity/mcp_config.json and ~/.gemini/config/mcp_config.json."""
     import agent_tokens
     import antigravity_connector
     import platform_compat
@@ -490,19 +491,75 @@ def antigravity_connect(request: Request, body: AntigravityBody | None = None) -
                                   "message": "Google Antigravity is not installed on this computer. Download it, sign in "
                                              "once, then click Connect Google Antigravity again."})
     url = app_url(request)
-    if not any(h["name"] == u["name"] for h in agent_tokens.holders()) or not _discovered_token(url):
+    held = _discovered_token(url)
+    if not any(h["name"] == u["name"] for h in agent_tokens.holders()) or not held or not _token_valid(held):
         try:
             publish_discovery(url, agent_tokens.mint(u["name"]))
         except ValueError as e:
             raise HTTPException(409, str(e)) from e
     out: dict[str, Any] = {"method": "config", "connected": True}
     try:
-        out.update(antigravity_connector.merge_config(Path(before["config_file"]), node, entry))
+        out.update(antigravity_connector.merge_all_configs(node, entry))
     except (antigravity_connector.ConfigError, OSError) as e:
         raise HTTPException(409, {"code": "config_unwritable", "message": str(e)}) from e
     out["restart_needed"] = True
     out["status"] = antigravity_connector.status(node, entry)
     return out
+
+
+@router.post("/api/mcp/connect/antigravity/verify")
+def antigravity_verify(request: Request) -> dict:
+    """Verify local Google Antigravity MCP readiness: bundled entrypoint, discovery token, and both config files."""
+    import antigravity_connector
+    import platform_compat
+    _desktop_only(request)
+    raw_entry = bundle_entry()
+    entry = platform_compat.clean_os_path(raw_entry) if raw_entry else None
+    node = platform_compat.clean_os_path(_desktop_node())
+    url = app_url(request)
+    tok = _discovered_token(url)
+    st = antigravity_connector.status(node, entry)
+
+    node_ok = bool(node) and (node == "node" and bool(shutil.which("node")) or Path(node).is_file())
+    entry_ok = bool(entry and Path(entry).is_file())
+    token_ok = bool(tok and _token_valid(tok))
+    ide_ok = st.get("ide_state") == "connected"
+    cli_ok = st.get("cli_state") == "connected"
+    checks = [
+        {
+            "id": "bundle",
+            "label": "Bundled MCP server & Node runtime",
+            "ok": bool(node_ok and entry_ok),
+            "detail": entry or "Not found",
+        },
+        {
+            "id": "discovery",
+            "label": "Local app discovery & agent token",
+            "ok": token_ok,
+            "detail": str(discovery_path()),
+        },
+        {
+            "id": "ide_config",
+            "label": "Antigravity IDE config",
+            "ok": ide_ok,
+            "detail": st.get("ide_config_file") or "",
+        },
+        {
+            "id": "cli_config",
+            "label": "Antigravity CLI config",
+            "ok": cli_ok,
+            "detail": st.get("config_file") or "",
+        },
+    ]
+    return {
+        "ok": all(c["ok"] for c in checks),
+        "checks": checks,
+        "config_files": st.get("config_files") or [],
+        "discovery_file": str(discovery_path()),
+        "node": node,
+        "entry": entry or "",
+        "status": st,
+    }
 
 
 @router.get("/api/mcp/whoami")

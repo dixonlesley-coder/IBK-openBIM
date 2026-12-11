@@ -167,6 +167,28 @@ if (Test-Path $McpBuild) {
   Write-Warning "$McpBuild not found: no bundled MCP server (Settings offers npx only)"
 }
 
+Write-Host "== bundling dwg2dxf.exe (MIT ACadSharp DWG -> DXF reader)"
+$DwgProj = Join-Path $Root "backend\reading\dwg2dxf\Dwg2Dxf.csproj"
+$DwgOut = Join-Path $Out "dwg2dxf"
+if (Test-Path $DwgProj) {
+  if (Get-Command dotnet -ErrorAction SilentlyContinue) {
+    New-Item -ItemType Directory -Force -Path $DwgOut | Out-Null
+    dotnet publish $DwgProj -c Release -r win-x64 --self-contained true /p:PublishSingleFile=true /p:RestoreLockedMode=false -o $DwgOut
+    Assert-Exit "dotnet publish Dwg2Dxf"
+    $DwgExe = Join-Path $DwgOut "dwg2dxf.exe"
+    if (-not (Test-Path -LiteralPath $DwgExe)) {
+      $AltExe = Join-Path $DwgOut "Dwg2Dxf.exe"
+      if (Test-Path -LiteralPath $AltExe) { Move-Item -Force $AltExe $DwgExe }
+    }
+    if (-not (Test-Path -LiteralPath $DwgExe)) { throw "missing $DwgExe after dotnet publish" }
+    & $DwgExe --version
+    Assert-Exit "bundled dwg2dxf.exe --version"
+    Copy-Item (Join-Path $Root "backend\reading\dwg2dxf\notices\ACadSharp-LICENSE.txt") $DwgOut -Force
+  } else {
+    Write-Warning "dotnet SDK not found: skipping bundled dwg2dxf.exe (users can still use ODA File Converter or DXF/PDF)"
+  }
+}
+
 Write-Host "== precompiling bytecode"
 # Best effort, as in assemble-resources.sh (`|| true`): a file that does not compile is compiled at first import.
 & { $PSNativeCommandUseErrorActionPreference = $false; & $Py -m compileall -q -j 0 (Join-Path $Out "app\backend") $Site | Out-Null }

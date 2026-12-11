@@ -63,7 +63,7 @@ const STATIC_TOOLS = [
   },
   {
     name: "upload_documents", stage: "setup",
-    description: "Put files from THIS computer into a project (the Documents drop zone). kind 'source' (default) = plans, specs, addenda (PDF, PNG/JPG plan images, one .zip planset): they feed the canvas and takeoffs. kind 'attachment' = ITB, bid form, proposal — kept for the record, never read. Every path is checked before the first byte moves; large sources go up in chunks. Re-sending a file is harmless; a same-named source with new content is recorded as a revision.",
+    description: "Put files from THIS computer into a project (the Documents drop zone). kind 'source' (default) = plans, specs, addenda (PDF, DWG, DXF, PNG/JPG plan images, one .zip planset): they feed the canvas and takeoffs. kind 'attachment' = ITB, bid form, proposal — kept for the record, never read. Every path is checked before the first byte moves; large sources go up in chunks. Re-sending a file is harmless; a same-named source with new content is recorded as a revision.",
     inputSchema: { type: "object", required: ["project_id", "paths"], properties: {
       project_id: { type: "string", minLength: 1 },
       paths: { type: "array", minItems: 1, maxItems: 40, items: { type: "string", minLength: 1 }, description: "files on this computer (absolute, or ~/…)" },

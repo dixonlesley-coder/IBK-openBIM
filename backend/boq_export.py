@@ -738,10 +738,11 @@ def build(
         rooms: Iterable[str] = (),
         note: str = "",
         pair_key: str = "",
+        rebar_link: Mapping[str, Any] | None = None,
     ) -> None:
         if not description or (qty == 0 and base_mat is None and base_lab is None):
             return
-        raw_items.append({
+        entry: dict[str, Any] = {
             "disc": disc if disc in _DISC_MAP else "general",
             "area": normalize_area_name(area) or "General / Unassigned",
             "description": " ".join(str(description).split()),
@@ -754,7 +755,139 @@ def build(
             "rooms": [r for r in rooms if r],
             "note": str(note or "").strip(),
             "pair_key": pair_key,
-        })
+        }
+        if rebar_link:
+            entry["rebar_link"] = dict(rebar_link)
+        raw_items.append(entry)
+
+    # ── Source 0: Structural Rebar Details (Columns, Beams, Tie Beams, Footings, Slabs) ──
+    rebar_data: dict[str, Any] = {"schema": "ibk.rebar_details.v1", "settings": {}, "members": [], "totals": {}}
+    rebar_covered_cids: set[str] = set()
+    rebar_covered_tags: set[str] = set()
+    try:
+        import rebar_details
+        rebar_data = rebar_details.resolve_project_rebar(
+            project_id,
+            ann=ann,
+            sheet_info=sheet_info,
+            sheet_levels=sheet_levels,
+            sheet_titles=sheet_titles,
+            vocab=vocab,
+        )
+        for cid_cov in rebar_data.get("covered_condition_ids") or ():
+            cid_s = str(cid_cov)
+            covered_cond_ids.add(cid_s)
+            rebar_covered_cids.add(cid_s)
+        for tag_cov in rebar_data.get("covered_tags") or ():
+            t_s = str(tag_cov)
+            covered_tags.add(t_s)
+            rebar_covered_tags.add(t_s.upper())
+
+        for mem in rebar_data.get("members") or []:
+            measured_q = float(mem.get("measured_qty") or 0.0)
+            if measured_q <= 0:
+                continue
+            code = str(mem.get("code") or "").strip()
+            mem_name = str(mem.get("name") or code).strip()
+            grade = str(mem.get("concrete_grade") or "K-300 / fc' 25 MPa").strip()
+            spec_sum = str(mem.get("spec_summary") or "").strip()
+            metrics = mem.get("metrics") or {}
+            basis = str(metrics.get("basis_unit") or "m")
+            c_unit = float(metrics.get("concrete_unit_m3") or 0.0)
+            f_unit = float(metrics.get("formwork_unit_m2") or 0.0)
+            r_unit = float(metrics.get("rebar_unit_kg") or 0.0)
+            r_ratio = float(metrics.get("rebar_ratio_kg_per_m3") or 0.0)
+            r_kg_m2 = metrics.get("rebar_kg_per_m2")
+
+            linked_cid = str(mem.get("linked_condition_id") or "")
+            l_cond = conds_raw.get(linked_cid, {}) if linked_cid else {}
+            l_mat, l_lab = _costbook_unit_cost(
+                l_cond.get("cost_item_ref"),
+                book_by_key,
+                units_system=resolved_units,
+                target_unit="m³",
+            )
+
+            area_slices = list(mem.get("area_breakdown") or []) or [
+                {"area": "General / Unassigned", "qty": measured_q, "sheets": [], "rooms": []}
+            ]
+            for ab in area_slices:
+                a_name = str(ab.get("area") or "General / Unassigned")
+                a_qty = float(ab.get("qty") or 0.0)
+                if a_qty <= 0:
+                    continue
+                sh_list = list(ab.get("sheets") or ())
+                rm_list = list(ab.get("rooms") or ())
+                qty_note = f"Basis: {a_qty:g} {basis} ({mem.get('qty_source') or 'manual'})"
+
+                if c_unit > 0:
+                    c_desc = f"{code} — {mem_name} — Cast-in-place Concrete ({grade}) [{c_unit:.3f} m³/{basis}]"
+                    _emit_item(
+                        disc="structural",
+                        area=a_name,
+                        description=c_desc,
+                        tag=code,
+                        qty=round(a_qty * c_unit, 2),
+                        unit="m³",
+                        base_mat=l_mat,
+                        base_lab=l_lab,
+                        sheets=sh_list,
+                        rooms=rm_list,
+                        note=qty_note,
+                        rebar_link={"code": code, "metric": "concrete", "area_qty": round(a_qty, 4)},
+                    )
+                if f_unit > 0:
+                    f_desc = f"{code} — {mem_name} — Formwork [{f_unit:.3f} m²/{basis}]"
+                    _emit_item(
+                        disc="structural",
+                        area=a_name,
+                        description=f_desc,
+                        tag=code,
+                        qty=round(a_qty * f_unit, 2),
+                        unit="m²",
+                        base_mat=None,
+                        base_lab=None,
+                        sheets=sh_list,
+                        rooms=rm_list,
+                        note=qty_note,
+                        rebar_link={"code": code, "metric": "formwork", "area_qty": round(a_qty, 4)},
+                    )
+                if r_unit > 0:
+                    if basis == "ea" and r_kg_m2:
+                        rate_label = f"{float(r_kg_m2):.2f} kg/m² ({r_unit:.2f} kg/ea, {r_ratio:.1f} kg/m³)"
+                    else:
+                        rate_label = f"{r_unit:.2f} kg/{basis}, {r_ratio:.1f} kg/m³"
+                    spec_part = f" ({spec_sum})" if spec_sum else ""
+                    r_desc = f"{code} — {mem_name} — Reinforcing Steel{spec_part} [{rate_label}]"
+                    _emit_item(
+                        disc="structural",
+                        area=a_name,
+                        description=r_desc,
+                        tag=code,
+                        qty=round(a_qty * r_unit, 2),
+                        unit="kg",
+                        base_mat=None,
+                        base_lab=None,
+                        sheets=sh_list,
+                        rooms=rm_list,
+                        note=qty_note,
+                        rebar_link={"code": code, "metric": "rebar", "area_qty": round(a_qty, 4)},
+                    )
+                    audit_rows.append({
+                        "discipline": _DISC_MAP["structural"][1],
+                        "area": a_name,
+                        "room": ", ".join(rm_list),
+                        "sheet": ", ".join(sh_list),
+                        "tag": code,
+                        "description": r_desc,
+                        "measure": f"{basis} rebar factor",
+                        "qty": round(a_qty * r_unit, 2),
+                        "unit": "kg",
+                        "source": "rebar_detail",
+                        "ref_id": str(mem.get("id") or code),
+                    })
+    except Exception as exc:  # noqa: BLE001 — broken rebar payload must never block BOQ export
+        log.warning("boq_export: could not resolve rebar details for %s: %s", project_id, exc)
 
     # ── Source 1: Committed Estimate Lines & Direct Pricing ────────────────────
     if model is not None and priced is not None:
@@ -790,6 +923,13 @@ def build(
                 matched_cid = cond_by_tag[tag]
             if matched_cid:
                 covered_cond_ids.add(matched_cid)
+
+            if (
+                (tag and tag.upper() in rebar_covered_tags)
+                or (scope_ref and scope_ref in rebar_covered_cids)
+                or (matched_cid and matched_cid in rebar_covered_cids)
+            ):
+                continue
 
             qty_imp = _finite(src_line.get("qty"))
             if qty_imp is None or qty_imp == 0:
@@ -899,7 +1039,7 @@ def build(
     # ── Source 2: Uncommitted Takeoff Canvas Conditions & Shapes ───────────────
     for cid, cond in conds_raw.items():
         tag = str(cond.get("finish_tag") or cond.get("tag") or "").strip()
-        if cid in covered_cond_ids or (tag and tag in covered_tags):
+        if cid in covered_cond_ids or (tag and (tag in covered_tags or tag.upper() in rebar_covered_tags)):
             continue
         cond_shapes = shapes_by_cond.get(cid) or []
         if not cond_shapes:
@@ -1096,6 +1236,7 @@ def build(
                 "sheets": list(dict.fromkeys(it["sheets"])),
                 "rooms": list(dict.fromkeys(it["rooms"])),
                 "notes": [it["note"]] if it["note"] else [],
+                "rebar_link": dict(it["rebar_link"]) if it.get("rebar_link") else None,
             }
         else:
             add_q = float(it["qty"])
@@ -1119,6 +1260,12 @@ def build(
                         existing["base_lab"] = round((existing["base_lab"] * w0 + it["base_lab"] * w1) / (w0 + w1), 4)
                     existing["_lab_w"] = w0 + w1
             existing["qty"] = new_q
+            if existing.get("rebar_link") and it.get("rebar_link"):
+                existing["rebar_link"]["area_qty"] = round(
+                    float(existing["rebar_link"].get("area_qty") or 0.0)
+                    + float(it["rebar_link"].get("area_qty") or 0.0),
+                    4,
+                )
             for s in it["sheets"]:
                 if s and s not in existing["sheets"]:
                     existing["sheets"].append(s)
@@ -1148,7 +1295,7 @@ def build(
                     remarks_parts.append("Room: " + ", ".join(row["rooms"][:6]) + ("…" if len(row["rooms"]) > 6 else ""))
                 if row["notes"]:
                     remarks_parts.append("; ".join(row["notes"][:2]))
-                area_items.append({
+                item_payload: dict[str, Any] = {
                     "description": row["description"],
                     "tag": row["tag"],
                     "qty": round(float(row["qty"]), 4),
@@ -1156,7 +1303,10 @@ def build(
                     "base_mat": round(float(row["base_mat"]), 4) if row["base_mat"] is not None else None,
                     "base_lab": round(float(row["base_lab"]), 4) if row["base_lab"] is not None else None,
                     "remarks": " · ".join(remarks_parts),
-                })
+                }
+                if row.get("rebar_link"):
+                    item_payload["rebar_link"] = row["rebar_link"]
+                area_items.append(item_payload)
             if area_items:
                 sorted_areas.append({"name": area_name, "items": area_items})
         if sorted_areas:
@@ -1183,12 +1333,13 @@ def build(
         "labor_margin_pct": float(lab_margin_pct),
         "vat_pct": float(vat_pct),
         "disciplines": ordered_disciplines,
+        "rebar_schedule": rebar_data,
         "audit_rows": audit_rows if include_audit else [],
     }
 
 
 def empty_reason(data: Mapping[str, Any]) -> str:
-    if any(d.get("areas") for d in (data.get("disciplines") or [])):
+    if any(d.get("areas") for d in (data.get("disciplines") or [])) or ((data.get("rebar_schedule") or {}).get("members")):
         return ""
     return "the project has no takeoff shapes, estimate lines, or MEP items yet"
 
@@ -1259,6 +1410,13 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
     f_note = Font(name="Calibri", size=8, italic=True, color="475569")
 
     # ── Render Discipline Tabs First to Know Each Sheet's Total Row ───────────
+    rebar_sched = data.get("rebar_schedule") if isinstance(data.get("rebar_schedule"), Mapping) else {}
+    rebar_members = [m for m in (rebar_sched.get("members") or []) if isinstance(m, Mapping)]
+    rebar_row_by_code: dict[str, int] = {
+        str(m.get("code") or "").strip().upper(): 9 + i
+        for i, m in enumerate(rebar_members)
+        if str(m.get("code") or "").strip()
+    }
     summary_links: list[dict[str, Any]] = []
     disciplines = list(data.get("disciplines") or [])
 
@@ -1357,7 +1515,15 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
                 c_desc.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
                 _text_cell(ws, r, 3, item["tag"]).alignment = Alignment(horizontal="left", vertical="top")
 
-                c_qty = ws.cell(row=r, column=4, value=float(item["qty"]))
+                rlink = item.get("rebar_link") if isinstance(item.get("rebar_link"), Mapping) else None
+                qty_cell_val: Any = float(item["qty"])
+                if rlink:
+                    rb_sr = rebar_row_by_code.get(str(rlink.get("code") or "").strip().upper())
+                    rb_col = {"rebar": "J", "concrete": "K", "formwork": "L"}.get(str(rlink.get("metric") or ""), "")
+                    rb_area_q = float(rlink.get("area_qty") or 0.0)
+                    if rb_sr and rb_col and rb_area_q > 0:
+                        qty_cell_val = f"=ROUND({rb_area_q:.4f}*REBAR_SCHEDULE!{rb_col}{rb_sr},2)"
+                c_qty = ws.cell(row=r, column=4, value=qty_cell_val)
                 c_qty.number_format = qty_fmt
                 c_qty.alignment = Alignment(horizontal="right", vertical="top")
 
@@ -1596,6 +1762,199 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
 
     ws_sum.freeze_panes = "A12"
     _print_setup(ws_sum, print_area=f"A1:G{grand_row + 1}", title_rows="11:11", landscape=True)
+
+    # ── Structural Rebar Schedule Tab (live-linked from 01_STRUCTURAL) ──────
+    if rebar_members:
+        ws_rb = wb.create_sheet(title="REBAR_SCHEDULE")
+        rb_settings = dict(rebar_sched.get("settings") or {})
+
+        ws_rb.merge_cells("A1:O1")
+        _text_cell(ws_rb, 1, 1, "STRUCTURAL REINFORCEMENT SCHEDULE (REBAR FACTORS & BAR SUMMARY)").font = f_banner
+        for c in range(1, 16):
+            ws_rb.cell(row=1, column=c).fill = hdr_fill
+        ws_rb.row_dimensions[1].height = 26
+
+        assumptions = [
+            (3, "Lap Splice Length (× d):", float(rb_settings.get("lap_d", 40.0)), "0.0", "Used in longitudinal splice allowance per stock bar length (default 40d)."),
+            (4, "Stock Bar Length (m):", float(rb_settings.get("stock_length_m", 12.0)), "0.0", "Standard bar delivery length used to estimate stock bar counts and lap frequency."),
+            (5, "Cutting Waste Allowance (%):", float(rb_settings.get("waste_pct", 5.0)) / 100.0, pct_fmt, "Editable yellow cell: updates every member's Rebar Factor (Col J) and flows live into 01_STRUCTURAL."),
+            (6, "135° Stirrup Hook (× d):", float(rb_settings.get("hook_d", 10.0)), "0.0", "Seismic hook bend allowance per closed hoop/crosstie end (min 75 mm each side)."),
+        ]
+        for ar, lbl, val, num_fmt, hint in assumptions:
+            ws_rb.merge_cells(start_row=ar, start_column=1, end_row=ar, end_column=2)
+            _text_cell(ws_rb, ar, 1, lbl).font = f_lbl
+            c_in = ws_rb.cell(row=ar, column=3, value=val)
+            c_in.number_format = num_fmt
+            c_in.fill = input_fill
+            c_in.font = f_tot
+            c_in.alignment = Alignment(horizontal="right", vertical="center")
+            c_in.border = border_data
+            ws_rb.merge_cells(start_row=ar, start_column=4, end_row=ar, end_column=15)
+            _text_cell(ws_rb, ar, 4, hint).font = f_note
+
+        rb_headers = (
+            "Code", "Type", "Member Name", "Dimensions (mm)", "Concrete Grade",
+            "Reinforcement Spec", "Basis", "Net Steel (kg/u)", "Laps & Hooks (kg/u)",
+            "Rebar Factor (kg/u)", "Concrete (m³/u)", "Formwork (m²/u)",
+            "Steel Ratio (kg/m³)", "Measured Qty", "Total Rebar (kg)",
+        )
+        ws_rb.row_dimensions[8].height = 26
+        for c, title in enumerate(rb_headers, start=1):
+            cell = _text_cell(ws_rb, 8, c, title)
+            cell.font = f_hdr
+            cell.fill = hdr_fill
+            cell.border = border_hdr
+            cell.alignment = Alignment(
+                horizontal="center" if c in (1, 7) else ("right" if c >= 8 else "left"),
+                vertical="center",
+                wrap_text=True,
+            )
+
+        rb_widths = {
+            "A": 10, "B": 18, "C": 28, "D": 18, "E": 19, "F": 38, "G": 9,
+            "H": 15, "I": 17, "J": 17, "K": 15, "L": 15, "M": 17, "N": 14, "O": 18,
+        }
+        for col_letter, w in rb_widths.items():
+            ws_rb.column_dimensions[col_letter].width = w
+
+        type_labels = {
+            "column": "Column",
+            "beam": "Beam",
+            "tie_beam": "Tie Beam / Sloof",
+            "footing": "Footing / Pile Cap",
+            "slab": "Concrete Slab",
+        }
+        for idx_m, mem in enumerate(rebar_members):
+            rb_r = 9 + idx_m
+            m_metrics = mem.get("metrics") or {}
+            mtype = str(mem.get("type") or "").strip().lower()
+            b_mm = int(round(float(mem.get("width_mm") or 0)))
+            h_mm = int(round(float(mem.get("depth_mm") or 0)))
+            ln_mm = int(round(float(mem.get("length_mm") or 0)))
+            t_mm = int(round(float(mem.get("thickness_mm") or 0)))
+            if mtype == "footing":
+                dims_txt = f"{b_mm}×{ln_mm or b_mm}×{h_mm}"
+            elif mtype == "slab":
+                dims_txt = f"t={t_mm or h_mm}"
+            else:
+                dims_txt = f"{b_mm}×{h_mm}"
+
+            spec_txt = str(mem.get("spec_summary") or "")
+            if mtype == "footing" and m_metrics.get("rebar_kg_per_m2"):
+                spec_txt = f"{spec_txt} [{float(m_metrics['rebar_kg_per_m2']):.2f} kg/m²]".strip()
+
+            _text_cell(ws_rb, rb_r, 1, mem.get("code") or "").alignment = Alignment(horizontal="center", vertical="top")
+            _text_cell(ws_rb, rb_r, 2, type_labels.get(mtype, mtype.title())).alignment = Alignment(horizontal="left", vertical="top")
+            c_mn = _text_cell(ws_rb, rb_r, 3, mem.get("name") or "")
+            c_mn.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+            _text_cell(ws_rb, rb_r, 4, dims_txt).alignment = Alignment(horizontal="left", vertical="top")
+            _text_cell(ws_rb, rb_r, 5, mem.get("concrete_grade") or "").alignment = Alignment(horizontal="left", vertical="top")
+            c_sp = _text_cell(ws_rb, rb_r, 6, spec_txt)
+            c_sp.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+            _text_cell(ws_rb, rb_r, 7, m_metrics.get("basis_unit") or "m").alignment = Alignment(horizontal="center", vertical="top")
+
+            c_net = ws_rb.cell(row=rb_r, column=8, value=float(m_metrics.get("net_kg_per_unit") or 0.0))
+            c_net.number_format = "#,##0.000"
+            c_lh = ws_rb.cell(row=rb_r, column=9, value=float(m_metrics.get("lap_hook_kg_per_unit") or 0.0))
+            c_lh.number_format = "#,##0.000"
+            c_fac = ws_rb.cell(row=rb_r, column=10, value=f"=ROUND((H{rb_r}+I{rb_r})*(1+$C$5),3)")
+            c_fac.number_format = "#,##0.000"
+            c_con = ws_rb.cell(row=rb_r, column=11, value=float(m_metrics.get("concrete_unit_m3") or 0.0))
+            c_con.number_format = "#,##0.000"
+            c_frm = ws_rb.cell(row=rb_r, column=12, value=float(m_metrics.get("formwork_unit_m2") or 0.0))
+            c_frm.number_format = "#,##0.000"
+            c_rat = ws_rb.cell(row=rb_r, column=13, value=f"=IF(K{rb_r}>0,ROUND(J{rb_r}/K{rb_r},1),0)")
+            c_rat.number_format = "#,##0.0"
+            c_mq = ws_rb.cell(row=rb_r, column=14, value=float(mem.get("measured_qty") or 0.0))
+            c_mq.number_format = qty_fmt
+            c_tot_rb = ws_rb.cell(row=rb_r, column=15, value=f"=ROUND(J{rb_r}*N{rb_r},2)")
+            c_tot_rb.number_format = qty_fmt
+
+            for c_num in (c_net, c_lh, c_fac, c_con, c_frm, c_rat, c_mq, c_tot_rb):
+                c_num.alignment = Alignment(horizontal="right", vertical="top")
+            for c in range(1, 16):
+                cell = ws_rb.cell(row=rb_r, column=c)
+                cell.font = f_val
+                cell.border = border_data
+
+        last_mem_row = 8 + len(rebar_members)
+        rb_tot_row = last_mem_row + 1
+        _text_cell(ws_rb, rb_tot_row, 3, "TOTAL STRUCTURAL REINFORCEMENT").font = f_tot
+        c_sum_rb = ws_rb.cell(row=rb_tot_row, column=15, value=f"=SUM(O9:O{last_mem_row})")
+        c_sum_rb.number_format = qty_fmt
+        c_sum_rb.alignment = Alignment(horizontal="right", vertical="center")
+        for c in range(1, 16):
+            cell = ws_rb.cell(row=rb_tot_row, column=c)
+            cell.font = f_tot
+            cell.fill = tot_fill
+            cell.border = border_tot
+        ws_rb.row_dimensions[rb_tot_row].height = 22
+
+        # Bottom table: Summary by Bar Diameter
+        dia_banner_r = rb_tot_row + 2
+        ws_rb.merge_cells(start_row=dia_banner_r, start_column=1, end_row=dia_banner_r, end_column=7)
+        _text_cell(ws_rb, dia_banner_r, 1, "SUMMARY BY BAR DIAMETER").font = f_sec
+        for c in range(1, 8):
+            ws_rb.cell(row=dia_banner_r, column=c).fill = sec_fill
+            ws_rb.cell(row=dia_banner_r, column=c).border = border_data
+
+        dia_hdr_r = dia_banner_r + 1
+        dia_headers = (
+            "Bar Size", "Diameter (mm)", "Unit Weight (kg/m)",
+            "Total Length (m)", "Est. Stock Bars", "Total Weight (kg)", "Total Weight (ton)",
+        )
+        for c, title in enumerate(dia_headers, start=1):
+            cell = _text_cell(ws_rb, dia_hdr_r, c, title)
+            cell.font = f_hdr
+            cell.fill = hdr_fill
+            cell.border = border_hdr
+            cell.alignment = Alignment(horizontal="center" if c == 1 else "right", vertical="center", wrap_text=True)
+
+        dia_rows = list((rebar_sched.get("totals") or {}).get("by_diameter") or [])
+        dia_first_r = dia_hdr_r + 1
+        if dia_rows:
+            for d_i, dr_item in enumerate(dia_rows):
+                dr = dia_first_r + d_i
+                _text_cell(ws_rb, dr, 1, dr_item.get("label") or "").alignment = Alignment(horizontal="center")
+                c_dmm = ws_rb.cell(row=dr, column=2, value=float(dr_item.get("dia_mm") or 0.0))
+                c_dmm.number_format = "0.0#"
+                c_uw = ws_rb.cell(row=dr, column=3, value=float(dr_item.get("unit_weight_kg_per_m") or 0.0))
+                c_uw.number_format = "0.000"
+                c_dl = ws_rb.cell(row=dr, column=4, value=float(dr_item.get("total_length_m") or 0.0))
+                c_dl.number_format = qty_fmt
+                c_sb = ws_rb.cell(row=dr, column=5, value=f"=IF($C$4>0,ROUNDUP(D{dr}/$C$4,0),0)")
+                c_sb.number_format = "#,##0"
+                c_wk = ws_rb.cell(row=dr, column=6, value=float(dr_item.get("total_kg") or 0.0))
+                c_wk.number_format = qty_fmt
+                c_wt = ws_rb.cell(row=dr, column=7, value=f"=ROUND(F{dr}/1000,3)")
+                c_wt.number_format = "#,##0.000"
+                for c_n in (c_dmm, c_uw, c_dl, c_sb, c_wk, c_wt):
+                    c_n.alignment = Alignment(horizontal="right")
+                for c in range(1, 8):
+                    ws_rb.cell(row=dr, column=c).font = f_val
+                    ws_rb.cell(row=dr, column=c).border = border_data
+
+            dia_last_r = dia_first_r + len(dia_rows) - 1
+            dia_tot_r = dia_last_r + 1
+            _text_cell(ws_rb, dia_tot_r, 1, "TOTAL")
+            c_df = ws_rb.cell(row=dia_tot_r, column=6, value=f"=SUM(F{dia_first_r}:F{dia_last_r})")
+            c_df.number_format = qty_fmt
+            c_dg = ws_rb.cell(row=dia_tot_r, column=7, value=f"=SUM(G{dia_first_r}:G{dia_last_r})")
+            c_dg.number_format = "#,##0.000"
+            for c_n in (c_df, c_dg):
+                c_n.alignment = Alignment(horizontal="right")
+            for c in range(1, 8):
+                cell = ws_rb.cell(row=dia_tot_r, column=c)
+                cell.font = f_tot
+                cell.fill = tot_fill
+                cell.border = border_tot
+            end_rb_row = dia_tot_r
+        else:
+            _text_cell(ws_rb, dia_first_r, 1, "No measured rebar quantities yet.").font = f_note
+            end_rb_row = dia_first_r
+
+        ws_rb.freeze_panes = "A9"
+        _print_setup(ws_rb, print_area=f"A1:O{end_rb_row}", title_rows="8:8", landscape=True)
 
     # ── Optional Trailing Measurement Audit Tab ───────────────────────────────
     if include_audit:

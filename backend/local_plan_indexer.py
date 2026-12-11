@@ -2190,6 +2190,42 @@ def _clamp_bbox_norm(box: Any, fallback: list[float] | None = None) -> list[floa
     return fallback
 
 
+def _load_cad_grounding_hints(pdf_path: Path, page_1based: int) -> str:
+    """Return compact lossless CAD metadata hints from sibling <stem>.cad_meta.json if present."""
+    try:
+        meta_path = pdf_path.with_name(f"{pdf_path.stem}.cad_meta.json")
+        if not meta_path.is_file():
+            return ""
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+        sheets = payload.get("sheets") or []
+        idx = int(page_1based) - 1
+        if idx < 0 or idx >= len(sheets) or not isinstance(sheets[idx], dict):
+            return ""
+        sh = sheets[idx]
+        compact = {
+            "cad_layout": sh.get("layout") or "",
+            "insunits": sh.get("insunits") or "",
+            "cad_scale_label": sh.get("cad_scale_label") or "",
+            "title_block_attribs": sh.get("title_block_attribs") or {},
+            "layers": (sh.get("layers") or [])[:35],
+            "blocks": (sh.get("blocks") or [])[:25],
+            "dimensions": (sh.get("dimensions") or [])[:30],
+            "key_texts": (sh.get("key_texts") or [])[:120],
+        }
+        serialized = json.dumps(compact, ensure_ascii=False)
+        if len(serialized) > 4000:
+            compact["key_texts"] = (sh.get("key_texts") or [])[:60]
+            compact["dimensions"] = (sh.get("dimensions") or [])[:15]
+            serialized = json.dumps(compact, ensure_ascii=False)[:4000]
+        return (
+            "\n\nLOSSLESS CAD GROUNDING HINTS (extracted directly from the source DWG/DXF entities — "
+            "use these to verify exact bar marks, table numbers, dimensions, and sheet numbers):\n"
+            + serialized
+        )
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _vision_index_sheet(
     pdf_path: Path,
     page_1based: int,
@@ -2215,11 +2251,13 @@ def _vision_index_sheet(
     # Target ~1800px on the long edge so dense 30+ row CAD tables (including SHX fonts) remain crisp.
     render_scale = min(2.0, max(0.75, 1800.0 / long_edge))
     png = pdfdoc.render_png(pdf_path, page=page_1based, scale=render_scale)
+    cad_hints = _load_cad_grounding_hints(pdf_path, page_1based)
+    prompt = _VISION_INDEX_PROMPT + cad_hints
     raw = ai_features.vision_json(
         "plan_indexer",
         png,
         "image/png",
-        _VISION_INDEX_PROMPT,
+        prompt,
         max_tokens=4096,
     )
     if not isinstance(raw, dict):

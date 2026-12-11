@@ -38,9 +38,19 @@ def _home_dir(platform: str | None = None) -> Path:
     return Path(raw)
 
 
+def ide_config_path(platform: str | None = None) -> Path:
+    """Google Antigravity IDE / Desktop App MCP config file: ``~/.gemini/antigravity/mcp_config.json``."""
+    return _home_dir(platform) / ".gemini" / "antigravity" / CONFIG_FILE
+
+
 def config_path(platform: str | None = None) -> Path:
-    """Official global Google Antigravity MCP config file: ``~/.gemini/config/mcp_config.json``."""
+    """Official global Google Antigravity CLI MCP config file: ``~/.gemini/config/mcp_config.json``."""
     return _home_dir(platform) / ".gemini" / "config" / CONFIG_FILE
+
+
+def all_config_paths(platform: str | None = None) -> list[Path]:
+    """Both Antigravity MCP config files (IDE/App + agy CLI), IDE path first."""
+    return [ide_config_path(platform), config_path(platform)]
 
 
 def agy_binary(platform: str | None = None) -> str:
@@ -89,7 +99,18 @@ def installed(platform: str | None = None) -> bool:
     if platform == "win32":
         local = _env("LOCALAPPDATA")
         local_dir = Path(local) if local else home / "AppData" / "Local"
-        return any((local_dir / sub).is_dir() for sub in ("Antigravity", Path("Programs") / "Antigravity", "agy"))
+        roaming = _env("APPDATA")
+        roaming_dir = Path(roaming) if roaming else home / "AppData" / "Roaming"
+        return any(
+            p.is_dir()
+            for p in (
+                local_dir / "Antigravity",
+                local_dir / "Programs" / "Antigravity",
+                local_dir / "agy",
+                roaming_dir / "Antigravity",
+                home / ".gemini" / "antigravity",
+            )
+        )
     return bool(shutil.which("antigravity"))
 
 
@@ -160,24 +181,48 @@ def _config_entry(data: dict, want_entry: str = "") -> dict | None:
     return servers[key] if key else None
 
 
+def _state_for(data: dict | None, clean_entry: str | None) -> str:
+    if clean_entry:
+        return classify(_config_entry(data or {}, clean_entry), clean_entry)
+    if data and _config_entry(data):
+        return "outdated"
+    return "not_connected"
+
+
 def status(node: str, entry: str | None, platform: str | None = None) -> dict:
-    """Status payload for the Google Antigravity connector card."""
+    """Status payload for the Google Antigravity connector card (IDE + agy CLI configs)."""
     platform = platform or _platform()
     _node = platform_compat.clean_os_path(node)
     clean_entry = platform_compat.clean_os_path(entry) if entry is not None else None
-    path = config_path(platform)
-    data = _read_config(path)
-    state = classify(_config_entry(data or {}, clean_entry or ""), clean_entry or "") if clean_entry else "not_connected"
-    if clean_entry is None and data and _config_entry(data):
-        state = "outdated"
+    cli_path = config_path(platform)
+    ide_path = ide_config_path(platform)
+    cli_data = _read_config(cli_path)
+    ide_data = _read_config(ide_path)
+    cli_state = _state_for(cli_data, clean_entry)
+    ide_state = _state_for(ide_data, clean_entry)
+
+    # Connected when at least one config is connected and neither existing config has an outdated/unreadable entry.
+    states = [ide_state, cli_state]
+    if "outdated" in states:
+        agg_state = "outdated"
+    elif "connected" in states:
+        agg_state = "connected"
+    else:
+        agg_state = "not_connected"
+
+    unreadable = (ide_data is None and ide_path.exists()) or (cli_data is None and cli_path.exists())
     return {
         "platform": {"darwin": "macos", "win32": "windows"}.get(platform, "linux"),
         "installed": installed(platform),
         "agy_cli": bool(agy_binary(platform)),
-        "state": state,
-        "via": "config" if state != "not_connected" else None,
-        "config_file": str(path),
-        "config_unreadable": data is None,
+        "state": agg_state,
+        "ide_state": ide_state,
+        "cli_state": cli_state,
+        "via": "config" if agg_state != "not_connected" else None,
+        "config_file": str(cli_path),
+        "ide_config_file": str(ide_path),
+        "config_files": [str(ide_path), str(cli_path)],
+        "config_unreadable": bool(unreadable),
         "available": bool(clean_entry),
         "download_url": DOWNLOAD_URL,
     }
@@ -225,3 +270,19 @@ def merge_config(path: Path, node: str, entry: str) -> dict:
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, path)
     return {"changed": True, "backup": str(backup) if backup else None, "config_file": str(path)}
+
+
+def merge_all_configs(node: str, entry: str, platform: str | None = None) -> dict:
+    """Merge ``mcpServers.opentakeoff`` into both Antigravity IDE and agy CLI config files."""
+    ide_path = ide_config_path(platform)
+    cli_path = config_path(platform)
+    res_ide = merge_config(ide_path, node, entry)
+    res_cli = merge_config(cli_path, node, entry)
+    return {
+        "changed": bool(res_ide["changed"] or res_cli["changed"]),
+        "backup": res_ide.get("backup") or res_cli.get("backup"),
+        "config_file": str(cli_path),
+        "ide_config_file": str(ide_path),
+        "config_files": [str(ide_path), str(cli_path)],
+        "results": [res_ide, res_cli],
+    }

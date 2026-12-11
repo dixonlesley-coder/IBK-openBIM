@@ -1,6 +1,6 @@
 [package]
 name = "opentakeoff-desktop"
-version = "1.4.4"
+version = "1.5.0"
 description = "IBK-openBIM desktop shell: runs the local server (OTP_LOCAL=1) and shows it in a window"
 edition = "2021"
 rust-version = "1.89"

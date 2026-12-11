@@ -186,6 +186,8 @@ pub struct Runtime {
     pub node: Option<PathBuf>,
     /// The self-contained opentakeoff-mcp server shipped with the app (`OTP_MCP_BUNDLE_DIR`), when there is one.
     pub mcp_bundle: Option<PathBuf>,
+    /// Bundled ACadSharp DWG->DXF converter (`OTP_DWG2DXF`), when present.
+    pub dwg2dxf: Option<PathBuf>,
     pub bundled: bool,
 }
 
@@ -245,7 +247,13 @@ impl Runtime {
         };
         let mcp = resources.join("mcp-server");
         let mcp_bundle = mcp.join("index.js").is_file().then_some(mcp);
-        Some(Runtime { python, backend_dir, entry, node, mcp_bundle, bundled: true })
+        let dwg_dir = resources.join("dwg2dxf");
+        let dwg2dxf = if cfg!(windows) {
+            first_existing([dwg_dir.join("dwg2dxf.exe"), dwg_dir.join("Dwg2Dxf.exe")])
+        } else {
+            first_existing([dwg_dir.join("dwg2dxf")])
+        };
+        Some(Runtime { python, backend_dir, entry, node, mcp_bundle, dwg2dxf, bundled: true })
     }
 
     /// Development: the repository checkout and a local virtualenv. The Python is, in order: `OTP_DESKTOP_PYTHON`,
@@ -261,7 +269,7 @@ impl Runtime {
             .or_else(|| first_existing(env_path("VIRTUAL_ENV").map(|v| venv_python(&v))))
             .or_else(|| first_existing([venv_python(&backend_dir.join(".venv")), venv_python(&repo_root.join(".venv"))]))
             .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
-        Some(Runtime { python, backend_dir, entry, node: env_path("OTP_NODE"), mcp_bundle: env_path("OTP_MCP_BUNDLE_DIR"), bundled: false })
+        Some(Runtime { python, backend_dir, entry, node: env_path("OTP_NODE"), mcp_bundle: env_path("OTP_MCP_BUNDLE_DIR"), dwg2dxf: env_path("OTP_DWG2DXF"), bundled: false })
     }
 
     /// Bundled when the resources hold a runtime, else the development checkout (`OTP_DESKTOP_REPO`, or the

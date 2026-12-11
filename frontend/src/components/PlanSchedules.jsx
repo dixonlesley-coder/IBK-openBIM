@@ -27,6 +27,7 @@ import { schedulesRect } from '../lib/canvasPanels.js';
 import { conditionScheduleFlags, scheduleCrossCheck } from '../lib/scheduleTakeoff.js';
 import './planSchedules.css';
 import { DoorWorkspace } from './DoorsPanel.jsx';
+import RebarSchedulePanel from './RebarSchedulePanel.jsx';
 import PaidFeatureLocked, { indexerLocked, paidFeatureOf } from './PaidFeatureLocked.jsx';
 import { useAiAccount } from '../hooks/useAiAccount.js';
 import { doorRowLink, hardwareKey, markKey } from '../lib/doorScheduleLinks.js';
@@ -353,7 +354,10 @@ const TRADE_KEY = (projectId) => `otp.schedules.trades.v2.${projectId}`;
 // With no trade of theirs among these schedules, "mine" shows every trade (tradeNote says so).
 const readTradePick = (projectId) => { try { const v = JSON.parse(localStorage.getItem(TRADE_KEY(projectId)) || 'null'); return v && ['mine', 'all', 'custom'].includes(v.mode) ? v : { mode: 'mine' }; } catch { return { mode: 'mine' }; } };
 
-export default function PlanSchedules({ projectId, index, open, onClose, onFocus, labelOf, takeoff = null, onImportRows = null, onFloatingChange = null, trades = [], sheetTitleOf = null, doorSuite = null, modelResults = null }) {
+export default function PlanSchedules({ projectId, index, open, onClose, onFocus, labelOf, takeoff = null, onImportRows = null, onFloatingChange = null, trades = [], sheetTitleOf = null, doorSuite = null, tab = undefined, onTabChange = null, activeSheetId = '', onConditionsSynced = null, modelResults = null }) {
+  const [localTab, setLocalTab] = useState('schedules');
+  const activeTab = tab ?? localTab;
+  const setActiveTab = (next) => { if (onTabChange) onTabChange(next); else setLocalTab(next); };
   const [tables, setTables] = useState([]), [error, setError] = useState(''), [loading, setLoading] = useState(false);
   // Schedules are read by the local Plan Indexer.
   const [lockDetail, setLockDetail] = useState(null);
@@ -545,7 +549,7 @@ export default function PlanSchedules({ projectId, index, open, onClose, onFocus
       onKeyDown={e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); resize(docked + (e.key === 'ArrowLeft' ? 40 : -40)); } }} title={tx("Drag to resize the schedule workspace")} />}
     <header className="ps-heading" onPointerDown={float.onHeaderPointerDown} onDoubleClick={float.onHeaderDoubleClick} data-float-handle
       title={float.floating ? tx("Drag to move · double-click to minimize · drop on the right edge to dock") : tx("Drag off the side to float")}>
-      {viewport >= 760 && <Grip />}<Icon name="takeoff" size={17} /><h2>{doorSuite?.open ? tx("Door schedules") : tx("Schedules")}</h2><span className="ps-count">{doorSuite?.open ? inTrades.length : tables.length}</span>
+      {viewport >= 760 && <Grip />}<Icon name="takeoff" size={17} /><h2>{activeTab === 'rebar' ? tx("Rebar & Structural") : (doorSuite?.open ? tx("Door schedules") : tx("Schedules"))}</h2>{activeTab !== 'rebar' && <span className="ps-count">{doorSuite?.open ? inTrades.length : tables.length}</span>}
       {/* a model takeoff's results live in Schedules too (owner 2026-12-02): back to them from the schedule tables */}
       {modelResults && <button type="button" className="cv-chip" data-testid="schedules-model-results" onClick={modelResults.open}>{modelResults.label}</button>}
       <span className="ot-menu-wrap" ref={menu.ref}>
@@ -565,7 +569,15 @@ export default function PlanSchedules({ projectId, index, open, onClose, onFocus
       {viewport >= 760 && <button type="button" className="ot-icon-btn ps-head-btn" aria-pressed={float.floating} onClick={float.toggle} aria-label={float.floating ? tx("Dock") : tx("Float")}
         title={float.floating ? tx("Dock beside the drawing") : tx("Float as a window")}><FloatIcon floating={float.floating} /></button>}
       <button type="button" className="ot-icon-btn ps-head-btn" aria-label={tx("Close schedules")} onClick={onClose}><Icon name="close" /></button></header>
-    <div className="ps-filters"><div className="ps-summary">{doorSuite?.open ? <><Tx k={"<0><1/> door / hardware schedules</0> · linked by door mark and hardware set"} c={[<strong />, visible.length]} /></> : <>{visible.length !== tables.length ? `${visible.length} of ` : ''}<Tx k={"<0><1/> schedules</0> across <2/> <3/> <4>· <5/> rows</4>"} c={[<strong />, tables.length, totals.sheets, totals.sheets === 1 ? 'sheet' : 'sheets', <span />, totals.rows]} />
+    <div className="ps-tabs" role="tablist" aria-label={tx("Schedule workspace sections")}>
+      <button type="button" role="tab" className="ps-tab" aria-selected={activeTab !== 'rebar'} onClick={() => setActiveTab('schedules')}>
+        <Icon name="takeoff" size={14} /><span>{tx("Schedules")}</span>
+      </button>
+      <button type="button" role="tab" className="ps-tab" aria-selected={activeTab === 'rebar'} onClick={() => setActiveTab('rebar')}>
+        <Icon name="layers" size={14} /><span>{tx("Rebar & Structural")}</span>
+      </button>
+    </div>
+    {activeTab !== 'rebar' && <div className="ps-filters"><div className="ps-summary">{doorSuite?.open ? <><Tx k={"<0><1/> door / hardware schedules</0> · linked by door mark and hardware set"} c={[<strong />, visible.length]} /></> : <>{visible.length !== tables.length ? `${visible.length} of ` : ''}<Tx k={"<0><1/> schedules</0> across <2/> <3/> <4>· <5/> rows</4>"} c={[<strong />, tables.length, totals.sheets, totals.sheets === 1 ? 'sheet' : 'sheets', <span />, totals.rows]} />
         {(recon || cross) && <span> · {reviewCounts.need ? tx("{{need}} row{{v1}} need a look", { need: reviewCounts.need, v1: reviewCounts.need === 1 ? '' : 's' }) : tx("nothing needs a look")}</span>}{reviewCounts.verified > 0 && <span> · {reviewCounts.verified} {" "}<Tx k={"cell<0/> verified"} c={[reviewCounts.verified === 1 ? '' : 's']} /></span>}</>}</div>
       <div className="ps-search"><Icon name="search" size={15} /><input aria-label={tx("Search schedules")} placeholder={tx("Search title, column, room or tag…")} value={query} onChange={e => setQuery(e.target.value)} /></div>
       <div className="ps-facets">
@@ -578,10 +590,11 @@ export default function PlanSchedules({ projectId, index, open, onClose, onFocus
       {notice && <div className="ps-notice" role="alert">{notice}<button type="button" className="ps-text-action" onClick={() => setNotice('')}>{tx("Dismiss")}</button></div>}
       {flagged.length > 0 && <div className="ot-sched-conflicts" role="status" data-schedule-conflicts>
         <p><Tx k={"<0>Takeoff and room schedule disagree</0> · check these rooms on the plan, then fix the condition or the schedule."} c={[<b />]} /></p>
-        {flagged.map(f => <p key={f.id}><span className="ot-sched-flag">{f.label}</span> {f.text}</p>)}</div>}</div>
-    {doorSuite?.open && !locked && <DoorWorkspace doors={doorSuite} onFocus={onFocus} onSchedule={focusDoorSchedule} numberOf={labelOf} />}
+        {flagged.map(f => <p key={f.id}><span className="ot-sched-flag">{f.label}</span> {f.text}</p>)}</div>}</div>}
+    {activeTab !== 'rebar' && doorSuite?.open && !locked && <DoorWorkspace doors={doorSuite} onFocus={onFocus} onSchedule={focusDoorSchedule} numberOf={labelOf} />}
     <div className="ps-content">
-      {locked ? <PaidFeatureLocked feature="plan_indexer" detail={lockDetail} />
+      {activeTab === 'rebar' ? <RebarSchedulePanel projectId={projectId} activeSheetId={activeSheetId} labelOf={labelOf} onConditionsSynced={onConditionsSynced} />
+        : locked ? <PaidFeatureLocked feature="plan_indexer" detail={lockDetail} />
         : error ? <div className="ps-empty" role="alert"><h3>{tx("Schedules could not be read")}</h3><p>{error}</p><button type="button" className="ot-btn" onClick={() => setRetry(n => n + 1)}>{tx("Retry schedules")}</button></div>
         : reindexing || loading || index?.state === 'indexing' || index?.state === 'stale' ? <p role="status">{reindexing ? tx("Re-indexing drawings with AI Vision… Schedules appear when indexing finishes.") : tx("Reading schedules… They appear when indexing finishes.")}</p>
         : index?.state === 'error' ? <p role="alert">{tx("Plan indexing failed. Reopen the plan set index for details.")}</p>

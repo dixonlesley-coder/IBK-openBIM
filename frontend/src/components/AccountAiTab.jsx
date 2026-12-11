@@ -318,6 +318,42 @@ function AccountCard({ isAdmin, teams }) {
   );
 }
 
+function jobLabelText(jobId, fallbackLabel) {
+  switch (jobId) {
+    case "assistant": return tx("Assistant Chat & Takeoff Agent");
+    case "plan_indexer": return tx("Plan Indexing & Schedule Extraction");
+    case "scale_read": return tx("Auto-Scale & DWG Sheet Verification");
+    case "rebar_detail": return tx("Structural Rebar & Detail Extraction");
+    case "vision_takeoff": return tx("AI Vision Takeoff");
+    case "document_extract": return tx("Specs, Price Lists & Mail Extraction");
+    case "reasoning": return tx("Estimate & Scope Reasoning");
+    default: return fallbackLabel || jobId;
+  }
+}
+
+function jobDescText(jobId, fallbackDesc) {
+  switch (jobId) {
+    case "assistant": return tx("In-app chat assistant, agentic takeoff workflows, and Q&A.");
+    case "plan_indexer": return tx("Reading drawing lists, title blocks, rooms, legends, and schedules.");
+    case "scale_read": return tx("Reading drawing scales, multi-view detail boxes, and Model-Space sheet frames.");
+    case "rebar_detail": return tx("Parsing columns, beams, tie beams, footings, slabs, bar specs, and stirrups.");
+    case "vision_takeoff": return tx("Detecting doors, windows, walls, rooms, and sheet views on plans.");
+    case "document_extract": return tx("Reading specification manuals, supplier quotes, and job-mail bid documents.");
+    case "reasoning": return tx("Normalizing scope, estimating reasoning, and bid assembly decisions.");
+    default: return fallbackDesc || "";
+  }
+}
+
+const FALLBACK_AI_JOBS = [
+  "assistant",
+  "plan_indexer",
+  "scale_read",
+  "rebar_detail",
+  "vision_takeoff",
+  "document_extract",
+  "reasoning",
+];
+
 function AiModel({ isAdmin }) {
   const a = useAccount();
   const view = useAiAccount();
@@ -325,6 +361,8 @@ function AiModel({ isAdmin }) {
   const [model, setModel] = useState("gemini-2.5-flash");
   const [customMode, setCustomMode] = useState(false);
   const [customModel, setCustomModel] = useState("");
+  const [jobModels, setJobModels] = useState({});
+  const [jobCustomMode, setJobCustomMode] = useState({});
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState({});
 
@@ -332,39 +370,93 @@ function AiModel({ isAdmin }) {
   const geminiModels = catalog.filter((m) => (m.family || (String(m.id).startsWith("claude-") ? "claude" : "gemini")) === "gemini");
   const claudeModels = catalog.filter((m) => (m.family || (String(m.id).startsWith("claude-") ? "claude" : "gemini")) === "claude");
 
-  useEffect(() => {
-    api.assistantProviderStatus().then((v) => {
-      setS(v);
-      const current = v.model || "gemini-2.5-flash";
-      const list = v.models?.length ? v.models : VERTEX_MODELS;
-      const inCatalog = list.some((m) => m.id === current);
-      if (inCatalog) {
-        setModel(current);
-        setCustomMode(false);
-      } else {
-        setModel("__custom__");
-        setCustomMode(true);
-        setCustomModel(current);
+  const syncFromStatus = useCallback((v) => {
+    setS(v);
+    const current = v.model || "gemini-2.5-flash";
+    const list = v.models?.length ? v.models : VERTEX_MODELS;
+    const knownIds = new Set(list.map((m) => m.id));
+    if (knownIds.has(current)) {
+      setModel(current);
+      setCustomMode(false);
+    } else {
+      setModel("__custom__");
+      setCustomMode(true);
+      setCustomModel(current);
+    }
+    const nextJobs = {};
+    const nextCustom = {};
+    const rawJobs = v.job_models || {};
+    for (const [jid, mval] of Object.entries(rawJobs)) {
+      if (!mval) continue;
+      nextJobs[jid] = mval;
+      if (!knownIds.has(mval)) {
+        nextCustom[jid] = true;
       }
-    }).catch((e) => setMsg({ tone: "danger", text: e.message }));
-  }, [a.state, a.profile?.source, view.signed_in, view.hosted_models]);
+    }
+    setJobModels(nextJobs);
+    setJobCustomMode(nextCustom);
+  }, []);
+
+  useEffect(() => {
+    api.assistantProviderStatus().then(syncFromStatus).catch((e) => setMsg({ tone: "danger", text: e.message }));
+  }, [a.state, a.profile?.source, view.signed_in, view.hosted_models, syncFromStatus]);
 
   const on = !!s?.configured;
   const chosenModel = customMode ? customModel.trim() : model;
+  const jobs = s?.jobs?.length
+    ? s.jobs
+    : FALLBACK_AI_JOBS.map((id) => ({ id, label: id, description: "" }));
+
+  const cleanedJobPayload = (overrides = jobModels) => {
+    const out = {};
+    for (const j of jobs) {
+      const val = String(overrides[j.id] || "").trim();
+      if (val) out[j.id] = val;
+    }
+    return out;
+  };
+
   const save = async () => {
     if (!chosenModel) return;
     setBusy(true); setMsg({});
     try {
-      const v = await api.assistantProviderConfigure({ provider: "google_vertex", model: chosenModel });
-      setS((old) => ({ ...(old || {}), ...v }));
-      setMsg({ tone: "positive", text: tx("Saved. Every AI task uses this model.") });
+      const v = await api.assistantProviderConfigure({
+        provider: "google_vertex",
+        model: chosenModel,
+        job_models: cleanedJobPayload(),
+      });
+      syncFromStatus(v);
+      const overrideCount = Object.keys(cleanedJobPayload()).length;
+      setMsg({
+        tone: "positive",
+        text: overrideCount > 0
+          ? tx("Saved default and per-job AI models.")
+          : tx("Saved. Every AI task uses this model."),
+      });
     } catch (e) { setMsg({ tone: "danger", text: e.message }); }
     setBusy(false);
   };
 
+  const resetJobs = async () => {
+    if (!chosenModel) return;
+    setBusy(true); setMsg({});
+    try {
+      const v = await api.assistantProviderConfigure({
+        provider: "google_vertex",
+        model: chosenModel,
+        job_models: {},
+      });
+      syncFromStatus(v);
+      setMsg({ tone: "positive", text: tx("Reset all jobs to use the default model.") });
+    } catch (e) { setMsg({ tone: "danger", text: e.message }); }
+    setBusy(false);
+  };
+
+  const hasOverrides = Object.values(jobModels).some((val) => String(val || "").trim().length > 0);
+
   return (
     <Section id="aa-assistant" title={tx("Gemini & Claude Model")}
-      sub={tx("The Assistant, drawing extraction and AI takeoff all run on your chosen Gemini or Claude model.")}>
+      sub={tx("Set your default Gemini or Claude model, or pick a specific model for each AI job below.")}>
       {!s ? <p className="ot-help">…</p> : !on ? (
         <p data-testid="aa-current" style={{ margin: 0 }}><b>{tx("Sign in with Google or Claude above to enable Gemini & Claude.")}</b></p>
       ) : (<>
@@ -372,7 +464,8 @@ function AiModel({ isAdmin }) {
           <Tx k={"On: <0>{{label}}</0>"} c={[<b />]} values={{ label: s.label || "Google Gemini & Claude" }} />{s.model ? <> · <code>{s.model}</code></> : null}
         </p>
         <div className="aa-row">
-          <select className="ot-input" aria-label={tx("Gemini & Claude model")}
+          <select className="ot-input" aria-label={tx("Default Gemini & Claude model")}
+            data-testid="aa-default-model"
             value={customMode ? "__custom__" : model}
             onChange={(e) => {
               const v = e.target.value;
@@ -396,10 +489,92 @@ function AiModel({ isAdmin }) {
             <input className="ot-input" type="text" placeholder="gemini-2.5-flash" aria-label={tx("Custom model ID")}
               value={customModel} onChange={(e) => setCustomModel(e.target.value)} disabled={!isAdmin} />
           )}
-          <button type="button" className="ot-btn ot-btn-primary" disabled={busy || !isAdmin || !chosenModel} onClick={save}>{tx("Use this model")}</button>
+          <button type="button" className="ot-btn ot-btn-primary" data-testid="aa-save-models"
+            disabled={busy || !isAdmin || !chosenModel} onClick={save}>{tx("Save models")}</button>
+          {hasOverrides && (
+            <button type="button" className="ot-btn" data-testid="aa-reset-job-models"
+              disabled={busy || !isAdmin} onClick={resetJobs}>{tx("Reset jobs to default")}</button>
+          )}
         </div>
-        <p className="ot-help" style={{ margin: "6px 0 0" }}>
-          {tx("Used for the Assistant, drawing extraction and AI takeoff.")}{!isAdmin ? " " + tx("Only an admin changes it.") : ""}
+        <div data-testid="aa-job-models" style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+            <strong style={{ fontSize: 13 }}>{tx("Model per job")}</strong>
+            <span className="ot-help" style={{ margin: 0 }}>{tx("Leave a job on Default to follow the main model above.")}</span>
+          </div>
+          {jobs.map((job) => {
+            const jid = job.id;
+            const isCust = !!jobCustomMode[jid];
+            const val = jobModels[jid] || "";
+            const inCatalog = catalog.some((m) => m.id === val);
+            const selVal = isCust ? "__custom__" : (!val ? "" : (inCatalog ? val : "__custom__"));
+            return (
+              <div key={jid} data-testid={`aa-job-row-${jid}`}
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "minmax(0, 1.3fr) minmax(220px, 1fr)",
+                  gap: 10,
+                  alignItems: "center",
+                  padding: "8px 10px",
+                  border: "1px solid var(--ink-faint, #e2e4e8)",
+                  borderRadius: 6,
+                }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{jobLabelText(jid, job.label)}</div>
+                  <div className="ot-help" style={{ margin: 0, fontSize: 12 }}>{jobDescText(jid, job.description)}</div>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <select
+                    className="ot-input"
+                    aria-label={jobLabelText(jid, job.label)}
+                    data-testid={`aa-job-select-${jid}`}
+                    value={selVal}
+                    disabled={!isAdmin}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (next === "__custom__") {
+                        setJobCustomMode((old) => ({ ...old, [jid]: true }));
+                      } else {
+                        setJobCustomMode((old) => ({ ...old, [jid]: false }));
+                        setJobModels((old) => {
+                          const copy = { ...old };
+                          if (!next) delete copy[jid];
+                          else copy[jid] = next;
+                          return copy;
+                        });
+                      }
+                    }}
+                  >
+                    <option value="">{tx("Use default ({{model}})", { model: chosenModel || s.model || "gemini-2.5-flash" })}</option>
+                    {geminiModels.length > 0 && (
+                      <optgroup label={tx("Google Gemini")}>
+                        {geminiModels.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+                      </optgroup>
+                    )}
+                    {claudeModels.length > 0 && (
+                      <optgroup label={tx("Anthropic Claude")}>
+                        {claudeModels.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+                      </optgroup>
+                    )}
+                    <option value="__custom__">{tx("Custom model ID…")}</option>
+                  </select>
+                  {selVal === "__custom__" && (
+                    <input
+                      className="ot-input"
+                      type="text"
+                      placeholder="gemini-2.5-pro"
+                      aria-label={tx("Custom model ID for {{job}}", { job: jobLabelText(jid, job.label) })}
+                      value={val}
+                      disabled={!isAdmin}
+                      onChange={(e) => setJobModels((old) => ({ ...old, [jid]: e.target.value }))}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <p className="ot-help" style={{ margin: "8px 0 0" }}>
+          {tx("Applies immediately after saving.")}{!isAdmin ? " " + tx("Only an admin changes it.") : ""}
         </p>
       </>)}
       <Notice tone={msg.tone || "info"} onClose={() => setMsg({})}>{msg.text}</Notice>
@@ -477,9 +652,11 @@ function CopyStep({ text, label, before, testid, primary, link }) {
   );
 }
 
-function AntigravityCard({ local, command, before, connectedNow }) {
+function AntigravityCard({ local, command, jsonConfig, before, connectedNow }) {
   const [d, setD] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyRes, setVerifyRes] = useState(null);
   const [msg, setMsg] = useState({});
   const load = () => api.antigravityStatus().then(setD).catch((e) => setD(e.status === 403 || e.status === 404 ? { refused: true } : { available: false, error: e.message }));
   useEffect(() => {
@@ -490,7 +667,7 @@ function AntigravityCard({ local, command, before, connectedNow }) {
     return () => window.removeEventListener("focus", again);
   }, [local]);   // eslint-disable-line react-hooks/exhaustive-deps
   const connect = async () => {
-    setBusy(true); setMsg({});
+    setBusy(true); setMsg({}); setVerifyRes(null);
     try {
       const r = await api.antigravityConnect();
       if (r.status) setD(r.status);
@@ -499,7 +676,7 @@ function AntigravityCard({ local, command, before, connectedNow }) {
       setMsg({
         tone: "positive",
         text: r.changed
-          ? tx("Done. Restart Google Antigravity if it's open to pick up OpenTakeoff. Your previous settings were saved next to the file.")
+          ? tx("Done. Restart Google Antigravity if it's open to pick up OpenTakeoff. Both IDE and CLI configs were synced.")
           : tx("Already connected to Google Antigravity."),
       });
     } catch (e) {
@@ -507,18 +684,42 @@ function AntigravityCard({ local, command, before, connectedNow }) {
     }
     setBusy(false);
   };
+  const verify = async () => {
+    setVerifying(true); setMsg({});
+    try {
+      const r = await api.antigravityVerify();
+      if (r.status) setD(r.status);
+      setVerifyRes(r);
+      if (r.ok) {
+        connectedNow();
+        setMsg({ tone: "positive", text: tx("Verified: Antigravity MCP server, discovery token, and config files are ready.") });
+      } else {
+        setMsg({ tone: "warning", text: tx("Some Antigravity MCP checks failed. Click Connect Antigravity or Connect again to repair.") });
+      }
+    } catch (e) {
+      setMsg({ tone: "danger", text: e.message });
+    }
+    setVerifying(false);
+  };
   const line = antigravityLine(d);
   const usable = d && !d.refused && d.available;
   const download = d?.download_url || "https://antigravity.google/download";
+  const jsonText = jsonConfig ? JSON.stringify(jsonConfig, null, 2) : "";
   return (
     <ConnectCard id="aa-antigravity" title={tx("Google Antigravity")} what={tx("Use Google Antigravity (App, IDE or agy CLI) on your plans.")}
       status={<Status tone={line.tone} testid="aa-antigravity-state">{line.text}</Status>}
       foot={usable ? (
         <>
-          <button type="button" className={d.state === "connected" ? "ot-btn" : "ot-btn ot-btn-primary"} disabled={busy}
+          <button type="button" className={d.state === "connected" ? "ot-btn" : "ot-btn ot-btn-primary"} disabled={busy || verifying}
             data-testid="aa-antigravity-connect" onClick={connect}>
             {d.state === "connected" ? tx("Connect again") : d.state === "outdated" ? tx("Update connection") : tx("Connect Antigravity")}
           </button>
+          <button type="button" className="ot-btn" disabled={busy || verifying} data-testid="aa-antigravity-verify" onClick={verify}>
+            {verifying ? tx("Checking…") : tx("Verify connection")}
+          </button>
+          {jsonText && (
+            <CopyStep text={jsonText} label={tx("Copy MCP JSON")} before={before} testid="aa-antigravity-copy-json" link />
+          )}
           {command && (
             <CopyStep text={command} label={tx("Copy agy command")} before={before} testid="aa-antigravity-copy" link />
           )}
@@ -529,6 +730,23 @@ function AntigravityCard({ local, command, before, connectedNow }) {
           )}
         </>
       ) : null}>
+      {usable && (d.ide_config_file || d.config_file) && (
+        <p className="ot-help" style={{ margin: "4px 0 0", fontSize: 11, wordBreak: "break-all" }}>
+          {tx("Config files: {{ide}} · {{cli}}", {
+            ide: d.ide_config_file || "~/.gemini/antigravity/mcp_config.json",
+            cli: d.config_file || "~/.gemini/config/mcp_config.json",
+          })}
+        </p>
+      )}
+      {verifyRes?.checks?.length > 0 && (
+        <ul data-testid="aa-antigravity-checks" style={{ margin: "6px 0 0", paddingLeft: 16, fontSize: 12 }}>
+          {verifyRes.checks.map((c) => (
+            <li key={c.id} style={{ color: c.ok ? "var(--c-positive, #157347)" : "var(--c-danger, #b02a37)" }}>
+              <strong>{c.ok ? "✓" : "✗"} {c.label}</strong>{c.detail ? `: ${c.detail}` : ""}
+            </li>
+          ))}
+        </ul>
+      )}
       <Notice tone={msg.tone || "info"} onClose={() => setMsg({})}>{msg.text}</Notice>
     </ConnectCard>
   );
@@ -631,7 +849,7 @@ export function OwnAgent() {
       <div data-testid="aa-own-agent" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <p className="ot-help" style={{ margin: 0 }}>{tx("Your AI assistant can read your plans, draft takeoffs and work on estimates here. What it draws lands as pencil for you to review, and estimate changes wait for your approval. We charge nothing for your AI subscription.")}</p>
         <div className="aa-connect">
-          <AntigravityCard local={!!s?.local} command={mine?.antigravity_cli || ""} before={ensure} connectedNow={() => setS((old) => old && ({ ...old, connected: true }))} />
+          <AntigravityCard local={!!s?.local} command={mine?.antigravity_cli || ""} jsonConfig={mine?.json_config || null} before={ensure} connectedNow={() => setS((old) => old && ({ ...old, connected: true }))} />
           <ClaudeDesktopCard local={!!s?.local} connectedNow={() => setS((old) => old && ({ ...old, connected: true }))} />
           <ChatGptCard codex={mine?.codex || ""} before={ensure} />
           <ClaudeCodeCard command={mine?.claude_code || ""} before={ensure} />

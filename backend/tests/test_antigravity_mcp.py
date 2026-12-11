@@ -170,13 +170,19 @@ def test_antigravity_agy_binary_discovery(home, monkeypatch, tmp_path):
 def test_antigravity_status_and_merge_config(home, entry):
     node = "/usr/local/bin/node"
     s0 = ag.status(node, entry, "darwin")
+    ide_path = home / ".gemini" / "antigravity" / "mcp_config.json"
+    cli_path = home / ".gemini" / "config" / "mcp_config.json"
     assert s0 == {
         "platform": "macos",
         "installed": False,
         "agy_cli": False,
         "state": "not_connected",
+        "ide_state": "not_connected",
+        "cli_state": "not_connected",
         "via": None,
-        "config_file": str(home / ".gemini" / "config" / "mcp_config.json"),
+        "config_file": str(cli_path),
+        "ide_config_file": str(ide_path),
+        "config_files": [str(ide_path), str(cli_path)],
         "config_unreadable": False,
         "available": True,
         "download_url": "https://antigravity.google/download",
@@ -202,6 +208,14 @@ def test_antigravity_status_and_merge_config(home, entry):
     assert data["mcpServers"]["fetch"] == other
     assert data["mcpServers"]["opentakeoff"] == {"command": node, "args": [entry]}
     assert ag.status(node, entry, "darwin")["state"] == "connected"
+    assert ag.status(node, entry, "darwin")["cli_state"] == "connected"
+
+    # Merge all syncs both IDE (~/.gemini/antigravity/mcp_config.json) and CLI (~/.gemini/config/mcp_config.json)
+    all_res = ag.merge_all_configs(node, entry, "darwin")
+    assert all_res["changed"] is True
+    assert json.loads(ide_path.read_text())["mcpServers"]["opentakeoff"] == {"command": node, "args": [entry]}
+    st_both = ag.status(node, entry, "darwin")
+    assert st_both["ide_state"] == "connected" and st_both["cli_state"] == "connected"
 
     # Idempotent
     again = ag.merge_config(path, node, entry)
@@ -243,11 +257,15 @@ def test_mcp_api_install_info_includes_antigravity_and_cleans_verbatim_paths(ws,
 def test_antigravity_routes_connect_and_guard(ws, monkeypatch, home, entry):
     # Hosted mode refuses
     monkeypatch.delenv("OTP_LOCAL", raising=False)
-    for r in (ws.get("/api/mcp/connect/antigravity"), ws.post("/api/mcp/connect/antigravity", json={})):
+    for r in (
+        ws.get("/api/mcp/connect/antigravity"),
+        ws.post("/api/mcp/connect/antigravity", json={}),
+        ws.post("/api/mcp/connect/antigravity/verify", json={}),
+    ):
         assert r.status_code == 403 and r.json()["detail"]["code"] == "desktop_only"
 
     monkeypatch.setenv("OTP_LOCAL", "1")
-    # Default allow_uninstalled=True writes ~/.gemini/config/mcp_config.json even when installed is False
+    # Default allow_uninstalled=True writes configs even when installed is False
     s = ws.get("/api/mcp/connect/antigravity").json()
     assert s["installed"] is False and s["state"] == "not_connected"
 
@@ -256,7 +274,7 @@ def test_antigravity_routes_connect_and_guard(ws, monkeypatch, home, entry):
     assert missing.status_code == 409 and missing.json()["detail"]["code"] == "antigravity_missing"
     assert missing.json()["detail"]["download_url"] == "https://antigravity.google/download"
 
-    # 1-click connect succeeds and mints discovery token
+    # 1-click connect succeeds, mints discovery token, and syncs BOTH IDE and CLI configs
     r = ws.post("/api/mcp/connect/antigravity", json={})
     assert r.status_code == 200, r.text
     body = r.json()
@@ -265,12 +283,22 @@ def test_antigravity_routes_connect_and_guard(ws, monkeypatch, home, entry):
     assert body["restart_needed"] is True
     assert body["changed"] is True
     assert body["status"]["state"] == "connected"
+    assert body["status"]["ide_state"] == "connected"
+    assert body["status"]["cli_state"] == "connected"
     assert body["status"]["via"] == "config"
-    cfg = ag.config_path("darwin")
-    assert json.loads(cfg.read_text()) == {
-        "mcpServers": {"opentakeoff": {"command": "/opt/node/bin/node", "args": [entry]}}
-    }
+    for cfg in (ag.ide_config_path("darwin"), ag.config_path("darwin")):
+        assert json.loads(cfg.read_text()) == {
+            "mcpServers": {"opentakeoff": {"command": "/opt/node/bin/node", "args": [entry]}}
+        }
     assert json.loads(mcp_api.discovery_path().read_text())["agent_token"]
+
+    # /verify confirms discovery token + both config files + entry (note: node path check mocked to exist)
+    monkeypatch.setattr(mcp_api, "_desktop_node", lambda: entry)  # any existing file works for node_ok check
+    vr = ws.post("/api/mcp/connect/antigravity/verify", json={})
+    assert vr.status_code == 200, vr.text
+    vb = vr.json()
+    assert vb["ok"] is True
+    assert all(c["ok"] for c in vb["checks"])
 
 
 def test_antigravity_route_refuses_agent_token(ws, monkeypatch):

@@ -50,13 +50,13 @@ def hosted_enabled() -> bool:
 
 
 def reason_model() -> str:
-    from agent_runtime.provider_settings import selection
-    return selection()["model"]
+    from agent_runtime.provider_settings import model_for
+    return model_for("reasoning")
 
 
 def extract_model() -> str:
-    from agent_runtime.provider_settings import selection
-    return selection()["model"]
+    from agent_runtime.provider_settings import model_for
+    return model_for("document_extract")
 
 
 OPENROUTER_MODELS: tuple[str, ...] = ()
@@ -75,8 +75,8 @@ def is_openrouter(model: str) -> bool:
 
 
 def assistant_model() -> str:
-    from agent_runtime.provider_settings import selection
-    return selection()["model"]
+    from agent_runtime.provider_settings import model_for
+    return model_for("assistant")
 
 
 def step_up(model: str) -> str | None:
@@ -111,28 +111,66 @@ def is_configured() -> bool:
     return hosted_enabled()
 
 
-def get_client() -> Optional[Any]:
+def _looks_claude_cli_model(model: str) -> bool:
+    low = str(model or "").strip().lower()
+    return low in ("sonnet", "opus", "haiku") or (low.startswith("claude-") and "@" not in low)
+
+
+def _looks_agy_cli_model(model: str) -> bool:
+    low = str(model or "").strip().lower()
+    return low in ("agy-default", "auto", "default") or low.startswith(("agy-", "gemini-"))
+
+
+def get_client(model: str | None = None, *, job: str | None = None) -> Optional[Any]:
     """The model client for this process; None when no AI credential is available."""
     if not hosted_enabled():
         return None
     import google_ai_account
-    from agent_runtime.provider_settings import selection
+    from agent_runtime.provider_settings import model_for, selection
+
     src = google_ai_account.session_source()
-    model = selection()["model"]
-    if src == "claude_cli":
+    chosen_model = str(model or (model_for(job) if job else selection()["model"])).strip()
+
+    if src in ("claude_cli", "antigravity_cli"):
+        tools: dict[str, dict] = {}
+        try:
+            import cli_auth_bridge
+            tools = cli_auth_bridge.detect_cli_tools() or {}
+        except Exception:  # noqa: BLE001
+            tools = {}
+        if src == "antigravity_cli" and _looks_claude_cli_model(chosen_model) and (tools.get("claude") or {}).get("signed_in"):
+            from agent_runtime.cli_provider import CliProviderClient
+            return CliProviderClient(backend="claude", model=chosen_model)
+        if src == "claude_cli" and _looks_agy_cli_model(chosen_model) and (tools.get("agy") or {}).get("signed_in"):
+            from agent_runtime.cli_provider import CliProviderClient
+            return CliProviderClient(backend="antigravity", model=chosen_model)
+        if src == "claude_cli":
+            from agent_runtime.cli_provider import CliProviderClient
+            return CliProviderClient(backend="claude", model=chosen_model)
         from agent_runtime.cli_provider import CliProviderClient
-        return CliProviderClient(backend="claude", model=model)
-    if src == "antigravity_cli":
-        from agent_runtime.cli_provider import CliProviderClient
-        return CliProviderClient(backend="antigravity", model=model)
+        return CliProviderClient(backend="antigravity", model=chosen_model)
+
     from agent_runtime.vertex_provider import VertexAIClient
     return VertexAIClient(
-        model=model,
+        model=chosen_model,
         project_id_source=lambda: google_ai_account.get_config()["project_id"],
         location_source=lambda: google_ai_account.get_config()["location"],
         token_source=google_ai_account.access_token,
         on_token_expired=google_ai_account.refresh_access_token,
     )
+
+
+def client_for(model: str | None = None, *, job: str | None = None) -> Optional[Any]:
+    """Call get_client(model=..., job=...) when unpatched, or get_client() when tests monkeypatch a 0-arg lambda."""
+    import inspect
+    fn = get_client
+    try:
+        sig = inspect.signature(fn)
+        if "model" in sig.parameters:
+            return fn(model=model, job=job) if "job" in sig.parameters else fn(model=model)
+    except (ValueError, TypeError):
+        pass
+    return fn()
 
 
 MODEL_READ_TIMEOUT_S = float(os.environ.get("OTP_MODEL_READ_TIMEOUT_S") or 180)

@@ -135,6 +135,11 @@ jobs:
         with:
           node-version-file: .nvmrc
       - uses: astral-sh/setup-uv@v6.8.0
+      - name: Setup .NET 8 SDK (Windows DWG converter)
+        if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
       - name: Tauri CLI
         run: npm install -g @tauri-apps/cli@2
 

@@ -121,7 +121,7 @@ function FirstProject({ onFiles, first, onImport }) {
       action={<Link to="/projects/new" className="ot-btn ot-btn-primary" data-tour="new-project">{tx("New project")}<Icon name="plus" size={16} /></Link>}
       onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
       onDrop={(e) => { e.preventDefault(); e.stopPropagation(); setOver(false); onFiles(e.dataTransfer.files); }}>
-      <input ref={inputRef} type="file" accept="application/pdf,application/zip,.zip,.pdf,.dxf,.png,.jpg,.jpeg,.otk" multiple hidden onChange={(e) => { onFiles(e.target.files ? [...e.target.files] : []); e.target.value = ""; }} />
+      <input ref={inputRef} type="file" accept="application/pdf,application/zip,.zip,.pdf,.dwg,.dxf,.png,.jpg,.jpeg,.otk" multiple hidden onChange={(e) => { onFiles(e.target.files ? [...e.target.files] : []); e.target.value = ""; }} />
     </SetEmpty>
   );
 }

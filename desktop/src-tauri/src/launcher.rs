@@ -173,6 +173,9 @@ impl LaunchSpec {
             // Settings → Connect your own AI agent offers `node <this>/index.js`; it updates with the app.
             env.push(("OTP_MCP_BUNDLE_DIR".into(), mcp.clone().into_os_string()));
         }
+        if let Some(dwg) = &self.runtime.dwg2dxf {
+            env.push(("OTP_DWG2DXF".into(), dwg.clone().into_os_string()));
+        }
         if self.runtime.bundled {
             env.push(("PYTHONNOUSERSITE".into(), "1".into()));
         }
@@ -576,7 +579,7 @@ mod tests {
         let entry = dir.join("entry.py");
         fs::write(&entry, script).unwrap();
         let python = std::env::var_os("OTP_DESKTOP_PYTHON").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
-        let runtime = Runtime { python, backend_dir: dir.to_path_buf(), entry, node: None, mcp_bundle: None, bundled: false };
+        let runtime = Runtime { python, backend_dir: dir.to_path_buf(), entry, node: None, mcp_bundle: None, dwg2dxf: None, bundled: false };
         let secrets = crate::secrets::ensure(&crate::secrets::MemoryStore::default()).unwrap();
         let mut spec = LaunchSpec::new(runtime, &paths, secrets);
         spec.port_timeout = Duration::from_secs(20);

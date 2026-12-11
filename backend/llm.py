@@ -29,13 +29,13 @@ NO_AI_MESSAGE = claude.no_ai_message()
 
 def route(task: Task) -> tuple[str, str]:
     """Return (provider, model_id) for a task kind."""
-    from agent_runtime.provider_settings import selection
-    return "google_vertex", selection()["model"]
+    from agent_runtime.provider_settings import model_for
+    return "google_vertex", model_for(task.value)
 
 
-def assistant_client():
+def assistant_client(model: str | None = None):
     """The Assistant's model client (claude.get_client), or None when signed out."""
-    return claude.get_client()
+    return claude.get_client(model=model, job="assistant") if (model is not None) else claude.get_client()
 
 
 def model_vision_map() -> dict[str, bool]:
@@ -49,6 +49,20 @@ def model_vision_map() -> dict[str, bool]:
 
 def assistant_configured() -> bool:
     return claude.is_configured()
+
+
+def _client_for(task: Task, model: str | None):
+    import inspect
+    if task == Task.ASSISTANT and model is None:
+        return assistant_client()
+    fn = claude.get_client
+    try:
+        sig = inspect.signature(fn)
+        if "model" in sig.parameters:
+            return fn(model=model)
+    except (ValueError, TypeError):
+        pass
+    return fn()
 
 
 def complete(
@@ -67,11 +81,12 @@ def complete(
 ) -> Any:
     """Run a completion for ``task`` and return the provider response object."""
     provider, model = route(task)
-    model = _model or model
+    chosen_model = _model or model
     kind = log_kind or task.value
 
     if provider in ("anthropic", "google_vertex"):
-        client = assistant_client() if task == Task.ASSISTANT else claude.get_client()
+        client = _client_for(task, chosen_model if _model is not None else model)
+        model = chosen_model
         if client is None:
             raise RuntimeError(claude.no_ai_message())
         kwargs: dict[str, Any] = {

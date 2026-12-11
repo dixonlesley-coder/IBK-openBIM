@@ -3,9 +3,11 @@
   <!-- DWG -> DXF for sidecar/cad_to_pdf.py (goal VECTOR_READER.md R3). ACadSharp and .NET are MIT-licensed. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <AssemblyName>dwg2dxf</AssemblyName>
     <TargetFramework>net8.0</TargetFramework>
-    <RuntimeIdentifiers>linux-x64;linux-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifiers>linux-x64;linux-arm64;win-x64</RuntimeIdentifiers>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode>false</RestoreLockedMode>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <RuntimeFrameworkVersion>8.0.31</RuntimeFrameworkVersion>

@@ -884,6 +884,8 @@ from ledger_api import router as _ledger_router  # noqa: E402
 app.include_router(_ledger_router)
 from estimating_exports_api import router as _estimating_exports_router
 app.include_router(_estimating_exports_router)
+from rebar_api import router as _rebar_router  # noqa: E402
+app.include_router(_rebar_router)
 # The bid to the GC by email, and purchase orders to vendors (outbound_docs.py, purchase_orders.py).
 from purchasing_api import router as _purchasing_router  # noqa: E402
 app.include_router(_purchasing_router)
@@ -2339,15 +2341,61 @@ def _record_dwg_attempt(report: dict) -> None:
         log.warning("DWG attempt metrics could not be recorded")
 
 
-def _cad_to_pdf(data: bytes) -> tuple[bytes, dict]:
+def _vision_detect_dwg_frames(pdf_bytes: bytes, report: dict) -> list[list[float]] | None:
+    """When Model Space has >= 2 unframed sheets arranged in a wide strip, ask AI Vision for frame boxes."""
+    sheets = report.get("sheets") or []
+    if len(sheets) != 1:
+        return None
+    sh = sheets[0]
+    w_in = float(sh.get("width_in") or 0)
+    h_in = float(sh.get("height_in") or 0)
+    if w_in <= 0 or h_in <= 0:
+        return None
+    aspect = max(w_in, h_in) / min(w_in, h_in)
+    if aspect < 2.25 and int(sh.get("text_lines") or 0) < 250:
+        return None
+    try:
+        import ai_features
+        import pdfdoc
+        if not ai_features.vision_available():
+            return None
+        png = pdfdoc.render_png(pdf_bytes, page=1, scale=max(0.5, min(1.5, 1600.0 / max(w_in * 72.0, h_in * 72.0, 1.0))))
+        ans = ai_features.vision_json(
+            "dwg_frames",
+            png,
+            "image/png",
+            (
+                "This image is a full AutoCAD Model Space dump. Does it contain 2 or more separate drawing sheets / "
+                "plans arranged side by side? If YES, return ONLY JSON {\"sheets\": [{\"bbox\": [x0, y0, x1, y1]}]} "
+                "with normalized top-left [0..1] bounding boxes covering each separate sheet in reading order. "
+                "If it is just 1 single drawing sheet, return {\"sheets\": []}."
+            ),
+            max_tokens=1024,
+        )
+        rows = ans.get("sheets") if isinstance(ans, dict) else None
+        if isinstance(rows, list) and len(rows) >= 2:
+            boxes = []
+            for row in rows:
+                b = row.get("bbox") if isinstance(row, dict) else None
+                if isinstance(b, list) and len(b) == 4:
+                    vals = [max(0.0, min(1.0, float(v))) for v in b]
+                    if vals[2] > vals[0] + 0.02 and vals[3] > vals[1] + 0.02:
+                        boxes.append(vals)
+            if len(boxes) >= 2:
+                return boxes
+    except Exception:  # noqa: BLE001 - optional Vision frame fallback never blocks CAD upload
+        log.debug("vision dwg frame detection skipped", exc_info=True)
+    return None
+
+
+def _cad_to_pdf(data: bytes, *, explicit_frames: list[list[float]] | None = None) -> tuple[bytes, dict]:
     """A DXF drawing → (vector PDF bytes, report). cad_to_pdf.py (ezdxf) draws
-    each paper-space layout as a sheet, every CAD text entity as LIVE text and
-    every CAD layer as a PDF layer of the same name, so the canvas, the text
-    search and every vector reader read it like any CAD-exported PDF. Runs in
-    a child process with a time, memory and path-count limit: a malformed or
-    enormous drawing costs one refusal, never the server. BLOCKING: async callers
-    run it in a thread (see _store_plan_file's call sites). Raises ValueError
-    with the reason."""
+    each paper-space layout (or detected Model-Space frame) as one sheet, every
+    CAD text entity as LIVE text and every CAD layer as a PDF layer of the same
+    name, so the canvas, the text search and every vector reader read it like
+    any CAD-exported PDF. Runs in a child process with a time, memory and
+    path-count limit: a malformed or enormous drawing costs one refusal, never
+    the server. BLOCKING: async callers run it in a thread."""
     import sys
     import tempfile
 
@@ -2355,11 +2403,24 @@ def _cad_to_pdf(data: bytes) -> tuple[bytes, dict]:
         raise ValueError(f"the drawing is too large ({len(data) // (1024 * 1024)} MB; the limit is "
                          f"{_CAD_MAX_BYTES // (1024 * 1024)} MB) — export it as PDF or purge unused blocks")
     with tempfile.TemporaryDirectory(prefix="otp-cad-") as td:
-        src, dst = Path(td) / "in.dxf", Path(td) / "out.pdf"
+        src, dst, meta_p = Path(td) / "in.dxf", Path(td) / "out.pdf", Path(td) / "meta.json"
+        cmd = [
+            sys.executable,
+            str(Path(__file__).with_name("cad_to_pdf.py")),
+            str(src),
+            str(dst),
+            "--meta",
+            str(meta_p),
+            "--max-paths",
+            str(_CAD_MAX_PATHS),
+        ]
+        if explicit_frames:
+            frames_p = Path(td) / "frames.json"
+            frames_p.write_text(json.dumps(explicit_frames), encoding="utf-8")
+            cmd.extend(["--frames-json", str(frames_p)])
         src.write_bytes(data)
         try:
-            r = subprocess.run([sys.executable, str(Path(__file__).with_name("cad_to_pdf.py")), str(src), str(dst),
-                                "--max-paths", str(_CAD_MAX_PATHS)],
+            r = subprocess.run(cmd,
                                capture_output=True, timeout=_CAD_TIMEOUT_S, text=True,
                                preexec_fn=_cad_child_limits if os.name == "posix" else None)
         except subprocess.TimeoutExpired:
@@ -2377,12 +2438,18 @@ def _cad_to_pdf(data: bytes) -> tuple[bytes, dict]:
             raise ValueError(report.get("error") or "the drawing could not be read")
         if not report.get("sheets"):
             raise ValueError("the drawing has no sheet with anything drawn on it")
-        return dst.read_bytes(), report
+        pdf_bytes = dst.read_bytes()
+        if meta_p.is_file():
+            try:
+                report["_cad_meta"] = json.loads(meta_p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        return pdf_bytes, report
 
 
 def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: bytes,
                preexisting: frozenset = frozenset(), skipped: list | None = None) -> bool:
-    """Save one DXF drawing as a vector PDF (one page per sheet). Same dedup
+    """Save one DWG/DXF drawing as a vector PDF (one page per sheet). Same dedup
     and naming rules as _store_image: dedup on the ORIGINAL bytes (the drawn
     PDF is not byte-stable), A101.dxf → A101.pdf, a collision with a
     preexisting name links the entry as a revision."""
@@ -2404,6 +2471,7 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
     dwg_recorded = False
     try:
         dwg_report = None
+        src_dxf = data
         if ext == ".dwg":
             from reading.settings import SETTINGS
             from reading.cad import dwg_to_dxf
@@ -2416,19 +2484,25 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
             dxf_bytes, dwg_report = dwg_to_dxf(data)
             dwg_report["ms"] = round((time.monotonic() - dwg_started) * 1000)
             _record_dwg_attempt(dwg_report)
-            dwg_recorded=True
+            dwg_recorded = True
+            src_dxf = dxf_bytes
             pdf_bytes, report = _cad_to_pdf(dxf_bytes)
             if mode == "shadow":
                 raise ValueError("DWG shadow conversion succeeded; export it from AutoCAD as DXF or PDF until enabled")
         else:
             pdf_bytes, report = _cad_to_pdf(data)
+        if report.get("split_mode") == "model_single":
+            v_frames = _vision_detect_dwg_frames(pdf_bytes, report)
+            if v_frames:
+                pdf_bytes, report = _cad_to_pdf(src_dxf, explicit_frames=v_frames)
     except ValueError as e:
         if dwg_started is not None and not dwg_recorded:
-            _record_dwg_attempt({"ms":round((time.monotonic()-dwg_started)*1000),"failed":True})
+            _record_dwg_attempt({"ms": round((time.monotonic() - dwg_started) * 1000), "failed": True})
         log.warning("upload: could not draw CAD file %r — %s", safe, e)
         if skipped is not None:
             skipped.append({"name": safe, "reason": str(e)})
         return False
+    cad_meta = report.pop("_cad_meta", None)
     stem = safe[: -len(ext)]
     orig = f"{stem}.pdf"
     name = orig
@@ -2438,6 +2512,12 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
             i += 1
         name = f"{stem}-{i}.pdf"
     _write_source(source_dir / name, pdf_bytes)
+    if isinstance(cad_meta, dict):
+        try:
+            meta_bytes = json.dumps(cad_meta, ensure_ascii=False).encode("utf-8")
+            _write_source(source_dir / f"{Path(name).stem}.cad_meta.json", meta_bytes)
+        except Exception:  # noqa: BLE001
+            log.debug("upload: skipped writing .cad_meta.json for %r", name, exc_info=True)
     sheets = report.get("sheets") or []
     entry = {
         "name": name, "bytes": len(pdf_bytes),
@@ -2448,6 +2528,7 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
         # what the drawing held, for the audit trail: its layouts (one page
         # each, in tab order) and how much text came through as live text
         "cad": {"layouts": [str(sh.get("layout", "")) for sh in sheets],
+                "split_mode": report.get("split_mode") or "paper_space",
                 "text_lines": sum(int(sh.get("text_lines") or 0) for sh in sheets),
                 "pictures_not_drawn": sum(int(sh.get("pictures") or 0) for sh in sheets)},
     }
@@ -5047,12 +5128,12 @@ def _stamp_scale_origins(body: dict, prior: dict, user: dict) -> None:
             continue
         p = prior_by.get(s["sheet_id"])
         if p and "units_per_px" not in s and p.get("units_per_px") \
-                and isinstance(p.get("scale_origin"), dict) and p["scale_origin"].get("via") in ("auto_printed", "auto_vision"):
+                and isinstance(p.get("scale_origin"), dict) and p["scale_origin"].get("via") in ("auto_printed", "auto_vision", "auto_cad", "auto_cad_vision"):
             # preserve server auto-set scales if the canvas sends an autosave before adopting the reload
             s["units_per_px"] = p["units_per_px"]
             s["scale_origin"] = p["scale_origin"]
         if p and "calibration_regions" not in s and p.get("calibration_regions") \
-                and isinstance(p.get("scale_origin"), dict) and p["scale_origin"].get("via") in ("auto_printed", "auto_vision"):
+                and isinstance(p.get("scale_origin"), dict) and p["scale_origin"].get("via") in ("auto_printed", "auto_vision", "auto_cad", "auto_cad_vision"):
             # the views "Confirm all printed scales" just boxed: a canvas that saves before it has loaded them sends no
             # regions at all (removing them sends an empty list), so they stay with the sheet's scale
             s["calibration_regions"] = p["calibration_regions"]
@@ -20275,8 +20356,9 @@ async def read_scale(project_id: str, request: Request,
         raise HTTPException(status_code=400, detail="labels required")
 
     import ai_log
-    client = claude.get_client()
-    scale_model = claude.extract_model()
+    from agent_runtime import provider_settings
+    scale_model = provider_settings.model_for("scale_read")
+    client = claude.client_for(model=scale_model, job="scale_read")
     with ai_log.timed_call(model=scale_model, kind="scale_read", project_id=project_id) as _b:
         _b["resp"] = client.messages.create(
             model=scale_model, max_tokens=100,
@@ -20447,9 +20529,10 @@ def _ai_scale_offer(project_id: str, sheet_id: str) -> dict | None:
     except (FileNotFoundError, IndexError, ValueError, OSError):
         return None
     import ai_log
+    from agent_runtime import provider_settings
     try:
-        client = claude.get_client()
-        model = claude.extract_model()
+        model = provider_settings.model_for("scale_read")
+        client = claude.client_for(model=model, job="scale_read")
         content = [{"type": "image", "source": {"type": "base64", "media_type": "image/png",
                                                  "data": base64.b64encode(b).decode()}} for b in images]
         content.append({"type": "text", "text": (

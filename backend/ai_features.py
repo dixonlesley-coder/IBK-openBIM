@@ -173,16 +173,27 @@ def require(feature: str) -> None:
 
 def require_ai_client(feature: str) -> tuple[Any, str]:
     """Return ``(client, model)`` for ``feature``, or raise AiSignInRequired if signed out."""
+    import inspect
     import claude
     from agent_runtime import provider_settings
 
-    client = claude.get_client()
-    if client is None:
-        raise AiSignInRequired(claude.no_ai_message(), feature=feature)
+    job = provider_settings.job_for_feature(feature)
     try:
-        model = str(provider_settings.selection().get("model") or "")
+        model = str(provider_settings.model_for(job) or "")
     except Exception:  # noqa: BLE001
         model = ""
+    fn = claude.get_client
+    client = None
+    try:
+        sig = inspect.signature(fn)
+        if "model" in sig.parameters:
+            client = fn(model=model or None, job=job)
+        else:
+            client = fn()
+    except (ValueError, TypeError):
+        client = fn()
+    if client is None:
+        raise AiSignInRequired(claude.no_ai_message(), feature=feature)
     if not model:
         model = str(getattr(client, "model", "") or claude.extract_model())
     return client, model
