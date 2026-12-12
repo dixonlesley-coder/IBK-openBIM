@@ -595,6 +595,101 @@ TOOLS: list[dict[str, Any]] = [
         "kind": "binary",
         "timeout": 90.0,
     },
+
+    # ── 23-26: Unified 3D BIM Pipeline Tools ────────────────────────────────
+    {
+        "name": "bim_detect_levels",
+        "description": (
+            "Automatically detect building floor levels, elevations (±0.00 ground datum), "
+            "floor-to-floor heights, and sheet-to-floor mappings from section/elevation drawings, "
+            "plan markings, and structural schedules. Preserves manual floor edits unless force=true."
+        ),
+        "input_schema": _obj({
+            "force": {
+                "type": "boolean",
+                "description": "re-detect floors even when manual edits exist (default false)",
+            },
+        }),
+        "method": "POST",
+        "path": "/api/projects/{project_id}/bim/detect-levels",
+        "body": ("force",),
+        "kind": "write",
+        "timeout": 60.0,
+    },
+    {
+        "name": "bim_align_sheets",
+        "description": (
+            "Detect structural column grids across scaled plan sheets, build the canonical project "
+            "grid lattice (anchored at Grid A-1 = (0,0)), and compute multi-sheet X/Y world-meter "
+            "alignments. Preserves manual alignments unless force=true."
+        ),
+        "input_schema": _obj({
+            "force": {
+                "type": "boolean",
+                "description": "re-align sheets even when manual alignments exist (default false)",
+            },
+        }),
+        "method": "POST",
+        "path": "/api/projects/{project_id}/bim/align-sheets",
+        "body": ("force",),
+        "kind": "write",
+        "timeout": 60.0,
+    },
+    {
+        "name": "bim_build_3d",
+        "description": (
+            "Run the 1-click 2D CAD/PDF -> 3D BIM builder across Architectural (walls with door/window "
+            "openings, slabs), Structural (rebar-linked columns, beams, tie beams, footings, slabs), "
+            "and MEP (runs, risers, devices, engineering solve), syncing ifc/obstacles.json and "
+            "running 3D clash detection. Preserves manual and reviewed elements."
+        ),
+        "input_schema": _obj({
+            "disciplines": {
+                "type": "array",
+                "items": {"type": "string", "enum": ["architectural", "structural", "mep"]},
+                "description": "disciplines to build (default ['architectural', 'structural', 'mep'])",
+            },
+            "sheet_ids": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 200},
+                "description": "optional subset of sheet_ids to process",
+            },
+            "force_levels": {
+                "type": "boolean",
+                "description": "force re-detection of building levels (default false)",
+            },
+            "force_align": {
+                "type": "boolean",
+                "description": "force re-alignment of sheets by structural grids (default false)",
+            },
+        }),
+        "method": "POST",
+        "path": "/api/projects/{project_id}/bim/build",
+        "body": ("disciplines", "sheet_ids", "force_levels", "force_align"),
+        "kind": "pencil",
+        "timeout": 120.0,
+    },
+    {
+        "name": "bim_export_unified_ifc",
+        "description": (
+            "Export the unified multi-discipline IFC4 BIM model containing Architectural "
+            "(IfcWall + IfcOpeningElement + IfcDoor/IfcWindow, IfcSlab), Structural "
+            "(IfcColumn, IfcBeam, IfcFooting, IfcSlab with Pset_IBK_StructuralRebar), "
+            "IfcGrid structural axes, and engineered MEP (IfcDistributionSystem + Pset_iSystem_*)."
+        ),
+        "input_schema": _obj({
+            "disciplines": {
+                "type": "string",
+                "maxLength": 80,
+                "description": "comma-separated disciplines to export (default 'architectural,structural,mep')",
+            },
+        }),
+        "method": "GET",
+        "path": "/api/projects/{project_id}/bim/ifc/export",
+        "query": {"disciplines": "disciplines"},
+        "kind": "binary",
+        "timeout": 90.0,
+    },
 ]
 
 

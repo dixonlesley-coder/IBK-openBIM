@@ -2833,7 +2833,7 @@
   },
   {
    "available": true,
-   "description": "Run the floor model on ONE floor or finish plan sheet: it finds every floor room and outlines it on the wall faces, with door openings sealed (multimodal vision or local vector fallback). A page already run returns at once; a dense sheet may return a job_id; check it with floor_model_status. The sheet must be open on the canvas with its scale set AND confirmed. Use on plan sheets only: an RCP, elevation, enlarged plan or detail sheet gets no floor. Nothing is proposed by this call. If the floor model cannot run, it answers at once with fallback_reason and no rooms: tell the person in one line and trace the rooms from the wall lines (takeoff_method floor).",
+   "description": "Run the floor model on ONE floor or finish plan sheet: it finds every floor room and outlines it on the wall faces, with door openings sealed. A page already run returns at once; a new dense sheet can take several minutes, so it returns a job_id at once; check it with floor_model_status. The sheet must be open on the canvas with its scale set AND confirmed (an unconfirmed scale is refused before any credits are used). Use on plan sheets only: an RCP, elevation, enlarged plan or detail sheet gets no floor. Nothing is proposed by this call. If the floor model cannot run (not set up, out of credits, busy, failed) it answers at once with fallback_reason and no rooms: tell the person in one line and trace the rooms from the wall lines (takeoff_method floor).",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
@@ -3570,7 +3570,7 @@
   },
   {
    "available": true,
-   "description": "Built-in AI door detector on ONE plan sheet (powered by your Google Gemini or Claude sign-in, with local vector detection fallback). Finds swing doors, cased openings and some sliding/bifold/overhead doors from the page image, including scanned sheets, and places each as a pencil count suggestion under DR-CHECK labelled 'check'. Needs the sheet's scale. Use it to count doors when takeoff(doors) is unavailable or to catch doors with no tag; then look at an overlay and have the person accept or delete each.",
+   "description": "Run the AI door detector on ONE plan sheet (no Plan Indexer needed). Finds swing doors, cased openings and some sliding/bifold/overhead doors from the page image, including scanned sheets, and places each as a pencil count suggestion under DR-CHECK labelled 'check'. Needs the sheet's scale. Use it to count doors when takeoff(doors) is unavailable or to catch doors with no tag; then look at an overlay and have the person accept or delete each.",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
@@ -9478,7 +9478,7 @@
   },
   {
    "available": true,
-   "description": "Keep an attached company file as a reference document when some or all of it has no place in the library (customer markup rules, warranty terms, a union agreement, a supplier contract). what: what the data is; why: what setting is missing. Records locally what had no home (filename and your description, never the contents). Say plainly to the person what was imported and what was only kept.",
+   "description": "Keep an attached company file as a reference document when some or all of it has no place in the library (customer markup rules, warranty terms, a union agreement, a supplier contract). what: what the data is; why: what setting is missing. Records in the workspace intake log what had no home (filename and your description, never the contents). Say plainly to the person what was imported and what was only kept.",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
@@ -11930,7 +11930,124 @@
    "source": "app",
    "stage": "handoff",
    "suite": null
+  },
+  {
+   "available": true,
+   "description": "Automatically detect building floor levels, elevations (\u00b10.00 ground datum), floor-to-floor heights, and sheet-to-floor mappings from section/elevation drawings, plan markings, and structural schedules. Preserves manual floor edits unless force=true.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "force": {
+      "description": "re-detect floors even when manual edits exist (default false)",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "bim_detect_levels",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Detect structural column grids across scaled plan sheets, build the canonical project grid lattice (anchored at Grid A-1 = (0,0)), and compute multi-sheet X/Y world-meter alignments. Preserves manual alignments unless force=true.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "force": {
+      "description": "re-align sheets even when manual alignments exist (default false)",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "bim_align_sheets",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Run the 1-click 2D CAD/PDF -> 3D BIM builder across Architectural (walls with door/window openings, slabs), Structural (rebar-linked columns, beams, tie beams, footings, slabs), and MEP (runs, risers, devices, engineering solve), syncing ifc/obstacles.json and running 3D clash detection. Preserves manual and reviewed elements.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "disciplines": {
+      "description": "disciplines to build (default ['architectural', 'structural', 'mep'])",
+      "items": {
+       "enum": [
+        "architectural",
+        "structural",
+        "mep"
+       ],
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "force_align": {
+      "description": "force re-alignment of sheets by structural grids (default false)",
+      "type": "boolean"
+     },
+     "force_levels": {
+      "description": "force re-detection of building levels (default false)",
+      "type": "boolean"
+     },
+     "sheet_ids": {
+      "description": "optional subset of sheet_ids to process",
+      "items": {
+       "maxLength": 200,
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "bim_build_3d",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Export the unified multi-discipline IFC4 BIM model containing Architectural (IfcWall + IfcOpeningElement + IfcDoor/IfcWindow, IfcSlab), Structural (IfcColumn, IfcBeam, IfcFooting, IfcSlab with Pset_IBK_StructuralRebar), IfcGrid structural axes, and engineered MEP (IfcDistributionSystem + Pset_iSystem_*).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "disciplines": {
+      "description": "comma-separated disciplines to export (default 'architectural,structural,mep')",
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "binary",
+   "name": "bim_export_unified_ifc",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
   }
  ],
- "total": 227
+ "total": 231
 }

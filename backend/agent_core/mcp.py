@@ -58,6 +58,10 @@ _STAGE = {
     "mep_propose_from_plan_vectors": "measure", "mep_solve": "measure", "mep_sync_electrical_duties": "measure",
     "mep_propose_elevation_offset": "revise",
     "mep_propose_bom_to_estimate": "handoff", "mep_export_ifc": "handoff", "mep_export_calc_report": "handoff",
+    # Unified 3D BIM pipeline
+    "bim_detect_levels": "setup", "bim_align_sheets": "setup",
+    "bim_build_3d": "measure",
+    "bim_export_unified_ifc": "handoff",
 }
 
 

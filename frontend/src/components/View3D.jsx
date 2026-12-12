@@ -50,7 +50,9 @@ function disposeTree(root) {
 function visibleChain(o) { for (let x = o; x; x = x.parent) if (!x.visible) return false; return true; }
 
 export default function View3D(props) {
-  const [mode, setMode] = useState(props.initialMode === "mep" ? "mep" : "takeoff");
+  const [mode, setMode] = useState(
+    props.initialMode === "mep" || props.initialMode === "bim" ? "mep" : "takeoff"
+  );
   const pillBtn = (on) => ({
     padding: "4px 10px",
     fontSize: 11.5,
@@ -78,14 +80,14 @@ export default function View3D(props) {
         {tx("Takeoff 3D")}
       </button>
       <button type="button" style={pillBtn(mode === "mep")} onClick={() => setMode("mep")}>
-        {tx("MEP 3D Authoring & BIM")}
+        {tx("3D BIM & MEP")}
       </button>
     </div>
   );
 
   if (mode === "mep") {
     return (
-      <Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: Z.modal, background: "var(--scrim)", color: "var(--accent-contrast)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14 }}>{tx("Loading MEP 3D Authoring…")}</div>}>
+      <Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: Z.modal, background: "var(--scrim)", color: "var(--accent-contrast)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14 }}>{tx("Loading 3D BIM & MEP…")}</div>}>
         <Mep3DAuthoringView
           projectId={props.projectId}
           sheetId={props.sheetId}

@@ -1192,6 +1192,17 @@ function makeApi(sendRequest = req) {
   saveTemplate: (project_id, name) => sendRequest("/project-templates", { method: "POST", body: JSON.stringify({ project_id, name }) }),
   applyTemplate: (id, templateId, baseRev) => estimateReq("/projects/" + id + "/apply-template/" + templateId, {}, "POST", baseRev),
   deleteTemplate: (templateId) => sendRequest(`/project-templates/${templateId}`, { method: "DELETE" }),
+  // Unified 3D BIM model, auto floor/height detection, sheet grid alignment, and Unified IFC4 export (backend/bim_api.py)
+  bimModel: (id) => sendRequest(`/projects/${id}/bim`),
+  saveBimModel: (id, body) => sendRequest(`/projects/${id}/bim`, { method: "PUT", body: JSON.stringify(body) }),
+  bimDetectLevels: (id, force = false) => sendRequest(`/projects/${id}/bim/detect-levels`, { method: "POST", body: JSON.stringify({ force }) }),
+  bimAlignSheets: (id, force = false) => sendRequest(`/projects/${id}/bim/align-sheets`, { method: "POST", body: JSON.stringify({ force }) }),
+  bimSetSheetAlignment: (id, sheetId, body) => sendRequest(`/projects/${id}/bim/align-sheets/${encodeURIComponent(sheetId)}`, { method: "PUT", body: JSON.stringify(body) }),
+  bimBuild3d: (id, body = {}) => sendRequest(`/projects/${id}/bim/build`, { method: "POST", body: JSON.stringify(body) }),
+  bimPatchElement: (id, elemId, patch) => sendRequest(`/projects/${id}/bim/elements/${encodeURIComponent(elemId)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  bimDeleteElement: (id, elemId) => sendRequest(`/projects/${id}/bim/elements/${encodeURIComponent(elemId)}`, { method: "DELETE" }),
+  bimAcceptProposals: (id, body = {}) => sendRequest(`/projects/${id}/bim/accept`, { method: "POST", body: JSON.stringify(body) }),
+  exportUnifiedIfc: (id, disciplines = ["architectural", "structural", "mep"]) => download(`/projects/${id}/bim/ifc/export?disciplines=${encodeURIComponent(disciplines.join(","))}`, "BIM-Model.ifc"),
   };
 }
 

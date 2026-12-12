@@ -737,6 +737,12 @@ def _build(project_id: str, project_dir: Path | None = None) -> dict:
                 auto_scale.apply_after_index(project_id)
             except Exception:   # noqa: BLE001
                 log.warning("auto-scale after index failed for %s", project_id, exc_info=True)
+            # Auto-detect floor levels/heights and align plan sheets via structural grids after scales are set.
+            try:
+                import bim_levels
+                bim_levels.apply_after_index(project_id)
+            except Exception:   # noqa: BLE001
+                log.warning("bim levels & alignment after index failed for %s", project_id, exc_info=True)
             # The plans were (re)read: the automatic floor takeoff queues in the background for this index version
             # (owner 2026-10-18: "make sure it should be happened when plans are first read/parsed"). It never
             # raises and never waits; a graph that did not change does not re-run it.

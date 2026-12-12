@@ -349,6 +349,7 @@ GROUPS["measurement"].update((
     "mep_propose_elevation_offset", "mep_propose_electrical_panels", "mep_propose_from_takeoff",
     "mep_propose_from_plan_vectors", "mep_solve", "mep_sync_electrical_duties",
     "mep_import_mechx", "mep_import_ifc",
+    "bim_detect_levels", "bim_align_sheets", "bim_build_3d",
 ))
 GROUPS["estimating"].add("mep_propose_bom_to_estimate")
-GROUPS["deliverables"].update(("mep_export_ifc", "mep_export_calc_report"))
+GROUPS["deliverables"].update(("mep_export_ifc", "mep_export_calc_report", "bim_export_unified_ifc"))

@@ -290,6 +290,9 @@ _group("mep_propose_building_levels mep_propose_rooms mep_propose_network_runs m
        R, P, coverage=Coverage.OPERATION, prerequisites=("project_access", "project_edit_access"))
 _group("mep_solve mep_import_mechx", R, M, coverage=Coverage.OPERATION, prerequisites=("project_access",))
 _group("mep_export_ifc mep_export_calc_report", R, Effect.EXPORT, prerequisites=("project_access",))
+_group("bim_detect_levels bim_align_sheets", R, M, coverage=Coverage.OPERATION, prerequisites=("project_access", "project_edit_access"))
+_group("bim_build_3d", R, P, coverage=Coverage.OPERATION, prerequisites=("project_access", "project_edit_access"))
+_group("bim_export_unified_ifc", R, Effect.EXPORT, prerequisites=("project_access",))
 
 
 def bind_contracts(specs: list[dict]) -> None:

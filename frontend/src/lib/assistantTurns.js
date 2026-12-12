@@ -228,6 +228,10 @@ export const STEP = {
   get_sheet_graph: "Reading the schedules across the set",
   read_room_finish_schedule: "Reading the room finish schedule",
   reconcile_rooms: "Checking plan rooms against the schedule",
+  bim_detect_levels: "Detecting building floors and heights",
+  bim_align_sheets: "Aligning plan sheets to the structural grid",
+  bim_build_3d: "Building the 3D BIM model",
+  bim_export_unified_ifc: "Exporting the unified IFC4 model",
 };
 // Tools whose result changes what a project's own page shows (documents, the read, the library pick,
 // the estimate) — the panel tells the page to re-pull after one of these.

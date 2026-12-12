@@ -33,8 +33,8 @@ _SCALE_ASK = re.compile(r"\b(scales?|scaled|calibrat\w*|1/\d+\s*(\"|in(ch)?)\s*=
 SCALE_KIT = ("read_printed_scale", "set_scale", "confirm_printed_scales")
 
 _MEP_ASK = re.compile(
-    r"\b(mep|mechx|ifc|clash\w*|riser|sld|single[- ]line|puil|hydraul\w*|sprinkler|hydrant|"
-    r"panelboard|switchboard|duct\w*|calc[- ]report|bom|z_offset)\b",
+    r"\b(mep|mechx|ifc|bim|clash\w*|riser|sld|single[- ]line|puil|hydraul\w*|sprinkler|hydrant|"
+    r"panelboard|switchboard|duct\w*|calc[- ]report|bom|z_offset|align[- ]sheets|detect[- ]levels)\b",
     re.I,
 )
 MEP_KIT = (
@@ -43,6 +43,7 @@ MEP_KIT = (
     "mep_get_riser_layout", "mep_get_electrical_sld", "mep_propose_from_takeoff",
     "mep_propose_from_plan_vectors", "mep_propose_elevation_offset",
     "mep_propose_bom_to_estimate", "mep_import_ifc", "mep_export_ifc", "mep_export_calc_report",
+    "bim_detect_levels", "bim_align_sheets", "bim_build_3d", "bim_export_unified_ifc",
 )
 
 

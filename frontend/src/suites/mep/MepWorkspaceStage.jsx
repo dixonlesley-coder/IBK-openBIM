@@ -125,6 +125,13 @@ export default function MepWorkspaceStage({ id, section = "", onGo }) {
           </button>
           <button
             type="button"
+            className="ot-btn ot-btn-sm"
+            onClick={() => nav(`/projects/${encodeURIComponent(id)}/canvas?bim=1`)}
+          >
+            {tx("Open 3D BIM")}
+          </button>
+          <button
+            type="button"
             className="ot-btn ot-btn-primary ot-btn-sm"
             disabled={solving || loading}
             onClick={() => runSolve(riserSystem)}

@@ -886,6 +886,8 @@ from estimating_exports_api import router as _estimating_exports_router
 app.include_router(_estimating_exports_router)
 from rebar_api import router as _rebar_router  # noqa: E402
 app.include_router(_rebar_router)
+from bim_api import router as _bim_router  # noqa: E402
+app.include_router(_bim_router)
 # The bid to the GC by email, and purchase orders to vendors (outbound_docs.py, purchase_orders.py).
 from purchasing_api import router as _purchasing_router  # noqa: E402
 app.include_router(_purchasing_router)

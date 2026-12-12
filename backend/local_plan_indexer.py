@@ -31,7 +31,8 @@ VISION_INDEX_ENV = "OTP_VISION_INDEX"
 VISION_MAX_PAGES_ENV = "OTP_VISION_INDEX_MAX_PAGES"
 VISION_CACHE_DIRNAME = "plan_index_vision_cache"
 VISION_SCALE_CACHE_DIRNAME = "vision_scale_cache"
-VISION_CACHE_VERSION = 2
+VISION_CACHE_VERSION = 3
+VISION_CACHE_COMPAT_VERSIONS = (VISION_CACHE_VERSION, 2)
 RESULT_SCHEMA = "opentakeoff.indexer.result.v1"
 
 _DISABLED_VALUES = ("0", "false", "no", "off")
@@ -2095,15 +2096,68 @@ _VISION_SCHEDULE_HINT_RE = re.compile(
     r"DRAWING\s+(?:LIST|INDEX)|SHEET\s+(?:LIST|INDEX)|KOLOM|BALOK|PONDASI|PINTU|JENDELA|PANEL)\b",
     re.I,
 )
+_VISION_SECTION_ELEV_HINT_RE = re.compile(
+    r"\b(?:SECTION|SECTIONS|POTONGAN|ELEVATION|ELEVATIONS|TAMPAK|BUILDING\s+SECTION)\b",
+    re.I,
+)
+_VISION_SHEET_KIND_ALIASES: dict[str, str] = {
+    "plan": "plan",
+    "floor_plan": "plan",
+    "floor-plan": "plan",
+    "floor plan": "plan",
+    "denah": "plan",
+    "layout": "plan",
+    "rcp": "plan",
+    "roof_plan": "plan",
+    "section": "section",
+    "sections": "section",
+    "cross_section": "section",
+    "cross-section": "section",
+    "potongan": "section",
+    "elevation": "elevation",
+    "elevations": "elevation",
+    "tampak": "elevation",
+    "facade": "elevation",
+    "detail": "detail",
+    "details": "detail",
+    "enlarged": "detail",
+    "schedule": "schedule",
+    "schedules": "schedule",
+    "table": "schedule",
+    "legend": "schedule",
+    "notes": "schedule",
+    "cover": "cover",
+    "title": "cover",
+    "index": "cover",
+    "drawing_list": "cover",
+    "sheet_index": "cover",
+}
+_VISION_FT_IN_RE = re.compile(
+    r"^\s*([+\-±]?)\s*(\d{1,3})\s*['’′]\s*-?\s*(\d{1,2}(?:\.\d+)?)?\s*(?:[\"”″])?\s*$"
+)
+_VISION_ELEV_NUM_RE = re.compile(
+    r"([+\-±]|(?:\+/-)|(?:\+-))?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m|ft|')?",
+    re.I,
+)
 _VISION_INDEX_PROMPT = """Analyze this construction / architectural / structural / MEP drawing sheet image.
-Read EVERY schedule, table, drawing index / sheet list, legend table, specification/rebar/equipment table, AND the drawing's printed scale(s) in ANY language
-(including English SCALE, Indonesian SKALA / TANPA SKALA, DAFTAR GAMBAR, DAFTAR KOLOM, DAFTAR BALOK, DAFTAR PONDASI, DAFTAR PINTU, DAFTAR JENDELA, TABEL, JADWAL, LEGENDA, etc.),
+Read EVERY schedule, table, drawing index / sheet list, legend table, specification/rebar/equipment table, floor/level elevations & height markers, structural grid bubbles, AND the drawing's printed scale(s) in ANY language
+(including English SCALE, SECTION, ELEVATION, FLOOR PLAN, LEVEL, FFL, SFL, TOC, and Indonesian SKALA / TANPA SKALA, DENAH, POTONGAN, TAMPAK, LANTAI, ATAP, DAFTAR GAMBAR, DAFTAR KOLOM, DAFTAR BALOK, DAFTAR PONDASI, DAFTAR PINTU, DAFTAR JENDELA, TABEL, JADWAL, LEGENDA, etc.),
 including AutoCAD single-stroke SHX fonts, rotated text, and scanned drawings.
 
 Return ONLY a valid JSON object with this exact shape:
 {
   "sheet_no": "Sheet number from title block (e.g. S-00, A-101, M-101) or null",
-  "sheet_title": "Sheet title from title block or main heading (e.g. DAFTAR GAMBAR STRUKTUR, FIRST FLOOR PLAN, DENAH PONDASI) or null",
+  "sheet_title": "Sheet title from title block or main heading (e.g. DAFTAR GAMBAR STRUKTUR, FIRST FLOOR PLAN, DENAH PONDASI, POTONGAN A-A) or null",
+  "sheet_kind": "plan | section | elevation | detail | schedule | cover",
+  "floor_name": "Primary floor/level name for this sheet (e.g. 'Basement 1', 'Ground Floor', 'Level 2', 'Roof') or null",
+  "elevation_m": 0.0,
+  "ceiling_height_m": null,
+  "level_markers": [
+    {"label": "LANTAI 2", "elevation_m": 4.0, "ceiling_height_m": null}
+  ],
+  "grid_bubbles": [
+    {"label": "A", "axis": "v", "pos_norm": 0.25}
+  ],
   "scale": "Primary plan drawing scale (e.g. 1:100, 1:50, 1/4\\" = 1'-0\\", 1\\" = 20', NTS) or null",
   "scale_where": "Where the primary scale was read (e.g. 'title block (SKALA 1:100)' or 'view title (DENAH PONDASI 1:100)') or null",
   "is_not_to_scale": false,
@@ -2131,6 +2185,10 @@ Return ONLY a valid JSON object with this exact shape:
 
 Rules:
 - Read BOTH the title block (SCALE / SKALA) AND view titles under plans, elevations, sections, or details.
+- For "sheet_kind": classify as one of "plan", "section", "elevation", "detail", "schedule", or "cover" (use "section" for POTONGAN / SECTION, "elevation" for TAMPAK / ELEVATION, "plan" for DENAH / FLOOR PLAN / FRAMING / ROOF / MEP plans).
+- For "floor_name", "elevation_m", and "ceiling_height_m": extract the sheet's floor name, primary floor elevation in METERS (e.g. 0.0, 3.8, -3.2; convert millimeter elevations like EL. +3500 to 3.5 and feet/inches to meters), and clear/ceiling height in meters if printed; use null if not stated.
+- For "level_markers": extract EVERY floor/storey elevation callout visible on the sheet — ESPECIALLY on Section and Elevation sheets (POTONGAN A-A, TAMPAK, SECTION) as well as elevation callouts (+0.00, ±0.00, +4.00, -3.20, EL. +3500, FFL, SFL, TOC). Convert all elevations to meters (float).
+- For "grid_bubbles": on plan sheets, list every structural column grid bubble label along the plan axes with "axis": "v" for vertical grid lines (constant X, e.g. A, B, C) or "h" for horizontal grid lines (constant Y, e.g. 1, 2, 3), and "pos_norm" in [0.0, 1.0] (X fraction for "v", Y fraction for "h").
 - For "scale": return the primary plan scale cleanly (e.g. "1:100", "1:50", "1:200", '1/4" = 1\\'-0"', '1/8" = 1\\'-0"', '1" = 20\\''). If the title block says AS NOTED / SESUAI GAMBAR and there is one main plan view scale, return that main plan scale. If multiple views on the sheet have DIFFERENT scales, list EVERY scaled view in "scale_views" with its normalized [x0, y0, x1, y1] bounding box and set "scale" to null (unless one clear main plan scale applies).
 - Set "is_not_to_scale": true and "scale": "NTS" when the sheet says NTS / NOT TO SCALE / TANPA SKALA or is a cover/schedule/notes-only sheet with no scaled drawing view.
 - bbox coordinates MUST be normalized page fractions in [0.0, 1.0] with top-left origin [x0, y0, x1, y1].
@@ -2190,6 +2248,183 @@ def _clamp_bbox_norm(box: Any, fallback: list[float] | None = None) -> list[floa
     return fallback
 
 
+def _normalize_sheet_kind(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    key = re.sub(r"\s+", " ", raw.strip().lower())
+    if not key:
+        return None
+    return _VISION_SHEET_KIND_ALIASES.get(key) or _VISION_SHEET_KIND_ALIASES.get(key.replace(" ", "_"))
+
+
+def _parse_vision_meters(raw: Any, *, allow_negative: bool = True, max_abs_m: float = 500.0) -> float | None:
+    """Parse an elevation or height into meters, converting mm (e.g. +3500 -> 3.5) and ft-in safely."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if not math.isfinite(val):
+            return None
+        if abs(val) >= 300.0:
+            val = val / 1000.0
+        if (not allow_negative and val <= 0.0) or abs(val) > max_abs_m:
+            return None
+        return round(val, 4)
+    text = str(raw).strip()
+    if not text or text.lower() in ("null", "none", "n/a", "-", "—"):
+        return None
+    m_ft = _VISION_FT_IN_RE.match(text)
+    if m_ft:
+        sign = -1.0 if m_ft.group(1) == "-" else 1.0
+        ft = float(m_ft.group(2))
+        inch = float(m_ft.group(3) or 0.0)
+        val = sign * (ft + inch / 12.0) * 0.3048
+        if (not allow_negative and val <= 0.0) or abs(val) > max_abs_m:
+            return None
+        return round(val, 4)
+    m = _VISION_ELEV_NUM_RE.search(text)
+    if not m:
+        return None
+    sign_tok = (m.group(1) or "").strip()
+    num_tok = m.group(2)
+    unit_tok = (m.group(3) or "").strip().lower()
+    if "," in num_tok and "." not in num_tok:
+        parts = num_tok.split(",")
+        num_tok = "".join(parts) if len(parts[-1]) == 3 else num_tok.replace(",", ".")
+    elif "," in num_tok and "." in num_tok:
+        num_tok = num_tok.replace(",", "")
+    try:
+        val = float(num_tok)
+    except ValueError:
+        return None
+    if not math.isfinite(val):
+        return None
+    if sign_tok == "-":
+        val = -val
+    if unit_tok == "mm":
+        val /= 1000.0
+    elif unit_tok == "cm":
+        val /= 100.0
+    elif unit_tok in ("ft", "'"):
+        val *= 0.3048
+    elif unit_tok != "m":
+        has_short_dec = "." in m.group(2) and len(m.group(2).split(".")[-1]) <= 2
+        if not has_short_dec and abs(val) >= 300.0:
+            val /= 1000.0
+    if (not allow_negative and val <= 0.0) or abs(val) > max_abs_m:
+        return None
+    return round(val, 4)
+
+
+def _normalize_level_markers(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        label = re.sub(r"\s+", " ", str(item.get("label") or item.get("name") or "").strip())
+        elev = _parse_vision_meters(item.get("elevation_m"), allow_negative=True)
+        if elev is None and item.get("elevation") is not None:
+            elev = _parse_vision_meters(item.get("elevation"), allow_negative=True)
+        ceil = _parse_vision_meters(item.get("ceiling_height_m"), allow_negative=False, max_abs_m=40.0)
+        if not label and elev is None:
+            continue
+        out.append({
+            "label": label,
+            "elevation_m": elev,
+            "ceiling_height_m": ceil,
+        })
+    return out
+
+
+def _normalize_grid_bubbles(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, int]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or item.get("name") or "").strip().upper()
+        if not label or len(label) > 8:
+            continue
+        ax_raw = str(item.get("axis") or "").strip().lower()
+        if ax_raw in ("v", "vert", "vertical", "col", "column", "x"):
+            axis = "v"
+        elif ax_raw in ("h", "horiz", "horizontal", "row", "y"):
+            axis = "h"
+        else:
+            continue
+        raw_pos = item.get("pos_norm")
+        if raw_pos is None:
+            raw_pos = item.get("pos")
+        try:
+            pos = float(raw_pos)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(pos):
+            continue
+        if 1.0 < pos <= 100.0:
+            pos /= 100.0
+        elif 100.0 < pos <= 1000.0:
+            pos /= 1000.0
+        if not (0.0 <= pos <= 1.0):
+            continue
+        pos_r = round(pos, 5)
+        sig = (axis, label, int(round(pos_r * 100)))
+        if sig in seen:
+            continue
+        seen.add(sig)
+        out.append({"label": label, "axis": axis, "pos_norm": pos_r})
+    return out
+
+
+def _normalize_vision_cache_entry(raw: dict[str, Any], skey: str = "") -> dict[str, Any]:
+    """Normalize both v3 and legacy v2 Vision cache entries into a consistent dict."""
+    ver = int(raw.get("version") or VISION_CACHE_VERSION)
+    sheet_val = str(raw.get("sheet") or skey or "").strip()
+    return {
+        "version": ver,
+        "sheet": sheet_val,
+        "sheet_no": str(raw.get("sheet_no") or "").strip() or None,
+        "sheet_title": str(raw.get("sheet_title") or "").strip() or None,
+        "sheet_kind": _normalize_sheet_kind(raw.get("sheet_kind")),
+        "floor_name": str(raw.get("floor_name") or "").strip() or None,
+        "elevation_m": _parse_vision_meters(raw.get("elevation_m"), allow_negative=True),
+        "ceiling_height_m": _parse_vision_meters(raw.get("ceiling_height_m"), allow_negative=False, max_abs_m=40.0),
+        "level_markers": _normalize_level_markers(raw.get("level_markers")),
+        "grid_bubbles": _normalize_grid_bubbles(raw.get("grid_bubbles")),
+        "scale": str(raw.get("scale") or "").strip() or None,
+        "scale_where": str(raw.get("scale_where") or "").strip() or None,
+        "is_not_to_scale": bool(raw.get("is_not_to_scale")),
+        "scale_views": raw.get("scale_views") if isinstance(raw.get("scale_views"), list) else [],
+        "tables": raw.get("tables") if isinstance(raw.get("tables"), list) else [],
+        "rooms": raw.get("rooms") if isinstance(raw.get("rooms"), list) else [],
+        "legends": raw.get("legends") if isinstance(raw.get("legends"), list) else [],
+    }
+
+
+def _read_vision_cache_from_dir(cache_dir: Path, sha: str, page_1based: int, skey: str = "") -> dict[str, Any] | None:
+    """Read v3 or backward-compatible v2 Vision cache file for (sha, page_1based)."""
+    for ver in VISION_CACHE_COMPAT_VERSIONS:
+        cache_file = cache_dir / f"{sha}_p{page_1based}.v{ver}.json"
+        if not cache_file.is_file():
+            continue
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and cached.get("version") in VISION_CACHE_COMPAT_VERSIONS:
+                return _normalize_vision_cache_entry(cached, skey=skey)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def read_vision_cache(project_dir: Path, sha: str, page_1based: int, skey: str = "") -> dict[str, Any] | None:
+    """Public reader for per-sheet Vision index cache (reads v3 first, falls back to v2)."""
+    return _read_vision_cache_from_dir(_vision_cache_dir(project_dir), sha, page_1based, skey=skey)
+
+
 def _load_cad_grounding_hints(pdf_path: Path, page_1based: int) -> str:
     """Return compact lossless CAD metadata hints from sibling <stem>.cad_meta.json if present."""
     try:
@@ -2236,14 +2471,9 @@ def _vision_index_sheet(
     cache_dir: Path,
 ) -> dict[str, Any] | None:
     """Read a single drawing sheet via the signed-in Claude/Gemini AI Vision model, with disk caching."""
-    cache_file = cache_dir / f"{sha}_p{page_1based}.v{VISION_CACHE_VERSION}.json"
-    if cache_file.is_file():
-        try:
-            cached = json.loads(cache_file.read_text(encoding="utf-8"))
-            if isinstance(cached, dict) and cached.get("version") == VISION_CACHE_VERSION:
-                return cached
-        except (OSError, ValueError):
-            pass
+    cached = _read_vision_cache_from_dir(cache_dir, sha, page_1based, skey=skey)
+    if cached is not None:
+        return cached
 
     import ai_features
 
@@ -2263,19 +2493,8 @@ def _vision_index_sheet(
     if not isinstance(raw, dict):
         return None
 
-    cleaned: dict[str, Any] = {
-        "version": VISION_CACHE_VERSION,
-        "sheet": skey,
-        "sheet_no": str(raw.get("sheet_no") or "").strip() or None,
-        "sheet_title": str(raw.get("sheet_title") or "").strip() or None,
-        "scale": str(raw.get("scale") or "").strip() or None,
-        "scale_where": str(raw.get("scale_where") or "").strip() or None,
-        "is_not_to_scale": bool(raw.get("is_not_to_scale")),
-        "scale_views": raw.get("scale_views") if isinstance(raw.get("scale_views"), list) else [],
-        "tables": raw.get("tables") if isinstance(raw.get("tables"), list) else [],
-        "rooms": raw.get("rooms") if isinstance(raw.get("rooms"), list) else [],
-        "legends": raw.get("legends") if isinstance(raw.get("legends"), list) else [],
-    }
+    cleaned = _normalize_vision_cache_entry({**raw, "version": VISION_CACHE_VERSION}, skey=skey)
+    cache_file = cache_dir / f"{sha}_p{page_1based}.v{VISION_CACHE_VERSION}.json"
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
         tmp = cache_file.with_name(f".{cache_file.name}.{os.getpid()}.tmp")
@@ -2487,8 +2706,8 @@ def _select_vision_pages(
                 prio = 0  # Cover / drawing index / general notes & legends
             elif len(items) < 25 or img_frac >= 0.35:
                 prio = 1  # Vector AutoCAD SHX or scanned image sheets
-            elif _VISION_SCHEDULE_HINT_RE.search(joined_txt):
-                prio = 2  # Schedule / table / legend sheets
+            elif _VISION_SCHEDULE_HINT_RE.search(joined_txt) or _VISION_SECTION_ELEV_HINT_RE.search(joined_txt):
+                prio = 2  # Schedule / section / elevation / legend sheets
             else:
                 prio = 3  # Plan / detail / remaining sheets
             candidates.append((
@@ -2988,7 +3207,15 @@ def index_drawings_locally(
 
                 engines = (pr.setdefault("reading", {})).setdefault("engines", [])
                 engines.append({"engine": "ai_vision", "version": "1.0", "mode": "on", "status": "read"})
-                if not pr.get("has_text") and (vdata.get("tables") or v_sno or v_title or canon_label or norm_views):
+                if not pr.get("has_text") and (
+                    vdata.get("tables")
+                    or v_sno
+                    or v_title
+                    or canon_label
+                    or norm_views
+                    or vdata.get("level_markers")
+                    or vdata.get("grid_bubbles")
+                ):
                     pr["has_text"] = True
                     if skey_v in not_searched_sheets:
                         not_searched_sheets.remove(skey_v)
@@ -3182,6 +3409,7 @@ def index_drawings_locally(
                 "ai_vision" if used_vision
                 else (("ocr" if used_ocr else "text") if (pr.get("sheet_no") or has_text) else None)
             )
+            vmeta = vision_by_sheet.get(skey) or {}
             srow = {
                 "page": p_1based,
                 "sheet_no": pr.get("sheet_no"),
@@ -3192,6 +3420,12 @@ def index_drawings_locally(
                 "has_text": has_text,
                 "image_frac": round(img_frac_by_sheet.get(skey, 0.0), 4),
                 "rev_notes": [],
+                **({"sheet_kind": vmeta["sheet_kind"]} if vmeta.get("sheet_kind") else {}),
+                **({"floor_name": vmeta["floor_name"]} if vmeta.get("floor_name") else {}),
+                **({"elevation_m": vmeta["elevation_m"]} if vmeta.get("elevation_m") is not None else {}),
+                **({"ceiling_height_m": vmeta["ceiling_height_m"]} if vmeta.get("ceiling_height_m") is not None else {}),
+                **({"level_markers": vmeta["level_markers"]} if vmeta.get("level_markers") else {}),
+                **({"grid_bubbles": vmeta["grid_bubbles"]} if vmeta.get("grid_bubbles") else {}),
             }
             sidx_rows.append(srow)
             sheet_index_by_sheet[skey] = srow
@@ -3247,10 +3481,14 @@ def index_drawings_locally(
         existing_s = os_sheets_map.get(skey) or {}
         sno = sheet_no_by_key.get(skey)
         srow = sheet_index_by_sheet.get(skey) or {}
+        vmeta = vision_by_sheet.get(skey) or {}
         parsed = sheetmeta.parse_number(sno or "") if sno else {}
         role = existing_s.get("role") or (
-            "plan" if sheetmeta.sheet_type(parsed.get("sheet_type") or "", srow.get("title") or "") == "plans"
-            else ("schedule" if tables_by_sheet.get(skey) else "unknown")
+            vmeta.get("sheet_kind")
+            or (
+                "plan" if sheetmeta.sheet_type(parsed.get("sheet_type") or "", srow.get("title") or "") == "plans"
+                else ("schedule" if tables_by_sheet.get(skey) else "unknown")
+            )
         )
         graph_sheets.append({
             **existing_s,
@@ -3259,6 +3497,9 @@ def index_drawings_locally(
             "sheet_no": sno,
             "sheet_number": sno,
             "schedules": [_table_title_str(t) for t in (tables_by_sheet.get(skey) or []) if _table_title_str(t)],
+            **({"sheet_kind": vmeta["sheet_kind"]} if vmeta.get("sheet_kind") else {}),
+            **({"floor_name": vmeta["floor_name"]} if vmeta.get("floor_name") else {}),
+            **({"elevation_m": vmeta["elevation_m"]} if vmeta.get("elevation_m") is not None else {}),
         })
     graph["sheets"] = graph_sheets
 

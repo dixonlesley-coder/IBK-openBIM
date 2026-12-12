@@ -317,85 +317,143 @@ def _ifc_class_for_component(comp: NodeComponent | None, service_hint: ServiceTy
     return "IfcPipeFitting", (0.12, 0.12, 0.12)
 
 
-def export_mep_ifc(
-    doc_or_mechx: ProjectDocument | Mapping[str, Any],
-    solve_result: Any | None = None,
+def _assign_extruded_polygon(
+    ifc: ifcopenshell.file,
+    body_ctx: Any,
+    product: Any,
+    points_2d: list[tuple[float, float]],
+    depth_m: float,
+    matrix_4x4: np.ndarray,
+) -> None:
+    if len(points_2d) < 3:
+        return
+    d = max(0.01, float(depth_m))
+    ring = list(points_2d)
+    if math.hypot(ring[0][0] - ring[-1][0], ring[0][1] - ring[-1][1]) > 1e-6:
+        ring.append(ring[0])
+    cpts = [ifc.createIfcCartesianPoint((float(x), float(y))) for x, y in ring]
+    poly = ifc.createIfcPolyline(cpts)
+    prof = ifc.createIfcArbitraryClosedProfileDef("AREA", None, poly)
+    pos3d = ifc.createIfcAxis2Placement3D(ifc.createIfcCartesianPoint((0.0, 0.0, 0.0)))
+    solid = ifc.createIfcExtrudedAreaSolid(
+        prof, pos3d, ifc.createIfcDirection((0.0, 0.0, 1.0)), d
+    )
+    rep = ifc.createIfcShapeRepresentation(body_ctx, "Body", "SweptSolid", [solid])
+    ifcopenshell.api.run("geometry.assign_representation", ifc, product=product, representation=rep)
+    ifcopenshell.api.run("geometry.edit_object_placement", ifc, product=product, matrix=matrix_4x4)
+
+
+def _wall_or_beam_basis(wa: np.ndarray, wb: np.ndarray) -> tuple[np.ndarray, float]:
+    """Return ``(4x4 right-handed placement at wa with +X along wb-wa and +Z up, length_m)``."""
+    dx = float(wb[0] - wa[0])
+    dy = float(wb[1] - wa[1])
+    length = math.hypot(dx, dy)
+    mat = np.eye(4, dtype=float)
+    mat[:3, 3] = wa
+    if length < 1e-6:
+        return mat, 0.0
+    ux = dx / length
+    uy = dy / length
+    mat[:3, 0] = [ux, uy, 0.0]
+    mat[:3, 1] = [-uy, ux, 0.0]
+    mat[:3, 2] = [0.0, 0.0, 1.0]
+    return mat, length
+
+
+def _assign_shifted_box(
+    ifc: ifcopenshell.file,
+    body_ctx: Any,
+    product: Any,
+    x_dim_m: float,
+    y_dim_m: float,
+    z_depth_m: float,
+    matrix_4x4: np.ndarray,
     *,
-    origin_transform: IfcOriginTransform | Mapping[str, Any] | None = None,
-    out_path: str | Path | None = None,
-) -> bytes:
-    """Export an engineered MEP ProjectDocument (or mechx dict) to valid IFC4 bytes.
+    center_xy: tuple[float, float] = (0.0, 0.0),
+) -> None:
+    p2d = ifc.createIfcAxis2Placement2D(ifc.createIfcCartesianPoint((float(center_xy[0]), float(center_xy[1]))))
+    prof = ifc.createIfcRectangleProfileDef("AREA", None, p2d, max(0.01, float(x_dim_m)), max(0.01, float(y_dim_m)))
+    pos3d = ifc.createIfcAxis2Placement3D(ifc.createIfcCartesianPoint((0.0, 0.0, 0.0)))
+    solid = ifc.createIfcExtrudedAreaSolid(
+        prof, pos3d, ifc.createIfcDirection((0.0, 0.0, 1.0)), max(0.01, float(z_depth_m))
+    )
+    rep = ifc.createIfcShapeRepresentation(body_ctx, "Body", "SweptSolid", [solid])
+    ifcopenshell.api.run("geometry.assign_representation", ifc, product=product, representation=rep)
+    ifcopenshell.api.run("geometry.edit_object_placement", ifc, product=product, matrix=matrix_4x4)
 
-    Re-applies ``ifc_origin_transform`` so exported MEP elements align to the
-    millimeter on top of the architect's IFC model.
-    """
-    raw_mechx: Mapping[str, Any] | None = None
-    if isinstance(doc_or_mechx, Mapping):
-        raw_mechx = doc_or_mechx
-        doc = ProjectDocument.from_json(doc_or_mechx)
-    else:
-        doc = doc_or_mechx
 
-    if origin_transform is None and raw_mechx is not None:
-        origin_transform = (raw_mechx.get("project") or {}).get("ifc_origin_transform")
-    if isinstance(origin_transform, IfcOriginTransform):
-        origin = origin_transform
-    elif isinstance(origin_transform, Mapping):
-        origin = IfcOriginTransform.from_dict(origin_transform)
-    else:
-        first_mpp = next((float(c.meters_per_pixel) for c in doc.calibrations.values() if c.meters_per_pixel > 0), 0.02)
-        origin = IfcOriginTransform(default_mpp=first_mpp)
+def _ifc_add_void_and_filling(
+    ifc: ifcopenshell.file,
+    wall_ent: Any,
+    opening_ent: Any,
+    filling_ent: Any,
+) -> None:
+    """Link ``IfcOpeningElement`` to ``IfcWall`` (``IfcRelVoidsElement``) and filling (``IfcRelFillsElement``)."""
+    try:
+        ifcopenshell.api.run("feature.add_feature", ifc, feature=opening_ent, element=wall_ent)
+    except Exception:
+        ifcopenshell.api.run("void.add_opening", ifc, opening=opening_ent, element=wall_ent)
+    try:
+        ifcopenshell.api.run("feature.add_filling", ifc, opening=opening_ent, element=filling_ent)
+    except Exception:
+        ifcopenshell.api.run("void.add_filling", ifc, opening=opening_ent, element=filling_ent)
 
-    fallback_mpp = origin.default_mpp if origin.default_mpp > 0 else 0.02
+
+def _node_aligned_sheet_xyz_m(
+    node: NetNode,
+    doc: ProjectDocument,
+    fallback_mpp: float,
+    *,
+    is_run: bool = False,
+    edge: NetEdge | None = None,
+    sheet_alignments: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[float, float, float]:
+    sx, sy, sz = _node_sheet_xyz_m(node, doc, fallback_mpp, is_run=is_run, edge=edge)
+    if not sheet_alignments:
+        return sx, sy, sz
+    al = sheet_alignments.get(node.sheet_id)
+    if al is None:
+        try:
+            import page_tools
+            tk = page_tools.parse_key(node.sheet_id)
+            for k, v in sheet_alignments.items():
+                if page_tools.parse_key(str(k)) == tk:
+                    al = v
+                    break
+        except Exception:
+            al = None
+    if not isinstance(al, Mapping):
+        return sx, sy, sz
+    mpp = float(al.get("meters_per_px") or 0.0)
+    if mpp <= 0:
+        return sx, sy, sz
+    ox = float(al.get("origin_x_px") or 0.0)
+    oy = float(al.get("origin_y_px") or 0.0)
+    rot_deg = float(al.get("rotation_deg") or 0.0)
+    dx = (float(node.x) - ox) * mpp
+    dy = (float(node.y) - oy) * mpp
+    if abs(rot_deg) > 1e-6:
+        rad = math.radians(rot_deg)
+        c, s = math.cos(rad), math.sin(rad)
+        return dx * c - dy * s, dx * s + dy * c, sz
+    return dx, dy, sz
+
+
+def _emit_mep_into_ifc(
+    ifc: ifcopenshell.file,
+    body_ctx: Any,
+    proj: Any,
+    storey_for: Any,
+    doc: ProjectDocument,
+    solve_result: Any | None,
+    origin: IfcOriginTransform,
+    fallback_mpp: float,
+    *,
+    sheet_alignments: Mapping[str, Mapping[str, Any]] | None = None,
+) -> None:
     sizing_map = resolve_edge_sizing_map(doc, solve_result)
     elec_res = _resolve_electrical_solve(doc, solve_result)
-
-    # Create IFC4 file & spatial structure
-    ifc = ifcopenshell.api.run("project.create_file", version="IFC4")
-    proj = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcProject", name=doc.project_name or "iSystem MEP")
-    ifcopenshell.api.run("unit.assign_unit", ifc, length={"is_metric": True, "raw": "METERS"})
-    model_ctx = ifcopenshell.api.run("context.add_context", ifc, context_type="Model")
-    body_ctx = ifcopenshell.api.run(
-        ifc,
-        "context.add_context",
-        context_type="Model",
-        context_identifier="Body",
-        target_view="MODEL_VIEW",
-        parent=model_ctx,
-    ) if False else ifcopenshell.api.run(
-        "context.add_context",
-        ifc,
-        context_type="Model",
-        context_identifier="Body",
-        target_view="MODEL_VIEW",
-        parent=model_ctx,
-    )
-
-    site = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcSite", name="Site")
-    bldg = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBuilding", name=doc.project_name or "Building")
-    ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=proj, products=[site])
-    ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=site, products=[bldg])
-
-    # Storeys from BuildingLevels
-    storeys_by_idx: dict[int, Any] = {}
     building = doc.building
-    if building.level_count == 0:
-        st = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBuildingStorey", name="Lantai 1")
-        st.Elevation = float(origin.oz_m)
-        ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=bldg, products=[st])
-        storeys_by_idx[0] = st
-    else:
-        for i, fl in enumerate(building.floors):
-            st = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBuildingStorey", name=fl.name)
-            st.Elevation = round(building.elevation_of(i).meters + origin.oz_m, 6)
-            ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=bldg, products=[st])
-            storeys_by_idx[i] = st
-
-    def storey_for(idx: int) -> Any:
-        if idx in storeys_by_idx:
-            return storeys_by_idx[idx]
-        clamped = max(0, min(idx, max(storeys_by_idx.keys())))
-        return storeys_by_idx[clamped]
 
     # Persist iSystem origin + calibrations for lossless round-trip
     cal_map = {k: float(v.meters_per_pixel) for k, v in doc.calibrations.items()}
@@ -450,9 +508,8 @@ def export_mep_ifc(
             systems_by_service[svc] = ent
         return systems_by_service[svc]
 
-    # Track incident services per node for junction fittings & ports
     node_edges_by_service: dict[tuple[str, ServiceType], list[tuple[NetEdge, np.ndarray]]] = {}
-    segment_ports: list[tuple[str, ServiceType, Any, Any]] = []  # (node_id, service, port, product)
+    segment_ports: list[tuple[str, ServiceType, Any, Any]] = []
 
     # 1. Export network edges (IfcPipeSegment / IfcDuctSegment)
     for edge in doc.network.edges:
@@ -461,8 +518,8 @@ def export_mep_ifc(
         if na is None or nb is None:
             continue
         is_run = edge.kind == EdgeKind.run
-        sa = _node_sheet_xyz_m(na, doc, fallback_mpp, is_run=is_run, edge=edge)
-        sb = _node_sheet_xyz_m(nb, doc, fallback_mpp, is_run=is_run, edge=edge)
+        sa = _node_aligned_sheet_xyz_m(na, doc, fallback_mpp, is_run=is_run, edge=edge, sheet_alignments=sheet_alignments)
+        sb = _node_aligned_sheet_xyz_m(nb, doc, fallback_mpp, is_run=is_run, edge=edge, sheet_alignments=sheet_alignments)
         wa = np.asarray(origin.sheet_m_to_ifc_world(sa), dtype=float)
         wb = np.asarray(origin.sheet_m_to_ifc_world(sb), dtype=float)
         mat, length_m = _basis_from_segment(wa, wb)
@@ -491,7 +548,6 @@ def export_mep_ifc(
         else:
             _assign_extruded_cylinder(ifc, body_ctx, seg, (od_mm / 1000.0) * 0.5, length_m, mat)
 
-        # Ports at segment ends
         p_in = ifcopenshell.api.run("system.add_port", ifc, element=seg)
         p_out = ifcopenshell.api.run("system.add_port", ifc, element=seg)
         p_in.Name = f"{edge.id}_from"
@@ -567,7 +623,9 @@ def export_mep_ifc(
         if not is_explicit_item and len(incident) < 2:
             continue
 
-        s_xyz = _node_sheet_xyz_m(node, doc, fallback_mpp, is_run=(node.role == NodeRole.main))
+        s_xyz = _node_aligned_sheet_xyz_m(
+            node, doc, fallback_mpp, is_run=(node.role == NodeRole.main), sheet_alignments=sheet_alignments
+        )
         w_xyz = np.asarray(origin.sheet_m_to_ifc_world(s_xyz), dtype=float)
         mat = np.eye(4, dtype=float)
         mat[:3, 3] = w_xyz
@@ -577,7 +635,6 @@ def export_mep_ifc(
             ifc_cls, (dx, dy, dz) = "IfcSanitaryTerminal", (0.50, 0.45, 0.75)
 
         if not is_explicit_item and incident:
-            # Size junction fitting to largest incident pipe/duct
             max_od_m = max(
                 outer_diameter_mm(
                     float((sizing_map.get(e.id) or {}).get("diameter_mm") or 25.0),
@@ -605,7 +662,6 @@ def export_mep_ifc(
 
         node_elements[node.id] = ent
 
-        # Properties on node element
         node_props: dict[str, Any] = {
             "NodeId": node.id,
             "NodeRole": node.role.value,
@@ -750,9 +806,471 @@ def export_mep_ifc(
                 },
             )
 
+
+def _attach_structural_rebar_pset(
+    ifc: ifcopenshell.file,
+    product: Any,
+    el: Mapping[str, Any],
+    rebar_by_code: Mapping[str, Mapping[str, Any]],
+) -> None:
+    code = str(el.get("rebar_code") or el.get("code") or "").strip().upper()
+    mem = rebar_by_code.get(code) if code else None
+    props: dict[str, Any] = {
+        "Code": code or str(el.get("name") or el.get("id") or ""),
+        "MemberType": str((mem.get("type") if mem else None) or el.get("kind") or ""),
+        "ConcreteGrade": str((mem.get("concrete_grade") if mem else None) or el.get("concrete_grade") or "K-300 / fc' 25 MPa"),
+    }
+    if mem is not None:
+        spec = str(mem.get("spec_summary") or "").strip()
+        if not spec:
+            try:
+                import rebar_details
+                spec = rebar_details.format_rebar_spec_summary(mem)
+            except Exception:
+                spec = ""
+        props["ReinforcementSpec"] = spec
+        metrics = mem.get("metrics") if isinstance(mem.get("metrics"), Mapping) else {}
+        if not metrics:
+            try:
+                import rebar_details
+                metrics = rebar_details.compute_member_metrics(mem)
+            except Exception:
+                metrics = {}
+        if metrics:
+            if metrics.get("basis_unit"):
+                props["BasisUnit"] = str(metrics["basis_unit"])
+            if metrics.get("rebar_unit_kg") is not None:
+                props["RebarFactorKgPerUnit"] = round(float(metrics["rebar_unit_kg"]), 4)
+            if metrics.get("rebar_ratio_kg_per_m3") is not None:
+                props["RebarRatioKgPerM3"] = round(float(metrics["rebar_ratio_kg_per_m3"]), 2)
+            if metrics.get("rebar_kg_per_m2") is not None:
+                props["RebarKgPerM2"] = round(float(metrics["rebar_kg_per_m2"]), 4)
+            elif str(mem.get("type") or "") == "slab" and metrics.get("rebar_unit_kg") is not None:
+                props["RebarKgPerM2"] = round(float(metrics["rebar_unit_kg"]), 4)
+    _add_pset(ifc, product, "Pset_IBK_StructuralRebar", props)
+
+
+def export_mep_ifc(
+    doc_or_mechx: ProjectDocument | Mapping[str, Any],
+    solve_result: Any | None = None,
+    *,
+    origin_transform: IfcOriginTransform | Mapping[str, Any] | None = None,
+    out_path: str | Path | None = None,
+) -> bytes:
+    """Export an engineered MEP ProjectDocument (or mechx dict) to valid IFC4 bytes.
+
+    Re-applies ``ifc_origin_transform`` so exported MEP elements align to the
+    millimeter on top of the architect's IFC model.
+    """
+    raw_mechx: Mapping[str, Any] | None = None
+    if isinstance(doc_or_mechx, Mapping):
+        raw_mechx = doc_or_mechx
+        doc = ProjectDocument.from_json(doc_or_mechx)
+    else:
+        doc = doc_or_mechx
+
+    if origin_transform is None and raw_mechx is not None:
+        origin_transform = (raw_mechx.get("project") or {}).get("ifc_origin_transform")
+    if isinstance(origin_transform, IfcOriginTransform):
+        origin = origin_transform
+    elif isinstance(origin_transform, Mapping):
+        origin = IfcOriginTransform.from_dict(origin_transform)
+    else:
+        first_mpp = next((float(c.meters_per_pixel) for c in doc.calibrations.values() if c.meters_per_pixel > 0), 0.02)
+        origin = IfcOriginTransform(default_mpp=first_mpp)
+
+    fallback_mpp = origin.default_mpp if origin.default_mpp > 0 else 0.02
+
+    # Create IFC4 file & spatial structure
+    ifc = ifcopenshell.api.run("project.create_file", version="IFC4")
+    proj = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcProject", name=doc.project_name or "iSystem MEP")
+    ifcopenshell.api.run("unit.assign_unit", ifc, length={"is_metric": True, "raw": "METERS"})
+    model_ctx = ifcopenshell.api.run("context.add_context", ifc, context_type="Model")
+    body_ctx = ifcopenshell.api.run(
+        "context.add_context",
+        ifc,
+        context_type="Model",
+        context_identifier="Body",
+        target_view="MODEL_VIEW",
+        parent=model_ctx,
+    )
+
+    site = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcSite", name="Site")
+    bldg = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBuilding", name=doc.project_name or "Building")
+    ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=proj, products=[site])
+    ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=site, products=[bldg])
+
+    # Storeys from BuildingLevels
+    storeys_by_idx: dict[int, Any] = {}
+    building = doc.building
+    if building.level_count == 0:
+        st = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBuildingStorey", name="Lantai 1")
+        st.Elevation = float(origin.oz_m)
+        ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=bldg, products=[st])
+        storeys_by_idx[0] = st
+    else:
+        for i, fl in enumerate(building.floors):
+            st = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBuildingStorey", name=fl.name)
+            st.Elevation = round(building.elevation_of(i).meters + origin.oz_m, 6)
+            ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=bldg, products=[st])
+            storeys_by_idx[i] = st
+
+    def storey_for(idx: int) -> Any:
+        if idx in storeys_by_idx:
+            return storeys_by_idx[idx]
+        clamped = max(0, min(idx, max(storeys_by_idx.keys())))
+        return storeys_by_idx[clamped]
+
+    _emit_mep_into_ifc(ifc, body_ctx, proj, storey_for, doc, solve_result, origin, fallback_mpp)
+
     ifc_text = ifc.to_string()
     ifc_bytes = ifc_text.encode("utf-8")
     if out_path is not None:
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         Path(out_path).write_bytes(ifc_bytes)
     return ifc_bytes
+
+
+def export_unified_ifc(
+    doc_or_mechx: ProjectDocument | Mapping[str, Any] | None = None,
+    solve_result: Any | None = None,
+    *,
+    bim_model: Mapping[str, Any] | None = None,
+    rebar_data: Mapping[str, Any] | None = None,
+    disciplines: tuple[str, ...] | list[str] = ("architectural", "structural", "mep"),
+    origin_transform: IfcOriginTransform | Mapping[str, Any] | None = None,
+    out_path: str | Path | None = None,
+) -> bytes:
+    """Export a unified multi-discipline IFC4 BIM model (Architectural + Structural + MEP).
+
+    Emits valid IFC4 (``IfcProject -> IfcSite -> IfcBuilding -> IfcBuildingStorey``)
+    containing:
+      - Architectural: ``IfcWall`` with ``IfcRelVoidsElement`` + ``IfcOpeningElement``
+        + ``IfcDoor`` / ``IfcWindow`` (``IfcRelFillsElement``), architectural ``IfcSlab``
+      - Structural: ``IfcColumn``, ``IfcBeam`` (beams & tie beams), ``IfcFooting``,
+        structural ``IfcSlab`` carrying ``Pset_IBK_StructuralRebar``
+      - Structural Grids: ``IfcGrid`` / ``IfcGridAxis`` when ``bim_model["grids"]`` is present
+      - MEP: ``IfcDistributionSystem`` swept solids, ports, panels, rooms & ``Pset_iSystem_*``.
+    """
+    disc_set = {str(d).strip().lower() for d in (disciplines or ()) if str(d).strip()}
+    if not disc_set:
+        disc_set = {"architectural", "structural", "mep"}
+
+    raw_mechx: Mapping[str, Any] | None = None
+    doc: ProjectDocument | None = None
+    if isinstance(doc_or_mechx, Mapping):
+        raw_mechx = doc_or_mechx
+        doc = ProjectDocument.from_json(doc_or_mechx)
+    elif isinstance(doc_or_mechx, ProjectDocument):
+        doc = doc_or_mechx
+
+    if origin_transform is None and raw_mechx is not None:
+        origin_transform = (raw_mechx.get("project") or {}).get("ifc_origin_transform")
+    if isinstance(origin_transform, IfcOriginTransform):
+        origin = origin_transform
+    elif isinstance(origin_transform, Mapping):
+        origin = IfcOriginTransform.from_dict(origin_transform)
+    else:
+        first_mpp = (
+            next((float(c.meters_per_pixel) for c in doc.calibrations.values() if c.meters_per_pixel > 0), 0.02)
+            if doc is not None
+            else 0.02
+        )
+        origin = IfcOriginTransform(default_mpp=first_mpp)
+
+    fallback_mpp = origin.default_mpp if origin.default_mpp > 0 else 0.02
+    proj_name = (
+        (doc.project_name if doc is not None and doc.project_name else None)
+        or str((bim_model or {}).get("project_id") or "IBK-openBIM")
+    )
+
+    ifc = ifcopenshell.api.run("project.create_file", version="IFC4")
+    proj = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcProject", name=proj_name)
+    ifcopenshell.api.run("unit.assign_unit", ifc, length={"is_metric": True, "raw": "METERS"})
+    model_ctx = ifcopenshell.api.run("context.add_context", ifc, context_type="Model")
+    body_ctx = ifcopenshell.api.run(
+        "context.add_context",
+        ifc,
+        context_type="Model",
+        context_identifier="Body",
+        target_view="MODEL_VIEW",
+        parent=model_ctx,
+    )
+
+    site = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcSite", name="Site")
+    bldg = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBuilding", name=proj_name)
+    ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=proj, products=[site])
+    ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=site, products=[bldg])
+
+    # Build storeys (prefer bim_model levels, fallback to MEP doc.building)
+    storeys_by_idx: dict[int, Any] = {}
+    level_elev_by_idx: dict[int, float] = {}
+    bim_levels = list((bim_model or {}).get("levels") or []) if isinstance(bim_model, Mapping) else []
+    if bim_levels:
+        for i, lv in enumerate(bim_levels):
+            if not isinstance(lv, Mapping):
+                continue
+            idx = int(lv.get("index") if lv.get("index") is not None else i)
+            elev_m = float(lv.get("elevation_m") or 0.0)
+            st = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBuildingStorey", name=str(lv.get("name") or f"Level {idx + 1}"))
+            st.Elevation = round(elev_m + origin.oz_m, 6)
+            ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=bldg, products=[st])
+            storeys_by_idx[idx] = st
+            level_elev_by_idx[idx] = elev_m
+    elif doc is not None and doc.building.level_count > 0:
+        for i, fl in enumerate(doc.building.floors):
+            elev_m = float(doc.building.elevation_of(i).meters)
+            st = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBuildingStorey", name=fl.name)
+            st.Elevation = round(elev_m + origin.oz_m, 6)
+            ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=bldg, products=[st])
+            storeys_by_idx[i] = st
+            level_elev_by_idx[i] = elev_m
+    else:
+        st = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBuildingStorey", name="Lantai 1")
+        st.Elevation = float(origin.oz_m)
+        ifcopenshell.api.run("aggregate.assign_object", ifc, relating_object=bldg, products=[st])
+        storeys_by_idx[0] = st
+        level_elev_by_idx[0] = 0.0
+
+    def storey_for(idx: int) -> Any:
+        if idx in storeys_by_idx:
+            return storeys_by_idx[idx]
+        clamped = max(min(storeys_by_idx.keys()), min(idx, max(storeys_by_idx.keys())))
+        return storeys_by_idx[clamped]
+
+    def elev_for(idx: int) -> float:
+        if idx in level_elev_by_idx:
+            return level_elev_by_idx[idx]
+        clamped = max(min(level_elev_by_idx.keys()), min(idx, max(level_elev_by_idx.keys())))
+        return level_elev_by_idx[clamped]
+
+    # Rebar member lookup for Pset_IBK_StructuralRebar
+    rebar_by_code: dict[str, Mapping[str, Any]] = {}
+    if isinstance(rebar_data, Mapping):
+        for m in rebar_data.get("members") or []:
+            if isinstance(m, Mapping) and m.get("code"):
+                rebar_by_code[str(m["code"]).strip().upper()] = m
+
+    # 1. Structural Grids (IfcGrid / IfcGridAxis)
+    raw_grids = list((bim_model or {}).get("grids") or []) if isinstance(bim_model, Mapping) else []
+    if raw_grids:
+        u_axes = []
+        v_axes = []
+        x_coords = [float(g.get("coord_m") or 0.0) for g in raw_grids if isinstance(g, Mapping) and str(g.get("axis") or "").lower() == "x"]
+        y_coords = [float(g.get("coord_m") or 0.0) for g in raw_grids if isinstance(g, Mapping) and str(g.get("axis") or "").lower() == "y"]
+        x_span = (min(x_coords) - 1.0, max(x_coords) + 1.0) if x_coords else (0.0, 10.0)
+        y_span = (min(y_coords) - 1.0, max(y_coords) + 1.0) if y_coords else (0.0, 10.0)
+
+        for g in raw_grids:
+            if not isinstance(g, Mapping):
+                continue
+            axis = str(g.get("axis") or "x").lower()
+            coord = float(g.get("coord_m") or 0.0)
+            gmin = float(g.get("min_m") if g.get("min_m") is not None else (y_span[0] if axis == "x" else x_span[0]))
+            gmax = float(g.get("max_m") if g.get("max_m") is not None else (y_span[1] if axis == "x" else x_span[1]))
+            if abs(gmax - gmin) < 0.1:
+                gmin, gmax = (y_span if axis == "x" else x_span)
+            lbl = str(g.get("label") or g.get("id") or "G")
+            if axis == "x":
+                p0 = origin.sheet_m_to_ifc_world((coord, gmin, 0.0))
+                p1 = origin.sheet_m_to_ifc_world((coord, gmax, 0.0))
+                pl = ifc.createIfcPolyline([
+                    ifc.createIfcCartesianPoint((float(p0[0]), float(p0[1]))),
+                    ifc.createIfcCartesianPoint((float(p1[0]), float(p1[1]))),
+                ])
+                u_axes.append(ifc.createIfcGridAxis(lbl, pl, True))
+            else:
+                p0 = origin.sheet_m_to_ifc_world((gmin, coord, 0.0))
+                p1 = origin.sheet_m_to_ifc_world((gmax, coord, 0.0))
+                pl = ifc.createIfcPolyline([
+                    ifc.createIfcCartesianPoint((float(p0[0]), float(p0[1]))),
+                    ifc.createIfcCartesianPoint((float(p1[0]), float(p1[1]))),
+                ])
+                v_axes.append(ifc.createIfcGridAxis(lbl, pl, True))
+
+        # IFC4 requires both UAxes and VAxes on IfcGrid
+        if u_axes and not v_axes:
+            p0 = origin.sheet_m_to_ifc_world((x_span[0], 0.0, 0.0))
+            p1 = origin.sheet_m_to_ifc_world((x_span[1], 0.0, 0.0))
+            v_axes.append(ifc.createIfcGridAxis("1", ifc.createIfcPolyline([
+                ifc.createIfcCartesianPoint((float(p0[0]), float(p0[1]))),
+                ifc.createIfcCartesianPoint((float(p1[0]), float(p1[1]))),
+            ]), True))
+        elif v_axes and not u_axes:
+            p0 = origin.sheet_m_to_ifc_world((0.0, y_span[0], 0.0))
+            p1 = origin.sheet_m_to_ifc_world((0.0, y_span[1], 0.0))
+            u_axes.append(ifc.createIfcGridAxis("A", ifc.createIfcPolyline([
+                ifc.createIfcCartesianPoint((float(p0[0]), float(p0[1]))),
+                ifc.createIfcCartesianPoint((float(p1[0]), float(p1[1]))),
+            ]), True))
+
+        if u_axes and v_axes:
+            grid_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcGrid", name="Structural Grid")
+            ground_idx = int((bim_model or {}).get("ground_index") or 0) if isinstance(bim_model, Mapping) else 0
+            ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=storey_for(ground_idx), products=[grid_ent])
+            ifcopenshell.api.run("geometry.edit_object_placement", ifc, product=grid_ent, matrix=np.eye(4, dtype=float))
+            grid_ent.UAxes = u_axes
+            grid_ent.VAxes = v_axes
+
+    # 2. Architectural & Structural Elements from bim_model
+    bim_elements = list((bim_model or {}).get("elements") or []) if isinstance(bim_model, Mapping) else []
+    for el in bim_elements:
+        if not isinstance(el, Mapping):
+            continue
+        kind = str(el.get("kind") or "").lower()
+        disc = str(el.get("discipline") or ("architectural" if kind == "wall" else "structural")).lower()
+        if disc not in disc_set:
+            continue
+
+        fl_idx = int(el.get("floor_index") or 0)
+        st_ent = storey_for(fl_idx)
+        z_bot = elev_for(fl_idx) + float(el.get("z_offset_m") or 0.0)
+        ename = str(el.get("name") or el.get("code") or el.get("tag") or el.get("id") or kind)
+
+        if kind == "wall":
+            wa = np.asarray(origin.sheet_m_to_ifc_world((float(el.get("x1_m") or 0.0), float(el.get("y1_m") or 0.0), z_bot)), dtype=float)
+            wb = np.asarray(origin.sheet_m_to_ifc_world((float(el.get("x2_m") or 0.0), float(el.get("y2_m") or 0.0), z_bot)), dtype=float)
+            mat, length_m = _wall_or_beam_basis(wa, wb)
+            if length_m < 1e-3:
+                continue
+            thick_m = max(0.04, float(el.get("thickness_m") or 0.15))
+            height_m = max(0.2, float(el.get("height_m") or 3.5))
+
+            wall_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcWall", name=ename)
+            ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[wall_ent])
+            _assign_shifted_box(ifc, body_ctx, wall_ent, length_m, thick_m, height_m, mat, center_xy=(length_m * 0.5, 0.0))
+            _add_pset(ifc, wall_ent, "Pset_WallCommon", {
+                "Reference": str(el.get("tag") or ename),
+                "IsExternal": "exterior" in str(el.get("material") or ename).lower(),
+                "Material": str(el.get("material") or "Masonry"),
+            })
+
+            # Openings -> IfcOpeningElement + IfcRelVoidsElement + IfcDoor/IfcWindow + IfcRelFillsElement
+            x_dir = mat[:3, 0]
+            for oi, op in enumerate(el.get("openings") or []):
+                if not isinstance(op, Mapping):
+                    continue
+                op_kind = str(op.get("kind") or "door").lower()
+                op_off = max(0.0, float(op.get("offset_m") or 0.0))
+                op_w = max(0.15, min(float(op.get("width_m") or (0.9 if op_kind == "door" else 1.2)), length_m - 0.02))
+                op_sill = max(0.0, float(op.get("sill_m") or (0.0 if op_kind == "door" else 0.9)))
+                op_h = max(0.2, min(float(op.get("height_m") or (2.1 if op_kind == "door" else 1.2)), height_m - op_sill))
+                cx_along = min(length_m - op_w * 0.5, op_off + op_w * 0.5)
+
+                op_mat = mat.copy()
+                op_mat[:3, 3] = wa + x_dir * cx_along + np.array([0.0, 0.0, op_sill], dtype=float)
+
+                op_tag = str(op.get("tag") or f"{'D' if op_kind == 'door' else 'W'}{oi + 1}")
+                op_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcOpeningElement", name=f"Opening_{op_tag}")
+                _assign_shifted_box(ifc, body_ctx, op_ent, op_w, thick_m + 0.06, op_h, op_mat)
+
+                fill_cls = "IfcWindow" if op_kind == "window" else "IfcDoor"
+                fill_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class=fill_cls, name=op_tag)
+                fill_ent.OverallWidth = round(op_w, 4)
+                fill_ent.OverallHeight = round(op_h, 4)
+                ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[fill_ent])
+                _assign_shifted_box(ifc, body_ctx, fill_ent, op_w, min(thick_m * 0.5, 0.08), op_h, op_mat)
+
+                _ifc_add_void_and_filling(ifc, wall_ent, op_ent, fill_ent)
+                # Re-assert world placement cleanly after feature relations
+                ifcopenshell.api.run("geometry.edit_object_placement", ifc, product=op_ent, matrix=op_mat)
+                ifcopenshell.api.run("geometry.edit_object_placement", ifc, product=fill_ent, matrix=op_mat)
+
+        elif kind == "slab":
+            poly_m = el.get("polygon_m") or []
+            if len(poly_m) < 3:
+                continue
+            pts_ifc = [origin.sheet_m_to_ifc_world((float(pt[0]), float(pt[1]), z_bot)) for pt in poly_m if len(pt) >= 2]
+            if len(pts_ifc) < 3:
+                continue
+            pts_2d = [(float(p[0]), float(p[1])) for p in pts_ifc]
+            thick_m = max(0.03, float(el.get("thickness_m") or 0.12))
+            mat = np.eye(4, dtype=float)
+            mat[2, 3] = float(pts_ifc[0][2])
+
+            slab_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcSlab", name=ename)
+            try:
+                slab_ent.PredefinedType = "FLOOR"
+            except Exception:
+                pass
+            ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[slab_ent])
+            _assign_extruded_polygon(ifc, body_ctx, slab_ent, pts_2d, thick_m, mat)
+            if disc == "structural":
+                _attach_structural_rebar_pset(ifc, slab_ent, el, rebar_by_code)
+
+        elif kind == "column":
+            w_xyz = np.asarray(origin.sheet_m_to_ifc_world((float(el.get("x_m") or 0.0), float(el.get("y_m") or 0.0), z_bot)), dtype=float)
+            width_m = max(0.08, float(el.get("width_m") or 0.4))
+            depth_m = max(0.08, float(el.get("depth_m") or 0.4))
+            height_m = max(0.2, float(el.get("height_m") or 3.5))
+            rot_deg = float(el.get("rotation_deg") or 0.0)
+            rad = math.radians(-rot_deg if origin.y_flip else rot_deg)
+            c, s = math.cos(rad), math.sin(rad)
+            mat = np.eye(4, dtype=float)
+            mat[:3, 0] = [c, s, 0.0]
+            mat[:3, 1] = [-s, c, 0.0]
+            mat[:3, 3] = w_xyz
+
+            col_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcColumn", name=ename)
+            ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[col_ent])
+            _assign_shifted_box(ifc, body_ctx, col_ent, width_m, depth_m, height_m, mat)
+            _attach_structural_rebar_pset(ifc, col_ent, el, rebar_by_code)
+
+        elif kind in ("beam", "tie_beam"):
+            wa = np.asarray(origin.sheet_m_to_ifc_world((float(el.get("x1_m") or 0.0), float(el.get("y1_m") or 0.0), z_bot)), dtype=float)
+            wb = np.asarray(origin.sheet_m_to_ifc_world((float(el.get("x2_m") or 0.0), float(el.get("y2_m") or 0.0), z_bot)), dtype=float)
+            mat, length_m = _wall_or_beam_basis(wa, wb)
+            if length_m < 1e-3:
+                continue
+            width_m = max(0.08, float(el.get("width_m") or 0.3))
+            depth_m = max(0.08, float(el.get("depth_m") or 0.5))
+
+            beam_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcBeam", name=ename)
+            try:
+                beam_ent.PredefinedType = "BEAM"
+            except Exception:
+                pass
+            if kind == "tie_beam":
+                beam_ent.ObjectType = "TIE_BEAM"
+            ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[beam_ent])
+            _assign_shifted_box(ifc, body_ctx, beam_ent, length_m, width_m, depth_m, mat, center_xy=(length_m * 0.5, 0.0))
+            _attach_structural_rebar_pset(ifc, beam_ent, el, rebar_by_code)
+
+        elif kind == "footing":
+            w_xyz = np.asarray(origin.sheet_m_to_ifc_world((float(el.get("x_m") or 0.0), float(el.get("y_m") or 0.0), z_bot)), dtype=float)
+            width_m = max(0.2, float(el.get("width_m") or 1.5))
+            length_m = max(0.2, float(el.get("length_m") or width_m))
+            depth_m = max(0.1, float(el.get("depth_m") or 0.5))
+            mat = np.eye(4, dtype=float)
+            mat[:3, 3] = w_xyz
+
+            ftg_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcFooting", name=ename)
+            try:
+                ftg_ent.PredefinedType = "PAD_FOOTING"
+            except Exception:
+                pass
+            ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[ftg_ent])
+            _assign_shifted_box(ifc, body_ctx, ftg_ent, width_m, length_m, depth_m, mat)
+            _attach_structural_rebar_pset(ifc, ftg_ent, el, rebar_by_code)
+
+    # 3. MEP Elements
+    if "mep" in disc_set and doc is not None:
+        sheet_aligns = (bim_model or {}).get("sheet_alignments") if isinstance(bim_model, Mapping) else None
+        _emit_mep_into_ifc(
+            ifc,
+            body_ctx,
+            proj,
+            storey_for,
+            doc,
+            solve_result,
+            origin,
+            fallback_mpp,
+            sheet_alignments=sheet_aligns if isinstance(sheet_aligns, Mapping) else None,
+        )
+
+    ifc_bytes = ifc.to_string().encode("utf-8")
+    if out_path is not None:
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_path).write_bytes(ifc_bytes)
+    return ifc_bytes
+

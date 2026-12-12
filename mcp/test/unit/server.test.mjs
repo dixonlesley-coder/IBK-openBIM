@@ -25,7 +25,7 @@ test("staged: only setup tools at start; each stage opens its tools and says so"
   await m.call("open_tool_stage", { stage: "revise" });
   await m.call("open_tool_stage", { stage: "handoff" });
   const all = (await m.client.listTools()).tools.map((t) => t.name);
-  assert.equal(all.length, 227 + LOCAL.length + OLD);
+  assert.equal(all.length, 231 + LOCAL.length + OLD);
   assert.equal(new Set(all).size, all.length);
 });
 
@@ -68,7 +68,7 @@ test("a closed stage's tool is refused with the move that opens it, and nothing 
 test("flat: every tool listed at once, no open_tool_stage", async () => {
   const m = await connect({ staged: false });
   const names = (await m.client.listTools()).tools.map((t) => t.name);
-  assert.equal(names.length, 227 + LOCAL.length - 1 + OLD);
+  assert.equal(names.length, 231 + LOCAL.length - 1 + OLD);
   assert.ok(!names.includes("open_tool_stage"));
 });
 
@@ -210,7 +210,7 @@ test("wiki resources read with the app closed; tool-index lists every tool", asy
   const list = (await m.client.listResources()).resources.map((r) => r.uri);
   for (const u of ["takeoff://projects", "takeoff://sheets", "takeoff://wiki", "takeoff://wiki/guards", "takeoff://wiki/tool-index"]) assert.ok(list.includes(u), u);
   const idx = (await m.client.readResource({ uri: "takeoff://wiki/tool-index" })).contents[0].text;
-  assert.equal(idx.split("\n").filter((l) => l.startsWith("| `")).length, 227);
+  assert.equal(idx.split("\n").filter((l) => l.startsWith("| `")).length, 231);
   assert.match((await m.client.readResource({ uri: "takeoff://wiki" })).contents[0].text, /takeoff:\/\/wiki\/workflow/);
   const templates = (await m.client.listResourceTemplates()).resourceTemplates.map((t) => t.uriTemplate);
   assert.ok(templates.includes("takeoff://project/{project_id}/sheet/{sheet_id}/image"));

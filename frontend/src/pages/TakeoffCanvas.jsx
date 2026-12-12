@@ -986,7 +986,9 @@ export default function TakeoffCanvas() {
     if (locked) notePlanIndexerOnce("wall-sources", tx("Trim profiles named in the documents need the Plan Indexer. Pick them by hand."));
     return { mentions: [], error: true, locked };
   };
-  const [show3d, setShow3d] = useState(null);                // { sheetId } while the 3D view is open (components/View3D.jsx, lazy)
+  const [show3d, setShow3d] = useState(() => {               // { sheetId, mode? } while the 3D view is open (components/View3D.jsx, lazy)
+    try { return new URLSearchParams(window.location.search).get("bim") === "1" ? { sheetId: "", mode: "mep" } : null; } catch { return null; }
+  });
   const [planSkin3d, setPlanSkin3d] = useState(null);        // the open sheet's page raster for the 3D underlay
   const [upperSheet3d, setUpperSheet3d] = useState(null);     // the 3D view's "level above" sheet (stairs: two floors stacked)
   const [upperSkin3d, setUpperSkin3d] = useState(null);
@@ -11194,6 +11196,10 @@ export default function TakeoffCanvas() {
     if (!sheetDims[key]?.w) { setCommitMsg(tx("The sheet is still loading — try 3D again in a moment.")); return; }
     setShow3d({ sheetId: key });
   };
+  const open3dBim = () => {
+    const key = focusPanel?.key && !isStitchKey(focusPanel.key) ? focusPanel.key : "";
+    setShow3d({ sheetId: key, mode: "mep" });
+  };
   // a sheet's page raster for a 3D underlay (the open sheet, or the level above it)
   const rasterSheet3d = useCallback(async (sheetKey) => {
     const { file, page } = parseSheetKey(sheetKey);
@@ -11214,7 +11220,7 @@ export default function TakeoffCanvas() {
     return () => { dead = true; };
   }, [show3d, upperSheet3d, rasterSheet3d]);
   useEffect(() => {
-    if (!show3d) { setPlanSkin3d(null); return undefined; }
+    if (!show3d || !show3d.sheetId) { setPlanSkin3d(null); return undefined; }
     let dead = false;
     (async () => {
       try {
@@ -16484,6 +16490,11 @@ export default function TakeoffCanvas() {
                 style={{ width: 34, height: 34, borderRadius: "var(--cv-r, 0)", border: `1px solid ${show3d ? "var(--cobalt)" : "var(--ink-faint)"}`, background: show3d ? "var(--cobalt)" : "var(--paper-bright)", color: show3d ? "#fff" : "var(--ink)", cursor: "pointer", fontSize: 11, fontWeight: 700 }}>3D</button>
             )}
             {!quick && (
+              <button type="button" name="view-3d-bim" aria-label={tx("3D BIM")} aria-pressed={show3d?.mode === "mep"} onClick={open3dBim}
+                title={tx("3D BIM — interactive multi-storey Architectural, Structural & MEP 3D model")}
+                style={{ minWidth: 52, height: 34, padding: "0 8px", borderRadius: "var(--cv-r, 0)", border: `1px solid ${show3d?.mode === "mep" ? "var(--cobalt)" : "var(--ink-faint)"}`, background: show3d?.mode === "mep" ? "var(--cobalt)" : "var(--paper-bright)", color: show3d?.mode === "mep" ? "var(--accent-contrast)" : "var(--ink)", cursor: "pointer", fontSize: 11, fontWeight: 700, whiteSpace: "nowrap" }}>{tx("3D BIM")}</button>
+            )}
+            {!quick && (
               <button type="button" name="mep-mode" aria-label={tx("MEP engineering mode")} aria-pressed={mepMode} onClick={() => setMepMode((v) => !v)}
                 title={tx("MEP Engineering 2D Mode — draw pipes/ducts, risers, inspect pressure heatmap & push BOM")}
                 style={{ width: 38, height: 34, borderRadius: "var(--cv-r, 0)", border: `1px solid ${mepMode ? "var(--cobalt)" : "var(--ink-faint)"}`, background: mepMode ? "var(--cobalt)" : "var(--paper-bright)", color: mepMode ? "var(--accent-contrast)" : "var(--ink)", cursor: "pointer", fontSize: 11, fontWeight: 700 }}>{tx("MEP")}</button>
@@ -17465,13 +17476,14 @@ export default function TakeoffCanvas() {
             overlayOn={tileOverlayOn} onToggleOverlay={setTileOverlayOn} />
         </ErrorBoundary>
       )}
-      {show3d && sheetDims[show3d.sheetId]?.w > 0 && uppFor(show3d.sheetId) > 0 && (
-        <Lazy3D projectId={id} initialMode={mepMode ? "mep" : undefined} units={units} shapes={shapes} conditions={conditions} sheetId={show3d.sheetId}
-          sheet={{ widthPx: sheetDims[show3d.sheetId].w, heightPx: sheetDims[show3d.sheetId].h, upp: uppFor(show3d.sheetId) }}
-          sheetLabel={sheetBaseLabel(show3d.sheetId)} projectName={wallSources?.projectName || ""}
-          scaleLabel={STANDARD_SCALES.find((x) => Math.abs(x.upp - uppFor(show3d.sheetId)) < 1e-9)?.label || ""}
+      {show3d && (show3d.mode === "mep" || (sheetDims[show3d.sheetId]?.w > 0 && uppFor(show3d.sheetId) > 0)) && (
+        <Lazy3D projectId={id} initialMode={show3d.mode || (mepMode ? "mep" : undefined)} units={units} shapes={shapes} conditions={conditions} sheetId={show3d.sheetId}
+          sheet={{ widthPx: sheetDims[show3d.sheetId]?.w || 0, heightPx: sheetDims[show3d.sheetId]?.h || 0, upp: (show3d.sheetId && uppFor(show3d.sheetId)) || 0 }}
+          sheetLabel={show3d.sheetId ? sheetBaseLabel(show3d.sheetId) : ""} projectName={wallSources?.projectName || ""}
+          scaleLabel={show3d.sheetId && uppFor(show3d.sheetId) > 0 ? (STANDARD_SCALES.find((x) => Math.abs(x.upp - uppFor(show3d.sheetId)) < 1e-9)?.label || "") : ""}
           wallModel={wallModel} rollPlan={flooringOn ? rollPlan : null} membranePlan={flooringOn ? membranePlan : null} tileLayout={flooringOn ? tileLayout3dSheet : null /* specialist roll lanes, membranes and tile require Flooring; saved generic wall faces remain available */ /* the tile job's laid pieces on this sheet (lib/tile/tileJob.js tileLayout3d → spline.tile_layout.v1) */}
-          planSkin={planSkin3d?.sheetId === show3d.sheetId ? planSkin3d : null} hiddenConds={hiddenConds}
+          planSkin={show3d.sheetId && planSkin3d?.sheetId === show3d.sheetId ? planSkin3d : null} hiddenConds={hiddenConds}
+          onMepModelSaved={(saved) => { if (saved?.model) mep.mutateMechx(saved.model, { pushUndo: false, persist: false, rev: saved.rev }); }}
           initialSelectedId={selectedIds.length === 1 ? selectedIds[0] : null}
           onSelectShape={(sid) => { if (shapes.some((x) => x.id === sid)) setSelectedIds([sid]); }}
           onFail={(msg) => setCommitMsg(tx("The 3D view could not load ({{msg}}) — reload the page.", { msg }))}

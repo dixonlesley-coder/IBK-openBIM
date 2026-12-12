@@ -68,7 +68,7 @@ def test_every_chat_tool_has_a_plain_words_step_label():
     if not src.exists():
         pytest.skip("frontend not present")
     body = src.read_text().split("export const STEP = {", 1)[1].split("};", 1)[0]
-    labelled = set(re.findall(r"^\s*([a-z_]+):", body, re.M))
+    labelled = set(re.findall(r"^\s*([a-z0-9_]+):", body, re.M))
     missing = {t["name"] for t in agent_tools.TOOLS if not t["name"].startswith("mep_")} - labelled
     assert not missing, f"no plain-words step label for: {sorted(missing)}"
 
