@@ -19,8 +19,32 @@ import math
 import os
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
+else:
+    class _LazyNumpy:
+        __slots__ = ("_mod",)
+
+        def __init__(self) -> None:
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import numpy as _np
+
+                object.__setattr__(self, "_mod", _np)
+                if globals().get("np") is self:
+                    globals()["np"] = _np
+                mod = _np
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+    np = _LazyNumpy()
 
 import sheet_image
 

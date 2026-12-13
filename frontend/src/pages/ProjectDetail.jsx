@@ -1576,7 +1576,12 @@ export default function ProjectDetail() {
         stages={STAGES.filter((s) => s.id !== "takeoff").map((s) => ({ id: s.id, label: s.label, status: statuses[s.id]?.status, count: statuses[s.id]?.count, doneWord: TAB_DONE[s.id] }))}
         utilities={[...UTILITIES, MEP_UTILITY].map((s) => ({ id: s.id, label: s.label, status: statuses[s.id]?.status, count: statuses[s.id]?.count, doneWord: TAB_DONE[s.id] }))}
         active={active} onSelect={(sid) => go(sid)}
-        action={<><Link className="ot-btn ot-btn-primary" to={`/projects/${id}/canvas`} data-tour="open-canvas"><Icon name="takeoff" size={16} />{tx("Open the canvas")}</Link></>} />
+        action={<>
+          <Link className="ot-btn" to={`/projects/${encodeURIComponent(id)}/canvas?bim=1`} data-testid="open-3d-bim-btn" title={tx("Open 3D BIM & MEP model")}>
+            <Icon name="layers" size={16} />{tx("3D BIM")}
+          </Link>
+          <Link className="ot-btn ot-btn-primary" to={`/projects/${id}/canvas`} data-tour="open-canvas"><Icon name="takeoff" size={16} />{tx("Open the canvas")}</Link>
+        </>} />
       {/* ONE fixed-height status line under the header (components/StatusSlot.jsx), always mounted: a notice or the
           plan-reading progress takes the line, so neither pushes the stage down when it comes or goes (e2e
           ui-project-navigation, ui-project-stability; docs/PROJECT_UI_STABILITY.md). A notice wins the line while one

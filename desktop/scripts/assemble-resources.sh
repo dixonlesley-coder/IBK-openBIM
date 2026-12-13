@@ -98,10 +98,11 @@ if [ "$CLEAN" = 1 ]; then
 fi
 mkdir -p "$OUT/app" "$STAMPS"
 # Anything else at the top of the output (an older layout, a stray file) would be bundled: drop it.
-find "$OUT" -mindepth 1 -maxdepth 1 ! -name python ! -name node ! -name app ! -name mcp-server ! -name BUILD-INFO.json \
+find "$OUT" -mindepth 1 -maxdepth 1 ! -name python ! -name node ! -name app ! -name mcp-server ! -name dwg2dxf ! -name BUILD-INFO.json \
   -exec rm -rf {} +
 # Stages whose result depends on how this script builds them are redone when it (or the helper) changes.
-SCRIPT_KEY="$(bc key --file "$DESKTOP/scripts/assemble-resources.sh" --file "$DESKTOP/scripts/build_cache.py")"
+PATCH_TOOL="$DESKTOP/scripts/make_patch_release.py"
+SCRIPT_KEY="$(bc key --file "$DESKTOP/scripts/assemble-resources.sh" --file "$DESKTOP/scripts/build_cache.py" --file "$PATCH_TOOL")"
 
 # ---- Python (python-build-standalone) -------------------------------------------------------------------
 PBS_FILE="cpython-${PYTHON_VERSION}+${PBS_RELEASE}-${TARGET}-install_only_stripped.tar.gz"
@@ -155,6 +156,8 @@ else
   echo "== installing the locked dependencies into $SITE"
   uv pip install --python "$PY" --target "$SITE" --python-platform "$UV_PLATFORM" --require-hashes --no-deps --only-binary :all: \
     -r "$DESKTOP/requirements.lock"
+  echo "== pruning non-runtime bloat from bundled python and site-packages"
+  "$PY" "$PATCH_TOOL" prune-python --python-dir "$OUT/python"
   # Bytecode here, inside the stage, so it is part of what the stamp records (the app runs with
   # PYTHONDONTWRITEBYTECODE=1). Best effort: a file that does not compile is compiled at first import.
   "$PY" -m compileall -q -j 0 "$SITE" >/dev/null || true
@@ -221,48 +224,45 @@ else
   DM_FILE=""
 fi
 
-echo "== copying tracked app files"
+echo "== copying tracked runtime app files (backend, rules, mcp scripts, frontend/src/lib + suites)"
 # Staged first (tar keeps the working tree's mtimes), then mirrored into app/: only what changed is copied, what is
-# gone is deleted, and the production node_modules below and the compiled __pycache__ are left in place.
+# gone is deleted, and the minimal frontend node_modules below and compiled __pycache__ are left in place.
 STAGE="$BUILD/app-stage"
 rm -rf "${BUILD:?}/app-stage"; mkdir -p "$STAGE/desktop"
-(cd "$ROOT" && git ls-files -z backend rules mcp frontend/src frontend/package.json frontend/package-lock.json \
+(cd "$ROOT" && git ls-files -z backend rules mcp frontend/src/lib frontend/src/suites \
   | grep -zv -E '^(backend/tests/|mcp/test/|backend/.*\.env$)' \
   | tar --null -T - -cf -) | tar -xf - -C "$STAGE"
 cp -Rp "$ROOT/backend/static" "$STAGE/backend/static"
 cp -p "$DESKTOP/python/otp_desktop_entry.py" "$STAGE/desktop/"
 cp -p "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES.md" "$STAGE/"
+python3 "$PATCH_TOOL" write-minimal-frontend-pkg \
+  --lock "$ROOT/frontend/package-lock.json" \
+  --pkg "$ROOT/frontend/package.json" \
+  --out "$STAGE/frontend/package.json"
 if [ -n "$DM_FILE" ] && [ -f "$CACHE/$DM_FILE" ]; then
   mkdir -p "$STAGE/models/door-detector"
   cp -p "$CACHE/$DM_FILE" "$STAGE/models/door-detector/"
 fi
-bc sync "$STAGE" "$OUT/app" --keep mcp/node_modules --keep frontend/node_modules --keep-name __pycache__
+bc sync "$STAGE" "$OUT/app" --keep frontend/node_modules --keep-name __pycache__
 rm -rf "${BUILD:?}/app-stage"
 bc prune-pyc "$OUT/app"
 took "app files"
 
-echo "== production node_modules for mcp/ and frontend/ (the Node readers import them)"
-for pkg in mcp frontend; do
-  NM_KEY="$(bc key --file "$OUT/app/$pkg/package.json" --file "$OUT/app/$pkg/package-lock.json" \
-    --str "$NODE_VERSION $NODE_PLATFORM" --str "$SCRIPT_KEY")"
-  if fresh "npm-$pkg" "$NM_KEY" "$OUT/app/$pkg/node_modules"; then
-    echo "   app/$pkg/node_modules unchanged ($pkg/package-lock.json): npm ci skipped"
-    continue
-  fi
-  bc clear "$STAMPS" "npm-$pkg"
-  rm -rf "${OUT:?}/app/$pkg/node_modules"
-  if [ "$pkg" = mcp ]; then
-    PATH="$OUT/node/bin:$PATH" npm --prefix "$OUT/app/mcp" ci --omit=dev --no-audit --no-fund
-  else
-    PATH="$OUT/node/bin:$PATH" npm --prefix "$OUT/app/frontend" ci --omit=dev --ignore-scripts --no-audit --no-fund
-  fi
-  # npm installs both libc flavours of native add-ons on Linux. The musl one cannot run here, and linuxdeploy (the
-  # AppImage step) runs ldd on every ELF it finds and aborts on it ("Failed to run ldd"), so ship only what can load.
+echo "== minimal pure-JS node_modules for app/frontend (skipping duplicate app/mcp/node_modules)"
+NM_KEY="$(bc key --file "$OUT/app/frontend/package.json" --str "$NODE_VERSION $NODE_PLATFORM" --str "$SCRIPT_KEY")"
+if fresh "npm-frontend" "$NM_KEY" "$OUT/app/frontend/node_modules"; then
+  echo "   app/frontend/node_modules unchanged: npm install skipped"
+else
+  bc clear "$STAMPS" "npm-frontend"
+  rm -rf "${OUT:?}/app/frontend/node_modules"
+  PATH="$OUT/node/bin:$PATH" npm --prefix "$OUT/app/frontend" install --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund --no-package-lock
+  python3 "$PATCH_TOOL" prune-node-modules --dir "$OUT/app/frontend/node_modules"
+  # npm installs both libc flavours of native add-ons on Linux. Keep only what can load if any native dep appears.
   if [ "$(uname -s)" = Linux ]; then
-    find "$OUT/app/$pkg/node_modules" -type d -name '*-musl' -prune -exec rm -rf {} +
+    find "$OUT/app/frontend/node_modules" -type d -name '*-musl' -prune -exec rm -rf {} +
   fi
-  bc done "$STAMPS" "npm-$pkg" "$NM_KEY"
-done
+  bc done "$STAMPS" "npm-frontend" "$NM_KEY"
+fi
 took "app node_modules"
 
 echo "== the opentakeoff-mcp server: self-contained copy for offline use (backend gets OTP_MCP_BUNDLE_DIR)"
@@ -333,12 +333,15 @@ esac
 
 # Rewritten only when it changes (the commit does on every new commit), so an unchanged tree stays untouched.
 COMMIT="$(cd "$ROOT" && git rev-parse HEAD)"
-cat > "$OUT/BUILD-INFO.json.new" <<JSON
-{"commit": "$COMMIT", "target": "$TARGET", "python": "$PYTHON_VERSION+$PBS_RELEASE", "node": "$NODE_VERSION",
- "mcp_server": "$( [ -f "$OUT/mcp-server/package.json" ] && "$NODE" -p 'require(process.argv[1]).version' "$OUT/mcp-server/package.json" || echo none)",
- "lock_sha256": "$(sha256 "$DESKTOP/requirements.lock")"}
-JSON
-bc replace-if-changed "$OUT/BUILD-INFO.json.new" "$OUT/BUILD-INFO.json"
+python3 "$PATCH_TOOL" write-build-info \
+  --resources "$OUT" \
+  --lock "$DESKTOP/requirements.lock" \
+  --commit "$COMMIT" \
+  --target "$TARGET" \
+  --python "$PYTHON_VERSION+$PBS_RELEASE" \
+  --node "$NODE_VERSION" \
+  --version "${VERSION:-}" \
+  --tauri-conf "$DESKTOP/src-tauri/tauri.conf.json"
 took "native libs, build info"
 du -sh "$OUT"/* | sed 's/^/   /'
 echo "== stage times"

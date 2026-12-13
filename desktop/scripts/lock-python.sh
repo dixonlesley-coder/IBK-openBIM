@@ -17,12 +17,23 @@ uv pip compile "$inputs/requirements.txt" "$inputs/requirements-reading.txt" \
   desktop/requirements-desktop.in \
   --universal --python-version 3.12 --generate-hashes --no-header --annotation-style line \
   --no-emit-package stripe --no-emit-package psycopg --no-emit-package psycopg-binary --no-emit-package psycopg-pool \
+  --no-emit-package boto3 --no-emit-package botocore --no-emit-package s3transfer --no-emit-package jmespath \
+  --no-emit-package pymupdf \
+  --no-emit-package weasyprint --no-emit-package pydyf --no-emit-package pyphen \
+  --no-emit-package tinycss2 --no-emit-package tinyhtml5 --no-emit-package cssselect2 \
+  --no-emit-package webencodings --no-emit-package brotli --no-emit-package brotlicffi --no-emit-package zopfli \
+  --no-emit-package openai --no-emit-package httpx2 --no-emit-package httpcore2 \
+  --no-emit-package httpx2-jsfetch --no-emit-package truststore \
+  --no-emit-package onnxruntime --no-emit-package rapidocr-onnxruntime --no-emit-package opencv-python \
+  --no-emit-package pyclipper --no-emit-package coloredlogs --no-emit-package humanfriendly \
+  --no-emit-package flatbuffers --no-emit-package protobuf --no-emit-package sympy \
+  --no-emit-package mpmath --no-emit-package tqdm --no-emit-package colorama \
   -o "$work" >/dev/null
 body="$(sed "s|$inputs/|backend/|g" "$work")"
 {
   echo "# Desktop app Python lock (universal: Windows, macOS, Linux; CPython 3.12), with hashes."
   echo "# Inputs: backend/requirements.txt + requirements-reading.txt + desktop/requirements-desktop.in."
-  echo "# Hosted-only packages are left out (stripe, psycopg*); local mode never imports them."
+  echo "# Hosted-only, cloud-S3, rollback-PDF, WeasyPrint, OpenAI, and heavy local-OCR packages are excluded for slim desktop builds."
   echo "# Regenerate after changing any input:  desktop/scripts/lock-python.sh (keeps existing pins where it can)"
   echo
   echo "$body"

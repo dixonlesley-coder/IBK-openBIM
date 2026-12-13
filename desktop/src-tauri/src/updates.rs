@@ -55,6 +55,27 @@ pub fn manifest_url(channel: Channel, repo: &str, base: Option<&str>) -> String 
     }
 }
 
+/// Where a channel's delta `patch-manifest.json` lives.
+pub fn patch_manifest_url(channel: Channel, repo: &str, base: Option<&str>) -> String {
+    if let Some(base) = base.map(|b| b.trim_end_matches('/')).filter(|b| !b.is_empty()) {
+        return format!("{base}/{}", crate::patch_updater::PATCH_MANIFEST_NAME);
+    }
+    match channel {
+        Channel::Stable => {
+            format!("https://github.com/{repo}/releases/latest/download/{}", crate::patch_updater::PATCH_MANIFEST_NAME)
+        }
+        Channel::Beta => format!(
+            "https://github.com/{repo}/releases/download/{BETA_RELEASE_TAG}/{}",
+            crate::patch_updater::PATCH_MANIFEST_NAME
+        ),
+    }
+}
+
+/// Signature URL (`patch-manifest.json.sig`) corresponding to [`patch_manifest_url`].
+pub fn patch_manifest_sig_url(channel: Channel, repo: &str, base: Option<&str>) -> String {
+    format!("{}.sig", patch_manifest_url(channel, repo, base))
+}
+
 /// The one request header that carries the anonymous install ID (only to an explicit update server, never to GitHub).
 pub const INSTALL_HEADER: &str = "X-OT-Install";
 /// The update server is asked at most this often (seconds); the rest of the time updates come from GitHub directly.
@@ -143,15 +164,48 @@ pub fn no_update_message(current: &str, failed_channels: &[&str]) -> String {
 /// The "Update available" banner the shell injects into the app page. Its button is a link to
 /// [`APPLY_PATH`], which the window's navigation guard turns into "restart to update" (the page has no IPC).
 pub const APPLY_PATH: &str = "/__otp_desktop/restart-to-update";
+/// Navigation trigger used by the frontend (`About.jsx`) to run an immediate silent Rust delta update check.
+pub const CHECK_UPDATES_PATH: &str = "/__otp_desktop/check-updates";
 /// Navigation trigger used by the frontend when a release installer was downloaded to `<cache>/github-updates`.
 pub const INSTALL_DOWNLOADED_PATH: &str = "/__otp_desktop/install-downloaded-update";
 
+fn sanitize_js_json(raw_json: &str) -> String {
+    raw_json
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// Push the unified `PatchStatus` JSON object into the webview without navigating or reloading.
+pub fn state_event_js(status: &crate::patch_updater::PatchStatus) -> String {
+    let raw = serde_json::to_string(status).unwrap_or_else(|_| "{}".to_string());
+    let safe = sanitize_js_json(&raw);
+    format!(
+        r#"(function(){{
+  var s = {safe};
+  window.__OTP_DESKTOP_UPDATE_STATE = s;
+  if (s && s.state === 'ready' && s.ready_version) {{
+    window.__OTP_DESKTOP_UPDATE_READY = String(s.ready_version);
+  }}
+  try {{ window.dispatchEvent(new CustomEvent('otp:desktop-update-state', {{ detail: s }})); }} catch(e) {{}}
+}})();"#
+    )
+}
+
 pub fn banner_js(version: &str) -> String {
+    banner_js_with_details(version, "full", 0, &[])
+}
+
+pub fn banner_js_with_details(version: &str, patch_mode: &str, total_bytes: u64, changed_layers: &[String]) -> String {
     let version: String = version.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')).collect();
+    let mode = if patch_mode == "delta" { "delta" } else { "full" };
+    let layers_json = sanitize_js_json(&serde_json::to_string(changed_layers).unwrap_or_else(|_| "[]".to_string()));
     format!(
         r#"(function(){{
   window.__OTP_DESKTOP_UPDATE_READY = '{version}';
-  try {{ window.dispatchEvent(new CustomEvent('otp:desktop-update-ready', {{ detail: {{ version: '{version}' }} }})); }} catch(e) {{}}
+  try {{ window.dispatchEvent(new CustomEvent('otp:desktop-update-ready', {{ detail: {{ version: '{version}', patch_mode: '{mode}', total_bytes: {total_bytes}, changed_layers: {layers_json} }} }})); }} catch(e) {{}}
   if (document.getElementById('otp-desktop-update') || document.querySelector('[data-testid="top-update-btn"]')) return;
   var bar = document.createElement('div');
   bar.id = 'otp-desktop-update';
@@ -495,5 +549,36 @@ mod tests {
         )
         .unwrap();
         assert!(resolve_pending_installer(dir.path()).is_err());
+    }
+
+    #[test]
+    fn patch_manifest_urls_and_state_events_are_safe() {
+        assert_eq!(
+            patch_manifest_url(Channel::Stable, "dixonlesley-coder/IBK-openBIM", None),
+            "https://github.com/dixonlesley-coder/IBK-openBIM/releases/latest/download/patch-manifest.json"
+        );
+        assert_eq!(
+            patch_manifest_sig_url(Channel::Beta, "dixonlesley-coder/IBK-openBIM", None),
+            "https://github.com/dixonlesley-coder/IBK-openBIM/releases/download/updater-beta/patch-manifest.json.sig"
+        );
+        assert_eq!(
+            patch_manifest_url(Channel::Stable, "x/y", Some("http://127.0.0.1:8888/")),
+            "http://127.0.0.1:8888/patch-manifest.json"
+        );
+        let status = crate::patch_updater::PatchStatus::ready(
+            "1.6.0",
+            "1.7.0",
+            "delta",
+            vec!["app_code".to_string()],
+            123_456,
+            "</script><img onerror=alert(1)>",
+            None,
+        );
+        let js = state_event_js(&status);
+        assert!(js.contains("otp:desktop-update-state"));
+        assert!(js.contains("__OTP_DESKTOP_UPDATE_STATE"));
+        assert!(!js.contains("</script>"), "HTML angle brackets must be escaped: {js}");
+        let ready_js = banner_js_with_details("1.7.0", "delta", 123_456, &["app_code".to_string()]);
+        assert!(ready_js.contains("patch_mode: 'delta'") && ready_js.contains("total_bytes: 123456"));
     }
 }

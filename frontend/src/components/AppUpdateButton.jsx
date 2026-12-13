@@ -5,21 +5,39 @@ import { tx } from "../i18n/index.js";
 import { useAppUpdater } from "../lib/appUpdater.js";
 
 export default function AppUpdateButton({ floating = false, bundleStale = false, signedIn = true }) {
-  const { visible, mode, version, percent, status, installUpdate } = useAppUpdater(signedIn);
+  const { visible, mode, version, percent, status, patch, installUpdate } = useAppUpdater(signedIn);
 
   if (visible) {
     const cls = `ot-update-chip is-release-update${floating ? " is-floating" : ""}`;
     const isRestart = mode === "tauri_ready" || mode === "ready_to_install";
     const isDownloading = mode === "downloading";
+    const size = patch?.sizeLabel || "";
+    const isDelta = Boolean(patch?.isDelta);
+
     const label = isRestart
-      ? tx("Restart to update · v{{version}}", { version })
+      ? isDelta && size
+        ? tx("Restart to update · v{{version}} ({{size}} patch)", { version, size })
+        : isDelta
+          ? tx("Restart to update · v{{version}} (patch)", { version })
+          : size
+            ? tx("Restart to update · v{{version}} ({{size}})", { version, size })
+            : tx("Restart to update · v{{version}}", { version })
       : isDownloading
-        ? tx("Updating v{{version}} ({{percent}}%)", { version, percent })
-        : tx("Update to v{{version}}", { version });
+        ? isDelta && size
+          ? tx("Downloading patch v{{version}} · {{percent}}% ({{size}})", { version, percent, size })
+          : tx("Updating v{{version}} ({{percent}}%)", { version, percent })
+        : isDelta && size
+          ? tx("Update to v{{version}} ({{size}} patch)", { version, size })
+          : tx("Update to v{{version}}", { version });
+
     const title = isRestart
-      ? tx("Update v{{version}} is ready — click to restart and install", { version })
+      ? isDelta
+        ? tx("Delta patch v{{version}} is ready — click to restart now, or it applies automatically on next launch", { version })
+        : tx("Update v{{version}} is ready — click to restart and install", { version })
       : isDownloading
-        ? tx("Downloading update v{{version}} ({{percent}}%)", { version, percent })
+        ? isDelta
+          ? tx("Downloading delta patch v{{version}} in background ({{percent}}%)", { version, percent })
+          : tx("Downloading update v{{version}} ({{percent}}%)", { version, percent })
         : status?.desktop && status?.local && status?.asset
           ? tx("Download and install v{{version}}", { version })
           : tx("Open release v{{version}} on GitHub", { version });

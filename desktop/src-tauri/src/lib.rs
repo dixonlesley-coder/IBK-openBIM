@@ -13,6 +13,7 @@
 pub mod http;
 pub mod launcher;
 pub mod lock;
+pub mod patch_updater;
 pub mod paths;
 pub mod procs;
 pub mod secrets;

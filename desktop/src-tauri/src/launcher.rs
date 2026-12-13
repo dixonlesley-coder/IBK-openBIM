@@ -146,6 +146,7 @@ impl LaunchSpec {
                 std::env::var("OTP_APP_VERSION")
                     .ok()
                     .filter(|s| !s.trim().is_empty())
+                    .or_else(|| self.runtime.active_version.clone().filter(|s| !s.trim().is_empty()))
                     .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
                     .into(),
             ),
@@ -175,6 +176,12 @@ impl LaunchSpec {
         }
         if let Some(dwg) = &self.runtime.dwg2dxf {
             env.push(("OTP_DWG2DXF".into(), dwg.clone().into_os_string()));
+        }
+        if let Some(static_dir) = &self.runtime.static_dir {
+            env.push(("OTP_STATIC_DIR".into(), static_dir.clone().into_os_string()));
+        }
+        if let Some(python_deps) = &self.runtime.python_deps {
+            env.push(("PYTHONPATH".into(), python_deps.clone().into_os_string()));
         }
         if self.runtime.bundled {
             env.push(("PYTHONNOUSERSITE".into(), "1".into()));
@@ -425,7 +432,7 @@ impl Backend {
 
         let deadline = Instant::now() + spec.port_timeout;
         let port = loop {
-            match rx.recv_timeout(Duration::from_millis(100)) {
+            match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(port) => break port,
                 Err(mpsc::RecvTimeoutError::Disconnected) | Err(mpsc::RecvTimeoutError::Timeout) => {
                     if let Ok(Some(status)) = backend.child.try_wait() {
@@ -458,7 +465,7 @@ impl Backend {
                 let log = backend.log_path.clone();
                 return Err(fail(&mut backend, &|tail| LaunchError::HealthTimeout { port, log: log.clone(), tail }));
             }
-            thread::sleep(Duration::from_millis(150));
+            thread::sleep(Duration::from_millis(25));
         }
         backend.tree.snapshot();
         Ok(backend)
@@ -579,7 +586,18 @@ mod tests {
         let entry = dir.join("entry.py");
         fs::write(&entry, script).unwrap();
         let python = std::env::var_os("OTP_DESKTOP_PYTHON").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
-        let runtime = Runtime { python, backend_dir: dir.to_path_buf(), entry, node: None, mcp_bundle: None, dwg2dxf: None, bundled: false };
+        let runtime = Runtime {
+            python,
+            backend_dir: dir.to_path_buf(),
+            entry,
+            node: None,
+            mcp_bundle: None,
+            dwg2dxf: None,
+            static_dir: None,
+            python_deps: None,
+            active_version: None,
+            bundled: false,
+        };
         let secrets = crate::secrets::ensure(&crate::secrets::MemoryStore::default()).unwrap();
         let mut spec = LaunchSpec::new(runtime, &paths, secrets);
         spec.port_timeout = Duration::from_secs(20);
@@ -606,8 +624,16 @@ mod tests {
         assert!(!env.contains_key(&OsString::from("OTP_MCP_BUNDLE_DIR")), "no bundled MCP server, no variable");
         let mut with_mcp = spec.clone();
         with_mcp.runtime.mcp_bundle = Some(dir.path().join("mcp-server"));
+        with_mcp.runtime.static_dir = Some(dir.path().join("patched-static"));
+        with_mcp.runtime.python_deps = Some(dir.path().join("patched-site"));
+        with_mcp.runtime.active_version = Some("1.7.9".to_string());
         let env: std::collections::HashMap<_, _> = with_mcp.environment().into_iter().collect();
         assert_eq!(env[&OsString::from("OTP_MCP_BUNDLE_DIR")], dir.path().join("mcp-server").into_os_string());
+        assert_eq!(env[&OsString::from("OTP_STATIC_DIR")], dir.path().join("patched-static").into_os_string());
+        assert_eq!(env[&OsString::from("PYTHONPATH")], dir.path().join("patched-site").into_os_string());
+        if std::env::var_os("OTP_APP_VERSION").is_none() {
+            assert_eq!(env[&OsString::from("OTP_APP_VERSION")], OsString::from("1.7.9"));
+        }
     }
 
     #[test]

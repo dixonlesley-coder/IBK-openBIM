@@ -1,6 +1,6 @@
 [package]
 name = "opentakeoff-desktop"
-version = "1.6.0"
+version = "1.7.0"
 description = "IBK-openBIM desktop shell: runs the local server (OTP_LOCAL=1) and shows it in a window"
 edition = "2021"
 rust-version = "1.89"
@@ -33,19 +33,33 @@ shell = [
   "dep:tauri-plugin-dialog",
 ]
 # In-app updates from GitHub Releases. Off until the updater signing key exists (see desktop/README.md).
-updater = ["shell", "dep:tauri-plugin-updater"]
+updater = [
+  "shell",
+  "dep:tauri-plugin-updater",
+  "dep:reqwest",
+  "dep:futures-util",
+  "dep:rustls",
+]
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true, features = [] }
 
 [dependencies]
+base64 = "0.23"
 dirs = "6"
+flate2 = "1"
+futures-util = { version = "0.3", optional = true }
 getrandom = "0.2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+minisign-verify = "0.3"
+reqwest = { version = "0.13", optional = true, default-features = false, features = ["rustls-no-provider", "stream", "system-proxy"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring"] }
 serde = { version = "1", features = ["derive"] }
 notify-rust = "4"
 semver = "1"
 serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
 # "unstable": child webviews inside the window
 tauri = { version = "2", optional = true, features = ["unstable"] }
 tauri-plugin-dialog = { version = "2", optional = true }

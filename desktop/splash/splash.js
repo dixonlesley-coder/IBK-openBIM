@@ -1,12 +1,19 @@
-// The shell puts the state in the URL fragment: #starting, #moving, #stopping, #updating, or #error=…&log=…&detail=….
+// The shell puts the state in the URL fragment: #starting, #moving, #stopping, #patching, #updating, or #error=…&log=…&detail=….
 // No IPC: this page cannot call into the shell, it only displays what the fragment says. While a state lasts, a second
 // line says how long it has taken and, past the usual time, why (a first start unpacks and checks the bundled runtime).
 (function () {
-  var STATUS = { starting: "Starting the takeoff engine…", moving: "Moving the workspace…", stopping: "Stopping…", updating: "Installing the update…" };
+  var STATUS = {
+    starting: "Starting the takeoff engine…",
+    moving: "Moving the workspace…",
+    stopping: "Stopping…",
+    patching: "Applying delta update…",
+    updating: "Applying delta update…"
+  };
   // what a longer wait means, by state: [seconds, words] shown once that many seconds have passed
   var LATER = {
     starting: [[6, "Opening your projects"], [15, "First start after an install or update takes a little longer"], [45, "Still starting. Large workspaces take a minute"]],
     moving: [[8, "Copying your projects to the new folder"]],
+    patching: [[6, "Activating updated files"]],
     updating: [[8, "Replacing the app files"]],
     stopping: [[6, "Saving and closing your projects"]]
   };

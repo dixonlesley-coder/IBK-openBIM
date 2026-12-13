@@ -22,6 +22,15 @@ function osOcrResolve() {
       }
       return null;
     },
+    transform(code, id) {
+      if (!/[\\/]onnxruntime-web[\\/]/.test(id) || !code.includes(".wasm")) return null;
+      const rewritten = code.replace(
+        /new\s+URL\(\s*["'](ort-wasm[^"']*\.wasm)["']\s*,\s*import\.meta\.url\s*\)/g,
+        'new URL("/api/os-models/ort/$1", globalThis.location?.origin || "http://localhost")'
+      );
+      if (rewritten === code) return null;
+      return { code: rewritten, map: null };
+    },
   };
 }
 
@@ -43,5 +52,23 @@ export default defineConfig({
   build: {
     outDir: "../backend/static",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // Vite 8 / Rolldown codeSplitting with includeDependenciesRecursively: false keeps
+        // lazy vendor chunks (pdfjs-dist, three, react-data-grid, jsts/turf) from pulling in
+        // shared React or Vite preload helpers onto the initial boot modulepreload graph.
+        codeSplitting: {
+          includeDependenciesRecursively: false,
+          groups: [
+            { name: "vendor-react", test: /[\\/]node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/ },
+            { name: "vendor-pdf", test: /[\\/]node_modules[\\/]pdfjs-dist[\\/]/ },
+            { name: "vendor-three", test: /[\\/]node_modules[\\/]three[\\/]/ },
+            { name: "vendor-grid", test: /[\\/]node_modules[\\/]react-data-grid[\\/]/ },
+            { name: "vendor-geo", test: /[\\/]node_modules[\\/](jsts|@turf|flatbush|kdbush|robust-predicates)[\\/]/ },
+            { name: "vendor-i18n", test: /[\\/]node_modules[\\/](i18next|react-i18next)[\\/]/ },
+          ],
+        },
+      },
+    },
   },
 });

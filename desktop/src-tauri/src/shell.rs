@@ -150,7 +150,10 @@ fn prepare(app: &AppHandle) -> Result<LaunchSpec, (String, Option<PathBuf>, Stri
     // behind.
     if inner.runtime.is_none() {
         let resources = app.path().resource_dir().ok().map(|r| r.join("resources"));
-        inner.runtime = Some(Runtime::resolve(resources.as_deref()).map_err(|e| (e, None, String::new()))?);
+        inner.runtime = Some(
+            Runtime::resolve_with_overlay(resources.as_deref(), Some(&paths.runtime_dir))
+                .map_err(|e| (e, None, String::new()))?,
+        );
     }
     if inner.secrets.is_none() {
         let key_file = FileStore::new(paths.settings_file.with_file_name("secrets.env"));
@@ -173,7 +176,13 @@ fn prepare(app: &AppHandle) -> Result<LaunchSpec, (String, Option<PathBuf>, Stri
         inner.lock = Some(WorkspaceLock::acquire(&paths.workspace).map_err(|e| (e.to_string(), None, String::new()))?);
     }
     let mut spec = LaunchSpec::new(inner.runtime.clone().unwrap(), &paths, inner.secrets.clone().unwrap());
-    spec.extra_env.push(("OTP_APP_VERSION".into(), app.package_info().version.to_string()));
+    let effective_version = spec
+        .runtime
+        .active_version
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| app.package_info().version.to_string());
+    spec.extra_env.push(("OTP_APP_VERSION".into(), effective_version));
     // Builds that check for updates keep an anonymous install ID (made on the first launch, deleted when the person
     // turns "Help improve IBK-openBIM" off) in the settings file; the page's Settings reaches it through the server.
     #[cfg(feature = "updater")]
@@ -450,6 +459,11 @@ macro_rules! wire {
     let dl_app = app.clone();
     builder
         .on_navigation(move |url| {
+            if url.path() == crate::updates::CHECK_UPDATES_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
+                #[cfg(feature = "updater")]
+                updater::check_in_background(nav_app.clone(), false);
+                return false;
+            }
             #[cfg(feature = "updater")]
             if url.path() == crate::updates::APPLY_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
                 updater::apply_in_background(nav_app.clone());
@@ -521,23 +535,129 @@ fn new_window_response(app: &AppHandle, port: u16, url: Url, features: tauri::we
 
 /// Start everything needed to show the app. Errors are shown on the splash page. The state lock is not held while
 /// the server boots, so the menu stays responsive.
+///
+/// If a newly promoted delta overlay fails to start the backend, it is recorded in `failed_versions.json`,
+/// rolled back to the previous known-good version (or bundled resources), and immediately retried once.
 fn start(app: &AppHandle) {
     let state = app.state::<Desktop>();
-    let result = prepare(app).and_then(|spec| {
-        let mut backend = Backend::start(&spec)
-            .map_err(|e| (e.to_string(), Some(e.log_path().to_path_buf()), e.tail().to_string()))?;
-        let mut inner = state.inner.lock().unwrap();
-        if inner.shutting_down {
-            backend.stop(STOP_GRACE); // Quit arrived while the server was booting
-            return Err(("IBK-openBIM is quitting".to_string(), None, String::new()));
+
+    // Apply any pending shell_bin update staged before the user closed the previous session.
+    if let Ok(paths) = DesktopPaths::for_current_user() {
+        let resources = app.path().resource_dir().ok().map(|r| r.join("resources"));
+        let (build_info_ver, _) = resources
+            .as_deref()
+            .map(crate::patch_updater::bundled_layer_hashes)
+            .unwrap_or_default();
+        let bundled_ver = build_info_ver.unwrap_or_else(|| app.package_info().version.to_string());
+        crate::patch_updater::prune_stale_overlays(&paths.runtime_dir, &bundled_ver);
+
+        if crate::patch_updater::pending_shell_bin_swap(&paths.runtime_dir).is_some() {
+            show_splash(app, "patching");
+            match crate::patch_updater::promote_staged(&paths.runtime_dir) {
+                Ok(Some(mut active)) if active.shell_bin_changed => {
+                    let ver = active.version.clone();
+                    match crate::patch_updater::swap_and_relaunch(&paths.runtime_dir, &mut active, || {
+                        tauri_plugin_single_instance::destroy(app);
+                    }) {
+                        Ok(()) => {
+                            write_log(&paths.logs, &format!("applied pending shell_bin update {ver} on launch; relaunching"));
+                            app.exit(0);
+                            return;
+                        }
+                        Err(e) => {
+                            write_log(&paths.logs, &format!("pending shell_bin swap for {ver} failed ({e}); rolling back"));
+                            let _ = crate::patch_updater::rollback_active(&paths.runtime_dir, &ver);
+                            show_splash(app, "starting");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    write_log(&paths.logs, &format!("could not promote pending staged update on launch: {e}"));
+                }
+            }
         }
-        // OTP_DESKTOP_START_PATH: open the window at this page instead of "/" (tests and screenshots; a path of the app only)
-        let start = std::env::var("OTP_DESKTOP_START_PATH").ok().filter(|p| p.starts_with('/') && !p.starts_with("//")).unwrap_or_else(|| "/".into());
-        let url = launcher::session_url(backend.port(), &spec.secrets.local_token, &start);
-        state.port.store(backend.port(), Ordering::SeqCst);
-        inner.backend = Some(backend);
-        Ok(url)
-    });
+    }
+
+    let mut rollbacks_remaining = 2u8;
+    let result = loop {
+        let spec = match prepare(app) {
+            Ok(s) => s,
+            Err(err) => break Err(err),
+        };
+        let active_ver = spec.runtime.active_version.clone();
+        match Backend::start(&spec) {
+            Ok(mut backend) => {
+                let paths_snapshot = current_paths(app);
+                let effective_ver = active_ver
+                    .clone()
+                    .unwrap_or_else(|| app.package_info().version.to_string());
+                if let Some(paths) = &paths_snapshot {
+                    if active_ver.is_some() {
+                        let _ = crate::patch_updater::mark_active_verified(&paths.runtime_dir);
+                        let removed = crate::patch_updater::gc_unused_layers(&paths.runtime_dir);
+                        if removed > 0 {
+                            write_log(&paths.logs, &format!("cleaned up {removed} unused delta layer(s)"));
+                        }
+                    }
+                    crate::patch_updater::reconcile_status_after_boot(&paths.cache, &effective_ver);
+                }
+                let mut inner = state.inner.lock().unwrap();
+                if inner.shutting_down {
+                    backend.stop(STOP_GRACE); // Quit arrived while the server was booting
+                    break Err(("IBK-openBIM is quitting".to_string(), None, String::new()));
+                }
+                // OTP_DESKTOP_START_PATH: open the window at this page instead of "/" (tests and screenshots; a path of the app only)
+                let start_path = std::env::var("OTP_DESKTOP_START_PATH")
+                    .ok()
+                    .filter(|p| p.starts_with('/') && !p.starts_with("//"))
+                    .unwrap_or_else(|| "/".into());
+                let url = launcher::session_url(backend.port(), &spec.secrets.local_token, &start_path);
+                state.port.store(backend.port(), Ordering::SeqCst);
+                inner.backend = Some(backend);
+                break Ok(url);
+            }
+            Err(e) => {
+                if rollbacks_remaining > 0 {
+                    if let (Some(failed_ver), Some(paths)) = (active_ver, current_paths(app)) {
+                        rollbacks_remaining -= 1;
+                        let target_desc = match crate::patch_updater::rollback_active(&paths.runtime_dir, &failed_ver) {
+                            Ok(report) => match report.restored_version {
+                                Some(prev) => format!("previous version {prev}"),
+                                None => format!("bundled version {}", app.package_info().version),
+                            },
+                            Err(rb_err) => {
+                                write_log(&paths.logs, &format!("rollback of {failed_ver} encountered an error: {rb_err}"));
+                                format!("bundled version {}", app.package_info().version)
+                            }
+                        };
+                        write_log(
+                            &paths.logs,
+                            &format!("delta release {failed_ver} failed to start ({e}); rolled back to {target_desc} and retrying"),
+                        );
+                        let fallback_ver = crate::patch_updater::read_active(&paths.runtime_dir)
+                            .map(|a| a.version)
+                            .unwrap_or_else(|| app.package_info().version.to_string());
+                        let _ = crate::patch_updater::write_patch_status(
+                            &paths.cache,
+                            &crate::patch_updater::PatchStatus::error(
+                                &fallback_ver,
+                                Some(failed_ver),
+                                "delta",
+                                format!("Rolled back failed update: {e}"),
+                                None,
+                            ),
+                        );
+                        if let Ok(mut inner) = state.inner.lock() {
+                            inner.runtime = None;
+                        }
+                        continue;
+                    }
+                }
+                break Err((e.to_string(), Some(e.log_path().to_path_buf()), e.tail().to_string()));
+            }
+        }
+    };
     match result {
         Ok(url) => {
             if let (Some(w), Ok(url)) = (window(app), Url::parse(&url)) {
@@ -789,6 +909,7 @@ fn on_menu(app: &AppHandle, id: &str) {
 }
 
 pub fn run() {
+    let _ = crate::patch_updater::cleanup_old_shell_binary();
     let port = Arc::new(AtomicU16::new(0));
     let builder = tauri::Builder::default()
         // Must be the first plugin: a second launch focuses this window and exits.
@@ -853,25 +974,58 @@ pub fn run() {
     });
 }
 
-/// In-app updates (feature `updater`): check at start and every 6 hours, download in the background, then show
-/// "Update available — Restart to update" (banner in the page, menu item, notification). Nothing restarts until
-/// the person chooses to: then the page leaves the canvas (flushing a pending save), the server stops cleanly,
-/// the update is installed and the app restarts.
+/// In-app updates (feature `updater`): check at start and every 6 hours, stream only changed delta layers
+/// directly to disk (`patch-manifest.json` + Ed25519 `.sig`), verify SHA-256, stage atomically, and notify
+/// the UI (`patch-status.json` + JS events + menu + notification). Falls back safely to Tauri's full updater
+/// when a release does not publish a delta manifest. Never auto-restarts mid-work.
 #[cfg(feature = "updater")]
 mod updater {
     use super::*;
+    use crate::patch_updater::{self, PatchManifest, PatchStatus, StagedPatch};
     use crate::updates::{self, Channel};
+    use std::collections::BTreeMap;
     use tauri::menu::{CheckMenuItem, IsMenuItem};
     use tauri_plugin_updater::{Update, UpdaterExt};
 
-    pub struct Ready {
-        update: Update,
-        bytes: Vec<u8>,
+    pub enum Ready {
+        Delta(StagedPatch),
+        LegacyTauri { update: Update, bytes: Vec<u8> },
+    }
+
+    impl Ready {
+        fn version(&self) -> &str {
+            match self {
+                Ready::Delta(staged) => &staged.release.version,
+                Ready::LegacyTauri { update, .. } => &update.version,
+            }
+        }
+
+        fn patch_mode(&self) -> &'static str {
+            match self {
+                Ready::Delta(_) => "delta",
+                Ready::LegacyTauri { .. } => "full",
+            }
+        }
+
+        fn total_bytes(&self) -> u64 {
+            match self {
+                Ready::Delta(staged) => staged.release.total_download_bytes,
+                Ready::LegacyTauri { bytes, .. } => bytes.len() as u64,
+            }
+        }
+
+        fn changed_layers(&self) -> &[String] {
+            match self {
+                Ready::Delta(staged) => &staged.release.changed_layers,
+                Ready::LegacyTauri { .. } => &[],
+            }
+        }
     }
 
     #[derive(Default)]
     pub struct State {
         ready: Mutex<Option<Ready>>,
+        last_status: Mutex<Option<PatchStatus>>,
         apply_item: Mutex<Option<MenuItem<tauri::Wry>>>,
         beta_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
         checking: std::sync::atomic::AtomicBool,
@@ -879,15 +1033,52 @@ mod updater {
     }
 
     pub fn is_ready(app: &AppHandle) -> bool {
-        app.state::<Desktop>().updates.ready.lock().map(|r| r.is_some()).unwrap_or(false)
+        if app.state::<Desktop>().updates.ready.lock().map(|r| r.is_some()).unwrap_or(false) {
+            return true;
+        }
+        if let Some(paths) = resolved_paths(app) {
+            if let Some(staged) = patch_updater::read_staged(&paths.runtime_dir) {
+                return !patch_updater::is_version_failed(&paths.runtime_dir, &staged.version)
+                    && patch_updater::validate_release_layers(&paths.runtime_dir, &staged).is_ok();
+            }
+        }
+        false
+    }
+
+    fn resolved_paths(app: &AppHandle) -> Option<DesktopPaths> {
+        current_paths(app).or_else(|| DesktopPaths::for_current_user().ok())
     }
 
     fn settings_file(app: &AppHandle) -> Option<PathBuf> {
-        current_paths(app).map(|p| p.settings_file).or_else(|| DesktopPaths::for_current_user().ok().map(|p| p.settings_file))
+        resolved_paths(app).map(|p| p.settings_file)
     }
 
     fn beta_enabled(app: &AppHandle) -> bool {
         settings_file(app).map(|f| Settings::load(&f).beta_updates).unwrap_or(false)
+    }
+
+    fn effective_current_version(app: &AppHandle) -> String {
+        app.state::<Desktop>()
+            .inner
+            .lock()
+            .ok()
+            .and_then(|i| i.runtime.as_ref().and_then(|r| r.active_version.clone()))
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| app.package_info().version.to_string())
+    }
+
+    fn publish_status(app: &AppHandle, cache_dir: Option<&std::path::Path>, status: &PatchStatus) {
+        if let Some(cache) = cache_dir {
+            let _ = patch_updater::write_patch_status(cache, status);
+        }
+        if let Ok(mut slot) = app.state::<Desktop>().updates.last_status.lock() {
+            *slot = Some(status.clone());
+        }
+        if let Some(w) = window(app) {
+            if w.url().map(|u| u.scheme() == "http").unwrap_or(false) {
+                let _ = w.eval(updates::state_event_js(status));
+            }
+        }
     }
 
     pub fn menu_items(app: &AppHandle) -> tauri::Result<Vec<Box<dyn IsMenuItem<tauri::Wry>>>> {
@@ -954,6 +1145,183 @@ mod updater {
         }
     }
 
+    enum DeltaCheckResult {
+        Handled,
+        FallbackToLegacy,
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_delta_check(
+        app: &AppHandle,
+        manual: bool,
+        pk: &str,
+        cur_ver: &str,
+        repo: &str,
+        base: Option<&str>,
+        platform_base: Option<&str>,
+        beta_updates: bool,
+        paths: &DesktopPaths,
+    ) -> DeltaCheckResult {
+        let client = match patch_updater::net::build_http_client(&format!("IBK-openBIM/{cur_ver}")) {
+            Ok(c) => c,
+            Err(e) => {
+                log_line(app, &format!("delta updater HTTP client init failed: {e}; trying legacy updater"));
+                return DeltaCheckResult::FallbackToLegacy;
+            }
+        };
+        let target_platform = patch_updater::current_platform();
+        let mut manifests: Vec<(Channel, PatchManifest)> = Vec::new();
+        let mut not_available = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+
+        for &channel in updates::channels(beta_updates) {
+            let m_url = updates::patch_manifest_url(channel, repo, base);
+            let s_url = updates::patch_manifest_sig_url(channel, repo, base);
+            match tauri::async_runtime::block_on(patch_updater::net::fetch_verified_manifest(
+                &client,
+                &m_url,
+                &s_url,
+                pk,
+                target_platform,
+            )) {
+                patch_updater::net::FetchManifestOutcome::Found(m) => manifests.push((channel, m)),
+                patch_updater::net::FetchManifestOutcome::NotAvailable(reason) => {
+                    log_line(app, &format!("delta manifest unavailable ({}): {reason}", channel.slug()));
+                    not_available += 1;
+                }
+                patch_updater::net::FetchManifestOutcome::Error(err) => {
+                    log_line(app, &format!("delta manifest check ({}) error: {err}", channel.slug()));
+                    errors.push(err);
+                }
+            }
+        }
+
+        if manifests.is_empty() {
+            if not_available > 0 && errors.is_empty() {
+                return DeltaCheckResult::FallbackToLegacy;
+            }
+            if !errors.is_empty() && not_available == 0 {
+                let err_msg = errors.join("; ");
+                let status = PatchStatus::error(cur_ver, None, "delta", &err_msg, None);
+                publish_status(app, Some(&paths.cache), &status);
+                tell(
+                    app,
+                    manual,
+                    &format!("Could not check for updates ({err_msg}); IBK-openBIM {cur_ver} keeps running."),
+                );
+                return DeltaCheckResult::Handled;
+            }
+            return DeltaCheckResult::FallbackToLegacy;
+        }
+
+        let best_ver = updates::newest(manifests.iter().map(|(_, m)| m.version.as_str())).map(str::to_owned);
+        let Some((channel, manifest)) = best_ver.and_then(|v| manifests.into_iter().find(|(_, m)| m.version == v)) else {
+            return DeltaCheckResult::FallbackToLegacy;
+        };
+
+        let release_url = manifest
+            .release_url
+            .clone()
+            .or_else(|| Some(format!("https://github.com/{repo}/releases/tag/v{}", patch_updater::normalize_version(&manifest.version))));
+
+        if !patch_updater::is_newer_version(&manifest.version, cur_ver) {
+            let status = PatchStatus::up_to_date(
+                cur_ver,
+                Some(manifest.version.clone()),
+                manifest.notes.clone(),
+                release_url,
+                "delta",
+            );
+            publish_status(app, Some(&paths.cache), &status);
+            tell(app, manual, &updates::no_update_message(cur_ver, &[]));
+            return DeltaCheckResult::Handled;
+        }
+
+        if patch_updater::is_version_failed(&paths.runtime_dir, &manifest.version) {
+            let msg = format!(
+                "Skipping IBK-openBIM {} because it previously failed to start and was rolled back.",
+                manifest.version
+            );
+            let status = PatchStatus::error(cur_ver, Some(manifest.version.clone()), "delta", &msg, release_url);
+            publish_status(app, Some(&paths.cache), &status);
+            tell(app, manual, &msg);
+            return DeltaCheckResult::Handled;
+        }
+
+        let resources = app.path().resource_dir().ok().map(|r| r.join("resources"));
+        let (build_info_ver, bundled_hashes) = resources
+            .as_deref()
+            .map(patch_updater::bundled_layer_hashes)
+            .unwrap_or_else(|| (None, BTreeMap::new()));
+        let bundled_ver = build_info_ver.unwrap_or_else(|| app.package_info().version.to_string());
+        patch_updater::prune_stale_overlays(&paths.runtime_dir, &bundled_ver);
+        let active = patch_updater::read_active(&paths.runtime_dir)
+            .filter(|a| !patch_updater::is_older_than_bundled(&a.version, &bundled_ver));
+        let exe_sha = std::env::current_exe().ok().and_then(|p| patch_updater::sha256_file(&p).ok());
+        let diff = patch_updater::diff_layers(&manifest, &bundled_hashes, active.as_ref(), exe_sha.as_deref());
+
+        let changed_names: Vec<String> = diff.changed.iter().map(|(n, _)| n.clone()).collect();
+        log_line(
+            app,
+            &format!(
+                "delta update {} available ({:?}): {} layer(s) changed ({:?}), {} bytes to download",
+                manifest.version, channel, changed_names.len(), changed_names, diff.total_download_bytes
+            ),
+        );
+
+        let mut manifest_with_url = manifest;
+        if manifest_with_url.release_url.is_none() {
+            manifest_with_url.release_url = release_url.clone();
+        }
+
+        let staged = match tauri::async_runtime::block_on(patch_updater::net::download_and_stage_manifest(
+            &client,
+            &manifest_with_url,
+            &diff,
+            &paths.runtime_dir,
+            &paths.cache,
+            cur_ver,
+            base,
+            platform_base,
+            |st| publish_status(app, None, st),
+        )) {
+            Ok(s) => s,
+            Err(e) => {
+                let err_status = PatchStatus::error(
+                    cur_ver,
+                    Some(manifest_with_url.version.clone()),
+                    "delta",
+                    &e,
+                    release_url,
+                );
+                publish_status(app, Some(&paths.cache), &err_status);
+                tell(app, manual, &format!("Delta update {} failed: {e}", manifest_with_url.version));
+                return DeltaCheckResult::Handled;
+            }
+        };
+
+        let ver = staged.release.version.clone();
+        let ready = Ready::Delta(staged);
+        let ready_version = ready.version().to_string();
+        let patch_mode = ready.patch_mode();
+        let total_bytes = ready.total_bytes();
+        let layers = ready.changed_layers().to_vec();
+        *app.state::<Desktop>().updates.ready.lock().unwrap() = Some(ready);
+        log_line(
+            app,
+            &format!("delta update {ver} verified and staged ({total_bytes} bytes); waiting for Restart to update"),
+        );
+        announce(app, &ready_version, patch_mode, total_bytes, &layers);
+        if manual {
+            tell(
+                app,
+                true,
+                &format!("IBK-openBIM {ver} is ready. Choose Restart to update when convenient (or it applies on next launch)."),
+            );
+        }
+        DeltaCheckResult::Handled
+    }
+
     fn check(app: &AppHandle, manual: bool) {
         let state = app.state::<Desktop>();
         if state.updates.checking.swap(true, Ordering::SeqCst) {
@@ -967,14 +1335,53 @@ mod updater {
         }
         let _done = Done(&state.updates.checking);
 
-        if !updates::pubkey_configured(&pubkey(app)) {
+        let pk = pubkey(app);
+        if !updates::pubkey_configured(&pk) {
             return tell(app, manual, "Updates are not set up in this build (no updater key).");
         }
         if let Some(ready) = state.updates.ready.lock().unwrap().as_ref() {
-            return tell(app, manual, &format!("IBK-openBIM {} is ready: choose Restart to update.", ready.update.version));
+            let ver = ready.version().to_string();
+            return tell(app, manual, &format!("IBK-openBIM {ver} is ready: choose Restart to update."));
         }
+
+        let cur_ver = effective_current_version(app);
+        let paths = resolved_paths(app);
+        let cache_dir = paths.as_ref().map(|p| p.cache.as_path());
+
+        // If a valid staged delta release is already waiting on disk, surface it immediately without re-downloading.
+        if let Some(p) = &paths {
+            if let Some(staged) = patch_updater::read_staged(&p.runtime_dir) {
+                if patch_updater::is_newer_version(&staged.version, &cur_ver)
+                    && !patch_updater::is_version_failed(&p.runtime_dir, &staged.version)
+                    && patch_updater::validate_release_layers(&p.runtime_dir, &staged).is_ok()
+                {
+                    let status = PatchStatus::ready(
+                        &cur_ver,
+                        &staged.version,
+                        "delta",
+                        staged.changed_layers.clone(),
+                        staged.total_download_bytes,
+                        &staged.notes,
+                        staged.release_url.clone(),
+                    );
+                    publish_status(app, cache_dir, &status);
+                    let ver = staged.version.clone();
+                    let bytes = staged.total_download_bytes;
+                    let layers = staged.changed_layers.clone();
+                    *state.updates.ready.lock().unwrap() = Some(Ready::Delta(StagedPatch { release: staged, status }));
+                    announce(app, &ver, "delta", bytes, &layers);
+                    return tell(app, manual, &format!("IBK-openBIM {ver} is ready: choose Restart to update."));
+                }
+            }
+        }
+
+        publish_status(app, cache_dir, &PatchStatus::checking(&cur_ver));
+
         let base = std::env::var("OTP_UPDATE_BASE_URL").ok();
-        let repo = option_env!("OTP_UPDATE_REPO").unwrap_or(updates::DEFAULT_REPO);
+        let repo = std::env::var("OTP_UPDATE_REPO")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| option_env!("OTP_UPDATE_REPO").unwrap_or(updates::DEFAULT_REPO).to_string());
         // Anonymous install count: the update server is asked first (with the install ID) at most once a day and only
         // while the person allows it; GitHub is the fallback and never gets the ID.
         let file = settings_file(app);
@@ -984,15 +1391,37 @@ mod updater {
                 let _ = settings.save(f);
             }
         }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let platform = updates::platform_base(std::env::var("OTP_UPDATE_PLATFORM_URL").ok().as_deref(), base.as_deref());
+
+        // 1. Try signed delta patch manifest first.
+        if let Some(p) = &paths {
+            if matches!(
+                try_delta_check(
+                    app,
+                    manual,
+                    &pk,
+                    &cur_ver,
+                    &repo,
+                    base.as_deref(),
+                    platform.as_deref(),
+                    settings.beta_updates,
+                    p,
+                ),
+                DeltaCheckResult::Handled
+            ) {
+                return;
+            }
+        }
+
+        // 2. Fallback to Tauri's full updater (`latest.json` / `beta.json`) when no delta manifest is published.
+        let now = patch_updater::now_unix_secs();
         let platform_due = updates::platform_due(settings.last_platform_check, now);
         let mut platform_answered = false;
         let mut offers: Vec<(Channel, Update)> = Vec::new();
         let mut failed: Vec<&'static str> = Vec::new();
         for &channel in updates::channels(settings.beta_updates) {
             let mut found: Option<Result<Option<Update>, String>> = None;
-            for endpoint in updates::endpoints(channel, repo, base.as_deref(), platform.as_deref(), settings.id_to_send(), platform_due) {
+            for endpoint in updates::endpoints(channel, &repo, base.as_deref(), platform.as_deref(), settings.id_to_send(), platform_due) {
                 let answer = endpoint
                     .url
                     .parse()
@@ -1043,42 +1472,95 @@ mod updater {
         }
         let best = updates::newest(offers.iter().map(|(_, u)| u.version.as_str())).map(str::to_owned);
         let Some((channel, update)) = best.and_then(|v| offers.into_iter().find(|(_, u)| u.version == v)) else {
-            // Never say "up to date" when a channel could not be checked.
-            return tell(app, manual, &updates::no_update_message(&app.package_info().version.to_string(), &failed));
-        };
-        log_line(app, &format!("update {} available ({:?}); downloading", update.version, channel));
-        let bytes = match tauri::async_runtime::block_on(update.download(|_, _| {}, || {})) {
-            Ok(bytes) => bytes,
-            Err(e) => return tell(app, manual, &format!("The update {} could not be downloaded: {e}", update.version)),
+            if failed.is_empty() {
+                publish_status(app, cache_dir, &PatchStatus::up_to_date(&cur_ver, Some(cur_ver.clone()), String::new(), None, "full"));
+            } else {
+                publish_status(
+                    app,
+                    cache_dir,
+                    &PatchStatus::error(&cur_ver, None, "full", format!("{} unreachable", failed.join(", ")), None),
+                );
+            }
+            return tell(app, manual, &updates::no_update_message(&cur_ver, &failed));
         };
         let version = update.version.clone();
-        *state.updates.ready.lock().unwrap() = Some(Ready { update, bytes });
-        log_line(app, &format!("update {version} downloaded and verified; waiting for Restart to update"));
-        announce(app, &version);
+        let notes = update.body.clone().unwrap_or_default();
+        let release_url = Some(format!(
+            "https://github.com/{repo}/releases/tag/v{}",
+            patch_updater::normalize_version(&version)
+        ));
+        log_line(app, &format!("full update {version} available ({channel:?}); downloading"));
+        let mut downloaded_bytes = 0u64;
+        let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
+        let bytes = match tauri::async_runtime::block_on(update.download(
+            |chunk_len, content_len| {
+                downloaded_bytes = downloaded_bytes.saturating_add(chunk_len as u64);
+                if last_emit.elapsed() >= Duration::from_millis(250) {
+                    last_emit = std::time::Instant::now();
+                    let st = PatchStatus::downloading(
+                        &cur_ver,
+                        &version,
+                        "full",
+                        Vec::new(),
+                        downloaded_bytes,
+                        content_len.unwrap_or(0),
+                        &notes,
+                        release_url.clone(),
+                    );
+                    publish_status(app, cache_dir, &st);
+                }
+            },
+            || {},
+        )) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                publish_status(app, cache_dir, &PatchStatus::error(&cur_ver, Some(version.clone()), "full", e.to_string(), release_url));
+                return tell(app, manual, &format!("The update {version} could not be downloaded: {e}"));
+            }
+        };
+        let total = bytes.len() as u64;
+        let ready_status = PatchStatus::ready(&cur_ver, &version, "full", Vec::new(), total, &notes, release_url);
+        publish_status(app, cache_dir, &ready_status);
+        *state.updates.ready.lock().unwrap() = Some(Ready::LegacyTauri { update, bytes });
+        log_line(app, &format!("full update {version} downloaded and verified; waiting for Restart to update"));
+        announce(app, &version, "full", total, &[]);
     }
 
-    fn announce(app: &AppHandle, version: &str) {
+    fn announce(app: &AppHandle, version: &str, patch_mode: &str, total_bytes: u64, changed_layers: &[String]) {
         let state = app.state::<Desktop>();
         if let Some(item) = state.updates.apply_item.lock().unwrap().as_ref() {
             let _ = item.set_text(format!("Restart to update to {version}"));
             let _ = item.set_enabled(true);
         }
         if let Some(w) = window(app) {
-            let _ = w.eval(updates::banner_js(version));
+            let _ = w.eval(updates::banner_js_with_details(version, patch_mode, total_bytes, changed_layers));
         }
         let mut note = notify_rust::Notification::new();
-        note.summary("Update available").body(&format!("IBK-openBIM {version} is ready. Restart to update when it suits you.")).appname("IBK-openBIM");
+        note.summary("Update available")
+            .body(&format!("IBK-openBIM {version} is ready. Restart to update when it suits you."))
+            .appname("IBK-openBIM");
         let _ = note.show();
     }
 
-    /// After a page loaded (in the app's webview or a popup): show the update banner when one is ready.
+    /// After a page loaded (in the app's webview or a popup): push unified status and banner when ready.
     pub fn show_banner_if_ready(app: &AppHandle, label: &str) {
         let Some(window) = app.get_webview(label) else { return };
-        let version = app.state::<Desktop>().updates.ready.lock().ok().and_then(|r| r.as_ref().map(|r| r.update.version.clone()));
-        if let (Some(version), Ok(url)) = (version, window.url()) {
-            if url.scheme() == "http" {
-                let _ = window.eval(updates::banner_js(&version));
+        let Ok(url) = window.url() else { return };
+        if url.scheme() != "http" {
+            return;
+        }
+        let updates_state = &app.state::<Desktop>().updates;
+        if let Ok(status_guard) = updates_state.last_status.lock() {
+            if let Some(st) = status_guard.as_ref() {
+                let _ = window.eval(updates::state_event_js(st));
             }
+        }
+        let ready_info = updates_state.ready.lock().ok().and_then(|r| {
+            r.as_ref()
+                .map(|r| (r.version().to_string(), r.patch_mode(), r.total_bytes(), r.changed_layers().to_vec()))
+        });
+        if let Some((version, mode, bytes, layers)) = ready_info {
+            let _ = window.eval(updates::banner_js_with_details(&version, mode, bytes, &layers));
         }
     }
 
@@ -1086,13 +1568,41 @@ mod updater {
         std::thread::spawn(move || apply(&app));
     }
 
+    fn recover_after_apply_error(app: &AppHandle, version: &str, err: &str) {
+        let state = app.state::<Desktop>();
+        log_line(app, &format!("update {version} failed to apply: {err}"));
+        app.dialog()
+            .message(format!("The update could not be applied: {err}\nIBK-openBIM keeps running the current version."))
+            .kind(MessageDialogKind::Error)
+            .blocking_show();
+        if let Ok(mut inner) = state.inner.lock() {
+            inner.shutting_down = false;
+            inner.runtime = None;
+        }
+        state.updates.applying.store(false, Ordering::SeqCst);
+        show_splash(app, "starting");
+        start(app);
+    }
+
     fn apply(app: &AppHandle) {
         let state = app.state::<Desktop>();
-        if state.updates.ready.lock().unwrap().is_none() || state.updates.applying.swap(true, Ordering::SeqCst) {
+        if !is_ready(app) || state.updates.applying.swap(true, Ordering::SeqCst) {
             return;
         }
-        let version = state.updates.ready.lock().unwrap().as_ref().map(|r| r.update.version.clone()).unwrap_or_default();
-        log_line(app, &format!("installing update {version}: flushing the page, stopping the server"));
+        let (version, is_delta) = {
+            let guard = state.updates.ready.lock().unwrap();
+            match guard.as_ref() {
+                Some(r) => (r.version().to_string(), matches!(r, Ready::Delta(_))),
+                None => match resolved_paths(app).and_then(|p| patch_updater::read_staged(&p.runtime_dir)) {
+                    Some(staged) => (staged.version, true),
+                    None => {
+                        state.updates.applying.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                },
+            }
+        };
+        log_line(app, &format!("applying update {version} (delta={is_delta}): flushing the page, stopping the server"));
         // 1. Leave the canvas inside the app: React unmounts it and flushes a pending save.
         if let Some(w) = window(app) {
             let _ = w.eval(updates::FLUSH_JS);
@@ -1102,33 +1612,63 @@ mod updater {
                 let _ = w.close();
             }
         }
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(if is_delta { 1500 } else { 2500 }));
         // 2. Stop the server gracefully (in-flight requests finish) and release the workspace.
-        show_splash(app, "updating");
+        show_splash(app, if is_delta { "patching" } else { "updating" });
         if let Ok(mut inner) = state.inner.lock() {
             inner.shutting_down = true;
         }
         stop(app);
-        // 3. Install (verifies the signature again), then restart into the new version.
-        let result = state.updates.ready.lock().unwrap().as_ref().map(|r| r.update.install(&r.bytes));
+
+        // 3. Activate staged delta overlay (with optional shell_bin self-swap) or install legacy Tauri update.
+        if is_delta {
+            let Some(paths) = resolved_paths(app) else {
+                return recover_after_apply_error(app, &version, "could not resolve desktop runtime directory");
+            };
+            let promoted = match patch_updater::promote_staged(&paths.runtime_dir) {
+                Ok(Some(active)) => active,
+                Ok(None) => {
+                    // Already promoted (e.g. from an earlier trigger) — verify active.json matches.
+                    match patch_updater::read_active(&paths.runtime_dir) {
+                        Some(active) => active,
+                        None => return recover_after_apply_error(app, &version, "staged update metadata missing"),
+                    }
+                }
+                Err(e) => return recover_after_apply_error(app, &version, &e),
+            };
+
+            if promoted.shell_bin_changed {
+                let mut active = promoted;
+                match patch_updater::swap_and_relaunch(&paths.runtime_dir, &mut active, || {
+                    tauri_plugin_single_instance::destroy(app);
+                }) {
+                    Ok(()) => {
+                        log_line(app, &format!("delta update {version} swapped shell binary; exiting into updated app"));
+                        app.exit(0);
+                    }
+                    Err(e) => {
+                        let _ = patch_updater::rollback_active(&paths.runtime_dir, &version);
+                        recover_after_apply_error(app, &version, &e);
+                    }
+                }
+                return;
+            }
+
+            log_line(app, &format!("delta update {version} promoted to active.json; restarting"));
+            app.request_restart();
+            return;
+        }
+
+        let result = state.updates.ready.lock().unwrap().as_ref().map(|r| match r {
+            Ready::LegacyTauri { update, bytes } => update.install(bytes).map_err(|e| e.to_string()),
+            Ready::Delta(_) => Ok(()),
+        });
         match result {
             Some(Ok(())) => {
                 log_line(app, &format!("update {version} installed; restarting"));
                 app.request_restart();
             }
-            Some(Err(e)) => {
-                log_line(app, &format!("update {version} failed to install: {e}"));
-                app.dialog()
-                    .message(format!("The update could not be installed: {e}\nIBK-openBIM keeps running the current version."))
-                    .kind(MessageDialogKind::Error)
-                    .blocking_show();
-                if let Ok(mut inner) = state.inner.lock() {
-                    inner.shutting_down = false;
-                }
-                state.updates.applying.store(false, Ordering::SeqCst);
-                show_splash(app, "starting");
-                start(app);
-            }
+            Some(Err(e)) => recover_after_apply_error(app, &version, &e),
             None => state.updates.applying.store(false, Ordering::SeqCst),
         }
     }

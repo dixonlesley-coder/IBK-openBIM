@@ -1,15 +1,16 @@
 # Assemble the desktop app's bundled resources for Windows (x64) into desktop\build\resources\:
 #
-#   python\   python-build-standalone CPython (install_only_stripped) + the locked backend dependencies
-#   node\     node.exe (OTP_NODE) for the plan-index and trace readers
-#   app\      backend\ (with the built frontend in backend\static), rules\, mcp\ (+ production node_modules),
-#             frontend\ (src + production node_modules), desktop\otp_desktop_entry.py
+#   python\      python-build-standalone CPython (install_only_stripped, pruned) + lean locked backend dependencies
+#   node\        node.exe (OTP_NODE) for the plan-index and trace readers
+#   app\         backend\ (with the built frontend in backend\static), rules\, mcp\ (scripts only),
+#                frontend\ (src/lib + src/suites + minimal pure-JS runtime node_modules), desktop\otp_desktop_entry.py
+#   mcp-server\  self-contained opentakeoff-mcp package (OTP_MCP_BUNDLE_DIR)
+#   dwg2dxf\     trimmed single-file MIT ACadSharp DWG -> DXF reader
 #
-# Then:  cd desktop\src-tauri; cargo tauri build --config tauri.bundle.conf.json   (.msi via WiX, .exe via NSIS)
+# Then:  cd desktop\src-tauri; cargo tauri build --bundles nsis --config tauri.bundle.conf.json
 #
 # Usage: powershell -ExecutionPolicy Bypass -File desktop\scripts\assemble-resources.ps1 [-SkipFrontendBuild]
 # Downloads are verified against the publisher's SHA-256 sums. Nothing here reads or writes secrets.
-# Known gap: WeasyPrint's GTK/Pango DLLs are not bundled yet (see docs/LOCAL_APP_PACKAGING.md).
 param([switch]$SkipFrontendBuild)
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -25,6 +26,7 @@ $Root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $Desktop = Join-Path $Root "desktop"
 $Out = Join-Path $Desktop "build\resources"
 $Cache = Join-Path $Desktop "build\downloads"
+$PatchTool = Join-Path $Desktop "scripts\make_patch_release.py"
 $Versions = @{}
 Get-Content (Join-Path $Desktop "scripts\versions.env") | Where-Object { $_ -match '^\s*([A-Z_]+)=(.*)$' } | ForEach-Object {
   $Versions[$Matches[1]] = $Matches[2].Trim()
@@ -92,6 +94,9 @@ Assert-Exit "reading the bundled Python's site-packages"
 Write-Host "== installing the locked dependencies into $Site"
 uv pip install --python $Py --target $Site --require-hashes --no-deps --only-binary :all: -r (Join-Path $Desktop "requirements.lock")
 if ($LASTEXITCODE -ne 0) { throw "uv pip install failed" }
+Write-Host "== pruning non-runtime bloat from bundled python and site-packages"
+& $Py $PatchTool prune-python --python-dir (Join-Path $Out "python")
+Assert-Exit "prune-python"
 
 # ---- Node.js --------------------------------------------------------------------------------------------
 $nodeName = "node-v$($Versions.NODE_VERSION)-win-x64"
@@ -117,10 +122,10 @@ if (-not $SkipFrontendBuild) {
 }
 if (-not (Test-Path (Join-Path $Root "backend\static\index.html"))) { throw "backend\static has no built frontend" }
 
-Write-Host "== copying tracked app files"
+Write-Host "== copying tracked runtime app files (backend, rules, mcp scripts, frontend/src/lib + suites)"
 Push-Location $Root
 $list = Join-Path $Cache "app-files.txt"
-$files = @(git ls-files backend rules mcp frontend/src frontend/package.json frontend/package-lock.json |
+$files = @(git ls-files backend rules mcp frontend/src/lib frontend/src/suites |
   Where-Object { $_ -notmatch '^(backend/tests/|mcp/test/)' -and $_ -notmatch '\.env$' })
 Assert-Exit "git ls-files"
 if ($files.Count -eq 0) { throw "git ls-files listed no app files" }
@@ -135,12 +140,18 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Out "app\desktop") | Out-N
 Copy-Item (Join-Path $Desktop "python\otp_desktop_entry.py") (Join-Path $Out "app\desktop")
 Copy-Item (Join-Path $Root "LICENSE"), (Join-Path $Root "THIRD-PARTY-NOTICES.md") (Join-Path $Out "app")
 
-Write-Host "== production node_modules for mcp\ and frontend\"
+Write-Host "== installing minimal pure-JS Node runtime deps for app\frontend (skipping duplicate app\mcp\node_modules)"
+$FeApp = Join-Path $Out "app\frontend"
+& $Py $PatchTool write-minimal-frontend-pkg `
+  --lock (Join-Path $Root "frontend\package-lock.json") `
+  --pkg (Join-Path $Root "frontend\package.json") `
+  --out (Join-Path $FeApp "package.json")
+Assert-Exit "write-minimal-frontend-pkg"
 $env:PATH = "$NodeDir;$env:PATH"
-npm --prefix (Join-Path $Out "app\mcp") ci --omit=dev --no-audit --no-fund
-Assert-Exit "npm ci (app\mcp)"
-npm --prefix (Join-Path $Out "app\frontend") ci --omit=dev --ignore-scripts --no-audit --no-fund
-Assert-Exit "npm ci (app\frontend)"
+npm --prefix $FeApp install --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund --no-package-lock
+Assert-Exit "npm install (minimal app\frontend)"
+& $Py $PatchTool prune-node-modules --dir (Join-Path $FeApp "node_modules")
+Assert-Exit "prune-node-modules (app\frontend)"
 
 if ($env:OTP_DOOR_MODEL_URL) {
   Write-Host "== optional door-detector ONNX weights from OTP_DOOR_MODEL_URL"
@@ -167,14 +178,18 @@ if (Test-Path $McpBuild) {
   Write-Warning "$McpBuild not found: no bundled MCP server (Settings offers npx only)"
 }
 
-Write-Host "== bundling dwg2dxf.exe (MIT ACadSharp DWG -> DXF reader)"
+Write-Host "== bundling trimmed dwg2dxf.exe (MIT ACadSharp DWG -> DXF reader)"
 $DwgProj = Join-Path $Root "backend\reading\dwg2dxf\Dwg2Dxf.csproj"
 $DwgOut = Join-Path $Out "dwg2dxf"
 if (Test-Path $DwgProj) {
   if (Get-Command dotnet -ErrorAction SilentlyContinue) {
     New-Item -ItemType Directory -Force -Path $DwgOut | Out-Null
-    dotnet publish $DwgProj -c Release -r win-x64 --self-contained true /p:PublishSingleFile=true /p:RestoreLockedMode=false -o $DwgOut
+    dotnet publish $DwgProj -c Release -r win-x64 --self-contained true `
+      /p:PublishSingleFile=true /p:EnableCompressionInSingleFile=true `
+      /p:PublishTrimmed=true /p:TrimMode=partial /p:JsonSerializerIsReflectionEnabledByDefault=true `
+      /p:DebugType=none /p:DebugSymbols=false /p:RestoreLockedMode=false -o $DwgOut
     Assert-Exit "dotnet publish Dwg2Dxf"
+    Get-ChildItem -Path $DwgOut -Filter "*.pdb" -ErrorAction SilentlyContinue | Remove-Item -Force
     $DwgExe = Join-Path $DwgOut "dwg2dxf.exe"
     if (-not (Test-Path -LiteralPath $DwgExe)) {
       $AltExe = Join-Path $DwgOut "Dwg2Dxf.exe"
@@ -195,7 +210,19 @@ Write-Host "== precompiling bytecode"
 
 $commit = (git -C $Root rev-parse HEAD).Trim()
 Assert-Exit "git rev-parse HEAD"
-$lockHash = (Get-FileHash -Algorithm SHA256 (Join-Path $Desktop "requirements.lock")).Hash.ToLower()
-@{ commit = $commit; target = $Target; python = "$($Versions.PYTHON_VERSION)+$($Versions.PBS_RELEASE)";
-   node = $Versions.NODE_VERSION; lock_sha256 = $lockHash } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $Out "BUILD-INFO.json")
-Write-Host "== done. Next: cd desktop\src-tauri; cargo tauri build --config tauri.bundle.conf.json"
+$buildInfoArgs = @(
+  $PatchTool, "write-build-info",
+  "--resources", $Out,
+  "--lock", (Join-Path $Desktop "requirements.lock"),
+  "--commit", $commit,
+  "--target", $Target,
+  "--python", "$($Versions.PYTHON_VERSION)+$($Versions.PBS_RELEASE)",
+  "--node", $Versions.NODE_VERSION,
+  "--tauri-conf", (Join-Path $Desktop "src-tauri\tauri.conf.json")
+)
+if ($env:VERSION -and $env:VERSION.Trim()) {
+  $buildInfoArgs += @("--version", $env:VERSION.Trim())
+}
+& $Py @buildInfoArgs
+Assert-Exit "write-build-info"
+Write-Host "== done. Next: cd desktop\src-tauri; cargo tauri build --bundles nsis --config tauri.bundle.conf.json"

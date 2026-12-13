@@ -86,7 +86,7 @@ jobs:
           - name: windows-x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            bundles: msi,nsis
+            bundles: nsis
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -97,6 +97,8 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
       SIGNED: ${{ needs.plan.outputs.signed }}
       # Mapped under other names so an unset secret never reaches the tools as an empty variable.
       UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -214,7 +216,7 @@ jobs:
         working-directory: desktop/src-tauri
         run: |
           configs=(--config tauri.bundle.conf.json
-                   --config "{\"version\":\"$VERSION\",\"bundle\":{\"windows\":{\"wix\":{\"version\":\"${{ needs.plan.outputs.wix_version }}\"}}}}")
+                   --config "{\"version\":\"$VERSION\"}")
           if [ "$SIGNED" = true ]; then configs+=(--config tauri.updater.conf.json); fi
           if [ -f ../build/tauri.appimage-libs.conf.json ]; then configs+=(--config ../build/tauri.appimage-libs.conf.json); fi
           # macOS runners sometimes time out detaching the DMG image (hdiutil "timeout for DiskArbitration expired").
@@ -268,7 +270,7 @@ jobs:
           mkdir -p dist
           case "${{ matrix.name }}" in
             linux-*)   cp "$B"/appimage/*.AppImage* "$B"/deb/*.deb* dist/ ;;
-            windows-*) cp "$B"/msi/*.msi* "$B"/nsis/*-setup.exe* dist/ ;;
+            windows-*) cp "$B"/nsis/*-setup.exe* dist/ ;;
             macos-*)
               cp "$B"/dmg/*.dmg dist/ 2>/dev/null || cp "$B"/dmg/*.app.zip dist/
               # The updater archive is named IBK-openBIM.app.tar.gz on both architectures: give it the arch.
@@ -293,7 +295,6 @@ jobs:
         with:
           name: windows-unsigned
           path: |
-            dist/*.msi
             dist/*-setup.exe
       - name: Sign with SignPath (optional)
         if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != ''
@@ -317,6 +318,34 @@ jobs:
               tauri signer sign "dist/$(basename "$f")"
             fi
           done
+
+      - name: Package delta patch layers
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          SHELL_BIN="desktop/src-tauri/target/${{ matrix.target }}/release/opentakeoff"
+          if [ "$RUNNER_OS" = Windows ]; then SHELL_BIN="${SHELL_BIN}.exe"; fi
+          [ -f "$SHELL_BIN" ] || { echo "::error::missing compiled shell binary $SHELL_BIN"; exit 1; }
+          FALLBACK="$(ls dist/*-setup.exe 2>/dev/null | head -n1 || true)"
+          args=(
+            build
+            --resources desktop/build/resources
+            --out-dir dist
+            --version "$VERSION"
+            --platform "${{ matrix.name }}"
+            --base-url "https://github.com/$OTP_UPDATE_REPO/releases/download/$TAG"
+            --release-url "https://github.com/$OTP_UPDATE_REPO/releases/tag/$TAG"
+            --lock desktop/requirements.lock
+            --shell-bin "$SHELL_BIN"
+            --notes "IBK-openBIM $VERSION ($CHANNEL) built from ${GITHUB_SHA::12}."
+          )
+          if [ -n "$FALLBACK" ]; then args+=(--fallback-installer "$FALLBACK"); fi
+          "$PY" desktop/scripts/make_patch_release.py "${args[@]}"
+          if [ "$SIGNED" = true ]; then
+            rm -f dist/patch-manifest.json.sig
+            tauri signer sign dist/patch-manifest.json
+            [ -s dist/patch-manifest.json.sig ] || { echo "::error::missing dist/patch-manifest.json.sig"; exit 1; }
+          fi
+          ls -lh dist
 
       - uses: actions/upload-artifact@v4.6.2
         with:
@@ -351,7 +380,7 @@ jobs:
           {
             echo "IBK-openBIM $VERSION ($CHANNEL) built from ${GITHUB_SHA::12}."
             echo
-            echo "Windows x64: *-setup.exe (recommended) or .msi. Unsigned builds: see the first-launch notes in desktop/RELEASING.md."
+            echo "Windows x64: *-setup.exe (NSIS installer) + layered delta patches (patch-manifest.json). Unsigned builds: see the first-launch notes in desktop/RELEASING.md."
           } > notes.md
       - name: Update manifest
         if: needs.plan.outputs.signed == 'true'
@@ -378,9 +407,12 @@ jobs:
         run: |
           if ! gh release view updater-beta >/dev/null 2>&1; then
             gh release create updater-beta --prerelease --title "Beta update channel" --target "$GITHUB_SHA" \
-              --notes "Holds beta.json for the in-app updater (Beta updates). Installers are on the vX.Y.Z-beta.N releases."
+              --notes "Holds beta.json and patch-manifest.json for the in-app updater (Beta updates). Installers are on the vX.Y.Z-beta.N releases."
           fi
-          gh release upload updater-beta "dist/beta.json" --clobber
+          beta_assets=("dist/beta.json")
+          if [ -f dist/patch-manifest.json ]; then beta_assets+=("dist/patch-manifest.json"); fi
+          if [ -f dist/patch-manifest.json.sig ]; then beta_assets+=("dist/patch-manifest.json.sig"); fi
+          gh release upload updater-beta "${beta_assets[@]}" --clobber
       - name: Keep the last 10 beta builds
         if: needs.plan.outputs.channel == 'beta'
         run: |

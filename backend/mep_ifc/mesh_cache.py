@@ -12,12 +12,16 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
-import numpy as np
-import trimesh
-from reportlab.lib import colors
-from reportlab.pdfgen import canvas as rl_canvas
+if TYPE_CHECKING:
+    import numpy as np
+    import trimesh
+else:
+    from .arch_import import _LazyModule
+
+    np = _LazyModule("numpy", ns=globals(), alias="np")
+    trimesh = _LazyModule("trimesh", ns=globals(), alias="trimesh")
 
 from collab.workspace import atomic_write
 from export_units import M_PER_FT
@@ -188,6 +192,9 @@ def generate_floor_cut_pdfs(
     Returns metadata + PDF bytes per storey, writing ``ifc_storey_<idx>.pdf`` to
     ``source_dir`` and registering sheets in ``annotations.json`` when requested.
     """
+    from reportlab.lib import colors
+    from reportlab.pdfgen import canvas as rl_canvas
+
     origin = arch_result.origin_transform
     mpp = origin.default_mpp
     w_px = origin.sheet_w_px

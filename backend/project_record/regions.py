@@ -168,7 +168,10 @@ class SheetRegions:
     def rings(self, level: int, lab: int) -> list:
         """[exterior, *holes] of a region, normalized (furniture and fixtures inside it are holes). A region read at a
         coarser level is grown back by its level's thickening so its edges sit on the walls again."""
-        import cv2
+        try:
+            import cv2
+        except ImportError:
+            return []
         import numpy as np
         lv = self.levels[level]
         x, y, w, h, _ = (int(v) for v in lv.stats[lab])
@@ -210,7 +213,10 @@ def build(ink, text_boxes, gaps_pt=GAP_LEVELS_PT) -> SheetRegions | None:
     """Regions of a sheet from its dark linework, the strokes inside padded text boxes (tag and stack frames) left out."""
     if ink is None or not len(ink.segs):
         return None
-    import cv2
+    try:
+        import cv2
+    except ImportError:
+        return None
     import numpy as np
     W, H, s = float(ink.W), float(ink.H), PX_PER_PT
     w, h = int(W * s) + 1, int(H * s) + 1

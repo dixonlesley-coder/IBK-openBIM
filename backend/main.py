@@ -61,11 +61,21 @@ from display_format import content_disposition as _content_disposition
 import reading_memo  # noqa: E402
 reading_memo.install()
 from project_lock import project_write_lock
-from modules.estimator_guide.engines.takeoff import WALL_LABOR_CLASSES
 import users
 import config
 import security
 import login_guard
+
+
+_WALL_LABOR_CLASSES_CACHE: frozenset[str] | None = None
+
+
+def _wall_labor_classes() -> frozenset[str]:
+    global _WALL_LABOR_CLASSES_CACHE
+    if _WALL_LABOR_CLASSES_CACHE is None:
+        from modules.estimator_guide.engines.takeoff import WALL_LABOR_CLASSES as _WLC
+        _WALL_LABOR_CLASSES_CACHE = frozenset(_WLC)
+    return _WALL_LABOR_CLASSES_CACHE
 from config import APP_NAME, ROSTER, SECURE_COOKIES, STATIC_DIR, VERSION  # noqa: F401
 from modules import registry
 
@@ -165,7 +175,7 @@ async def _sample_project_reading(request: Request, call_next):
 async def _asset_cache_headers(request: Request, call_next):
     resp = await call_next(request)
     if request.url.path.startswith("/assets/"):
-        ok = resp.status_code == 200 and not (resp.headers.get("content-type") or "").startswith("text/html")
+        ok = resp.status_code in (200, 304) and not (resp.headers.get("content-type") or "").startswith("text/html")
         resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" if ok else "no-store"
     return resp
 
@@ -610,11 +620,23 @@ async def _start_memory_trimmer() -> None:
     memory_release.start_idle_trimmer()
 
 
+_CHAT_WARM_DELAY_S = 4.0
+
+
 @app.on_event("startup")
 async def _start_chat_warm() -> None:
-    """The chat stack loaded now, in the background, not on the first person's question (chat_warm.py)."""
-    import chat_warm
-    chat_warm.start()
+    """The chat stack loaded in the background after cold startup/first render (chat_warm.py)."""
+    if os.environ.get("OTP_CHAT_WARM", "1") == "0":
+        return
+
+    def _kick() -> None:
+        import chat_warm
+        chat_warm.start()
+
+    timer = threading.Timer(_CHAT_WARM_DELAY_S, _kick)
+    timer.name = "chat-warm-defer"
+    timer.daemon = True
+    timer.start()
 
 
 @app.on_event("startup")
@@ -987,7 +1009,7 @@ def _ui_bundle() -> str:
     The SPA compares this against the bundle it's running to offer a refresh —
     VERSION is hand-bumped and can't be trusted to move on every deploy."""
     try:
-        m = re.search(r"assets/(index-[^\"']+\.js)", (STATIC_DIR / "index.html").read_text())
+        m = re.search(r"assets/((?:index|main)-[^\"']+\.js)", (STATIC_DIR / "index.html").read_text())
         return m.group(1) if m else ""
     except OSError:
         return ""
@@ -21393,7 +21415,7 @@ def _commit_alternates(model, shape_members: list, base_vals_by_si: dict, accumu
                         pass
                 if vals.get("labor_class"):
                     si.labor_class = vals["labor_class"]
-                    if vals["labor_class"] in WALL_LABOR_CLASSES:
+                    if vals["labor_class"] in _wall_labor_classes():
                         si.surface = "wall"
                 if vals.get("substrate"):
                     si.measure.substrate = vals["substrate"]
@@ -22292,7 +22314,7 @@ def _commit_annotations(project_id: str, request: Request | None, fingerprints: 
         # estimate showed a measured condition as "draw a region to see qty". The
         # Surface tool (run × height) still lands here too; this makes the region
         # tool land in the same place.
-        if not t["trade"] and role in ("floor_area", "deduct") and (cond.get("labor_class") or "") in WALL_LABOR_CLASSES:
+        if not t["trade"] and role in ("floor_area", "deduct") and (cond.get("labor_class") or "") in _wall_labor_classes():
             role = "surface_area" if role == "floor_area" else "surface_deduct"
         # role-aware: area shapes → SF, linear → LF (base/transitions) plus border
         # SF when the condition carries a thickness, surface_area → wall SF (traced
@@ -22620,7 +22642,7 @@ def _commit_annotations(project_id: str, request: Request | None, fingerprints: 
         # the surface-aware tile mechanism and the subgroup label agree.
         if vals.get("labor_class"):
             si.labor_class = vals["labor_class"]
-            if vals["labor_class"] in WALL_LABOR_CLASSES:
+            if vals["labor_class"] in _wall_labor_classes():
                 si.surface = "wall"
         # Carry the estimator's manual build-up onto the scope item — run_takeoff
         # explodes the estimate from it (their waste) instead of the recipe. An empty
@@ -27067,8 +27089,19 @@ def get_feedback_attachment(item_id: str, file_name: str, request: Request,
 
 # ── Static SPA serving ───────────────────────────────────────────────────────
 
+_IMMUTABLE_ASSET_CACHE = "public, max-age=31536000, immutable"
+
+
+class _ImmutableAssets(StaticFiles):
+    async def get_response(self, path: str, scope):
+        resp = await super().get_response(path, scope)
+        if resp.status_code in (200, 304) and not (resp.headers.get("content-type") or "").startswith("text/html"):
+            resp.headers["Cache-Control"] = _IMMUTABLE_ASSET_CACHE
+        return resp
+
+
 if (STATIC_DIR / "assets").exists():
-    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
+    app.mount("/assets", _ImmutableAssets(directory=STATIC_DIR / "assets"), name="assets")
 
 
 @app.get("/terms")
@@ -27250,7 +27283,8 @@ def spa(full_path: str):
     except (ValueError, OSError):   # an embedded NUL ("/%00") or an over-long name: no such file, not a server error
         served = False
     if served:
-        return FileResponse(candidate, headers={"Cache-Control": "no-cache"})
+        cache_hdr = _IMMUTABLE_ASSET_CACHE if full_path.startswith("assets/") else "no-cache"
+        return FileResponse(candidate, headers={"Cache-Control": cache_hdr})
     if full_path.startswith("assets/"):
         # a hashed bundle that is not here (an old hash after a deploy) is a 404, never the SPA page served as script
         return JSONResponse({"detail": "not found"}, status_code=404, headers={"Cache-Control": "no-store"})

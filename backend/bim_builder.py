@@ -23,19 +23,41 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import bim_model
 import mep_api
 import mep_estimating_bridge as est_bridge
 import page_tools
-import pdfdoc
 import rebar_details
 import store
 from export_units import M_PER_FT
-from mep_engine.geometry.clash import detect_clashes
-from mep_ifc.mesh_cache import load_obstacles
 from project_lock import project_write_lock
+
+if TYPE_CHECKING:
+    import pdfdoc
+else:
+    class _LazyPdfDoc:
+        __slots__ = ("_mod",)
+
+        def __init__(self) -> None:
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import pdfdoc as _pdfdoc
+
+                object.__setattr__(self, "_mod", _pdfdoc)
+                if globals().get("pdfdoc") is self:
+                    globals()["pdfdoc"] = _pdfdoc
+                mod = _pdfdoc
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+    pdfdoc = _LazyPdfDoc()
 
 log = logging.getLogger("spline.bim_builder")
 
@@ -1859,6 +1881,9 @@ def build_3d_bim(
     try:
         cur_mep_rec = mep_api._read_model(project_id)
         if cur_mep_rec is not None:
+            from mep_engine.geometry.clash import detect_clashes
+            from mep_ifc.mesh_cache import load_obstacles
+
             doc = mep_api._document(project_id, cur_mep_rec)
             obstacles = load_obstacles(store.PROJECTS_DIR / project_id / "ifc" / "obstacles.json")
             report = detect_clashes(doc, solve_res, obstacles, clearance_mm=0.0, include_structure=True)

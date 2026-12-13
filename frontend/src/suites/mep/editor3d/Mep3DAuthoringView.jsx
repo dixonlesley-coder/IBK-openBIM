@@ -49,6 +49,19 @@ import {
   resetSectionBoxBounds,
   updateSectionBoxFace,
 } from "./sectionBox3d.js";
+import {
+  applyBimElementRemove,
+  applyBimElementRestore,
+  createHistoryState,
+  elementToPatchPayload,
+  historyCountsOf,
+  pushBimDeleteHistory,
+  pushBimPatchHistory,
+  pushMepHistory,
+  stepRedo,
+  stepUndo,
+} from "./bimHistory3d.js";
+import SheetAlignmentPickerModal from "../SheetAlignmentPickerModal.jsx";
 
 const COLOR_MODES = [
   { id: "service", label: "Service" },
@@ -224,19 +237,22 @@ export default function Mep3DAuthoringView({
   });
   const [buildSummary, setBuildSummary] = useState(null);
 
-  // Sheet Alignment manual nudge state
+  // Sheet Alignment manual nudge & 2-point visual picker state
   const [alignSheetId, setAlignSheetId] = useState("");
   const [alignDx, setAlignDx] = useState("0");
   const [alignDy, setAlignDy] = useState("0");
+  const [alignPickerOpen, setAlignPickerOpen] = useState(false);
 
   // BIM Element Inspector editable draft state
   const [bimDraft, setBimDraft] = useState(null);
 
-  // Undo / Redo stacks
-  const historyRef = useRef({ past: [], future: [] });
+  // Unified Undo / Redo stacks (MEP + 3D BIM element edits & deletes)
+  const historyRef = useRef(createHistoryState(50));
   const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
-  const syncHistoryCounts = () =>
-    setHistoryCounts({ past: historyRef.current.past.length, future: historyRef.current.future.length });
+  const syncHistoryCounts = useCallback(
+    () => setHistoryCounts(historyCountsOf(historyRef.current)),
+    []
+  );
 
   // Authoring tool state
   const [tool, setTool] = useState("select"); // "select" | "draw" | "split"
@@ -464,8 +480,10 @@ export default function Mep3DAuthoringView({
   }, []);
 
   const patchBimElement = useCallback(
-    async (elemId, patch) => {
+    async (elemId, patch, { recordHistory = true } = {}) => {
       if (!projectId || !elemId || !patch) return null;
+      const beforeElement =
+        (bimModelRef.current?.elements || []).find((e) => e.id === elemId) || null;
       setBusy(true);
       setErrorMsg("");
       setStatusMsg(tx("Updating BIM element…"));
@@ -496,6 +514,14 @@ export default function Mep3DAuthoringView({
               : [...prevEls, updatedEl];
             return { ...prev, rev: data.rev ?? prev.rev, elements: nextEls };
           });
+          if (recordHistory && beforeElement) {
+            pushBimPatchHistory(historyRef.current, {
+              elemId,
+              beforeElement,
+              afterElement: updatedEl,
+            });
+            syncHistoryCounts();
+          }
         } else {
           await loadBimModel(projectId);
         }
@@ -510,14 +536,17 @@ export default function Mep3DAuthoringView({
         setBusy(false);
       }
     },
-    [projectId, loadBimModel, refreshClashesOnly]
+    [projectId, loadBimModel, refreshClashesOnly, syncHistoryCounts]
   );
   const patchBimElementRef = useRef(patchBimElement);
   patchBimElementRef.current = patchBimElement;
 
   const deleteBimElement = useCallback(
-    async (elemId) => {
+    async (elemId, { recordHistory = true } = {}) => {
       if (!projectId || !elemId) return;
+      const prevEls = Array.isArray(bimModelRef.current?.elements) ? bimModelRef.current.elements : [];
+      const deletedIndex = prevEls.findIndex((e) => e.id === elemId);
+      const deletedElement = deletedIndex >= 0 ? prevEls[deletedIndex] : null;
       setBusy(true);
       setErrorMsg("");
       setStatusMsg(tx("Deleting BIM element…"));
@@ -541,6 +570,14 @@ export default function Mep3DAuthoringView({
             elements: (prev.elements || []).filter((e) => e.id !== elemId),
           };
         });
+        if (recordHistory && deletedElement) {
+          pushBimDeleteHistory(historyRef.current, {
+            elemId,
+            deletedElement,
+            deletedIndex,
+          });
+          syncHistoryCounts();
+        }
         setSelected((sel) => (sel?.type === "bim" && sel?.id === elemId ? null : sel));
         const nextClashes = await refreshClashesOnly(projectId);
         setStatusMsg(tx("BIM element deleted ({{clashes}} clashes)", { clashes: nextClashes.length }));
@@ -551,7 +588,7 @@ export default function Mep3DAuthoringView({
         setBusy(false);
       }
     },
-    [projectId, refreshClashesOnly]
+    [projectId, refreshClashesOnly, syncHistoryCounts]
   );
 
   const handleAcceptBimProposals = useCallback(async () => {
@@ -745,39 +782,149 @@ export default function Mep3DAuthoringView({
     [projectId, onModelSaved, refreshSolveAndClashes]
   );
 
+  const persistBimElementsList = useCallback(
+    async (elementsList) => {
+      if (!projectId) return null;
+      const res = await authedFetch(`/api/projects/${encodeURIComponent(projectId)}/bim`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ elements: elementsList }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(String(d?.detail || `${res.status} ${res.statusText}`));
+      }
+      const saved = await res.json().catch(() => null);
+      const unwrapped = unwrapBimPayload(saved);
+      if (unwrapped) setBimModel(unwrapped);
+      return unwrapped;
+    },
+    [projectId]
+  );
+
+  const applyHistoryEntry = useCallback(
+    async (entry, direction) => {
+      if (!entry) return;
+      const isUndo = direction === "undo";
+
+      if (entry.kind === "mep") {
+        const target = isUndo ? entry.before : entry.after;
+        if (!target) return;
+        setMechx(target);
+        setSelected(null);
+        persistAndResolve(target);
+        return;
+      }
+
+      if (!projectId) return;
+      setBusy(true);
+      setErrorMsg("");
+      setStatusMsg(isUndo ? tx("Undoing BIM change…") : tx("Redoing BIM change…"));
+
+      try {
+        if (entry.kind === "bim_patch") {
+          const targetEl = isUndo ? entry.beforeElement : entry.afterElement;
+          const nextElements = applyBimElementRestore(bimModelRef.current?.elements || [], targetEl);
+          setBimModel((prev) => (prev ? { ...prev, elements: nextElements } : prev));
+          const patchRes = await authedFetch(
+            `/api/projects/${encodeURIComponent(projectId)}/bim/elements/${encodeURIComponent(entry.elemId)}`,
+            {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(elementToPatchPayload(targetEl)),
+            }
+          );
+          if (patchRes.ok) {
+            const data = await patchRes.json().catch(() => ({}));
+            const savedEl = data?.element || targetEl;
+            setBimModel((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    rev: data?.rev ?? prev.rev,
+                    elements: applyBimElementRestore(prev.elements || [], savedEl),
+                  }
+                : prev
+            );
+          } else if (patchRes.status === 404) {
+            await persistBimElementsList(nextElements);
+          } else {
+            const d = await patchRes.json().catch(() => ({}));
+            throw new Error(String(d?.detail || `${patchRes.status} ${patchRes.statusText}`));
+          }
+          const nextClashes = await refreshClashesOnly(projectId);
+          setStatusMsg(
+            isUndo
+              ? tx("Undid BIM edit ({{clashes}} clashes)", { clashes: nextClashes.length })
+              : tx("Redid BIM edit ({{clashes}} clashes)", { clashes: nextClashes.length })
+          );
+          return;
+        }
+
+        if (entry.kind === "bim_delete") {
+          if (isUndo) {
+            const restoredElements = applyBimElementRestore(
+              bimModelRef.current?.elements || [],
+              entry.deletedElement,
+              entry.deletedIndex
+            );
+            setBimModel((prev) => (prev ? { ...prev, elements: restoredElements } : prev));
+            await persistBimElementsList(restoredElements);
+            const nextClashes = await refreshClashesOnly(projectId);
+            setStatusMsg(tx("Restored deleted BIM element ({{clashes}} clashes)", { clashes: nextClashes.length }));
+          } else {
+            const remaining = applyBimElementRemove(bimModelRef.current?.elements || [], entry.elemId);
+            setBimModel((prev) => (prev ? { ...prev, elements: remaining } : prev));
+            setSelected((sel) => (sel?.type === "bim" && sel?.id === entry.elemId ? null : sel));
+            const delRes = await authedFetch(
+              `/api/projects/${encodeURIComponent(projectId)}/bim/elements/${encodeURIComponent(entry.elemId)}`,
+              { method: "DELETE" }
+            );
+            if (delRes.ok) {
+              const data = await delRes.json().catch(() => ({}));
+              setBimModel((prev) => (prev ? { ...prev, rev: data?.rev ?? prev.rev } : prev));
+            } else if (delRes.status !== 404) {
+              const d = await delRes.json().catch(() => ({}));
+              throw new Error(String(d?.detail || `${delRes.status} ${delRes.statusText}`));
+            }
+            const nextClashes = await refreshClashesOnly(projectId);
+            setStatusMsg(tx("Redid BIM delete ({{clashes}} clashes)", { clashes: nextClashes.length }));
+          }
+        }
+      } catch (err) {
+        setErrorMsg(String(err?.message || err));
+        setStatusMsg(isUndo ? tx("BIM undo failed") : tx("BIM redo failed"));
+        await loadBimModel(projectId);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [projectId, persistAndResolve, persistBimElementsList, refreshClashesOnly, loadBimModel]
+  );
+
   const commitMechxEdit = useCallback(
     (nextMechx, { persist = true } = {}) => {
-      historyRef.current.past.push(mechxRef.current);
-      if (historyRef.current.past.length > 50) historyRef.current.past.shift();
-      historyRef.current.future = [];
+      pushMepHistory(historyRef.current, mechxRef.current, nextMechx);
       syncHistoryCounts();
       setMechx(nextMechx);
       if (persist) persistAndResolve(nextMechx);
     },
-    [persistAndResolve]
+    [persistAndResolve, syncHistoryCounts]
   );
 
   const handleUndo = useCallback(() => {
-    const past = historyRef.current.past;
-    if (!past.length) return;
-    const prev = past.pop();
-    historyRef.current.future.push(mechxRef.current);
+    const stepped = stepUndo(historyRef.current);
+    if (!stepped) return;
     syncHistoryCounts();
-    setMechx(prev);
-    setSelected(null);
-    persistAndResolve(prev);
-  }, [persistAndResolve]);
+    applyHistoryEntry(stepped.entry, "undo");
+  }, [syncHistoryCounts, applyHistoryEntry]);
 
   const handleRedo = useCallback(() => {
-    const future = historyRef.current.future;
-    if (!future.length) return;
-    const nxt = future.pop();
-    historyRef.current.past.push(mechxRef.current);
+    const stepped = stepRedo(historyRef.current);
+    if (!stepped) return;
     syncHistoryCounts();
-    setMechx(nxt);
-    setSelected(null);
-    persistAndResolve(nxt);
-  }, [persistAndResolve]);
+    applyHistoryEntry(stepped.entry, "redo");
+  }, [syncHistoryCounts, applyHistoryEntry]);
 
   // Initial load from backend when projectId is present
   useEffect(() => {
@@ -1493,6 +1640,14 @@ export default function Mep3DAuthoringView({
   // ── Keyboard Shortcuts ───────────────────────────────────────────────────────
   useEffect(() => {
     const onKeyDown = (e) => {
+      if (alignPickerOpen) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setAlignPickerOpen(false);
+        }
+        return;
+      }
       if (/INPUT|SELECT|TEXTAREA/.test(e.target?.tagName || "")) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
@@ -1553,7 +1708,7 @@ export default function Mep3DAuthoringView({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [handleUndo, handleRedo, selected, commitMechxEdit, deleteBimElement, buildPopoverOpen, onClose]);
+  }, [handleUndo, handleRedo, selected, commitMechxEdit, deleteBimElement, buildPopoverOpen, alignPickerOpen, onClose]);
 
   // ── Actions ──────────────────────────────────────────────────────────────────
   const flyToPoint = useCallback((pt, dist = 4.0) => {
@@ -2385,14 +2540,25 @@ export default function Mep3DAuthoringView({
                             />
                           </label>
                         </div>
-                        <button
-                          type="button"
-                          style={{ ...btnStyle(false), width: "100%" }}
-                          disabled={busy}
-                          onClick={() => handleApplySheetOffset(alignSheetId, alignDx, alignDy)}
-                        >
-                          {tx("Apply Offset")}
-                        </button>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                          <button
+                            type="button"
+                            style={{ ...btnStyle(false), width: "100%" }}
+                            disabled={busy}
+                            onClick={() => handleApplySheetOffset(alignSheetId, alignDx, alignDy)}
+                          >
+                            {tx("Apply Offset")}
+                          </button>
+                          <button
+                            type="button"
+                            data-bim-pick-2-points="1"
+                            style={{ ...btnStyle(true), width: "100%" }}
+                            disabled={busy}
+                            onClick={() => setAlignPickerOpen(true)}
+                          >
+                            {tx("Pick 2 Points")}
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -3095,6 +3261,34 @@ export default function Mep3DAuthoringView({
           {statusMsg ? ` · ${statusMsg}` : ""}
         </span>
       </div>
+
+      {projectId && (
+        <SheetAlignmentPickerModal
+          open={alignPickerOpen && Boolean(alignSheetId)}
+          projectId={projectId}
+          sheetId={alignSheetId}
+          sheetName={
+            sheetAlignmentsList.find((s) => s.sheetId === alignSheetId)?.floorName
+              ? `${alignSheetId} (${sheetAlignmentsList.find((s) => s.sheetId === alignSheetId).floorName})`
+              : alignSheetId
+          }
+          alignment={bimModel?.sheet_alignments?.[alignSheetId] || null}
+          onClose={() => setAlignPickerOpen(false)}
+          onSaved={async (data) => {
+            if (data?.sheet_alignments || data?.grids) {
+              setBimModel((prev) => ({
+                ...(prev || { schema: "ibk.bim_model.v1", levels: [], elements: [], grids: [], sheet_alignments: {} }),
+                rev: data.rev ?? prev?.rev ?? 0,
+                ...(data.sheet_alignments ? { sheet_alignments: data.sheet_alignments } : {}),
+                ...(data.grids ? { grids: data.grids } : {}),
+              }));
+            }
+            await loadBimModel(projectId);
+            const nextClashes = await refreshClashesOnly(projectId);
+            setStatusMsg(tx("2-point sheet alignment saved ({{clashes}} clashes)", { clashes: nextClashes.length }));
+          }}
+        />
+      )}
     </div>
   );
 }

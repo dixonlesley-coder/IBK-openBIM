@@ -18,16 +18,43 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-import overlap_guard
 import store
 from deps import current_user, require_auth
 from project_access import can_access
+
+if TYPE_CHECKING:
+    import overlap_guard
+else:
+    class _LazyOverlapGuard:
+        __slots__ = ("_mod",)
+
+        def __init__(self) -> None:
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import overlap_guard as _og
+
+                object.__setattr__(self, "_mod", _og)
+                if globals().get("overlap_guard") is self:
+                    globals()["overlap_guard"] = _og
+                mod = _og
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+        def __setattr__(self, attr: str, value: Any) -> None:
+            setattr(self._load(), attr, value)
+
+    overlap_guard = _LazyOverlapGuard()
 from project_lock import project_write_lock
 
 log = logging.getLogger(__name__)

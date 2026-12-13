@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api.js";
 import { tx } from "../../i18n/index.js";
 import { computeFloorElevations, mepApi } from "./mepApi.js";
+import SheetAlignmentPickerModal from "./SheetAlignmentPickerModal.jsx";
 
 const DEMAND_USES = [
   { id: "", label: "Auto (by occupancy)" },
@@ -79,6 +80,7 @@ export default function MepBuildingTab({
   const [bimModel, setBimModel] = useState(null);
   const [bimDiscs, setBimDiscs] = useState({ architectural: true, structural: true, mep: true });
   const [nudgeDrafts, setNudgeDrafts] = useState({});
+  const [pickerSheet, setPickerSheet] = useState(null);
 
   const mechxInputRef = useRef(null);
   const archIfcInputRef = useRef(null);
@@ -851,6 +853,15 @@ export default function MepBuildingTab({
                             >
                               {savingNudge ? tx("Saving…") : tx("Save")}
                             </button>
+                            <button
+                              type="button"
+                              className="ot-btn ot-btn-sm"
+                              data-testid="pick-2-points-btn"
+                              disabled={!!busy}
+                              onClick={() => setPickerSheet({ sheetId, displayName, align })}
+                            >
+                              {tx("Pick 2 Points")}
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -959,6 +970,21 @@ export default function MepBuildingTab({
           </div>
         </div>
       )}
+
+      <SheetAlignmentPickerModal
+        open={Boolean(pickerSheet)}
+        projectId={projectId}
+        sheetId={pickerSheet?.sheetId || ""}
+        sheetName={pickerSheet?.displayName || ""}
+        alignment={pickerSheet?.align || null}
+        onClose={() => setPickerSheet(null)}
+        onSaved={async () => {
+          const sheetTitle = pickerSheet?.displayName || pickerSheet?.sheetId || "";
+          await loadBimModel();
+          setErr("");
+          setMsg(tx("Saved 2-point alignment for {{sheet}}.", { sheet: sheetTitle }));
+        }}
+      />
     </div>
   );
 }

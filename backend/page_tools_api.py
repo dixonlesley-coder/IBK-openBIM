@@ -21,15 +21,42 @@ import hashlib
 import io
 import logging
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import page_tools
-import pdf_page_tools
 import store
 from deps import current_user, is_read_only, require_auth
+
+if TYPE_CHECKING:
+    import pdf_page_tools
+else:
+    class _LazyPdfPageTools:
+        __slots__ = ("_mod",)
+
+        def __init__(self) -> None:
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import pdf_page_tools as _ppt
+
+                object.__setattr__(self, "_mod", _ppt)
+                if globals().get("pdf_page_tools") is self:
+                    globals()["pdf_page_tools"] = _ppt
+                mod = _ppt
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+        def __setattr__(self, attr: str, value: Any) -> None:
+            setattr(self._load(), attr, value)
+
+    pdf_page_tools = _LazyPdfPageTools()
 
 log = logging.getLogger("otp.page_tools")
 router = APIRouter()

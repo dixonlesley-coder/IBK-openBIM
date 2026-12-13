@@ -11,8 +11,32 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
+else:
+    class _LazyNumpy:
+        __slots__ = ("_mod",)
+
+        def __init__(self) -> None:
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import numpy as _np
+
+                object.__setattr__(self, "_mod", _np)
+                if globals().get("np") is self:
+                    globals()["np"] = _np
+                mod = _np
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+    np = _LazyNumpy()
 
 SETTINGS = json.loads((Path(__file__).with_name("door_detect_settings.json")).read_text())
 MEAN = (0.485, 0.456, 0.406)

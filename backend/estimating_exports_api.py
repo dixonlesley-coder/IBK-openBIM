@@ -8,14 +8,8 @@ from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
-import accounting_export
 import app_events
-import bid_freeze
-import bid_summary
-import boq_export
-import change_orders
 import store
-import takeoff_export
 from deps import require_auth
 from project_lock import project_write_lock
 
@@ -26,6 +20,8 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def _context(project_id):
+    import bid_freeze
+
     record = store.get_project(project_id)
     if record is None:
         raise HTTPException(404, "project not found")
@@ -50,8 +46,10 @@ def export_takeoff(project_id: str, format: Literal["csv", "xlsx", "json"],
                    _: None = Depends(require_auth)):
     """``view=estimate``: the Estimate spreadsheet a person reads (named columns, a status per line, the totals).
     ``view=data``: every field, for integrations."""
-    model, priced, record, settings = _context(project_id)
     import export_units
+    import takeoff_export
+
+    model, priced, record, settings = _context(project_id)
     data = takeoff_export.build(model, priced, record, settings, prices=prices,
                                 units=export_units.project_system(project_id, model, settings))
     if view == "estimate" and format != "json":
@@ -107,6 +105,8 @@ def export_boq(project_id: str, audit: bool = False, _: None = Depends(require_a
     """Standardized Contractor BOQ (.xlsx): SUMMARY cover + per-discipline tabs sectioned by Area,
     with Material/Install split, editable Margin inputs ($C$8/$C$9), collapsed Base Cost columns (K:L),
     and optional Measurement_Audit traceability sheet."""
+    import boq_export
+
     if not store.is_safe_id(project_id):
         raise HTTPException(404, "project not found")
     record = store.get_project(project_id)
@@ -129,6 +129,8 @@ def export_boq(project_id: str, audit: bool = False, _: None = Depends(require_a
 @router.get("/api/projects/{project_id}/exports/bid-summary")
 @app_events.counts_as("estimate_exported")
 def export_bid_summary(project_id: str, format: Literal["pdf", "html"] = "pdf", _: None = Depends(require_auth)):
+    import bid_summary
+
     model, priced, record, settings = _context(project_id)
     data = bid_summary.build(model, priced, record, settings)
     content = bid_summary.render_html(data)
@@ -149,6 +151,9 @@ def export_bid_summary(project_id: str, format: Literal["pdf", "html"] = "pdf", 
 @app_events.counts_as("estimate_exported")
 def export_accounting(project_id: str, profile: Literal["generic", "quickbooks", "sage", "procore"] = "generic",
                       format: Literal["csv", "xlsx"] = "csv", _: None = Depends(require_auth)):
+    import accounting_export
+    import change_orders
+
     with project_write_lock(project_id):
         data = accounting_export.build(*_context(project_id), change_orders.list_orders(project_id))
     preset = accounting_export.get_preset(profile)
@@ -160,11 +165,15 @@ def export_accounting(project_id: str, profile: Literal["generic", "quickbooks",
 
 @router.get("/api/library/accounting-presets/{profile}")
 def read_preset(profile: str, _: None = Depends(require_auth)):
+    import accounting_export
+
     return accounting_export.get_preset(profile)
 
 
 @router.put("/api/library/accounting-presets/{profile}")
 def write_preset(profile: str, request: Request, body: dict = Body(...), _: None = Depends(require_auth)):
+    import accounting_export
     import library_api
+
     library_api._admin(request)
     return accounting_export.save_preset(profile, body)

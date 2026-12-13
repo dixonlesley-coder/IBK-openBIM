@@ -142,7 +142,16 @@ ROSTER.clear()
 if os.getenv("OTP_MULTI_REPLICA", "0") != "1":
     ROSTER.update(_otp_users.roster())
 
-STATIC_DIR = BACKEND_DIR / "static"
+def _resolve_static_dir() -> Path:
+    env_dir = os.getenv("OTP_STATIC_DIR", "").strip()
+    if env_dir:
+        candidate = Path(env_dir).expanduser().resolve()
+        if candidate.is_dir():
+            return candidate
+    return BACKEND_DIR / "static"
+
+
+STATIC_DIR = _resolve_static_dir()
 RULES_DIR = APP_DIR / "rules"
 
 # ── AI cost guardrails ───────────────────────────────────────────────────────

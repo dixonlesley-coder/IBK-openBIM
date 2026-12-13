@@ -28,10 +28,6 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from fastapi import HTTPException
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.pagebreak import Break
 
 import bid_freeze
 import costbook
@@ -40,11 +36,9 @@ import display_format
 import export_units
 import main as _main
 import pricing as pricing_mod
-import room_export
 import settings as app_settings
 import store
 import trade_catalog
-import watermark
 from modules.estimator_guide import pipeline
 from project_lock import project_write_lock
 
@@ -467,6 +461,8 @@ def _shape_qty(
     computed = dict(shape.get("computed") or {})
     sid = str(shape.get("sheet_id") or "")
     if not computed and role != "count":
+        import room_export
+
         computed = room_export._measured(shape, *room_export._frame(source_dir, sid, upp_by_sheet.get(sid, 0.0), frames))
 
     mult = _finite(cond.get("multiplier")) or 1.0
@@ -1373,6 +1369,12 @@ def _print_setup(ws, *, print_area: str, title_rows: str | None = None, landscap
 
 def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
     """Render standardized multi-tab BOQ workbook as ``.xlsx`` bytes."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.pagebreak import Break
+    import watermark
+
     wb = Workbook()
     ws_sum = wb.active
     ws_sum.title = "SUMMARY"

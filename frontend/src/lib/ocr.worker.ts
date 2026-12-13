@@ -17,15 +17,25 @@
 // the small .mjs glue loads by URL. Reads run on single-thread wasm: the
 // execution provider is pinned to "cpu" explicitly in OCR_ENGINE_OPTIONS,
 // which says why (forcing WebGPU hung engine start in Chrome, no speed gain).
-import ortWasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
-import ortMjsUrl from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url";
+// Resolve the ORT asyncify WASM & MJS glue lazily at runtime from our own origin instead
+// of static `?url` imports so Vite never copies the 26 MB WASM binary into backend/static/assets/.
+const ortWasmUrl = "/api/os-models/ort/ort-wasm-simd-threaded.asyncify.wasm";
+const ortMjsUrl = "/api/os-models/ort/ort-wasm-simd-threaded.asyncify.mjs";
+const MISSING_ORT_OCR_MSG =
+  "Local ONNX WASM OCR runtime is not installed in this build. Use Claude or Gemini Vision for plan reading instead.";
 import { createOcrCore, type OcrInMsg, type OrtLike } from "./os/ocr/workerCore.ts";
 // No ppu import comes with this (line-grouping.js has no imports), so ppu
 // still loads only after the runtime is configured.
 import { splitRecognizer, type PpuServiceInternals } from "./os/ocr/splitRecognize.ts";
 
 const core = createOcrCore({
-  fetchImpl: (url, init) => fetch(url, init),
+  fetchImpl: async (url, init) => {
+    const res = await fetch(url, init);
+    if (!res.ok && (url === ortWasmUrl || url === ortMjsUrl)) {
+      throw new Error(`${MISSING_ORT_OCR_MSG} (HTTP ${res.status})`);
+    }
+    return res;
+  },
   cacheStorage: typeof caches === "undefined" ? undefined : caches,
   ortWasmUrl,
   ortMjsUrl,

@@ -22,12 +22,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
 
-import bim_builder
 import bim_model
 import mep_api
-import rebar_details
 import store
-from mep_ifc.ifc_export import export_unified_ifc
 
 router = APIRouter(tags=["bim"])
 
@@ -226,6 +223,8 @@ def build_bim(
     body: BimBuildBody | None = None,
     user: dict = Depends(mep_api._edit_user),
 ) -> dict[str, Any]:
+    import bim_builder
+
     _require_project(project_id)
     body = body or BimBuildBody()
     disciplines = tuple(body.disciplines) if body.disciplines else ("architectural", "structural", "mep")
@@ -320,6 +319,9 @@ def export_bim_ifc(
     disciplines: str = Query("architectural,structural,mep"),
     user: dict = Depends(mep_api._read_user),
 ) -> Response:
+    import rebar_details
+    from mep_ifc.ifc_export import export_unified_ifc
+
     proj_rec = _require_project(project_id)
     disc_list = [d.strip().lower() for d in str(disciplines or "").split(",") if d.strip()]
     if not disc_list:

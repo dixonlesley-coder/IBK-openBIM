@@ -19,9 +19,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException
 
 import config
@@ -33,6 +33,9 @@ log = logging.getLogger("spline.github_updater")
 
 DEFAULT_REPO = "dixonlesley-coder/IBK-openBIM"
 CACHE_TTL_S = 900.0
+PATCH_STATUS_SCHEMA = "ibk.patch_status.v1"
+_VALID_PATCH_STATES = frozenset({"idle", "checking", "downloading", "ready", "up_to_date", "error"})
+_VALID_PATCH_MODES = frozenset({"delta", "full"})
 _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 router = APIRouter()
@@ -100,6 +103,10 @@ def _updates_dir() -> Path:
     if ws:
         return Path(ws) / ".cache" / "github-updates"
     return config.WORKSPACE_DIR / ".cache" / "github-updates"
+
+
+def _patch_status_path() -> Path:
+    return _updates_dir() / "patch-status.json"
 
 
 def current_version() -> str:
@@ -279,6 +286,163 @@ def _format_semver_str(parsed: tuple[int, int, int, int, str]) -> str:
     return base if is_stable else f"{base}-{pre}"
 
 
+def _nonneg_int(val: Any) -> int:
+    try:
+        n = int(val)
+        return n if n > 0 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _opt_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and f not in (float("inf"), float("-inf")) else None
+
+
+def read_patch_status(cur_ver: str | None = None) -> dict | None:
+    """Read and validate the Rust desktop delta-updater's ``patch-status.json``.
+
+    Returns a normalized ``ibk.patch_status.v1`` dict, or ``None`` if absent,
+    malformed, wrong schema, or stale relative to ``cur_ver``.
+    """
+    path = _patch_status_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("schema") != PATCH_STATUS_SCHEMA:
+        return None
+    state = str(raw.get("state") or "").strip().lower()
+    if state not in _VALID_PATCH_STATES:
+        return None
+
+    cur = cur_ver if cur_ver is not None else current_version()
+    file_cur = str(raw.get("current_version") or "").strip() or None
+    latest_ver = str(raw.get("latest_version") or "").strip() or None
+    ready_ver = str(raw.get("ready_version") or "").strip() or None
+
+    # Ignore stale status left over from an earlier installed app version.
+    if file_cur and parse_semver(cur) and parse_semver(file_cur) and is_newer(cur, file_cur):
+        return None
+    if state == "ready" and ready_ver and parse_semver(cur) and parse_semver(ready_ver) and not is_newer(ready_ver, cur):
+        return None
+
+    raw_mode = str(raw.get("patch_mode") or "").strip().lower()
+    patch_mode = raw_mode if raw_mode in _VALID_PATCH_MODES else "delta"
+
+    raw_layers = raw.get("changed_layers")
+    changed_layers = (
+        [str(item).strip() for item in raw_layers if isinstance(item, str) and item.strip()]
+        if isinstance(raw_layers, list)
+        else []
+    )
+
+    download_bytes = _nonneg_int(raw.get("download_bytes"))
+    total_bytes = _nonneg_int(raw.get("total_bytes"))
+    pct_val = _opt_float(raw.get("percent"))
+    if state == "ready":
+        percent = 100.0
+    elif pct_val is not None:
+        percent = round(max(0.0, min(100.0, pct_val)), 1)
+    elif total_bytes > 0 and download_bytes > 0:
+        percent = round(min(100.0, download_bytes * 100.0 / total_bytes), 1)
+    else:
+        percent = 0.0
+
+    notes = str(raw.get("notes") or "")[:4000]
+    release_url = str(raw.get("release_url") or "").strip() or None
+    checked_at = _opt_float(raw.get("checked_at"))
+    error = str(raw.get("error") or "").strip() or None
+
+    return {
+        "schema": PATCH_STATUS_SCHEMA,
+        "state": state,
+        "current_version": file_cur or cur,
+        "latest_version": latest_ver,
+        "patch_mode": patch_mode,
+        "changed_layers": changed_layers,
+        "download_bytes": download_bytes,
+        "total_bytes": total_bytes,
+        "percent": percent,
+        "ready_version": ready_ver,
+        "notes": notes,
+        "release_url": release_url,
+        "checked_at": checked_at,
+        "error": error,
+    }
+
+
+def _patch_to_download(patch: dict) -> dict:
+    state = patch["state"]
+    if state == "downloading":
+        dl_state = "downloading"
+    elif state == "ready":
+        dl_state = "ready"
+    elif state == "error":
+        dl_state = "error"
+    else:
+        dl_state = "idle"
+    return {
+        "state": dl_state,
+        "version": patch.get("ready_version") or patch.get("latest_version"),
+        "filename": None,
+        "downloaded_bytes": patch["download_bytes"],
+        "total_bytes": patch["total_bytes"],
+        "percent": 100.0 if dl_state == "ready" else patch["percent"],
+        "path": None,
+        "sha256": None,
+        "error": patch.get("error") if dl_state == "error" else None,
+    }
+
+
+def _merge_patch_status(base: dict, patch: dict) -> dict:
+    cur = str(base.get("current_version") or current_version())
+    state = patch["state"]
+    eff_latest = patch.get("ready_version") or patch.get("latest_version") or base.get("latest_version")
+    parsed_latest = parse_semver(eff_latest) if eff_latest else None
+    norm_latest = _format_semver_str(parsed_latest) if parsed_latest else eff_latest
+
+    if state in ("downloading", "ready"):
+        update_avail = bool(norm_latest)
+    elif state == "up_to_date":
+        update_avail = False
+    else:
+        update_avail = bool(norm_latest and is_newer(norm_latest, cur))
+
+    dl = _patch_to_download(patch)
+    merged = dict(base)
+    merged.update({
+        "desktop": True,
+        "local": local_mode.enabled(),
+        "current_version": cur,
+        "latest_version": norm_latest,
+        "latest_tag": base.get("latest_tag") or (f"v{norm_latest}" if norm_latest else None),
+        "update_available": update_avail,
+        "release_url": patch.get("release_url") or base.get("release_url"),
+        "release_notes": patch.get("notes") or base.get("release_notes") or "",
+        "notes": patch.get("notes") or "",
+        "download": dl,
+        "checked_at": patch.get("checked_at") if patch.get("checked_at") is not None else base.get("checked_at"),
+        "error": patch.get("error") if state == "error" else None,
+        "state": state,
+        "patch_mode": patch["patch_mode"],
+        "changed_layers": list(patch["changed_layers"]),
+        "download_bytes": patch["download_bytes"],
+        "total_bytes": patch["total_bytes"],
+        "percent": dl["percent"],
+        "ready_version": patch.get("ready_version"),
+        "patch_status": dict(patch),
+    })
+    return merged
+
+
 def _base_status(*, enabled: bool, repo: str, cur: str, err: str | None = None, ts: float | None = None) -> dict:
     return {
         "enabled": enabled,
@@ -305,9 +469,21 @@ def check_for_updates(force: bool = False) -> dict:
     repo = _repo()
     cur = current_version()
     api_base = _api_base()
+    is_desktop = os.getenv("OTP_DESKTOP") == "1"
 
     if os.getenv("OTP_DISABLE_UPDATE_CHECK") == "1" and not force:
         return _base_status(enabled=False, repo=repo, cur=cur)
+
+    # In desktop mode, Rust's delta updater owns update checks and writes
+    # <cache>/github-updates/patch-status.json — surface it directly with zero
+    # duplicate GitHub API requests or full-installer downloads.
+    if is_desktop and not force:
+        patch = read_patch_status(cur)
+        if patch is not None:
+            return _merge_patch_status(
+                _base_status(enabled=True, repo=repo, cur=cur, ts=patch.get("checked_at")),
+                patch,
+            )
 
     key = (repo, cur, api_base)
     now = time.time()
@@ -315,7 +491,7 @@ def check_for_updates(force: bool = False) -> dict:
         with _CACHE_LOCK:
             if _cache_result is not None and _cache_key == key and (now - _cache_ts) < CACHE_TTL_S:
                 res = dict(_cache_result)
-                res["desktop"] = os.getenv("OTP_DESKTOP") == "1"
+                res["desktop"] = is_desktop
                 res["local"] = local_mode.enabled()
                 res["download"] = current_download_status()
                 return res
@@ -326,7 +502,7 @@ def check_for_updates(force: bool = False) -> dict:
             with _CACHE_LOCK:
                 if _cache_result is not None and _cache_key == key and (now - _cache_ts) < CACHE_TTL_S:
                     res = dict(_cache_result)
-                    res["desktop"] = os.getenv("OTP_DESKTOP") == "1"
+                    res["desktop"] = is_desktop
                     res["local"] = local_mode.enabled()
                     res["download"] = current_download_status()
                     return res
@@ -338,6 +514,8 @@ def check_for_updates(force: bool = False) -> dict:
         }
         ts = time.time()
         try:
+            import httpx
+
             with httpx.Client(timeout=8.0, follow_redirects=True) as client:
                 resp = client.get(url, headers=headers)
             if resp.status_code == 404:
@@ -358,7 +536,7 @@ def check_for_updates(force: bool = False) -> dict:
                     body = str(data.get("body") or "")
                     result = {
                         "enabled": True,
-                        "desktop": os.getenv("OTP_DESKTOP") == "1",
+                        "desktop": is_desktop,
                         "local": local_mode.enabled(),
                         "repo": repo,
                         "current_version": cur,
@@ -382,11 +560,19 @@ def check_for_updates(force: bool = False) -> dict:
             _cache_ts = ts
             _cache_key = key
             _cache_result = dict(result)
-        return dict(result)
+        out = dict(result)
+        if is_desktop:
+            patch = read_patch_status(cur)
+            if patch is not None:
+                out = _merge_patch_status(out, patch)
+        return out
 
 
 def start_startup_check() -> None:
     if os.getenv("OTP_DISABLE_UPDATE_CHECK") == "1" or not local_mode.enabled():
+        return
+    if os.getenv("OTP_DESKTOP") == "1":
+        # Desktop shell's Rust delta updater owns background checks and writes patch-status.json.
         return
     threading.Thread(
         target=check_for_updates,
@@ -447,6 +633,8 @@ def _download_worker(
     part_path = updates_dir / f"{filename}.part"
     final_path = updates_dir / filename
     try:
+        import httpx
+
         updates_dir.mkdir(parents=True, exist_ok=True)
         hasher = hashlib.sha256()
         downloaded = 0
@@ -539,6 +727,11 @@ def _download_worker(
 def start_download() -> dict:
     if not local_mode.enabled():
         raise HTTPException(status_code=403, detail="local_only")
+
+    if os.getenv("OTP_DESKTOP") == "1":
+        patch = read_patch_status()
+        if patch is not None and patch["state"] in ("downloading", "ready"):
+            return _patch_to_download(patch)
 
     with _CACHE_LOCK:
         cached = dict(_cache_result) if _cache_result is not None else None
