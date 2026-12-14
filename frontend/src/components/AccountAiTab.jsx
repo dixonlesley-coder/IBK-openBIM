@@ -426,6 +426,7 @@ function AiModel({ isAdmin }) {
         job_models: cleanedJobPayload(),
       });
       syncFromStatus(v);
+      window.dispatchEvent(new CustomEvent("otp:ai-provider-changed"));
       const overrideCount = Object.keys(cleanedJobPayload()).length;
       setMsg({
         tone: "positive",
@@ -447,6 +448,7 @@ function AiModel({ isAdmin }) {
         job_models: {},
       });
       syncFromStatus(v);
+      window.dispatchEvent(new CustomEvent("otp:ai-provider-changed"));
       setMsg({ tone: "positive", text: tx("Reset all jobs to use the default model.") });
     } catch (e) { setMsg({ tone: "danger", text: e.message }); }
     setBusy(false);

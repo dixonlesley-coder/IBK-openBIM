@@ -35,6 +35,7 @@ import { browserStore, displayLabel, preparedLabel, rememberLabel } from "../../
 import { toast } from "../../lib/toast.js";
 import { assistantApi } from "./assistantApi.js";
 import { forgetRun, pendingRun, rememberRun, runOwner, tabStorage } from "../../lib/assistantRunAnchor.js";
+import { groupAvailableModels, resolveSelectedModel, shortModelLabel } from "../../lib/assistantModels.js";
 import Composer from "./Composer.jsx";
 import { Ico } from "./icons.jsx";
 import { ScanStar } from "../../brand/marks.jsx";
@@ -331,6 +332,57 @@ export default function Assistant() {
     if (available && open) refreshAiAccount();
   }, [open, available, owner]);
 
+  const [providerStatus, setProviderStatus] = useState(null);
+  const [modelsRefreshing, setModelsRefreshing] = useState(false);
+  const loadProviderModels = useCallback(async (fresh = false) => {
+    if (!available) return;
+    if (fresh) setModelsRefreshing(true);
+    try {
+      const status = await api.assistantProviderStatus(fresh);
+      if (status) setProviderStatus(status);
+    } catch {
+      /* keep last known model list if status fails */
+    } finally {
+      if (fresh) setModelsRefreshing(false);
+    }
+  }, [available]);
+
+  useEffect(() => {
+    if (!available || !open) return;
+    loadProviderModels(false);
+  }, [available, open, ka, loadProviderModels]);
+
+  useEffect(() => {
+    if (!available) return undefined;
+    const onProviderChanged = () => loadProviderModels(true);
+    window.addEventListener("otp:ai-provider-changed", onProviderChanged);
+    return () => window.removeEventListener("otp:ai-provider-changed", onProviderChanged);
+  }, [available, loadProviderModels]);
+
+  const modelGroups = groupAvailableModels(providerStatus);
+  const activeModel = resolveSelectedModel(prefs.model, providerStatus);
+  const activeModelLabel = shortModelLabel(activeModel, providerStatus?.models);
+  const selectModel = useCallback(async (modelId) => {
+    if (!modelId) return;
+    setPref({ model: modelId });
+    const jobModels = { ...(providerStatus?.job_models || {}), assistant: modelId };
+    setProviderStatus((prev) => (prev ? {
+      ...prev,
+      job_models: jobModels,
+      jobs: (prev.jobs || []).map((j) => (j.id === "assistant" ? { ...j, model: modelId, effective_model: modelId } : j)),
+    } : prev));
+    try {
+      const next = await api.assistantProviderConfigure({
+        provider: "google_vertex",
+        model: providerStatus?.model || modelId,
+        job_models: jobModels,
+      });
+      if (next) setProviderStatus(next);
+    } catch {
+      /* local pref remains active for per-turn routing */
+    }
+  }, [providerStatus, setPref]);
+
   // The project's name for the header chip.
   useEffect(() => {
     setProjectName("");
@@ -619,6 +671,7 @@ export default function Assistant() {
                ...(picked.length && pid === projectId && !sheets ? { picked_sheet_labels: picked.slice(0, 40).map((x) => ({
                  sheet_id: String(x.sheet_id || "").slice(0, 200), label: String(x.label || "").slice(0, 60) })) } : {}) },
       ...(sheets ? { sheets } : picked.length && pid === projectId ? { sheets: picked.map((x) => x.sheet_id) } : {}),
+      ...(activeModel ? { model: activeModel } : {}),
     };
     try {
       const fin = await assistantApi.stream(body, (ev) => {
@@ -683,7 +736,7 @@ export default function Assistant() {
         if (ownerRef.current === seat) { setBusy(false); refreshList(); if (!openRef.current) setUnread(true); }
       }
     }
-  }, [busy, online, projectId, convId, onCanvas, loc.pathname, speak, refreshList, nav, trackJob, owner, picked]);
+  }, [busy, online, projectId, convId, onCanvas, loc.pathname, speak, refreshList, nav, trackJob, owner, picked, activeModel]);
 
   useEffect(() => {
     const retry = (event) => {
@@ -1204,6 +1257,8 @@ export default function Assistant() {
         placeholder={projectId ? tx("Ask about this project — / for requests, @ for a sheet") : tx("Ask about rates, imports or assemblies…")}
         onSend={({ text, attachments, mentions }) => send({ text, attachments, mentions })} onStop={stop} onNotice={setNotice}
         getMentionSources={projectId ? getMentionSources : null} onEditLast={editLast} editing={editingLast} onPlanFiles={onComposerPlans}
+        modelGroups={modelGroups} selectedModel={activeModel} selectedModelLabel={activeModelLabel}
+        onSelectModel={selectModel} onRefreshModels={() => loadProviderModels(true)} onOpenModelSettings={goSettings} modelsRefreshing={modelsRefreshing}
         onCancelEdit={() => { setEditingLast(false); composerRef.current?.setText(""); }} />
     </aside>
   );

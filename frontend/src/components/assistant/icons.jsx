@@ -34,4 +34,5 @@ export const Ico = {
   trash: (s) => <I size={s}><path d="M5 7 H 19 M10 7 V 4.5 H 14 V 7 M7 7 L 8 20 H 16 L 17 7" /></I>,
   close: (s) => <I size={s}><path d="M6 6 L 18 18 M18 6 L 6 18" /></I>,
   eye: (s) => <I size={s}><path d="M2.5 12 C 5 7, 8.5 5, 12 5 S 19 7, 21.5 12 C 19 17, 15.5 19, 12 19 S 5 17, 2.5 12 Z" /><circle cx="12" cy="12" r="3" /></I>,
+  chevron: (s = 12) => <I size={s}><path d="M6 9 L 12 15 L 18 9" /></I>,
 };

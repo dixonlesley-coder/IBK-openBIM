@@ -748,3 +748,26 @@ button.as-send-key { cursor: pointer; }
 .as-lib-rows td { padding: 2px 6px 2px 0; border-top: 1px solid var(--line, rgba(0,0,0,.08)); vertical-align: top; }
 .as-lib-rows td[data-num] { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .as-banner-sample { justify-content: space-between; flex-wrap: wrap; background: color-mix(in srgb, var(--accent) 8%, var(--paper-cream)); }
+
+/* ── Assistant composer model selector pill & upward menu ─────────────────── */
+.as-model-wrap { position: relative; min-width: 0; display: inline-flex; align-items: center; margin-left: 2px; }
+.as-model-btn {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; max-width: 185px; min-width: 0; padding: 0 8px;
+  border: 1px solid var(--ink-faint); border-radius: 6px; background: var(--paper-cream); color: var(--ink-soft);
+  font: 500 var(--fs-xs)/1 var(--f-body); cursor: pointer;
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.as-model-btn:hover:not(:disabled), .as-model-btn.is-open { background: var(--paper-shadow); border-color: var(--cobalt); color: var(--ink); }
+.as-model-btn:focus-visible { outline: none; box-shadow: var(--ring); }
+.as-model-btn:disabled { opacity: .45; cursor: default; }
+.as-model-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.as-model-chev { flex: none; display: inline-grid; place-items: center; color: var(--ink-muted); transition: transform var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.as-model-btn.is-open .as-model-chev { transform: rotate(180deg); color: var(--cobalt); }
+.ot-menu.ot-menu-modern.as-model-menu {
+  top: auto; bottom: calc(100% + 6px); left: 0; right: auto; min-width: 248px; max-width: 300px; max-height: 340px;
+  overflow-y: auto; background: var(--surface-pop); border-color: var(--ink-faint); box-shadow: var(--shadow-pop);
+}
+.as-model-item.is-selected { background: var(--tint-select); color: var(--ink); font-weight: 600; }
+.as-model-item.is-selected > .as-menu-glyph { color: var(--cobalt); }
+.as-model-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+

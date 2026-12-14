@@ -163,3 +163,82 @@ def test_per_job_api_and_cross_cli_routing(ai_workspace, monkeypatch):
     assert isinstance(c_idx, cli_provider.CliProviderClient)
     assert c_idx.backend == "antigravity"
     assert m_idx == "agy-default"
+
+
+def test_agy_live_model_discovery_and_assistant_stream_model_override(ai_workspace, tmp_path, monkeypatch):
+    import stat
+    import sys
+    from fastapi.testclient import TestClient
+
+    import claude
+    import cli_auth_bridge
+    import google_ai_account
+    import main
+    from agent_runtime import cli_provider
+
+    fake_agy = tmp_path / "fake_agy.py"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "args = sys.argv[1:]\n"
+        "if '--model' in args and '__list_models__' in args:\n"
+        "    sys.stderr.write(\n"
+        "        'error: invalid model selection -- Available models: '\n"
+        "        'Gemini 4 Neon (High) Gemini 4 Carbon (Medium) '\n"
+        "        'Orchestrator (Neon) Claude Sonnet 5.5 (High)\\n'\n"
+        "    )\n"
+        "    sys.exit(1)\n"
+        "sys.stderr.write('unknown subcommand\\n')\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(fake_agy.stat().st_mode | stat.S_IXUSR | stat.S_IRUSR | stat.S_IWUSR)
+
+    monkeypatch.setenv("OTP_AGY_BIN", str(fake_agy))
+    cli_auth_bridge.clear_probe_cache()
+    cli_provider.clear_resolved_model_cache()
+    monkeypatch.setattr(google_ai_account, "session_source", lambda: "antigravity_cli")
+    monkeypatch.setattr(google_ai_account, "ready", lambda: True)
+    monkeypatch.setattr(
+        cli_auth_bridge,
+        "detect_cli_tools",
+        lambda fresh=False: {
+            "agy": {"installed": True, "signed_in": True, "email": "dev@example.com"},
+            "claude": {"installed": True, "signed_in": True, "email": "dev@example.com"},
+        },
+    )
+
+    tc = TestClient(main.app)
+    r = tc.get("/api/settings/assistant-provider", params={"fresh": 1})
+    assert r.status_code == 200
+    status = r.json()
+    by_id = {m["id"]: m for m in status["models"]}
+    assert "Gemini 4 Neon (High)" in by_id and by_id["Gemini 4 Neon (High)"]["backend"] == "antigravity_cli"
+    assert "Gemini 4 Carbon (Medium)" in by_id and by_id["Gemini 4 Carbon (Medium)"]["backend"] == "antigravity_cli"
+    assert "Claude Sonnet 5.5 (High)" in by_id and by_id["Claude Sonnet 5.5 (High)"]["backend"] == "antigravity_cli"
+    assert not any("orchestrator" in mid.lower() for mid in by_id)
+    assert "claude-sonnet-4-5" in by_id and by_id["claude-sonnet-4-5"]["backend"] == "claude_cli"
+
+    c_agy = claude.get_client(model="Gemini 4 Neon (High)", job="assistant")
+    assert isinstance(c_agy, cli_provider.CliProviderClient)
+    assert c_agy.backend == "antigravity"
+    assert c_agy.model == "Gemini 4 Neon (High)"
+
+    c_claude = claude.get_client(model="claude-sonnet-4-5", job="assistant")
+    assert isinstance(c_claude, cli_provider.CliProviderClient)
+    assert c_claude.backend == "claude"
+    assert c_claude.model == "claude-sonnet-4-5"
+
+    seen: dict = {}
+
+    def fake_chat(project_id, message, history, user="", attachments=None, base_url="", on_event=None, model=None, **kw):
+        seen["model"] = model
+        return {"reply": "Using selected model.", "actions": []}
+
+    monkeypatch.setattr(claude, "is_configured", lambda: True)
+    monkeypatch.setattr(main, "_chat_entry", lambda: fake_chat)
+
+    sr = tc.post("/api/assistant/stream", json={"message": "hi", "model": "Gemini 4 Neon (High)"})
+    assert sr.status_code == 200
+    assert seen["model"] == "Gemini 4 Neon (High)"
+

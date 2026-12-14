@@ -257,12 +257,33 @@ def clear_legacy_ai_keys():
     return removed
 
 
-def _available_models_and_backends(src: str) -> tuple[list[dict], list[str]]:
+def _tag_pool(items: list[dict], backend_name: str) -> list[dict]:
+    return [{**item, "backend": backend_name} for item in items]
+
+
+def _agy_pool(fresh: bool = False) -> list[dict]:
+    import google_ai_account
+    out = _tag_pool(google_ai_account.AGY_CLI_MODELS, "antigravity_cli")
+    seen = {str(m.get("id") or "") for m in out}
+    try:
+        import cli_auth_bridge
+        probed = cli_auth_bridge.probe_agy_models(fresh=fresh) or []
+    except Exception:  # noqa: BLE001
+        probed = []
+    for item in probed:
+        mid = str(item.get("id") or "")
+        if mid and mid not in seen:
+            seen.add(mid)
+            out.append({**item, "backend": str(item.get("backend") or "antigravity_cli")})
+    return out
+
+
+def _available_models_and_backends(src: str, *, fresh: bool = False) -> tuple[list[dict], list[str]]:
     import google_ai_account
     tools: dict[str, dict] = {}
     try:
         import cli_auth_bridge
-        tools = cli_auth_bridge.detect_cli_tools() or {}
+        tools = (cli_auth_bridge.detect_cli_tools(fresh=True) if fresh else cli_auth_bridge.detect_cli_tools()) or {}
     except Exception:  # noqa: BLE001
         tools = {}
 
@@ -272,21 +293,21 @@ def _available_models_and_backends(src: str) -> tuple[list[dict], list[str]]:
     if src == "claude_cli":
         label_src = "claude_cli"
         backends.append("claude_cli")
-        pools.append(google_ai_account.CLI_MODELS)
+        pools.append(_tag_pool(google_ai_account.CLI_MODELS, "claude_cli"))
         if (tools.get("agy") or {}).get("signed_in"):
             backends.append("antigravity_cli")
-            pools.append(google_ai_account.AGY_CLI_MODELS)
+            pools.append(_agy_pool(fresh=fresh))
     elif src == "antigravity_cli":
         label_src = "antigravity_cli"
         backends.append("antigravity_cli")
-        pools.append(google_ai_account.AGY_CLI_MODELS)
+        pools.append(_agy_pool(fresh=fresh))
         if (tools.get("claude") or {}).get("signed_in"):
             backends.append("claude_cli")
-            pools.append(google_ai_account.CLI_MODELS)
+            pools.append(_tag_pool(google_ai_account.CLI_MODELS, "claude_cli"))
     else:
         label_src = "vertex"
         backends.append("vertex")
-        pools.append(google_ai_account.VERTEX_MODELS)
+        pools.append(_tag_pool(google_ai_account.VERTEX_MODELS, "vertex"))
 
     # Also expose Vertex models if Google OAuth + GCP project is active alongside a CLI session.
     if label_src in ("claude_cli", "antigravity_cli") and (google_ai_account.get_config().get("project_id") or "").strip():
@@ -294,7 +315,7 @@ def _available_models_and_backends(src: str) -> tuple[list[dict], list[str]]:
             sess = google_ai_account._session_store().load() or {}
             if sess.get("access_token") or sess.get("refresh_token"):
                 backends.append("vertex")
-                pools.append(google_ai_account.VERTEX_MODELS)
+                pools.append(_tag_pool(google_ai_account.VERTEX_MODELS, "vertex"))
         except Exception:  # noqa: BLE001
             pass
 
@@ -309,12 +330,12 @@ def _available_models_and_backends(src: str) -> tuple[list[dict], list[str]]:
     return merged, backends
 
 
-def status():
+def status(*, fresh: bool = False):
     import google_ai_account
     selected = selection()
     ready = google_ai_account.ready()
     src = google_ai_account.session_source()
-    models, backends = _available_models_and_backends(src)
+    models, backends = _available_models_and_backends(src, fresh=fresh)
     if src == "claude_cli":
         label = "Claude (Browser Sign-In)"
     elif src == "antigravity_cli":

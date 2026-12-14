@@ -322,3 +322,112 @@ def test_async_cad_cancel_and_duplicate_fast_skip(client: TestClient, tmp_path: 
     assert not j_dup.get("async_job")
     assert j_dup["added"] == 0
     assert j_dup["skipped"] and "already in this project" in j_dup["skipped"][0]["reason"]
+
+
+def _ink_coverage_ratio(webp_path: Path) -> tuple[int, int, float, float]:
+    from PIL import Image
+
+    with Image.open(webp_path) as raw:
+        img = raw.convert("RGB")
+        w, h = img.size
+        px = img.load()
+        min_x, min_y, max_x, max_y = w, h, -1, -1
+        for y in range(h):
+            for x in range(w):
+                r, g, b = px[x, y]
+                if r < 245 or g < 245 or b < 245:
+                    if x < min_x:
+                        min_x = x
+                    if y < min_y:
+                        min_y = y
+                    if x > max_x:
+                        max_x = x
+                    if y > max_y:
+                        max_y = y
+        if max_x < min_x or max_y < min_y:
+            return w, h, 0.0, 0.0
+        return w, h, (max_x - min_x + 1) / float(w), (max_y - min_y + 1) / float(h)
+
+
+def test_meters_paper_space_scales_to_full_sheet_not_black_dot(tmp_path: Path):
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 6  # meters
+    lay = doc.layouts.new("COVER")
+    # Reproduces real-world CAD files whose Paper Space declares mm plot units (plot_paper_units=1)
+    # while drawing entities in meters (0.841 x 0.594).
+    lay.page_setup(size=(841, 594), margins=(0, 0, 0, 0), units="mm")
+    lay.add_lwpolyline([(0.0, 0.0), (0.841, 0.0), (0.841, 0.594), (0.0, 0.594)], close=True)
+    lay.add_viewport(center=(0.42, 0.30), size=(0.72, 0.48), view_center_point=(10.0, 10.0), view_height=20.0)
+    for i in range(12):
+        x = 0.05 + i * 0.065
+        lay.add_line((x, 0.04), (x, 0.55), dxfattribs={"layer": "S-GRID"})
+    lay.add_text("STRUCTURAL COVER", dxfattribs={"height": 0.025, "layer": "S-ANNO"}).set_placement((0.15, 0.06))
+
+    dxf_path = tmp_path / "cover_meters.dxf"
+    pdf_path = tmp_path / "cover_meters.pdf"
+    preview_dir = tmp_path / "previews"
+    doc.saveas(dxf_path)
+
+    rep = cad_to_pdf.convert(str(dxf_path), str(pdf_path), preview_dir=str(preview_dir))
+    assert len(rep["sheets"]) == 1
+    assert rep["sheets"][0]["layout"] == "COVER"
+
+    with pdfdoc.open_pdf(pdf_path) as pdoc:
+        rect = pdoc[0].rect
+        w_in = rect.width / 72.0
+        h_in = rect.height / 72.0
+    assert w_in > 12.0 and h_in > 8.0, f"tiny Paper Space page ({w_in:.2f}x{h_in:.2f} in)"
+
+    webp = preview_dir / "sheet_001.webp"
+    assert webp.is_file()
+    pw, ph, cov_x, cov_y = _ink_coverage_ratio(webp)
+    assert pw >= 700 and ph >= 450
+    assert cov_x > 0.70 and cov_y > 0.70, f"collapsed preview coverage: {cov_x:.3f} x {cov_y:.3f}"
+
+
+def test_wipeout_background_fill_not_painted_black(tmp_path: Path):
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4  # mm
+    lay = doc.layouts.new("SD1")
+    lay.page_setup(size=(841, 594), margins=(0, 0, 0, 0), units="mm")
+    lay.add_lwpolyline([(0.0, 0.0), (841.0, 0.0), (841.0, 594.0), (0.0, 594.0)], close=True)
+    lay.add_viewport(center=(420.0, 300.0), size=(700.0, 480.0), view_center_point=(500.0, 500.0), view_height=1000.0)
+    for i in range(12):
+        lay.add_line((60.0 + i * 60.0, 60.0), (60.0 + i * 60.0, 520.0), dxfattribs={"layer": "S-GRID"})
+    lay.add_wipeout([(120.0, 120.0), (500.0, 120.0), (500.0, 360.0), (120.0, 360.0)])
+
+    dxf_path = tmp_path / "wipeout_sd1.dxf"
+    pdf_path = tmp_path / "wipeout_sd1.pdf"
+    doc.saveas(dxf_path)
+
+    rep = cad_to_pdf.convert(str(dxf_path), str(pdf_path))
+    assert len(rep["sheets"]) == 1
+    assert rep["sheets"][0]["line_paths"] > 0
+    assert rep["sheets"][0]["fills"] == 0, f"wipeout painted opaque fill: {rep['sheets'][0]}"
+
+
+def test_stray_faraway_outlier_trimmed_in_paper_space(tmp_path: Path):
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4  # mm
+    lay = doc.layouts.new("DG")
+    lay.page_setup(size=(841, 594), margins=(0, 0, 0, 0), units="mm")
+    lay.add_lwpolyline([(0.0, 0.0), (841.0, 0.0), (841.0, 594.0), (0.0, 594.0)], close=True)
+    lay.add_viewport(center=(420.0, 297.0), size=(720.0, 500.0), view_center_point=(1000.0, 1000.0), view_height=2000.0)
+    for i in range(50):
+        x = 30.0 + (i % 25) * 32.0
+        lay.add_line((x, 30.0), (x + 15.0, 560.0), dxfattribs={"layer": "S-GRID"})
+    # Single stray far-away entity that would otherwise shrink the sheet to a tiny dot
+    lay.add_line((100000.0, 100000.0), (100010.0, 100010.0), dxfattribs={"layer": "S-ANNO"})
+
+    dxf_path = tmp_path / "outlier_dg.dxf"
+    pdf_path = tmp_path / "outlier_dg.pdf"
+    preview_dir = tmp_path / "previews"
+    doc.saveas(dxf_path)
+
+    rep = cad_to_pdf.convert(str(dxf_path), str(pdf_path), preview_dir=str(preview_dir))
+    assert len(rep["sheets"]) == 1
+    webp = preview_dir / "sheet_001.webp"
+    assert webp.is_file()
+    _pw, _ph, cov_x, cov_y = _ink_coverage_ratio(webp)
+    assert cov_x > 0.60 and cov_y > 0.60, f"outlier collapsed preview coverage: {cov_x:.3f} x {cov_y:.3f}"
+

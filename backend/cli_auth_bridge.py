@@ -22,6 +22,7 @@ from typing import Any
 import google_ai_account
 
 PROBE_TTL_S = 5.0
+AGY_MODELS_TTL_S = 60.0
 JOB_TIMEOUT_S = 300.0
 INSTALL_TIMEOUT_S = 180.0
 
@@ -30,6 +31,7 @@ _CLAUDE_URL_RE = re.compile(r"""https://(?:claude\.ai|console\.anthropic\.com)/[
 
 _probe_lock = threading.Lock()
 _probe_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_agy_models_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
 
 _jobs_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
@@ -166,6 +168,7 @@ def _clean_cli_env(*, strip_anthropic_key: bool = False) -> dict[str, str]:
 def clear_probe_cache() -> None:
     with _probe_lock:
         _probe_cache.clear()
+        _agy_models_cache.clear()
 
 
 def _parse_json_maybe(raw: str) -> dict[str, Any] | None:
@@ -343,6 +346,133 @@ def probe_agy_auth(fresh: bool = False) -> dict[str, Any]:
     with _probe_lock:
         _probe_cache[cache_key] = (time.monotonic(), dict(result))
     return result
+
+
+def _agy_model_entry(name: str) -> dict[str, Any]:
+    low = name.lower()
+    is_claude = any(k in low for k in ("claude", "sonnet", "opus", "haiku"))
+    family = "claude" if is_claude else "gemini"
+    return {
+        "id": name,
+        "name": name,
+        "family": family,
+        "backend": "antigravity_cli",
+        "publisher": "anthropic" if is_claude else "google",
+        "kind": "llm",
+        "capabilities": {"vision": True},
+    }
+
+
+def probe_agy_models(fresh: bool = False) -> list[dict[str, Any]]:
+    """Discover real model display names advertised by the local ``agy`` CLI."""
+    from agent_runtime import cli_provider
+
+    discovered = cli_provider.get_discovered_agy_models()
+    isolated = (
+        google_ai_account._mem_store is not None
+        and os.environ.get("OTP_ENABLE_CLI_PROBE_IN_TESTS", "").strip() != "1"
+        and not os.environ.get("OTP_AGY_BIN", "").strip()
+    )
+    if isolated:
+        return [_agy_model_entry(n) for n in discovered]
+
+    agy_bin = find_agy_binary()
+    if not agy_bin:
+        return [_agy_model_entry(n) for n in discovered]
+
+    cache_key = (agy_bin, str(_home_dir()))
+    now = time.monotonic()
+    if not fresh:
+        with _probe_lock:
+            cached = _agy_models_cache.get(cache_key)
+        if cached and now - cached[0] < AGY_MODELS_TTL_S:
+            merged_names: list[str] = []
+            seen: set[str] = set()
+            for item in cached[1]:
+                mid = str(item.get("id") or "").strip()
+                if mid and mid not in seen:
+                    seen.add(mid)
+                    merged_names.append(mid)
+            for name in discovered:
+                if name and name not in seen:
+                    seen.add(name)
+                    merged_names.append(name)
+            return [_agy_model_entry(n) for n in merged_names]
+
+    probed_names: list[str] = []
+    # 1. Try explicit JSON model catalog subcommand if supported
+    try:
+        proc = subprocess.run(
+            [agy_bin, "models", "--output-format", "json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=4.0,
+            env=_clean_cli_env(),
+            **_subprocess_kwargs(),
+        )
+        if proc.returncode == 0:
+            raw_out = (proc.stdout or "").strip()
+            parsed_json: Any = None
+            try:
+                parsed_json = json.loads(raw_out) if raw_out else None
+            except ValueError:
+                parsed_json = None
+            items: list[Any] = []
+            if isinstance(parsed_json, list):
+                items = parsed_json
+            elif isinstance(parsed_json, dict) and isinstance(parsed_json.get("models"), list):
+                items = parsed_json["models"]
+            if items:
+                for it in items:
+                    if isinstance(it, str) and it.strip():
+                        probed_names.append(it.strip())
+                    elif isinstance(it, dict):
+                        nm = str(it.get("name") or it.get("id") or "").strip()
+                        if nm:
+                            probed_names.append(nm)
+            elif raw_out and not raw_out.startswith("{"):
+                for ln in raw_out.splitlines():
+                    s = ln.strip().lstrip("-*•").strip()
+                    if s and not s.lower().startswith(("usage:", "try ", "hint:")):
+                        probed_names.append(s)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    # 2. Fallback: parse advertised list from agy invalid-model error message
+    if not probed_names:
+        try:
+            proc2 = subprocess.run(
+                [agy_bin, "-p", "", "--model", "__list_models__"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                env=_clean_cli_env(),
+                **_subprocess_kwargs(),
+            )
+            combined = f"{proc2.stdout or ''}\n{proc2.stderr or ''}".strip()
+            probed_names = cli_provider._parse_available_models(combined)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    all_raw = [str(m or "").strip() for m in [*probed_names, *discovered] if str(m or "").strip()]
+    non_orch = [m for m in all_raw if "orchestrator" not in m.lower()]
+    pool = non_orch or all_raw
+    deduped: list[str] = []
+    seen_out: set[str] = set()
+    for nm in pool:
+        if nm not in seen_out:
+            seen_out.add(nm)
+            deduped.append(nm)
+
+    if deduped:
+        cli_provider.record_discovered_agy_models(deduped)
+
+    entries = [_agy_model_entry(nm) for nm in deduped]
+    with _probe_lock:
+        _agy_models_cache[cache_key] = (time.monotonic(), [dict(e) for e in entries])
+    return entries
 
 
 def detect_cli_tools(fresh: bool = False) -> dict[str, Any]:

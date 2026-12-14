@@ -31,6 +31,7 @@ CLI_TIMEOUT_S = 300.0
 
 _RESOLVED_MODELS_LOCK = threading.Lock()
 _RESOLVED_CLI_MODELS: dict[tuple[str, str], str] = {}
+_DISCOVERED_AGY_MODELS: list[str] = []
 
 _EXT_MAP = {
     "image/png": "png",
@@ -41,10 +42,31 @@ _EXT_MAP = {
 }
 
 
+def record_discovered_agy_models(models: list[str]) -> None:
+    """Remember real Antigravity model display names discovered from CLI probes or retries."""
+    cleaned = [str(m or "").strip() for m in (models or []) if str(m or "").strip()]
+    if not cleaned:
+        return
+    non_orch = [m for m in cleaned if "orchestrator" not in m.lower()]
+    pool = non_orch or cleaned
+    with _RESOLVED_MODELS_LOCK:
+        seen = set(_DISCOVERED_AGY_MODELS)
+        for name in pool:
+            if name not in seen:
+                seen.add(name)
+                _DISCOVERED_AGY_MODELS.append(name)
+
+
+def get_discovered_agy_models() -> list[str]:
+    with _RESOLVED_MODELS_LOCK:
+        return list(_DISCOVERED_AGY_MODELS)
+
+
 def clear_resolved_model_cache() -> None:
     """Clear cached CLI model resolutions (used in tests and on sign-out)."""
     with _RESOLVED_MODELS_LOCK:
         _RESOLVED_CLI_MODELS.clear()
+        _DISCOVERED_AGY_MODELS.clear()
 
 
 def _subprocess_kwargs() -> dict[str, Any]:
@@ -193,6 +215,7 @@ def _retry_model_candidates(current_model: str, detail: str, requested: str, tri
         out.append("")
     parsed = _parse_available_models(detail)
     if parsed:
+        record_discovered_agy_models(parsed)
         picked = _pick_available_model(parsed, requested)
         if picked and picked not in tried and picked not in out:
             out.append(picked)

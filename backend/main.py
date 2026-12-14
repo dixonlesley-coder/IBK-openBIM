@@ -26520,6 +26520,7 @@ class ChatBody(BaseModel):
     # the sheet picker's selection for an AI takeoff run (canvas sheet keys); None = no pick.
     # The turn's token may land takeoff only on these (metering.check_write).
     sheets: list[str] | None = Field(default=None, max_length=200)
+    model: str | None = Field(default=None, max_length=200)
     approval_id: str | None = Field(default=None, max_length=80)  # reference, never approval authority
     confirmed_spec_instruction_id: str | None = Field(default=None,pattern=r'^spec-instruction-[a-f0-9]{64}$')
 
@@ -26748,6 +26749,7 @@ def assistant_chat(body: ChatBody, request: Request) -> dict:
                              user=u.get("name", ""), attachments=atts, where=body.where,
                              base_url=agent_tools.self_base_url(request),
                              **({"sheets": list(body.sheets)} if body.sheets else {}),
+                             **({"model": body.model.strip()} if (body.model or "").strip() else {}),
                              **({"approved_request": approved_request} if approved_request else {}),
                              **({'confirmed_spec_instruction':spec_instruction} if spec_instruction else {}),
                              **({"user_id": u.get("user_id")} if u.get("user_id") else {})),
@@ -26882,6 +26884,7 @@ def _assistant_stream(body: ChatBody, request: Request):
                                      **({"approved_request": approved_request} if approved_request else {}),
                                      **({'confirmed_spec_instruction':spec_instruction} if spec_instruction else {}),
                                      **({"sheets": list(body.sheets)} if body.sheets else {}),
+                                     **({"model": body.model.strip()} if (body.model or "").strip() else {}),
                                      on_event=on_event, where=body.where, should_stop=stop.is_set,
                                      **({"user_id": u.get("user_id")} if u.get("user_id") else {}))
             if not out.get("scale_offers") and not out.get("stopped"):

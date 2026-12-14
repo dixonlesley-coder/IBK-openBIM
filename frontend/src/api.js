@@ -337,7 +337,7 @@ function makeApi(sendRequest = req) {
   claudeDesktopStatus: () => sendRequest("/mcp/connect/claude-desktop"),
   claudeDesktopConnect: (method = "auto") => sendRequest("/mcp/connect/claude-desktop", { method: "POST", body: JSON.stringify({ method }) }),
   // which Gemini or Claude model in-app AI tasks use: GET {configured, provider, model, label, models}
-  assistantProviderStatus: () => sendRequest("/settings/assistant-provider"),
+  assistantProviderStatus: (fresh = false) => sendRequest(fresh ? "/settings/assistant-provider?fresh=1" : "/settings/assistant-provider"),
   assistantProviderConfigure: (body) => sendRequest("/settings/assistant-provider", { method: "PUT", body: JSON.stringify(body) }),
   // Teams (backend teams_api.py): share a project, join a teammate's, and live presence through the Teams relay
   teams: () => sendRequest("/teams"),

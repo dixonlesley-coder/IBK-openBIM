@@ -34,8 +34,8 @@ def route(task: Task) -> tuple[str, str]:
 
 
 def assistant_client(model: str | None = None):
-    """The Assistant's model client (claude.get_client), or None when signed out."""
-    return claude.get_client(model=model, job="assistant") if (model is not None) else claude.get_client()
+    """The Assistant's model client (claude.client_for), or None when signed out."""
+    return claude.client_for(model=model, job="assistant")
 
 
 def model_vision_map() -> dict[str, bool]:

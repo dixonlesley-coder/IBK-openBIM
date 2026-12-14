@@ -693,7 +693,7 @@ def compute_sheet_cad_meta(
         if layout.name != "Model" and viewport_ratio:
             meters_per_pdf_pt = (viewport_ratio * meters_per_unit) / pdf_k
             units_per_px = (meters_per_pdf_pt * FEET_PER_METER) / PX_PER_PT
-            paper_m_per_unit = (0.001 if plot_paper_units == 1 else 0.0254)
+            paper_m_per_unit = (pdf_k / 72.0) * 0.0254
             cad_scale_ratio = (viewport_ratio * meters_per_unit) / paper_m_per_unit
             cad_scale_label = _snap_metric_scale_label(cad_scale_ratio)
             confidence = "high" if insunits_code != 0 else "medium"

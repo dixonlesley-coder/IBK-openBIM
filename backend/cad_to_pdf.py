@@ -91,22 +91,35 @@ class TooComplex(Exception):
 MAX_PATHS = 0   # 0 = no cap; set from --max-paths (main.py passes the server's cap)
 
 
+def _norm_hex_color(color: Any) -> str:
+    s = str(color or "").strip().lower()
+    if s.startswith("#") and len(s) >= 7:
+        return s[:7]
+    return ""
+
+
 class Recorder(Backend):
     """The frontend's lines and fills, in paper units."""
 
     def __init__(self) -> None:
         super().__init__()
         self.count = 0
+        self.bg_color: str = ""
         self.lines: list[tuple[float, list[tuple[float, float]], str]] = []    # lineweight (mm), polyline, layer
         self.fills: list[tuple[list[list[tuple[float, float]]], str]] = []    # one fill = its rings (even-odd), layer
         self.pictures = 0
         self.skipped: list[str] = []
 
-    def set_background(self, color) -> None: pass
+    def set_background(self, color) -> None:
+        self.bg_color = _norm_hex_color(color)
+
     def clear(self) -> None: pass
     def draw_point(self, pos, properties) -> None: pass
 
     def draw_image(self, image_data, properties) -> None: pass
+
+    def _is_bg_fill(self, properties) -> bool:
+        return bool(self.bg_color and _norm_hex_color(getattr(properties, "color", "")) == self.bg_color)
 
     def _tick(self) -> None:
         self.count += 1
@@ -125,12 +138,16 @@ class Recorder(Backend):
                 self.lines.append((properties.lineweight, pts, properties.layer))
 
     def draw_filled_polygon(self, points, properties) -> None:
+        if self._is_bg_fill(properties):
+            return
         self._tick()
         pts = [(v.x, v.y) for v in points.vertices()]
         if len(pts) >= 3:
             self.fills.append(([pts], properties.layer))
 
     def draw_filled_paths(self, paths, properties) -> None:
+        if self._is_bg_fill(properties):
+            return
         self._tick()
         # A hatch's boundary paths are one fill: the frontend picks the paths its hatch style fills, and the holes
         # between them (lettering cut out of a solid box) stay open by the even-odd rule. ezdxf's default fills each
@@ -293,25 +310,34 @@ def unwrap_degenerate_mtext(doc) -> None:
 
 
 def _estimate_layout_span(doc, layout) -> float:
-    if layout.name != "Model":
-        try:
-            if int(layout.dxf_layout.dxf.get("plot_paper_units", 0) or 0) == 1:
-                return 841.0
-        except Exception:  # noqa: BLE001
-            pass
-        return 36.0
-    try:
-        extmin = doc.header.get("$EXTMIN")
-        extmax = doc.header.get("$EXTMAX")
-        if extmin is not None and extmax is not None:
-            dx = float(extmax[0]) - float(extmin[0])
-            dy = float(extmax[1]) - float(extmin[1])
-            if 0.01 < dx < 1e9 and 0.01 < dy < 1e9:
-                return max(dx, dy)
-    except Exception:  # noqa: BLE001
-        pass
     xs: list[float] = []
     ys: list[float] = []
+    if layout.name != "Model":
+        try:
+            vps = list(layout.query("VIEWPORT"))
+            # Skip status==1 paper frame viewport if there are other viewports or drawn entities
+            candidates = [vp for vp in vps if int(vp.dxf.get("status", 1) or 0) > 1] if len(vps) > 1 else vps
+            for vp in candidates:
+                c = vp.dxf.get("center")
+                w = float(vp.dxf.get("width") or 0.0)
+                h = float(vp.dxf.get("height") or 0.0)
+                if c is not None and w > 0.0 and h > 0.0:
+                    xs.extend([float(c.x) - w / 2.0, float(c.x) + w / 2.0])
+                    ys.extend([float(c.y) - h / 2.0, float(c.y) + h / 2.0])
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        try:
+            extmin = doc.header.get("$EXTMIN")
+            extmax = doc.header.get("$EXTMAX")
+            if extmin is not None and extmax is not None:
+                dx = float(extmax[0]) - float(extmin[0])
+                dy = float(extmax[1]) - float(extmin[1])
+                if 0.01 < dx < 1e9 and 0.01 < dy < 1e9:
+                    return max(dx, dy)
+        except Exception:  # noqa: BLE001
+            pass
+
     try:
         for i, ent in enumerate(layout):
             if i >= 300:
@@ -331,12 +357,31 @@ def _estimate_layout_span(doc, layout) -> float:
                     ys.append(float(p[1]))
                     if len(xs) >= 1200:
                         break
+            elif et in ("INSERT", "TEXT", "MTEXT"):
+                pt = ent.dxf.get("insert")
+                if pt is not None:
+                    xs.append(float(pt.x))
+                    ys.append(float(pt.y))
     except Exception:  # noqa: BLE001
         pass
+
     if len(xs) >= 2:
         span = max(max(xs) - min(xs), max(ys) - min(ys))
         if 0.01 < span < 1e9:
             return span
+
+    if layout.name != "Model":
+        try:
+            pw = float(layout.dxf_layout.dxf.get("paper_width") or 0.0)
+            ph = float(layout.dxf_layout.dxf.get("paper_height") or 0.0)
+            if pw > 0.01 and ph > 0.01:
+                return max(pw, ph)
+            if int(layout.dxf_layout.dxf.get("plot_paper_units", 0) or 0) == 1:
+                return 841.0
+        except Exception:  # noqa: BLE001
+            pass
+        return 36.0
+
     insunits = int(doc.header.get("$INSUNITS", 0) or 0)
     return 50000.0 if insunits == 4 else 100.0
 
@@ -357,7 +402,7 @@ def render_layout(doc, layout, *, dxf_size_bytes: int = 0, full_hatches: bool = 
         entity_count >= 500 or dxf_size_bytes >= 512_000 or insunits == 4 or span >= 500.0
     )
     fast_text = entity_count >= 500 or dxf_size_bytes >= 512_000
-    flat_dist = max(0.02, min(25.0, span / 2000.0)) if is_large else 0.01
+    flat_dist = max(1e-5, min(25.0, span / 2500.0)) if is_large else min(0.01, max(1e-5, span / 2500.0))
     pipe = TextPipeline(rec, fast_text=fast_text)
     # Pictures are left out (a missing one would otherwise be drawn as its file's path, which the sheet does not print)
     # and counted.
@@ -369,7 +414,8 @@ def render_layout(doc, layout, *, dxf_size_bytes: int = 0, full_hatches: bool = 
         circle_approximation_count=24 if is_large else 64,
         max_flattening_distance=flat_dist,
         hatching_timeout=1.0,
-        min_hatch_line_distance=max(0.01, flat_dist),
+        min_hatch_line_distance=max(1e-5, flat_dist),
+        infinite_line_length=max(1.0, min(span * 1.25, 1000.0)),
     )
     # ezdxf prints what it skips ("skipping MTEXT(#2A836) - …") to stdout; it is kept as the sheet's report instead.
     printed = io.StringIO()
@@ -479,7 +525,7 @@ def _write_sheet_preview(
     page_num: int,
     page_tuple: tuple[float, float, bytes, str, list[str]],
     layers: list[str],
-    width: int = 360,
+    width: int = 960,
 ) -> str | None:
     """Render one emitted page tuple into preview_dir/sheet_NNN.webp using pypdfium2 (best-effort)."""
     if preview_dir is None:
@@ -500,13 +546,15 @@ def _write_sheet_preview(
         try:
             pg = doc[0]
             try:
-                w_pt, _ = pg.get_size()
-                scale = max(0.1, min(4.0, float(width) / max(float(w_pt), 1.0)))
+                w_pt, h_pt = pg.get_size()
+                scale = max(0.05, min(8.0, float(width) / max(float(w_pt), 1.0)))
+                if max(float(w_pt), float(h_pt)) * scale > 1400.0:
+                    scale = 1400.0 / max(float(w_pt), float(h_pt), 1.0)
                 img = pg.render(scale=scale).to_pil().convert("RGB")
                 fname = f"sheet_{page_num:03d}.webp"
                 out_path = preview_dir / fname
                 tmp_path = preview_dir / f".{fname}.tmp"
-                img.save(str(tmp_path), format="WEBP", quality=85)
+                img.save(str(tmp_path), format="WEBP", quality=82)
                 os.replace(tmp_path, out_path)
                 return fname
             finally:
@@ -527,6 +575,139 @@ def _write_progress(progress_path: Path | None, payload: dict) -> None:
         os.replace(tmp, progress_path)
     except OSError:
         pass
+
+
+def _trim_extreme_outliers(
+    rec_lines: list,
+    rec_fills: list,
+    texts: list[dict],
+    ox: float,
+    oy: float,
+    mx: float,
+    my: float,
+) -> tuple[list, list, list[dict], float, float, float, float]:
+    xs: list[float] = []
+    ys: list[float] = []
+    for _w, pts, _l in rec_lines:
+        for x, y in pts:
+            xs.append(x)
+            ys.append(y)
+    for rings, _l in rec_fills:
+        for pts in rings:
+            for x, y in pts:
+                xs.append(x)
+                ys.append(y)
+    for t in texts:
+        for x, y in text_corners(t):
+            xs.append(x)
+            ys.append(y)
+
+    if len(xs) < 40:
+        return rec_lines, rec_fills, texts, ox, oy, mx, my
+
+    xs_s = sorted(xs)
+    ys_s = sorted(ys)
+    n = len(xs_s)
+    i0 = min(n - 1, max(0, int(0.02 * (n - 1))))
+    i1 = min(n - 1, max(i0, int(0.98 * (n - 1))))
+    qx0, qx1 = xs_s[i0], xs_s[i1]
+    qy0, qy1 = ys_s[i0], ys_s[i1]
+    full_w = max(mx - ox, 1e-9)
+    full_h = max(my - oy, 1e-9)
+    cw = qx1 - qx0
+    ch = qy1 - qy0
+    if not (cw > 0 and ch > 0 and cw < 0.20 * full_w and ch < 0.20 * full_h):
+        return rec_lines, rec_fills, texts, ox, oy, mx, my
+
+    pad = 0.15 * max(cw, ch)
+    px0, py0, px1, py1 = qx0 - pad, qy0 - pad, qx1 + pad, qy1 + pad
+
+    def _hit(bx0: float, by0: float, bx1: float, by1: float) -> bool:
+        return not (bx1 < px0 or bx0 > px1 or by1 < py0 or by0 > py1)
+
+    kept_lines = [
+        item for item in rec_lines
+        if item[1] and _hit(
+            min(p[0] for p in item[1]),
+            min(p[1] for p in item[1]),
+            max(p[0] for p in item[1]),
+            max(p[1] for p in item[1]),
+        )
+    ]
+    kept_fills = []
+    for item in rec_fills:
+        pts_all = [p for ring in item[0] for p in ring]
+        if pts_all and _hit(
+            min(p[0] for p in pts_all),
+            min(p[1] for p in pts_all),
+            max(p[0] for p in pts_all),
+            max(p[1] for p in pts_all),
+        ):
+            kept_fills.append(item)
+    kept_texts = []
+    for t in texts:
+        cs = text_corners(t)
+        if cs and _hit(
+            min(p[0] for p in cs),
+            min(p[1] for p in cs),
+            max(p[0] for p in cs),
+            max(p[1] for p in cs),
+        ):
+            kept_texts.append(t)
+
+    kxs = (
+        [x for _w, pts, _l in kept_lines for x, _y in pts]
+        + [x for rings, _l in kept_fills for pts in rings for x, _y in pts]
+        + [x for t in kept_texts for x, _y in text_corners(t)]
+    )
+    kys = (
+        [y for _w, pts, _l in kept_lines for _x, y in pts]
+        + [y for rings, _l in kept_fills for pts in rings for _x, y in pts]
+        + [y for t in kept_texts for _x, y in text_corners(t)]
+    )
+    if not kxs:
+        return rec_lines, rec_fills, texts, ox, oy, mx, my
+    return kept_lines, kept_fills, kept_texts, min(kxs), min(kys), max(kxs), max(kys)
+
+
+def _paper_space_scale(lay, span: float) -> float:
+    plot_paper_units = int(lay.dxf_layout.dxf.get("plot_paper_units", 0) or 0)
+    base_k = PAPER_PT.get(plot_paper_units, 72.0)
+    try:
+        scale_num = float(lay.dxf_layout.dxf.get("scale_numerator") or 0.0)
+        scale_den = float(lay.dxf_layout.dxf.get("scale_denominator") or 0.0)
+    except (TypeError, ValueError):
+        scale_num, scale_den = 0.0, 0.0
+    try:
+        pw = float(lay.dxf_layout.dxf.get("paper_width") or 0.0)
+        ph = float(lay.dxf_layout.dxf.get("paper_height") or 0.0)
+    except (TypeError, ValueError):
+        pw, ph = 0.0, 0.0
+    paper_pt = max(pw, ph) * (72.0 / 25.4) if (pw > 0.0 and ph > 0.0) else 0.0
+
+    k = base_k
+    if scale_num > 0.0 and scale_den > 0.0 and abs(scale_num / scale_den - 1.0) > 1e-6:
+        cand = base_k * (scale_num / scale_den)
+        if 500.0 <= span * cand <= PDF_MAX_PT - 2 * MARGIN_PT:
+            k = cand
+
+    if span * k < 500.0:
+        cands = [m for m in (10.0, 100.0, 1000.0) if 500.0 <= span * k * m <= 4000.0]
+        if cands:
+            if 500.0 <= paper_pt <= 4000.0:
+                best_m = min(cands, key=lambda m: abs(span * k * m - paper_pt))
+            else:
+                pref = [m for m in cands if 700.0 <= span * k * m <= 3600.0] or cands
+                best_m = min(pref, key=lambda m: abs(span * k * m - 2384.0))
+            k *= best_m
+        elif 500.0 <= paper_pt <= 4000.0:
+            k = max(k, (paper_pt - 2 * MARGIN_PT) / span)
+        else:
+            k = (MODEL_SHEET_IN * 72.0) / span
+    elif plot_paper_units == 0 and span * k > 6000.0 and 500.0 <= span * (72.0 / 25.4) <= 4000.0:
+        k = 72.0 / 25.4
+
+    return min(k, (PDF_MAX_PT - 2 * MARGIN_PT) / span)
 
 
 def sheets_of(doc) -> tuple[list, str]:
@@ -577,12 +758,15 @@ def _emit_sheet_page(
         if not xs:
             return None
         ox, oy, mx, my = min(xs), min(ys), max(xs), max(ys)
+        rec_lines, rec_fills, texts, ox, oy, mx, my = _trim_extreme_outliers(
+            rec_lines, rec_fills, texts, ox, oy, mx, my
+        )
 
     span = max(mx - ox, my - oy, 1e-9)
     if lay.name == "Model":
         k = MODEL_SHEET_IN * 72 / span
     else:
-        k = PAPER_PT.get(lay.dxf_layout.dxf.get("plot_paper_units", 0), 72.0)
+        k = _paper_space_scale(lay, span)
     k = min(k, (PDF_MAX_PT - 2 * MARGIN_PT) / span)
     w, h = (mx - ox) * k + 2 * MARGIN_PT, (my - oy) * k + 2 * MARGIN_PT
 

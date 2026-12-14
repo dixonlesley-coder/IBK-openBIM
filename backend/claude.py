@@ -117,8 +117,13 @@ def _looks_claude_cli_model(model: str) -> bool:
 
 
 def _looks_agy_cli_model(model: str) -> bool:
-    low = str(model or "").strip().lower()
-    return low in ("agy-default", "auto", "default") or low.startswith(("agy-", "gemini-"))
+    m = str(model or "").strip()
+    low = m.lower()
+    return (
+        low in ("agy-default", "auto", "default")
+        or low.startswith(("agy-", "gemini-", "gemini ", "claude "))
+        or ("(" in m and ")" in m)
+    )
 
 
 def get_client(model: str | None = None, *, job: str | None = None) -> Optional[Any]:
@@ -132,6 +137,21 @@ def get_client(model: str | None = None, *, job: str | None = None) -> Optional[
     chosen_model = str(model or (model_for(job) if job else selection()["model"])).strip()
 
     if src in ("claude_cli", "antigravity_cli"):
+        vertex_ids = {m["id"] for m in google_ai_account.VERTEX_MODELS}
+        if ("@" in chosen_model or chosen_model in vertex_ids) and (google_ai_account.get_config().get("project_id") or "").strip():
+            try:
+                sess = google_ai_account._session_store().load() or {}
+                if sess.get("access_token") or sess.get("refresh_token"):
+                    from agent_runtime.vertex_provider import VertexAIClient
+                    return VertexAIClient(
+                        model=chosen_model,
+                        project_id_source=lambda: google_ai_account.get_config()["project_id"],
+                        location_source=lambda: google_ai_account.get_config()["location"],
+                        token_source=google_ai_account.access_token,
+                        on_token_expired=google_ai_account.refresh_access_token,
+                    )
+            except Exception:  # noqa: BLE001
+                pass
         tools: dict[str, dict] = {}
         try:
             import cli_auth_bridge

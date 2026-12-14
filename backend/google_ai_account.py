@@ -150,7 +150,7 @@ CLI_MODELS: list[dict[str, Any]] = [
 AGY_CLI_MODELS: list[dict[str, Any]] = [
     {
         "id": "agy-default",
-        "name": "Google Gemini (Default — Auto)",
+        "name": "Antigravity (Auto)",
         "family": "gemini",
         "publisher": "google",
         "kind": "llm",

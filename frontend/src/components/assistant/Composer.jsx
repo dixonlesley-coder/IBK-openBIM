@@ -38,7 +38,8 @@ const fileKey = () => Math.random().toString(36).slice(2, 10);
 const join = (...parts) => parts.map((p) => (p || "").trim()).filter(Boolean).join(" ");
 
 const Composer = forwardRef(function Composer({ busy, disabled: offline, noKey = null, placeholder, onSend, onStop, onNotice, onAttachmentsChange, holdVoice, speaking, dropping,
-  getMentionSources, onEditLast, editing, onCancelEdit, onPlanFiles = null }, ref) {
+  getMentionSources, onEditLast, editing, onCancelEdit, onPlanFiles = null,
+  modelGroups = [], selectedModel = "", selectedModelLabel = "", onSelectModel = null, onRefreshModels = null, onOpenModelSettings = null, modelsRefreshing = false }, ref) {
   // Without Google Gemini or Claude sign-in, the composer prompts to sign in / select a project instead of sending.
   const disabled = !!offline || !!noKey;
   const [text, setText] = useState("");
@@ -48,6 +49,14 @@ const Composer = forwardRef(function Composer({ busy, disabled: offline, noKey =
   const [activeOpt, setActiveOpt] = useState(0);
   const [picked, setPicked] = useState([]);
   const plus = useMenu();   // attach, share screen and hands-free live behind one + button
+  const modelMenu = useMenu();
+  const groupTitle = (g) => {
+    if (g?.key === "antigravity_cli") return tx("Antigravity");
+    if (g?.key === "claude_cli") return tx("Claude");
+    if (g?.key === "vertex_gemini") return tx("Google Gemini (Vertex AI)");
+    if (g?.key === "vertex_claude") return tx("Anthropic Claude (Vertex AI)");
+    return g?.label || "";
+  };
   const sourcesRef = useRef(null);
   const [atts, setAtts] = useState([]);       // {kind, media_type, data, name, thumb}
   const [interim, setInterim] = useState("");
@@ -395,6 +404,74 @@ const Composer = forwardRef(function Composer({ busy, disabled: offline, noKey =
         </button>
         {handsFree && <button type="button" className="as-status-pill" onClick={toggleHandsFree} title={tx("Hands-free: talk, pause, and it sends. Click to stop.")}>
           <span className="as-rec-dot" />{" "}{tx("Hands-free on · Stop")}</button>}
+        {!noKey && modelGroups.length > 0 && (
+          <span className="ot-menu-wrap as-model-wrap" ref={modelMenu.ref}>
+            <button
+              type="button"
+              data-testid="assistant-model-picker"
+              className={`as-model-btn${modelMenu.open ? " is-open" : ""}`}
+              aria-label={tx("Model: {{name}}", { name: selectedModelLabel || selectedModel })}
+              aria-haspopup="menu"
+              aria-expanded={modelMenu.open}
+              title={selectedModelLabel || selectedModel || tx("Choose model")}
+              disabled={disabled}
+              onClick={() => modelMenu.setOpen((v) => !v)}
+            >
+              <span className="as-model-label">{selectedModelLabel || selectedModel || tx("Model")}</span>
+              <span className="as-model-chev">{Ico.chevron(11)}</span>
+            </button>
+            {modelMenu.open && (
+              <div className="ot-menu ot-menu-modern as-model-menu" data-testid="assistant-model-menu" role="menu" aria-label={tx("Choose model")}>
+                {modelGroups.map((g, gi) => (
+                  <div key={g.key} className="as-model-group" role="group" aria-label={groupTitle(g)}>
+                    {gi > 0 && <div className="ot-menu-sep" role="separator" />}
+                    <div className="ot-menu-label">{groupTitle(g)}</div>
+                    {g.models.map((m) => {
+                      const active = m.id === selectedModel;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          className={`ot-menu-item as-model-item${active ? " is-selected" : ""}`}
+                          onClick={() => { modelMenu.setOpen(false); onSelectModel?.(m.id); }}
+                        >
+                          <span className="as-menu-glyph">{active ? Ico.check(13) : null}</span>
+                          <span className="as-model-item-name">{m.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+                {(onRefreshModels || onOpenModelSettings) && <div className="ot-menu-sep" role="separator" />}
+                {onRefreshModels && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ot-menu-item"
+                    disabled={modelsRefreshing}
+                    onClick={() => onRefreshModels()}
+                  >
+                    <span className="as-menu-glyph">{Ico.retry(13)}</span>
+                    <span>{modelsRefreshing ? tx("Refreshing models…") : tx("Refresh models")}</span>
+                  </button>
+                )}
+                {onOpenModelSettings && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ot-menu-item"
+                    onClick={() => { modelMenu.setOpen(false); onOpenModelSettings(); }}
+                  >
+                    <span className="as-menu-glyph">{Ico.spark(13)}</span>
+                    <span>{tx("Model settings…")}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </span>
+        )}
         <span className="as-toolbar-gap" />
         {noKey ? (
           <AddFeatureAction feature="hosted_models" className="as-send-key" label={noKey.signedOut ? tx("Sign in with Google") : tx("Choose Google Cloud project")} />

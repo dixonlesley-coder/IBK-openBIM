@@ -26,8 +26,8 @@ def admin(request):
 
 
 @router.get("/api/settings/assistant-provider")
-def provider_status(_: None = Depends(require_auth)):
-    return provider_settings.status()
+def provider_status(fresh: bool = False, _: None = Depends(require_auth)):
+    return provider_settings.status(fresh=fresh)
 
 
 @router.put("/api/settings/assistant-provider")

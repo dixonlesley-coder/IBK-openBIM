@@ -58,7 +58,8 @@ def system_prompt() -> str:
 
 def _client(model_override=None):
     import llm
-    client = llm.assistant_client()
+    cleaned = str(model_override or "").strip() or None
+    client = llm.assistant_client(model=cleaned) if cleaned else llm.assistant_client()
     if client is None:
         import claude
         raise RuntimeError(claude.no_ai_message())
@@ -442,7 +443,7 @@ def run(message: str, history, ctx: Context, *, client=None, model: str = "", on
             except Exception:   # noqa: BLE001 - a closed viewer never stops the work
                 pass
 
-    client = client or _client()
+    client = client or _client(model_override=model or None)
     ctx.user_message = message or ""
     ctx.approved = approves(message, _history_messages(history))
     ctx.passthrough = tuple({*ctx.passthrough, agent_tools.ApprovalRequired})
@@ -849,7 +850,7 @@ def _fallback(results) -> str:
 
 def chat(project_id, message, history, user: str = "", attachments=None, base_url: str = "", on_event=None,
          where=None, should_stop=None, user_id: str = "", approved_request=None, sheets=None,
-         confirmed_spec_instruction=None, **_ignored) -> dict:
+         confirmed_spec_instruction=None, model: str | None = None, **_ignored) -> dict:
     """The app's chat entry point (same arguments as assistant.chat)."""
     import agent_tokens
     import ai_context
@@ -909,5 +910,5 @@ def chat(project_id, message, history, user: str = "", attachments=None, base_ur
         extra.append(cards)
     extra = "\n".join(extra)
     with ai_context.acting(user=user):
-        return run(message, history, ctx, on_event=on_event, should_stop=should_stop, system_extra=extra,
+        return run(message, history, ctx, model=str(model or "").strip(), on_event=on_event, should_stop=should_stop, system_extra=extra,
                    extra_tools=required)
