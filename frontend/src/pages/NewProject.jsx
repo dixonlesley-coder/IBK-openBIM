@@ -108,10 +108,13 @@ export default function NewProject() {
       const work_packages = packages.map(({ id, label, trade, suite_id }) => ({ id, label, trade, suite_id: suite_id || null }));
       if (!work_packages.length) throw new Error(tx("Add at least one trade."));
       const proj = await uploadSession.current.run({ name, gc, market, bid_due_date: bidDate,
-        work_packages, active_work_package_id: defaultActivePackageId(work_packages) }, files, (p) => { lastPct.current = p?.pct ?? lastPct.current; setProg(p); }, setCreated, { roleOf });
+        work_packages, active_work_package_id: defaultActivePackageId(work_packages) }, files, (p) => { lastPct.current = p?.pct ?? lastPct.current; setProg(p); }, setCreated, { roleOf, asyncCad: true });
       const refused = uploadSession.current.refusedFiles();
       if (refused.length) { setBusy(false); setProg(null); setOutcome({ kind: "refused", words: refusedWords(refused) }); }   // read it before the project opens
-      else nav(`/projects/${proj.id}`);
+      else {
+        const hasCad = files.some((f) => /\.(dwg|dxf)$/i.test(f?.name || ""));
+        nav(hasCad ? `/projects/${proj.id}#documents` : `/projects/${proj.id}`);
+      }
     } catch (e2) {
       setBusy(false); setProg(null);
       // Before the project exists the error is about the form; after, it is about the upload of a project that is safe.

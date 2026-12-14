@@ -341,20 +341,33 @@ def detect_model_frames(doc, rec, texts: list[dict]) -> list[dict[str, Any]]:
     blk_cands = _extract_block_frame_candidates(doc, bounds)
     frames = _dedup_outer_frames(rect_cands + blk_cands)
 
+    # Precompute line bboxes once before checking every frame (avoids O(frames * vertices) scan).
+    line_bboxes: list[tuple[float, float, float, float, list[tuple[float, float]]]] = []
+    for _lw, pts, _l in rec.lines:
+        if pts:
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            line_bboxes.append((min(xs), min(ys), max(xs), max(ys), pts))
+
     # Filter out frames that hold almost no drawing/text entities
     non_empty: list[tuple[float, float, float, float, str]] = []
     for fx0, fy0, fx1, fy1, src in frames:
         pad = 0.01 * max(fx1 - fx0, fy1 - fy0)
+        xlo, ylo, xhi, yhi = fx0 - pad, fy0 - pad, fx1 + pad, fy1 + pad
         n_inside = 0
-        for _lw, pts, _l in rec.lines:
-            if any(fx0 - pad <= px <= fx1 + pad and fy0 - pad <= py <= fy1 + pad for px, py in pts):
+        for bx0, by0, bx1, by1, pts in line_bboxes:
+            if bx1 < xlo or bx0 > xhi or by1 < ylo or by0 > yhi:
+                continue
+            if (xlo <= bx0 and bx1 <= xhi and ylo <= by0 and by1 <= yhi) or any(
+                xlo <= px <= xhi and ylo <= py <= yhi for px, py in pts
+            ):
                 n_inside += 1
                 if n_inside >= 6:
                     break
         if n_inside < 6:
             for t in texts:
                 ex, ey = t["m"][4], t["m"][5]
-                if fx0 - pad <= ex <= fx1 + pad and fy0 - pad <= ey <= fy1 + pad:
+                if xlo <= ex <= xhi and ylo <= ey <= yhi:
                     n_inside += 1
                     if n_inside >= 6:
                         break
@@ -425,6 +438,82 @@ def crop_sheet_geometry(
         if any(xlo <= cx <= xhi and ylo <= cy <= yhi for cx, cy in text_corners(t))
     ]
     return c_lines, c_fills, c_texts
+
+
+def partition_geometry_by_frames(
+    rec_lines: list,
+    rec_fills: list,
+    texts: list[dict],
+    frames: list[dict[str, Any]],
+) -> list[tuple[list, list, list[dict]]]:
+    """Partition geometry across all Model-Space sheet frames in O(entities + frames) instead of O(entities * frames)."""
+    n_frames = len(frames)
+    if n_frames == 0:
+        return []
+    frame_boxes: list[tuple[float, float, float, float, int]] = []
+    for idx, fr in enumerate(frames):
+        fx0, fy0, fx1, fy1 = fr["bbox"]
+        pad = 0.01 * max(fx1 - fx0, fy1 - fy0, 1e-6)
+        frame_boxes.append((fx0 - pad, fy0 - pad, fx1 + pad, fy1 + pad, idx))
+    # Sort frames by xlo so inner loops can stop as soon as xlo > ex1
+    sorted_frames = sorted(frame_boxes, key=lambda b: b[0])
+    buckets: list[tuple[list, list, list[dict]]] = [([], [], []) for _ in range(n_frames)]
+
+    for item in rec_lines:
+        pts = item[1]
+        if not pts:
+            continue
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        ex0, ex1 = min(xs), max(xs)
+        ey0, ey1 = min(ys), max(ys)
+        for xlo, ylo, xhi, yhi, idx in sorted_frames:
+            if xlo > ex1:
+                break
+            if xhi < ex0 or yhi < ey0 or ylo > ey1:
+                continue
+            if (xlo <= ex0 and ex1 <= xhi and ylo <= ey0 and ey1 <= yhi) or any(
+                xlo <= x <= xhi and ylo <= y <= yhi for x, y in pts
+            ):
+                buckets[idx][0].append(item)
+
+    for item in rec_fills:
+        rings = item[0]
+        if not rings:
+            continue
+        xs = [x for pts in rings for x, _y in pts]
+        ys = [y for pts in rings for _x, y in pts]
+        if not xs:
+            continue
+        ex0, ex1 = min(xs), max(xs)
+        ey0, ey1 = min(ys), max(ys)
+        for xlo, ylo, xhi, yhi, idx in sorted_frames:
+            if xlo > ex1:
+                break
+            if xhi < ex0 or yhi < ey0 or ylo > ey1:
+                continue
+            if (xlo <= ex0 and ex1 <= xhi and ylo <= ey0 and ey1 <= yhi) or any(
+                xlo <= x <= xhi and ylo <= y <= yhi for pts in rings for x, y in pts
+            ):
+                buckets[idx][1].append(item)
+
+    for t in texts:
+        cs = text_corners(t)
+        xs = [c[0] for c in cs]
+        ys = [c[1] for c in cs]
+        ex0, ex1 = min(xs), max(xs)
+        ey0, ey1 = min(ys), max(ys)
+        for xlo, ylo, xhi, yhi, idx in sorted_frames:
+            if xlo > ex1:
+                break
+            if xhi < ex0 or yhi < ey0 or ylo > ey1:
+                continue
+            if (xlo <= ex0 and ex1 <= xhi and ylo <= ey0 and ey1 <= yhi) or any(
+                xlo <= cx <= xhi and ylo <= cy <= yhi for cx, cy in cs
+            ):
+                buckets[idx][2].append(t)
+
+    return buckets
 
 
 def _parse_dim_numeric(raw_text: str) -> tuple[float | None, str]:

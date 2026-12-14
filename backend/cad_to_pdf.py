@@ -38,16 +38,19 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
+from pathlib import Path
 import sys
+import tempfile
 import zlib
 
 import ezdxf
 from ezdxf import recover
 from ezdxf.addons.drawing.backend import Backend
-from ezdxf.addons.drawing.config import Configuration, ImagePolicy, LineweightPolicy
-from ezdxf.addons.drawing.frontend import UniversalFrontend
+from ezdxf.addons.drawing.config import Configuration, HatchPolicy, ImagePolicy, LinePolicy, LineweightPolicy
+from ezdxf.addons.drawing.frontend import UniversalFrontend, closed_loops, ignore_text_boxes
 from ezdxf.addons.drawing.pipeline import RenderPipeline2d, prepare_string_for_rendering
-from ezdxf.addons.drawing.properties import RenderContext
+from ezdxf.addons.drawing.properties import Filling, RenderContext
 from ezdxf.math import Vec2
 from ezdxf.addons.drawing import text as _drawing_text
 from ezdxf.tools.text import text_wrap as _ezdxf_text_wrap
@@ -145,8 +148,9 @@ class Recorder(Backend):
 class TextPipeline(RenderPipeline2d):
     """The frontend's render pipeline, recording each text line with its paper transform instead of its glyphs."""
 
-    def __init__(self, backend: Recorder) -> None:
+    def __init__(self, backend: Recorder, *, fast_text: bool = False) -> None:
         super().__init__(backend)
+        self.fast_text = fast_text
         self.texts: list[dict] = []
 
     def draw_text(self, text, transform, properties, cap_height, dxftype="TEXT") -> None:
@@ -155,11 +159,14 @@ class TextPipeline(RenderPipeline2d):
         if MAX_PATHS and len(self.texts) > MAX_PATHS:
             raise TooComplex(f"the drawing is too complex: more than {MAX_PATHS:,} text lines")
         text = prepare_string_for_rendering(text, dxftype)
-        font_face = properties.font or self.default_font_face
-        try:
-            width = self.text_engine.get_text_line_width(text, font_face, cap_height)
-        except Exception:
-            width = len(text) * cap_height * 0.9
+        if self.fast_text:
+            width = len(text) * cap_height * 0.85
+        else:
+            font_face = properties.font or self.default_font_face
+            try:
+                width = self.text_engine.get_text_line_width(text, font_face, cap_height)
+            except Exception:
+                width = len(text) * cap_height * 0.9
         # Into paper space through every clipping stage (a viewport's model -> paper transform); text whose
         # insertion point the viewport clips away is not on the sheet.
         m = transform
@@ -172,6 +179,28 @@ class TextPipeline(RenderPipeline2d):
                 m = m * st.transform
         self.texts.append({"text": text, "m": [m[0, 0], m[0, 1], m[1, 0], m[1, 1], m[3, 0], m[3, 1]],
                            "cap": cap_height, "width": width, "handle": self._current_entity_handle, "layer": properties.layer})
+
+
+class _AdaptiveFrontend(UniversalFrontend):
+    """UniversalFrontend that keeps solid fills intact while outlining dense pattern hatches on large CAD sets."""
+
+    def __init__(self, ctx: RenderContext, out: RenderPipeline2d, config: Configuration, *, simplify_pattern_hatches: bool = False) -> None:
+        super().__init__(ctx, out, config)
+        self.simplify_pattern_hatches = simplify_pattern_hatches
+
+    def draw_hatch_entity(self, entity, properties, *, loops=None) -> None:
+        if self.simplify_pattern_hatches and properties.filling is not None and properties.filling.type == Filling.PATTERN:
+            try:
+                paths = loops
+                if paths is None:
+                    boundary_paths = list(entity.paths.rendering_paths(entity.dxf.hatch_style))
+                    paths = closed_loops(boundary_paths, entity.ocs(), entity.dxf.elevation.z)
+                for p in ignore_text_boxes(paths):
+                    self.pipeline.draw_path(p, properties)
+            except Exception:  # noqa: BLE001 - malformed hatch boundary should not abort sheet render
+                pass
+            return
+        super().draw_hatch_entity(entity, properties, loops=loops)
 
 
 def plain_lookup(doc):
@@ -263,18 +292,94 @@ def unwrap_degenerate_mtext(doc) -> None:
                 e.dxf.width = 0
 
 
-def render_layout(doc, layout) -> tuple[Recorder, TextPipeline]:
+def _estimate_layout_span(doc, layout) -> float:
+    if layout.name != "Model":
+        try:
+            if int(layout.dxf_layout.dxf.get("plot_paper_units", 0) or 0) == 1:
+                return 841.0
+        except Exception:  # noqa: BLE001
+            pass
+        return 36.0
+    try:
+        extmin = doc.header.get("$EXTMIN")
+        extmax = doc.header.get("$EXTMAX")
+        if extmin is not None and extmax is not None:
+            dx = float(extmax[0]) - float(extmin[0])
+            dy = float(extmax[1]) - float(extmin[1])
+            if 0.01 < dx < 1e9 and 0.01 < dy < 1e9:
+                return max(dx, dy)
+    except Exception:  # noqa: BLE001
+        pass
+    xs: list[float] = []
+    ys: list[float] = []
+    try:
+        for i, ent in enumerate(layout):
+            if i >= 300:
+                break
+            et = ent.dxftype()
+            if et == "LINE":
+                xs.extend([float(ent.dxf.start.x), float(ent.dxf.end.x)])
+                ys.extend([float(ent.dxf.start.y), float(ent.dxf.end.y)])
+            elif et == "CIRCLE":
+                c = ent.dxf.center
+                r = float(ent.dxf.radius or 0.0)
+                xs.extend([float(c.x) - r, float(c.x) + r])
+                ys.extend([float(c.y) - r, float(c.y) + r])
+            elif et == "LWPOLYLINE":
+                for p in ent.get_points("xy"):
+                    xs.append(float(p[0]))
+                    ys.append(float(p[1]))
+                    if len(xs) >= 1200:
+                        break
+    except Exception:  # noqa: BLE001
+        pass
+    if len(xs) >= 2:
+        span = max(max(xs) - min(xs), max(ys) - min(ys))
+        if 0.01 < span < 1e9:
+            return span
+    insunits = int(doc.header.get("$INSUNITS", 0) or 0)
+    return 50000.0 if insunits == 4 else 100.0
+
+
+def render_layout(doc, layout, *, dxf_size_bytes: int = 0, full_hatches: bool = False) -> tuple[Recorder, TextPipeline]:
     if layout.name != "Model":
         mark_paper_viewport(layout)
     rec = Recorder()
-    pipe = TextPipeline(rec)
+    try:
+        entity_count = len(layout) + (
+            len(doc.modelspace()) if layout.name != "Model" and len(layout.query("VIEWPORT")) > 1 else 0
+        )
+    except Exception:  # noqa: BLE001
+        entity_count = 0
+    insunits = int(doc.header.get("$INSUNITS", 0) or 0)
+    span = _estimate_layout_span(doc, layout)
+    is_large = (not full_hatches) and (
+        entity_count >= 500 or dxf_size_bytes >= 512_000 or insunits == 4 or span >= 500.0
+    )
+    fast_text = entity_count >= 500 or dxf_size_bytes >= 512_000
+    flat_dist = max(0.02, min(25.0, span / 2000.0)) if is_large else 0.01
+    pipe = TextPipeline(rec, fast_text=fast_text)
     # Pictures are left out (a missing one would otherwise be drawn as its file's path, which the sheet does not print)
     # and counted.
-    cfg = Configuration(lineweight_policy=LineweightPolicy.ABSOLUTE, image_policy=ImagePolicy.IGNORE)
+    cfg = Configuration(
+        lineweight_policy=LineweightPolicy.ABSOLUTE,
+        image_policy=ImagePolicy.IGNORE,
+        line_policy=LinePolicy.SOLID if is_large else LinePolicy.APPROXIMATE,
+        hatch_policy=HatchPolicy.NORMAL,
+        circle_approximation_count=24 if is_large else 64,
+        max_flattening_distance=flat_dist,
+        hatching_timeout=1.0,
+        min_hatch_line_distance=max(0.01, flat_dist),
+    )
     # ezdxf prints what it skips ("skipping MTEXT(#2A836) - …") to stdout; it is kept as the sheet's report instead.
     printed = io.StringIO()
     with contextlib.redirect_stdout(printed):
-        UniversalFrontend(RenderContext(doc), pipe, cfg).draw_layout(layout, finalize=True)
+        _AdaptiveFrontend(
+            RenderContext(doc),
+            pipe,
+            cfg,
+            simplify_pattern_hatches=is_large,
+        ).draw_layout(layout, finalize=True)
     rec.skipped = [line.strip() for line in printed.getvalue().splitlines() if line.strip()]
     rec.pictures = len(layout.query("IMAGE")) + (len(doc.modelspace().query("IMAGE")) if layout.name != "Model" and len(layout.query("VIEWPORT")) > 1 else 0)
     return rec, pipe
@@ -328,10 +433,8 @@ def page_stream(rec: Recorder, texts: list[dict], k: float, ox: float, oy: float
     return b"".join(out)
 
 
-def write_pdf(path: str, pages: list[tuple[float, float, bytes, str, list[str]]], title: str, layers: list[str]) -> None:
-    """A minimal PDF 1.5: one standard font (Courier, not embedded), Flate content streams, a page label per sheet
-    naming its CAD layout, and one optional content group per CAD layer (`layers`, in the order the drawing first
-    draws them; every one on, as plotted), each page naming the layers it draws in (`/L<n>`)."""
+def build_pdf_bytes(pages: list[tuple[float, float, bytes, str, list[str]]], title: str, layers: list[str]) -> bytes:
+    """Build a minimal PDF 1.5 document from rendered page tuples and return raw bytes."""
     objs: list[bytes] = []
     n_fixed = 4
     first_ocg = n_fixed + 2 * len(pages) + 1
@@ -360,8 +463,70 @@ def write_pdf(path: str, pages: list[tuple[float, float, bytes, str, list[str]]]
     xref = len(buf)
     buf += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
     buf += b"trailer\n<< /Size %d /Root 1 0 R /Info 4 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return bytes(buf)
+
+
+def write_pdf(path: str, pages: list[tuple[float, float, bytes, str, list[str]]], title: str, layers: list[str]) -> None:
+    """A minimal PDF 1.5: one standard font (Courier, not embedded), Flate content streams, a page label per sheet
+    naming its CAD layout, and one optional content group per CAD layer (`layers`, in the order the drawing first
+    draws them; every one on, as plotted), each page naming the layers it draws in (`/L<n>`)."""
     with open(path, "wb") as fh:
-        fh.write(buf)
+        fh.write(build_pdf_bytes(pages, title, layers))
+
+
+def _write_sheet_preview(
+    preview_dir: Path | None,
+    page_num: int,
+    page_tuple: tuple[float, float, bytes, str, list[str]],
+    layers: list[str],
+    width: int = 360,
+) -> str | None:
+    """Render one emitted page tuple into preview_dir/sheet_NNN.webp using pypdfium2 (best-effort)."""
+    if preview_dir is None:
+        return None
+    try:
+        try:
+            import pdfium_guard  # noqa: F401
+        except ImportError:
+            pass
+        import pypdfium2 as pdfium
+        from PIL import Image  # noqa: F401
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        single_pdf = build_pdf_bytes([page_tuple], page_tuple[3], list(layers))
+        doc = pdfium.PdfDocument(single_pdf)
+        try:
+            pg = doc[0]
+            try:
+                w_pt, _ = pg.get_size()
+                scale = max(0.1, min(4.0, float(width) / max(float(w_pt), 1.0)))
+                img = pg.render(scale=scale).to_pil().convert("RGB")
+                fname = f"sheet_{page_num:03d}.webp"
+                out_path = preview_dir / fname
+                tmp_path = preview_dir / f".{fname}.tmp"
+                img.save(str(tmp_path), format="WEBP", quality=85)
+                os.replace(tmp_path, out_path)
+                return fname
+            finally:
+                pg.close()
+        finally:
+            doc.close()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _write_progress(progress_path: Path | None, payload: dict) -> None:
+    if progress_path is None:
+        return
+    try:
+        progress_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = progress_path.parent / f".{progress_path.name}.tmp"
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, progress_path)
+    except OSError:
+        pass
 
 
 def sheets_of(doc) -> tuple[list, str]:
@@ -464,12 +629,17 @@ def convert(
     texts_out: str | None = None,
     meta_out: str | None = None,
     explicit_norm_frames: list[list[float]] | None = None,
+    *,
+    progress_file: str | None = None,
+    preview_dir: str | None = None,
+    full_hatches: bool = False,
 ) -> dict:
-    from pathlib import Path
-    import tempfile
     import cad_sheets
 
     src_path = Path(src)
+    progress_path = Path(progress_file) if progress_file else None
+    preview_path = Path(preview_dir) if preview_dir else None
+
     if src_path.suffix.lower() == ".dwg":
         from reading.cad import dwg_to_dxf
         data = src_path.read_bytes()
@@ -483,10 +653,25 @@ def convert(
                 texts_out=texts_out,
                 meta_out=meta_out,
                 explicit_norm_frames=explicit_norm_frames,
+                progress_file=progress_file,
+                preview_dir=preview_dir,
+                full_hatches=full_hatches,
             )
             report["converted_from"] = "dwg"
             report["dwg"] = dwg_rep
             return report
+
+    dxf_size_bytes = src_path.stat().st_size if src_path.is_file() else 0
+    progress_state: dict = {
+        "stage": "reading_cad",
+        "pct_inner": 0.05,
+        "message": "Reading CAD entities...",
+        "sheets_done": 0,
+        "sheets_total": 0,
+        "current_sheet": "",
+        "sheets": [],
+    }
+    _write_progress(progress_path, progress_state)
 
     recovered = 0
     try:
@@ -505,8 +690,53 @@ def convert(
         return b"L%d" % layers.index(name)
 
     selected_layouts, split_mode = sheets_of(doc)
+    layout_total = len(selected_layouts)
+    progress_state.update({
+        "stage": "detecting_sheets",
+        "pct_inner": 0.25,
+        "message": "Detecting drawing sheets...",
+        "sheets_total": layout_total if split_mode == "paper_space" else 0,
+    })
+    _write_progress(progress_path, progress_state)
+
+    def _record_emitted(pt, de, re_row, me, *, total_est: int) -> None:
+        pages.append(pt)
+        dumped.append(de)
+        report.append(re_row)
+        meta_sheets.append(me)
+        page_num = len(pages)
+        prev_file = _write_sheet_preview(preview_path, page_num, pt, layers)
+        done_count = page_num
+        tot = max(done_count, int(total_est or 0))
+        progress_state["sheets"].append({
+            "page": page_num,
+            "layout": re_row["layout"],
+            "sheet_no": str(me.get("sheet_no") or ""),
+            "sheet_title": str(me.get("sheet_title") or ""),
+            "width_in": re_row["width_in"],
+            "height_in": re_row["height_in"],
+            **({"preview_file": prev_file} if prev_file else {}),
+        })
+        progress_state.update({
+            "stage": "rendering_sheets",
+            "pct_inner": 0.30 + 0.62 * (done_count / max(1, tot)),
+            "message": f"Rendered {done_count} of {tot} sheet{'s' if tot != 1 else ''}",
+            "sheets_done": done_count,
+            "sheets_total": tot,
+            "current_sheet": str(me.get("sheet_no") or re_row["layout"] or f"Sheet {page_num}"),
+        })
+        _write_progress(progress_path, progress_state)
+
     for lay in selected_layouts:
-        rec, pipe = render_layout(doc, lay)
+        try:
+            rec, pipe = render_layout(doc, lay, dxf_size_bytes=dxf_size_bytes, full_hatches=full_hatches)
+        except (TooComplex, MemoryError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - isolate bad Paper-Space layout when others exist
+            if layout_total <= 1:
+                raise
+            report.append({"layout": lay.name, "error": str(exc)})
+            continue
         texts = merge_words(pipe.texts, plain_of)
 
         # In Model Space, detect side-by-side title-block frames and emit 1 PDF page per frame
@@ -540,11 +770,19 @@ def convert(
 
             if len(frames) >= 2:
                 split_mode = "model_frames"
-                for fr in frames:
-                    fb = tuple(fr["bbox"])
-                    f_lines, f_fills, f_texts = cad_sheets.crop_sheet_geometry(rec.lines, rec.fills, texts, fb)
+                total_frames = len(frames)
+                progress_state.update({
+                    "stage": "rendering_sheets",
+                    "pct_inner": 0.30,
+                    "message": f"Detected {total_frames} sheets in Model Space...",
+                    "sheets_total": total_frames,
+                })
+                _write_progress(progress_path, progress_state)
+                buckets = cad_sheets.partition_geometry_by_frames(rec.lines, rec.fills, texts, frames)
+                for fr, (f_lines, f_fills, f_texts) in zip(frames, buckets):
                     if not f_lines and not f_fills and not f_texts:
                         continue
+                    fb = tuple(fr["bbox"])
                     emitted = _emit_sheet_page(
                         doc,
                         lay,
@@ -563,11 +801,7 @@ def convert(
                         pictures=rec.pictures,
                     )
                     if emitted is not None:
-                        pt, de, re_row, me = emitted
-                        pages.append(pt)
-                        dumped.append(de)
-                        report.append(re_row)
-                        meta_sheets.append(me)
+                        _record_emitted(*emitted, total_est=total_frames)
                 continue
 
         emitted = _emit_sheet_page(
@@ -587,14 +821,16 @@ def convert(
         if emitted is None:
             report.append({"layout": lay.name, "empty": True})
             continue
-        pt, de, re_row, me = emitted
-        pages.append(pt)
-        dumped.append(de)
-        report.append(re_row)
-        meta_sheets.append(me)
+        _record_emitted(*emitted, total_est=max(1, layout_total))
 
     if not pages:
         raise ValueError("the drawing has nothing to draw on any layout or in model space")
+    progress_state.update({
+        "stage": "saving",
+        "pct_inner": 0.95,
+        "message": "Writing vector PDF...",
+    })
+    _write_progress(progress_path, progress_state)
     write_pdf(dst, pages, src.replace("\\", "/").rsplit("/", 1)[-1], layers)
     if texts_out:
         with open(texts_out, "w") as fh:
@@ -632,13 +868,39 @@ def main() -> None:
         with open(args[i + 1], encoding="utf-8") as fh:
             explicit_frames = json.load(fh)
         del args[i:i + 2]
+    progress_file = None
+    if "--progress-file" in args:
+        i = args.index("--progress-file")
+        progress_file = args[i + 1]
+        del args[i:i + 2]
+    preview_dir = None
+    if "--preview-dir" in args:
+        i = args.index("--preview-dir")
+        preview_dir = args[i + 1]
+        del args[i:i + 2]
+    full_hatches = False
+    if "--full-hatches" in args:
+        full_hatches = True
+        args.remove("--full-hatches")
     global MAX_PATHS
     if "--max-paths" in args:
         i = args.index("--max-paths")
         MAX_PATHS = int(args[i + 1])
         del args[i:i + 2]
     try:
-        print(json.dumps({"ok": True, **convert(args[0], args[1], texts_out, meta_out=meta_out, explicit_norm_frames=explicit_frames)}))
+        print(json.dumps({
+            "ok": True,
+            **convert(
+                args[0],
+                args[1],
+                texts_out,
+                meta_out=meta_out,
+                explicit_norm_frames=explicit_frames,
+                progress_file=progress_file,
+                preview_dir=preview_dir,
+                full_hatches=full_hatches,
+            ),
+        }))
     except TooComplex as e:
         print(json.dumps({"ok": False, "error": str(e)}))
         sys.exit(1)

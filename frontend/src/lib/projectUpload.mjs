@@ -16,7 +16,7 @@ export function createProjectUpload(client) {
     cancel() { controller?.abort(); },
     // `roleOf(file)`: the reader a file is for — "drawing" (the plan indexer) or "specification" (the spec indexer);
     // null lets the server sort it by its pages. The New project page has one box for each.
-    run(details, files, progress, onCreated, { roleOf = null } = {}) {
+    run(details, files, progress, onCreated, { roleOf = null, asyncCad = false } = {}) {
       if (running) return running;
       controller = typeof AbortController === "function" ? new AbortController() : null;
       const signal = controller?.signal || null;
@@ -32,11 +32,12 @@ export function createProjectUpload(client) {
           if (!completed.has(file)) {
             if (signal?.aborted) throw cancelledError();
             const base = before;
+            const opts = asyncCad ? { signal, asyncCad: true } : { signal };
             const result = await client.uploadDocuments(project.id, [file], (p) => {
               const loaded = Math.min(grand, base + (p.loaded || 0));
               progress?.({ ...p, fileIndex: i, fileCount: files.length, loaded, total: grand,
                 pct: Math.min(100, Math.round((100 * loaded) / grand)) });
-            }, roleOf?.(file) ?? null, { signal });
+            }, roleOf?.(file) ?? null, opts);
             for (const row of result?.skipped || []) refused.push({ name: row.name || file.name, reason: row.reason || "it was not stored" });
             completed.add(file);
           }

@@ -2192,6 +2192,16 @@ def _commit_upload(project_id: str, staged: list[dict], document_type, touched: 
             if isinstance(entry.get("original"), dict):   # a DWG keeps its original bytes
                 rel = entry["original"]["path"]
                 upload_limits.write(source_dir / rel, (staged_path.parent / rel).read_bytes())
+            meta_bytes = row.get("_cad_meta")
+            if meta_bytes is None:
+                sib_meta = staged_path.with_name(f"{staged_path.stem}.cad_meta.json")
+                if sib_meta.is_file():
+                    meta_bytes = sib_meta.read_bytes()
+            if meta_bytes:
+                try:
+                    upload_limits.write(source_dir / f"{Path(name).stem}.cad_meta.json", meta_bytes)
+                except Exception:  # noqa: BLE001
+                    log.debug("upload: skipped copying .cad_meta.json for %r", name, exc_info=True)
             if name != requested and requested in preexisting and entry.get("kind") != "attachment":
                 _link_revision(saved, requested, entry)
             saved.append(entry)
@@ -2254,10 +2264,6 @@ _IMG_EXTS = {".png", ".jpg", ".jpeg"}
 _CAD_EXTS = {".dxf", ".dwg"}
 # Everything the plan-upload zip loops extract (PDFs verbatim, images and DXF converted).
 _PLAN_EXTS = (".pdf", *sorted(_IMG_EXTS), *sorted(_CAD_EXTS))
-# A drawing that takes longer than this to draw is refused, not waited on.
-_CAD_TIMEOUT_S = 180
-
-
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.getenv(name, "").strip() or default)
@@ -2265,6 +2271,8 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+# A drawing that takes longer than this to draw is refused, not waited on.
+_CAD_TIMEOUT_S = _env_int("OTP_CAD_TIMEOUT_S", 600)
 # Limits on the drawing child (env-tunable; 0 turns a limit off). A DXF is text, and a few KB of
 # nested blocks can expand ~10x per level, so the file size, the child's address space and the
 # number of paths it may emit are all capped: a hostile drawing costs one refusal, not the server.
@@ -2412,7 +2420,16 @@ def _vision_detect_dwg_frames(pdf_bytes: bytes, report: dict) -> list[list[float
     return None
 
 
-def _cad_to_pdf(data: bytes, *, explicit_frames: list[list[float]] | None = None) -> tuple[bytes, dict]:
+def _cad_to_pdf(
+    data: bytes,
+    *,
+    explicit_frames: list[list[float]] | None = None,
+    progress_file: Path | None = None,
+    preview_dir: Path | None = None,
+    cancel_event: threading.Event | None = None,
+    on_progress=None,
+    proc_hook=None,
+) -> tuple[bytes, dict]:
     """A DXF drawing → (vector PDF bytes, report). cad_to_pdf.py (ezdxf) draws
     each paper-space layout (or detected Model-Space frame) as one sheet, every
     CAD text entity as LIVE text and every CAD layer as a PDF layer of the same
@@ -2442,20 +2459,100 @@ def _cad_to_pdf(data: bytes, *, explicit_frames: list[list[float]] | None = None
             frames_p = Path(td) / "frames.json"
             frames_p.write_text(json.dumps(explicit_frames), encoding="utf-8")
             cmd.extend(["--frames-json", str(frames_p)])
+        if progress_file is not None:
+            cmd.extend(["--progress-file", str(progress_file)])
+        if preview_dir is not None:
+            cmd.extend(["--preview-dir", str(preview_dir)])
         src.write_bytes(data)
+
+        streaming = any(x is not None for x in (progress_file, preview_dir, cancel_event, on_progress, proc_hook))
+        if not streaming:
+            try:
+                r = subprocess.run(cmd,
+                                   capture_output=True, timeout=_CAD_TIMEOUT_S, text=True,
+                                   preexec_fn=_cad_child_limits if os.name == "posix" else None)
+            except subprocess.TimeoutExpired:
+                raise ValueError(f"the drawing took longer than {_CAD_TIMEOUT_S} s to draw")
+            stdout_text, stderr_text, returncode = r.stdout or "", r.stderr or "", r.returncode
+        else:
+            import platform_compat
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                **platform_compat.NEW_PROCESS_GROUP,
+                preexec_fn=_cad_child_limits if os.name == "posix" else None,
+            )
+            platform_compat.adopt(proc, memory_bytes=None)
+            if proc_hook is not None:
+                proc_hook(proc)
+            out_buf: list[str] = []
+            err_buf: list[str] = []
+
+            def _drain(pipe, bag: list[str]) -> None:
+                if pipe is None:
+                    return
+                try:
+                    bag.append(pipe.read())
+                except Exception:  # noqa: BLE001
+                    pass
+
+            t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
+            t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
+            t_out.start()
+            t_err.start()
+
+            deadline = time.monotonic() + _CAD_TIMEOUT_S
+            last_prog_raw = ""
+
+            def _poll_progress() -> None:
+                nonlocal last_prog_raw
+                if on_progress is None or progress_file is None or not progress_file.is_file():
+                    return
+                try:
+                    raw = progress_file.read_text(encoding="utf-8")
+                    if raw and raw != last_prog_raw:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict):
+                            last_prog_raw = raw
+                            on_progress(parsed)
+                except (OSError, ValueError):
+                    pass
+
+            try:
+                while True:
+                    _poll_progress()
+                    if cancel_event is not None and cancel_event.is_set():
+                        platform_compat.kill_process_group(proc)
+                        import cad_jobs
+                        raise cad_jobs.JobCancelled("Conversion cancelled")
+                    if time.monotonic() >= deadline:
+                        platform_compat.kill_process_group(proc)
+                        raise ValueError(f"the drawing took longer than {_CAD_TIMEOUT_S} s to draw")
+                    rc = proc.poll()
+                    if rc is not None:
+                        returncode = rc
+                        break
+                    time.sleep(0.2)
+                t_out.join(timeout=2.0)
+                t_err.join(timeout=2.0)
+                _poll_progress()
+            finally:
+                if proc_hook is not None:
+                    proc_hook(None)
+                if proc.poll() is None:
+                    platform_compat.kill_process_group(proc)
+            stdout_text = "".join(out_buf)
+            stderr_text = "".join(err_buf)
+
         try:
-            r = subprocess.run(cmd,
-                               capture_output=True, timeout=_CAD_TIMEOUT_S, text=True,
-                               preexec_fn=_cad_child_limits if os.name == "posix" else None)
-        except subprocess.TimeoutExpired:
-            raise ValueError(f"the drawing took longer than {_CAD_TIMEOUT_S} s to draw")
-        try:
-            report = json.loads((r.stdout or "").strip().splitlines()[-1])
+            report = json.loads((stdout_text or "").strip().splitlines()[-1])
         except (ValueError, IndexError):
-            report = {"ok": False, "error": (r.stderr or "no report").strip()[-300:]}
-            if r.returncode and "MemoryError" in (r.stderr or ""):
+            report = {"ok": False, "error": (stderr_text or "no report").strip()[-300:]}
+            if returncode and "MemoryError" in (stderr_text or ""):
                 report["error"] = "the drawing is too complex to draw within the memory limit"
-            elif r.returncode < 0:  # killed by a signal (e.g. the OS ended it for memory)
+            elif returncode < 0:  # killed by a signal (e.g. the OS ended it for memory)
                 report["error"] = "the drawing is too complex: the drawing process was stopped"
 
         if not report.get("ok") or not dst.exists():
@@ -3214,6 +3311,7 @@ async def upload_chunk(
     total: int = Form(...),
     chunk: UploadFile = File(...),
     document_type: Literal['drawing','specification','reference','unknown'] | None = Form(None),
+    async_cad: str | None = Form(None),
     _: None = Depends(require_auth),
 ) -> dict:
     """Receive one slice of a file. The browser splits oversized plansets into
@@ -3222,7 +3320,10 @@ async def upload_chunk(
     are streamed to disk (low memory). Returns the same shape as /upload when done."""
     _refuse_sample_upload(project_id)
     data = await upload_limits.read(chunk)
-    return await run_in_threadpool(_receive_upload_chunk, project_id, upload_id, name, index, total, data, document_type)
+    is_async_cad = str(async_cad or "").strip().lower() in ("1", "true", "yes")
+    return await run_in_threadpool(
+        _receive_upload_chunk, project_id, upload_id, name, index, total, data, document_type, is_async_cad
+    )
 
 
 # A chunk upload may not claim more parts than this (the browser sends 4 MB parts, so a
@@ -3230,7 +3331,16 @@ async def upload_chunk(
 _MAX_CHUNKS = 10_000
 
 
-def _receive_upload_chunk(project_id: str, upload_id: str, name: str, index: int, total: int, data: bytes, document_type=None) -> dict:
+def _receive_upload_chunk(
+    project_id: str,
+    upload_id: str,
+    name: str,
+    index: int,
+    total: int,
+    data: bytes,
+    document_type=None,
+    async_cad: bool = False,
+) -> dict:
     # Hold the project lock in one worker thread, never across an async yield.
     # This also serializes source-file updates from simultaneous chunk uploads.
     with project_write_lock(project_id):
@@ -3238,11 +3348,11 @@ def _receive_upload_chunk(project_id: str, upload_id: str, name: str, index: int
     if "_final" in result:
         # The last part landed: draw and stage without the project lock (a drawing can take
         # minutes, and in collaboration mode the lock is a held database row), then commit.
-        result = _finish_chunk_upload(project_id, name, total, document_type, **result["_final"])
+        result = _finish_chunk_upload(project_id, name, total, document_type, async_cad=async_cad, **result["_final"])
     # The background reader must see the committed source list on other connections.
-    if result.get("done"):
+    if result.get("done") and not result.get("async_job"):
         plan_index.schedule(project_id)
-        _queue_upload_specs(project_id,result['source_files'])
+        _queue_upload_specs(project_id, result['source_files'])
     return result
 
 
@@ -3291,7 +3401,8 @@ def _receive_upload_chunk_locked(project_id: str, upload_id: str, name: str, ind
 
 
 def _finish_chunk_upload(project_id: str, name: str, total: int, document_type, *, cdir: Path,
-                         receipt_path: Path, identity: dict, hashes: dict, known: set) -> dict:
+                         receipt_path: Path, identity: dict, hashes: dict, known: set,
+                         async_cad: bool = False) -> dict:
     """The final chunk → reassemble on disk, stage like /upload (no lock), commit under the
     lock. A retry of the same final chunk that finished first wins: its receipt is returned.
     Landed parts are kept on failure so the same final request can recover."""
@@ -3312,6 +3423,55 @@ def _finish_chunk_upload(project_id: str, name: str, total: int, document_type, 
                         raise HTTPException(status_code=400, detail=f"missing chunk {i + 1} of {total} — re-drop the file")
                     with open(part, "rb") as pf:
                         shutil.copyfileobj(pf, out)
+
+            if async_cad and Path(name).suffix.lower() in _CAD_EXTS:
+                safe = _plain_upload_name(name) or Path(name).name
+                ext = Path(safe).suffix.lower()
+                orig_sha = _file_sha256(assembled)
+                fast_skip: str | None = None
+                if orig_sha in known:
+                    fast_skip = "it is already in this project, so nothing was added"
+                elif ext == ".dwg":
+                    from reading.settings import SETTINGS as _reading
+                    if _reading.modes["dwg"] == "off":
+                        fast_skip = "a DWG can't be read here — export it from AutoCAD as DXF (SAVEAS → DXF) or PDF and upload that"
+                    elif _CAD_MAX_BYTES > 0 and assembled.stat().st_size > _CAD_MAX_BYTES:
+                        fast_skip = "the drawing is too large to convert"
+                elif _CAD_MAX_BYTES > 0 and assembled.stat().st_size > _CAD_MAX_BYTES:
+                    fast_skip = (
+                        f"the drawing is too large ({assembled.stat().st_size // (1024 * 1024)} MB; the limit is "
+                        f"{_CAD_MAX_BYTES // (1024 * 1024)} MB) — export it as PDF or purge unused blocks"
+                    )
+                with project_write_lock(project_id):
+                    receipt = shared_workspace.read_json(receipt_path)
+                    if receipt:
+                        return receipt["result"]
+                    current_sources = (store.get_project(project_id) or {}).get("source_files", [])
+                    if fast_skip is not None:
+                        result = {
+                            "project_id": project_id,
+                            "source_files": current_sources,
+                            "added": 0,
+                            "done": True,
+                            "skipped": [{"name": safe, "reason": fast_skip}],
+                        }
+                    else:
+                        import cad_jobs
+                        job = cad_jobs.start_job(project_id, name, assembled, document_type, orig_sha=orig_sha)
+                        result = {
+                            "project_id": project_id,
+                            "source_files": current_sources,
+                            "added": 0,
+                            "done": True,
+                            "async_job": True,
+                            "job": job,
+                        }
+                    shared_workspace.write_json(receipt_path, {"created": time.time(), "identity": identity,
+                                                              "hashes": hashes, "result": result})
+                    if shared_workspace.enabled(): shared_workspace.delete_tree(cdir)
+                shutil.rmtree(cdir, ignore_errors=True)
+                return result
+
             staged: list[dict] = []
             _stage_upload(stage_dir, source_dir, name, assembled, known, skipped, touched, staged)
             document_type = _sort_staged(staged, document_type, skipped)
@@ -27253,6 +27413,65 @@ async def agent_roof_takeoff(project_id: str, body: RoofTakeoffBody, request: Re
                      "Report plan SF (and sloped SF where a slope is printed or given), the edge LF by type, parapet LF, the "
                      "drain / scupper / cricket / curb counts with whether they are tags or keynote tags, and every "
                      "withheld item with its reason. Do not re-measure the roof by hand.")})
+
+
+@app.get("/api/projects/{project_id}/cad-jobs")
+def list_cad_jobs(project_id: str, _: None = Depends(require_auth)) -> dict:
+    """List active and recent background CAD (DWG/DXF) conversion jobs for a project."""
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    import cad_jobs
+    return {"jobs": cad_jobs.list_jobs(project_id)}
+
+
+@app.get("/api/projects/{project_id}/cad-jobs/{job_id}")
+def get_cad_job(project_id: str, job_id: str, _: None = Depends(require_auth)) -> dict:
+    """Poll one background CAD conversion job's progress and emitted per-sheet previews."""
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    import cad_jobs
+    job = cad_jobs.get_job(project_id, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="cad job not found")
+    return job
+
+
+@app.get("/api/projects/{project_id}/cad-jobs/{job_id}/preview/{page}")
+def get_cad_job_preview(project_id: str, job_id: str, page: int, _: None = Depends(require_auth)) -> Response:
+    """Serve the live WebP preview thumbnail rendered during CAD conversion for sheet `page` (1-based)."""
+    if not store.is_safe_id(project_id) or page < 1 or store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="not found")
+    import cad_jobs
+    path = cad_jobs.preview_path(project_id, job_id, page)
+    if path is None:
+        raise HTTPException(status_code=404, detail="preview not ready")
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.post("/api/projects/{project_id}/cad-jobs/{job_id}/cancel")
+def cancel_cad_job(project_id: str, job_id: str, _: None = Depends(require_auth)) -> dict:
+    """Cancel an active background CAD conversion job and kill its subprocess tree."""
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    import cad_jobs
+    job = cad_jobs.cancel_job(project_id, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="cad job not found")
+    return job
+
+
+@app.delete("/api/projects/{project_id}/cad-jobs/{job_id}")
+def dismiss_cad_job(project_id: str, job_id: str, _: None = Depends(require_auth)) -> dict:
+    """Remove a finished, failed, or cancelled CAD conversion job record and its cached previews."""
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    import cad_jobs
+    status = cad_jobs.dismiss_job(project_id, job_id)
+    if status == "not_found":
+        raise HTTPException(status_code=404, detail="cad job not found")
+    if status == "running":
+        raise HTTPException(status_code=409, detail="cannot dismiss a running conversion job; cancel it first")
+    return {"ok": True}
 
 
 @app.exception_handler(405)

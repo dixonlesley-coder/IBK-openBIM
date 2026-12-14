@@ -811,7 +811,7 @@ function makeApi(sendRequest = req) {
   // where it is not needed and the difference between working and not where it is.
   // `signal` (optional AbortSignal): Cancel stops the chunk in flight and the rest; the session keeps the chunks that
   // landed, so uploading the same File again resumes after them.
-  uploadDocuments: async (id, fileList, onProgress, documentType = null, { signal = null } = {}) => {
+  uploadDocuments: async (id, fileList, onProgress, documentType = null, { signal = null, asyncCad = false } = {}) => {
     // The sample project keeps the plan set it ships with: plans uploaded there were listed but never read, so their
     // sheets never joined the set and the Assistant said they were not in it (customer 2026-12-05). They start a project
     // of their own, named after the first file; the result's project_id names it and from_sample says the app moved them.
@@ -819,7 +819,7 @@ function makeApi(sendRequest = req) {
       const first = Array.from(fileList || [])[0];
       const name = String(first?.name || "").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "My plans";
       const rec = await api.createProject({ name });
-      const r = await api.uploadDocuments(rec.id, fileList, onProgress, documentType, { signal });
+      const r = await api.uploadDocuments(rec.id, fileList, onProgress, documentType, { signal, asyncCad });
       return { ...r, project_id: rec.id, from_sample: true };
     }
     const release = guardUnload();   // closing the tab mid-upload loses the unsent chunks
@@ -836,9 +836,11 @@ function makeApi(sendRequest = req) {
       let last = null;
       const revised = [];   // CO-1: each file's final chunk may report plan revisions — keep them all
       const skipped = [];   // files the server named and did not store (a DWG, a drawing it could not read)
+      const asyncJobs = [];
       for (let fi = 0; fi < files.length; fi++) {
         const f = files[fi];
         const total = Math.max(1, Math.ceil(f.size / CHUNK));
+        const isCadFile = /\.(dwg|dxf)$/i.test(f.name || "");
         let projects = uploadSessions.get(f);
         if (!projects) { projects = new Map(); uploadSessions.set(f, projects); }
         const sessionKey = `${id}:${documentType || ''}`;
@@ -858,6 +860,7 @@ function makeApi(sendRequest = req) {
           form.append("total", String(total));
           form.append("chunk", blob, "chunk");
           if (documentType) form.append('document_type',documentType);
+          if (asyncCad && isCadFile) form.append("async_cad", "1");
           // Re-sending a chunk is idempotent server-side (it rewrites {index}.part),
           // so a transport failure or an edge 5xx is safe to retry. A 4xx is not —
           // an expired session or a rejected file will fail the same way forever.
@@ -922,14 +925,19 @@ function makeApi(sendRequest = req) {
             last = res.json;
             if (Array.isArray(res.json?.revised)) revised.push(...res.json.revised);
             if (Array.isArray(res.json?.skipped)) skipped.push(...res.json.skipped);
+            if (res.json?.async_job && res.json?.job) asyncJobs.push(res.json.job);
           }
         }
       }
       if (documentType === 'specification' && typeof window !== 'undefined')
         window.dispatchEvent(new CustomEvent('otp:specifications-uploaded',{detail:{projectId:id}}));
-      return { ...(last || { added: 0, source_files: [] }), revised, skipped };
+      return { ...(last || { added: 0, source_files: [] }), revised, skipped, ...(asyncJobs.length ? { async_jobs: asyncJobs } : {}) };
     } finally { release(); }
   },
+  cadJobs: (id) => sendRequest(`/projects/${id}/cad-jobs`),
+  cadJob: (id, jobId) => sendRequest(`/projects/${id}/cad-jobs/${encodeURIComponent(jobId)}`),
+  cancelCadJob: (id, jobId) => sendRequest(`/projects/${id}/cad-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }),
+  dismissCadJob: (id, jobId) => sendRequest(`/projects/${id}/cad-jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" }),
   // Takeoff canvas (Phase 0 spike)
   floorPreview: (id) => sendRequest(`/projects/${id}/canvas/floor-preview`),
   floorModelStatus: (id, sheet) => sendRequest(`/projects/${id}/floor-model?sheet_id=${encodeURIComponent(sheet)}`),
