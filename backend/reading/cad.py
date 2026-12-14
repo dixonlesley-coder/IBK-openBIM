@@ -1,10 +1,12 @@
 """Premium DWG conversion through the pinned, bounded ACadSharp executable."""
+import logging
 from pathlib import Path
 import tempfile
 
 from .launch import ReadingSidecarError, run_json
 from .settings import SETTINGS
 
+log = logging.getLogger("spline.reading")
 ENGINE_VERSION = "otp-dwg2dxf/1 ACadSharp/3.8.0"
 
 
@@ -70,6 +72,19 @@ def dwg_to_dxf(data: bytes, settings=SETTINGS, *, prefer_oda: bool = True) -> tu
             if oda_res is not None:
                 return oda_res
         kind = getattr(error, "kind", "unavailable")
+        detail = str(getattr(error, "detail", "") or "").strip()
+        log.warning(
+            "dwg_to_dxf failed: kind=%s rc=%s detail=%s",
+            kind,
+            getattr(error, "returncode", None),
+            detail,
+        )
+        if detail.startswith("DWG reader failed"):
+            clean_detail = detail.split(";", 1)[0].strip()
+            raise ValueError(
+                f"DWG conversion failed ({kind}: {clean_detail}); export it from AutoCAD as DXF or PDF, "
+                "or install ODA File Converter"
+            ) from None
         raise ValueError(
             f"DWG conversion failed ({kind}); export it from AutoCAD as DXF or PDF, "
             "or install ODA File Converter"
