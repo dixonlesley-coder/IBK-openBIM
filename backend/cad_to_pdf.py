@@ -525,9 +525,13 @@ def _write_sheet_preview(
     page_num: int,
     page_tuple: tuple[float, float, bytes, str, list[str]],
     layers: list[str],
-    width: int = 960,
+    width: int = 2400,
 ) -> str | None:
-    """Render one emitted page tuple into preview_dir/sheet_NNN.webp using pypdfium2 (best-effort)."""
+    """Render one emitted page tuple into preview_dir/sheet_NNN.webp using pypdfium2 (best-effort).
+
+    Also stores the single-page vector PDF (sheet_NNN.pdf) so zoomed previews can re-render up to
+    4096px on demand with razor-sharp CAD text.
+    """
     if preview_dir is None:
         return None
     try:
@@ -542,19 +546,23 @@ def _write_sheet_preview(
     try:
         preview_dir.mkdir(parents=True, exist_ok=True)
         single_pdf = build_pdf_bytes([page_tuple], page_tuple[3], list(layers))
+        pdf_name = f"sheet_{page_num:03d}.pdf"
+        pdf_tmp = preview_dir / f".{pdf_name}.tmp"
+        pdf_tmp.write_bytes(single_pdf)
+        os.replace(pdf_tmp, preview_dir / pdf_name)
         doc = pdfium.PdfDocument(single_pdf)
         try:
             pg = doc[0]
             try:
                 w_pt, h_pt = pg.get_size()
                 scale = max(0.05, min(8.0, float(width) / max(float(w_pt), 1.0)))
-                if max(float(w_pt), float(h_pt)) * scale > 1400.0:
-                    scale = 1400.0 / max(float(w_pt), float(h_pt), 1.0)
+                if max(float(w_pt), float(h_pt)) * scale > 2800.0:
+                    scale = 2800.0 / max(float(w_pt), float(h_pt), 1.0)
                 img = pg.render(scale=scale).to_pil().convert("RGB")
                 fname = f"sheet_{page_num:03d}.webp"
                 out_path = preview_dir / fname
                 tmp_path = preview_dir / f".{fname}.tmp"
-                img.save(str(tmp_path), format="WEBP", quality=82)
+                img.save(str(tmp_path), format="WEBP", lossless=True, method=0, quality=10)
                 os.replace(tmp_path, out_path)
                 return fname
             finally:

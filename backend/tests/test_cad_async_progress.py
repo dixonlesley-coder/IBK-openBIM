@@ -249,11 +249,24 @@ def test_async_cad_chunk_upload_polls_progress_preview_and_commits(client: TestC
     assert final_job["sheets_total"] == 2
     assert final_job["sheets"][0]["preview_url"] == f"/api/projects/proj1/cad-jobs/{job_id}/preview/1"
 
-    # Fetch streamed WebP thumbnail preview
+    # Fetch streamed WebP thumbnail preview (crisp 2400px lossless base + 4096px zoomed on-demand)
+    import io
+    from PIL import Image
+    import sheet_thumbs
+
+    assert sheet_thumbs.MAX_W >= 4096
     prev = client.get(f"/api/projects/proj1/cad-jobs/{job_id}/preview/1")
     assert prev.status_code == 200
     assert prev.headers["content-type"].startswith("image/webp")
     assert prev.content[:4] == b"RIFF" and prev.content[8:12] == b"WEBP"
+    with Image.open(io.BytesIO(prev.content)) as im_base:
+        assert max(im_base.size) >= 2000, f"base preview too small: {im_base.size}"
+
+    prev_hi = client.get(f"/api/projects/proj1/cad-jobs/{job_id}/preview/1", params={"w": 4096})
+    assert prev_hi.status_code == 200
+    assert prev_hi.headers["content-type"].startswith("image/webp")
+    with Image.open(io.BytesIO(prev_hi.content)) as im_hi:
+        assert max(im_hi.size) >= 3800, f"zoomed preview too small: {im_hi.size}"
 
     # Verify committed PDF and CAD metadata in project source directory
     proj = store.get_project("proj1")

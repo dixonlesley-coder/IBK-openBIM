@@ -485,11 +485,57 @@ def get_job(project_id: str, job_id: str) -> dict | None:
     return _read_disk_status(sp) if sp.is_file() else None
 
 
-def preview_path(project_id: str, job_id: str, page: int) -> Path | None:
+_PREVIEW_DEFAULT_W = 2400
+_PREVIEW_MAX_W = 4096
+
+
+def _render_job_preview_width(pdf_path: Path, out_path: Path, width: int) -> bool:
+    try:
+        try:
+            import pdfium_guard  # noqa: F401
+        except ImportError:
+            pass
+        import pypdfium2 as pdfium
+        from PIL import Image  # noqa: F401
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        doc = pdfium.PdfDocument(str(pdf_path))
+        try:
+            pg = doc[0]
+            try:
+                w_pt, h_pt = pg.get_size()
+                scale = max(0.05, min(12.0, float(width) / max(float(w_pt), 1.0)))
+                max_side = float(_PREVIEW_MAX_W)
+                if max(float(w_pt), float(h_pt)) * scale > max_side:
+                    scale = max_side / max(float(w_pt), float(h_pt), 1.0)
+                img = pg.render(scale=scale).to_pil().convert("RGB")
+                tmp_path = out_path.parent / f".{out_path.name}.{os.getpid()}.tmp"
+                img.save(str(tmp_path), format="WEBP", lossless=True, method=0, quality=10)
+                os.replace(tmp_path, out_path)
+                return True
+            finally:
+                pg.close()
+        finally:
+            doc.close()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def preview_path(project_id: str, job_id: str, page: int, width: int | None = None) -> Path | None:
     if not store.is_safe_id(project_id) or not _JOB_ID_RE.fullmatch(job_id or "") or page < 1:
         return None
-    p = _jobs_root(project_id) / job_id / "previews" / f"sheet_{int(page):03d}.webp"
-    return p if p.is_file() else None
+    pdir = _jobs_root(project_id) / job_id / "previews"
+    base = pdir / f"sheet_{int(page):03d}.webp"
+    if width is not None and int(width) > _PREVIEW_DEFAULT_W:
+        req_w = max(_PREVIEW_DEFAULT_W, min(_PREVIEW_MAX_W, ((int(width) + 255) // 256) * 256))
+        hi = pdir / f"sheet_{int(page):03d}.w{req_w}.webp"
+        if hi.is_file():
+            return hi
+        single_pdf = pdir / f"sheet_{int(page):03d}.pdf"
+        if single_pdf.is_file() and _render_job_preview_width(single_pdf, hi, req_w):
+            return hi
+    return base if base.is_file() else None
 
 
 def cancel_job(project_id: str, job_id: str) -> dict | None:

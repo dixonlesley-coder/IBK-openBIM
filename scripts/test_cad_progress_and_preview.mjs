@@ -9,6 +9,10 @@ import {
   formatElapsed,
   buildUploadProgressView,
   mergeLiveSheets,
+  PREVIEW_BASE_WIDTH,
+  PREVIEW_ZOOM_WIDTH,
+  previewRequestWidth,
+  buildSheetPreviewUrl,
 } from "../frontend/src/lib/sheetPreviewModel.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -170,5 +174,30 @@ assert.ok(panelSrc.includes("onPreviewLiveSheets"));
 const modalSrc = read("frontend/src/components/SheetPreviewModal.jsx");
 assert.ok(modalSrc.includes('data-testid="sheet-preview-modal"'));
 assert.ok(modalSrc.includes("Open on canvas"));
+assert.ok(modalSrc.includes("buildSheetPreviewUrl"), "SheetPreviewModal should use buildSheetPreviewUrl");
+assert.ok(!modalSrc.includes("transform: `scale("), "SheetPreviewModal should size layout width/height instead of CSS transform scale");
+
+// 5. High-DPI & progressive zoom URLs (2400px fit -> 4096px zoomed)
+assert.equal(PREVIEW_BASE_WIDTH, 2400);
+assert.equal(PREVIEW_ZOOM_WIDTH, 4096);
+assert.equal(previewRequestWidth(1, 1), 2400);
+assert.equal(previewRequestWidth(1.75, 1), 4096);
+assert.equal(previewRequestWidth(2, 1), 4096);
+assert.equal(
+  buildSheetPreviewUrl("p1", { preview_url: "/api/projects/p1/cad-jobs/j1/preview/3" }, 1, 1),
+  "/api/projects/p1/cad-jobs/j1/preview/3"
+);
+assert.equal(
+  buildSheetPreviewUrl("p1", { preview_url: "/api/projects/p1/cad-jobs/j1/preview/3" }, 1.75, 1),
+  "/api/projects/p1/cad-jobs/j1/preview/3?w=4096"
+);
+assert.equal(
+  buildSheetPreviewUrl("p1", { file: "plan.pdf", page: 3 }, 1, 1),
+  "/api/projects/p1/canvas/thumb/plan.pdf?page=3&w=2400"
+);
+assert.equal(
+  buildSheetPreviewUrl("p1", { file: "plan.pdf", page: 3 }, 2, 1),
+  "/api/projects/p1/canvas/thumb/plan.pdf?page=3&w=4096"
+);
 
 console.log("test_cad_progress_and_preview ok");

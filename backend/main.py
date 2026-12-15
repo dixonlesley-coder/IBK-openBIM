@@ -27440,12 +27440,18 @@ def get_cad_job(project_id: str, job_id: str, _: None = Depends(require_auth)) -
 
 
 @app.get("/api/projects/{project_id}/cad-jobs/{job_id}/preview/{page}")
-def get_cad_job_preview(project_id: str, job_id: str, page: int, _: None = Depends(require_auth)) -> Response:
+async def get_cad_job_preview(
+    project_id: str,
+    job_id: str,
+    page: int,
+    w: int | None = None,
+    _: None = Depends(require_auth),
+) -> Response:
     """Serve the live WebP preview thumbnail rendered during CAD conversion for sheet `page` (1-based)."""
     if not store.is_safe_id(project_id) or page < 1 or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="not found")
     import cad_jobs
-    path = cad_jobs.preview_path(project_id, job_id, page)
+    path = await run_in_threadpool(cad_jobs.preview_path, project_id, job_id, page, w)
     if path is None:
         raise HTTPException(status_code=404, detail="preview not ready")
     return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, max-age=3600"})

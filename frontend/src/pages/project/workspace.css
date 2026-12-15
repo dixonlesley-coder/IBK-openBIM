@@ -1469,9 +1469,14 @@ body:has(.pw-stage[data-stage="estimate"]:not([hidden]) .eg-totals) .pw-resume {
   overflow: auto;
   background: var(--paper-shadow);
   display: flex;
-  align-items: flex-start;
-  justify-content: center;
   padding: 16px;
+}
+.ds-lightbox-body.is-zoomed .ds-lightbox-stage img {
+  cursor: grab;
+}
+.ds-lightbox-body.is-panning .ds-lightbox-stage img {
+  cursor: grabbing;
+  user-select: none;
 }
 .ds-lightbox-empty {
   margin: auto;
@@ -1482,7 +1487,7 @@ body:has(.pw-stage[data-stage="estimate"]:not([hidden]) .eg-totals) .pw-resume {
   font-size: 13.5px;
 }
 .ds-lightbox-stage {
-  display: inline-block;
+  flex: 0 0 auto;
   margin: auto;
 }
 .ds-lightbox-stage img {
@@ -1493,7 +1498,6 @@ body:has(.pw-stage[data-stage="estimate"]:not([hidden]) .eg-totals) .pw-resume {
   border-radius: 4px;
   box-shadow: var(--shadow-pop);
   cursor: zoom-in;
-  transition: transform 140ms ease;
 }
 .ds-lightbox-strip {
   display: flex;

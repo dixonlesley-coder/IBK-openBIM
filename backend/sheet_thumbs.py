@@ -18,7 +18,7 @@ import sys
 import threading
 from pathlib import Path
 
-MIN_W, MAX_W = 64, 2048
+MIN_W, MAX_W = 64, 4096
 RENDER_TIMEOUT_S = 90.0
 _SCRIPT = Path(__file__).resolve().parent.parent / "mcp" / "scripts" / "sheet_thumbs.mjs"
 _KEY = re.compile(r"[0-9a-f]{16,64}")

@@ -151,3 +151,27 @@ export function mergeLiveSheets(indexedSheets, docs = [], planIndex = null) {
   if (indexedSheets == null && extra.length === 0) return null;
   return [...base, ...extra];
 }
+
+export const PREVIEW_BASE_WIDTH = 2400;
+export const PREVIEW_ZOOM_WIDTH = 4096;
+
+export function previewRequestWidth(zoom = 1, dpr = 1) {
+  const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const r = Number.isFinite(dpr) && dpr > 0 ? Math.min(2, dpr) : 1;
+  return z > 1.1 || z * r > 2.2 ? PREVIEW_ZOOM_WIDTH : PREVIEW_BASE_WIDTH;
+}
+
+export function buildSheetPreviewUrl(projectId, sheet, zoom = 1, dpr = 1) {
+  if (!sheet) return "";
+  const w = previewRequestWidth(zoom, dpr);
+  if (sheet.preview_url) {
+    if (w <= PREVIEW_BASE_WIDTH) return sheet.preview_url;
+    const sep = sheet.preview_url.includes("?") ? "&" : "?";
+    return `${sheet.preview_url}${sep}w=${w}`;
+  }
+  if (/\.pdf$/i.test(sheet.file || "") && projectId) {
+    return `/api/projects/${encodeURIComponent(projectId)}/canvas/thumb/${encodeURIComponent(sheet.file)}?page=${sheet.page || 1}&w=${w}`;
+  }
+  return "";
+}
+
