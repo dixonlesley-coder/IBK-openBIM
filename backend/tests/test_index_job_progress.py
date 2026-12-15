@@ -92,3 +92,22 @@ def test_local_vision_indexing_reports_per_sheet_progress(monkeypatch, tmp_path)
         {"done": 3, "total": 3, "step": "ai_vision_indexing"},
     ]
     assert events[-1] == {"done": 1, "total": 1, "step": "done"}
+
+
+def test_progress_saver_updates_file_pages_read_and_raises_job_stopped(tmp_path):
+    import pytest
+
+    (tmp_path / "project.json").write_text("{}")
+    sha = "a" * 64
+    pic._save_ledger(tmp_path, {"sets": {"set_1": {"state": "running"}}, "files": {}})
+    st = {"progress": {"stage": "indexer", "done": 0, "total": 0}, "files": {sha: {"name": "set.pdf", "pages_read": 0}}}
+    saver = pic._progress_saver(tmp_path, {"st": st}, stop_key="set_1")
+    saver({"done": 3, "total": 10, "step": "reading_pages", "file_sha": sha, "file_pages_read": 3})
+    assert st["files"][sha]["pages_read"] == 3
+    assert "file_sha" not in st["progress"]
+    assert "file_pages_read" not in st["progress"]
+    assert st["progress"] == {"stage": "indexer", "done": 3, "total": 10, "step": "reading_pages"}
+
+    pic._save_ledger(tmp_path, {"sets": {"set_1": {"state": "stopped"}}, "files": {}})
+    with pytest.raises(pic.JobStopped):
+        saver({"done": 4, "total": 10, "step": "reading_pages", "file_sha": sha, "file_pages_read": 4})

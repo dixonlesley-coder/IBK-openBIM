@@ -189,4 +189,16 @@ assert.ok(localNotices()[0].read_at);
   assert.match(card.title,/add a card/i); assert.match(card.message,/read free/);
   assert.doesNotMatch(`${card.title} ${card.message}`,/could not|failed|error/i);
 }
+{ // extracting_schedules and reading_doors also advance overall smoothly within their spans
+  const base = { state: 'indexing', pages_total: 20, pages_total_known: true, pages_read: 0, files: [] };
+  const s1 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'reading_pages', done: 5, total: 20 } });
+  const s2 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'ai_vision_indexing', done: 4, total: 8 } });
+  const s3 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'extracting_schedules', done: 10, total: 20 } });
+  const s4 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'reading_doors', done: 10, total: 20 } });
+  const s5 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'building_record', done: 0, total: 1 } });
+  const s6 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'done', done: 1, total: 1 } });
+
+  assert.ok(s1.overall > 4 && s1.overall < s2.overall && s2.overall < s3.overall && s3.overall > 78 && s3.overall < s4.overall && s4.overall > 86 && s4.overall < s5.overall && s5.overall <= s6.overall);
+  assert.equal(s6.finishing, true);
+}
 console.log('Plan index presentation: page, table, readiness, unknown-total and failure checks passed');

@@ -2650,6 +2650,8 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
         # what the drawing held, for the audit trail: its layouts (one page
         # each, in tab order) and how much text came through as live text
         "cad": {"layouts": [str(sh.get("layout", "")) for sh in sheets],
+                "sheet_nos": [str(sh.get("sheet_no", "")) for sh in sheets],
+                "sheet_titles": [str(sh.get("sheet_title", "")) for sh in sheets],
                 "split_mode": report.get("split_mode") or "paper_space",
                 "text_lines": sum(int(sh.get("text_lines") or 0) for sh in sheets),
                 "pictures_not_drawn": sum(int(sh.get("pictures") or 0) for sh in sheets)},

@@ -40,6 +40,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import zlib
@@ -746,6 +747,7 @@ def _emit_sheet_page(
     split_mode: str = "paper_space",
     skipped: list[str] | None = None,
     pictures: int = 0,
+    index_titles: dict[str, str] | None = None,
 ) -> tuple[tuple[float, float, bytes, str, list[str]], dict, dict, dict] | None:
     import cad_sheets
 
@@ -770,6 +772,23 @@ def _emit_sheet_page(
             rec_lines, rec_fills, texts, ox, oy, mx, my
         )
 
+    if isinstance(index_titles, dict):
+        parsed_idx = cad_sheets.extract_drawing_index_from_cad_texts(texts, (ox, oy, mx, my))
+        for k_no, k_title in parsed_idx.items():
+            index_titles.setdefault(k_no, k_title)
+
+    if not sheet_no or not sheet_title:
+        auto_no, auto_title = cad_sheets.extract_layout_title(doc, lay, (ox, oy, mx, my), texts)
+        if not sheet_no and auto_no:
+            sheet_no = auto_no
+        if not sheet_title and auto_title:
+            sheet_title = auto_title
+
+    if sheet_no and not sheet_title and isinstance(index_titles, dict):
+        norm_no = re.sub(r"[\s\-_]", "", sheet_no.upper())
+        if index_titles.get(norm_no):
+            sheet_title = index_titles[norm_no]
+
     span = max(mx - ox, my - oy, 1e-9)
     if lay.name == "Model":
         k = MODEL_SHEET_IN * 72 / span
@@ -788,6 +807,8 @@ def _emit_sheet_page(
     dump_entry = {"layout": page_label, "texts": [t["text"] for t in texts]}
     rep_entry = {
         "layout": page_label,
+        "sheet_no": sheet_no,
+        "sheet_title": sheet_title,
         "text_lines": len(texts),
         "line_paths": len(rec_lines),
         "fills": len(rec_fills),
@@ -874,6 +895,7 @@ def convert(
     unwrap_degenerate_mtext(doc)
     plain_of = plain_lookup(doc)
     pages, report, dumped, meta_sheets = [], [], [], []
+    cad_index_titles: dict[str, str] = {}
     layers: list[str] = []   # every layer drawn on any sheet, in the order the drawing first draws them
 
     def layer_tag(name: str) -> bytes:
@@ -991,6 +1013,7 @@ def convert(
                         split_mode=split_mode,
                         skipped=rec.skipped,
                         pictures=rec.pictures,
+                        index_titles=cad_index_titles,
                     )
                     if emitted is not None:
                         _record_emitted(*emitted, total_est=total_frames)
@@ -1009,11 +1032,41 @@ def convert(
             split_mode=split_mode,
             skipped=rec.skipped,
             pictures=rec.pictures,
+            index_titles=cad_index_titles,
         )
         if emitted is None:
             report.append({"layout": lay.name, "empty": True})
             continue
         _record_emitted(*emitted, total_est=max(1, layout_total))
+
+    if cad_index_titles:
+        for rep_row in report:
+            if not isinstance(rep_row, dict) or rep_row.get("empty") or rep_row.get("error"):
+                continue
+            rno = str(rep_row.get("sheet_no") or "").strip()
+            rtitle = str(rep_row.get("sheet_title") or "").strip()
+            if rno and not rtitle:
+                filled = cad_index_titles.get(re.sub(r"[\s\-_]", "", rno.upper()))
+                if filled:
+                    rep_row["sheet_title"] = filled
+        for me_row in meta_sheets:
+            if not isinstance(me_row, dict):
+                continue
+            rno = str(me_row.get("sheet_no") or "").strip()
+            rtitle = str(me_row.get("sheet_title") or "").strip()
+            if rno and not rtitle:
+                filled = cad_index_titles.get(re.sub(r"[\s\-_]", "", rno.upper()))
+                if filled:
+                    me_row["sheet_title"] = filled
+        for ps_row in progress_state.get("sheets") or []:
+            if not isinstance(ps_row, dict):
+                continue
+            rno = str(ps_row.get("sheet_no") or "").strip()
+            rtitle = str(ps_row.get("sheet_title") or "").strip()
+            if rno and not rtitle:
+                filled = cad_index_titles.get(re.sub(r"[\s\-_]", "", rno.upper()))
+                if filled:
+                    ps_row["sheet_title"] = filled
 
     if not pages:
         raise ValueError("the drawing has nothing to draw on any layout or in model space")

@@ -96,7 +96,9 @@ assert.equal(dwgJob.stages.find((s) => s.id === "converting_dwg").state, "done")
 assert.equal(dwgJob.stages.find((s) => s.id === "rendering_sheets").state, "now");
 assert.equal(dwgJob.stages.find((s) => s.id === "saving").state, "todo");
 assert.equal(dwgJob.liveSheets.length, 2);
+assert.equal(dwgJob.liveSheets[0].indexing_pending, true);
 assert.equal(dwgJob.liveSheets[1].previewIndex, 1);
+assert.equal(dwgJob.liveSheets[1].indexing_pending, true);
 assert.equal(dwgJob.liveSheets[1].file, "260803 SEB_DED_STR_R3.dwg");
 
 const dxfJob = view.activeJobs[1];
@@ -138,6 +140,33 @@ assert.equal(merged[2].sheet_no, "S-101");
 assert.equal(merged[2].named_from_file, false);
 assert.equal(merged[3].sheet_no, "S-102");
 
+const mergedBilingual = mergeLiveSheets(
+  [],
+  [
+    {
+      name: "Mezzanine.pdf",
+      pages: 3,
+      kind: "plan",
+      cad: {
+        layouts: ["p23", "p24", "P24"],
+        sheet_nos: ["STR-01-14", "", ""],
+        sheet_titles: ["DENAH BALOK LT. MEZZANINE", "", ""],
+      },
+    },
+  ],
+  { files: [{ name: "Mezzanine.pdf", pages: 3, pages_read: 0, indexed: false }] }
+);
+assert.equal(mergedBilingual.length, 3);
+assert.equal(mergedBilingual[0].sheet_no, "STR-01-14");
+assert.equal(mergedBilingual[0].title, "DENAH BALOK LT. MEZZANINE");
+assert.equal(mergedBilingual[0].named_from_file, false);
+assert.equal(mergedBilingual[1].sheet_no, "");
+assert.equal(mergedBilingual[1].title, "Mezzanine p.2");
+assert.equal(mergedBilingual[1].named_from_file, true);
+assert.equal(mergedBilingual[2].sheet_no, "P24");
+assert.equal(mergedBilingual[2].title, "P24");
+assert.equal(mergedBilingual[2].named_from_file, false);
+
 // 4. Static wiring verification across frontend modules
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
@@ -174,6 +203,7 @@ assert.ok(panelSrc.includes("onPreviewLiveSheets"));
 const modalSrc = read("frontend/src/components/SheetPreviewModal.jsx");
 assert.ok(modalSrc.includes('data-testid="sheet-preview-modal"'));
 assert.ok(modalSrc.includes("Open on canvas"));
+assert.ok(modalSrc.includes("sheet.sheet_title"));
 assert.ok(modalSrc.includes("buildSheetPreviewUrl"), "SheetPreviewModal should use buildSheetPreviewUrl");
 assert.ok(!modalSrc.includes("transform: `scale("), "SheetPreviewModal should size layout width/height instead of CSS transform scale");
 

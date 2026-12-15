@@ -97,6 +97,7 @@ export function buildUploadProgressView({ uploading = false, uploadProg = null, 
           ...s,
           file: String(job.filename || ""),
           previewIndex: idx,
+          indexing_pending: true,
         })),
       });
     } else if (job.state === "failed" || job.state === "cancelled") {
@@ -131,16 +132,24 @@ export function mergeLiveSheets(indexedSheets, docs = [], planIndex = null) {
     if (pageCount <= 0) continue;
     const stem = String(d.name || "").replace(/\.[^.]+$/, "");
     const layouts = Array.isArray(d.cad?.layouts) ? d.cad.layouts : [];
+    const sheetNos = Array.isArray(d.cad?.sheet_nos) ? d.cad.sheet_nos : [];
+    const sheetTitles = Array.isArray(d.cad?.sheet_titles) ? d.cad.sheet_titles : [];
+    const isGenericLayout = (h) =>
+      !h || /^(?:model|layout\s*\d+|sheet[-\s]*\d+)$/i.test(h) || /^p\.?\d+$/.test(h);
     for (let p = 1; p <= pageCount; p++) {
+      const cadNo = String(sheetNos[p - 1] || "").trim();
+      const cadTitle = String(sheetTitles[p - 1] || "").trim();
       const hint = String(layouts[p - 1] || "").trim();
-      const useHint = Boolean(hint && hint !== "Model" && hint !== d.name);
+      const useHint = Boolean(hint && !isGenericLayout(hint) && hint !== d.name);
+      const sheetNo = cadNo || (useHint ? hint : "");
+      const title = cadTitle || (useHint ? hint : `${stem} p.${p}`);
       extra.push({
         sheet_id: `${d.name}#${p}`,
         file: d.name,
         page: p,
-        sheet_no: useHint ? hint : "",
-        title: useHint ? hint : `${stem} p.${p}`,
-        named_from_file: !useHint,
+        sheet_no: sheetNo,
+        title,
+        named_from_file: !(cadNo || cadTitle || useHint),
         indexing_pending: true,
         has_text: true,
         scale: null,

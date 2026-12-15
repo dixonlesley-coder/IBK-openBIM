@@ -8,6 +8,7 @@ import pdf_fixtures as fitz
 import pytest
 
 import ai_features
+import finish_plan
 import local_plan_indexer as lpi
 from project_record import classify
 from reading import sheet_set, text_tables
@@ -531,5 +532,374 @@ def test_legend_index_handles_legacy_entries_missing_kind_and_sheet_id(tmp_path)
     matched = legend_index.for_sheet(pdir, "plan.pdf#1")
     assert len(matched) == 1
     assert matched[0]["code"] == "K1"
+
+
+def _build_bilingual_indonesian_structural_pdf(path: Path) -> Path:
+    """Create a 3-page fictional Indonesian structural PDF with bilingual title block and corner properties table."""
+    doc = fitz.open()
+    pages_spec = [
+        ("STR-01-14", "DENAH BALOK LT. MEZZANINE"),
+        ("STR-01-15", "DENAH KOLOM LT. 1"),
+        ("STR-01-16", "POTONGAN A-A"),
+    ]
+    for sno, title in pages_spec:
+        p = doc.new_page(width=1190, height=842)
+        p.draw_rect((20, 20, 1170, 822), width=1.0)
+        # Right-hand title block + top-right properties box
+        p.draw_rect((980, 20, 1170, 822), width=0.8)
+        p.insert_text((1020, 48), "LIST OF PROPERTIES", fontsize=8)
+        p.insert_text((1000, 66), "NO.  TYPE  SIZE  STRUKTUR", fontsize=7)
+        p.insert_text((1000, 84), "1    BU3-1 300x700mm BEAM", fontsize=7)
+        p.insert_text((1020, 340), "SEKOLAH CONTOH", fontsize=9)
+        p.insert_text((1020, 400), "STUDIO DESAIN CONTOH", fontsize=9)
+        p.insert_text((1015, 658), "JUDUL GAMBAR : Drawing Title", fontsize=7)
+        p.insert_text((1025, 686), title, fontsize=9)
+        p.insert_text((1015, 718), "SKALA : Scale", fontsize=7)
+        p.insert_text((1030, 732), "1:150", fontsize=9)
+        p.insert_text((1015, 782), "NO.PROYEK   NO. GAMBAR   REVISI", fontsize=6.5)
+        p.insert_text((1015, 792), "Project     Drawing Code Revision", fontsize=6.5)
+        p.insert_text((1075, 808), sno, fontsize=10)
+
+        # Main centered view title under the drawing
+        p.insert_text((440, 704), title, fontsize=12)
+        p.insert_text((440, 718), "SKALA 1 : 150", fontsize=8)
+    doc.save(path)
+    return path
+
+
+def test_ai_vision_title_preferred_over_local_heuristics(tmp_path, monkeypatch):
+    """AI Vision sheet_title wins over local title-block or schedule-title heuristics."""
+    project_dir = tmp_path / "proj_vision_pref"
+    (project_dir / "source").mkdir(parents=True)
+    doc = fitz.open()
+
+    # Page 1: bilingual title block (local extraction would never override Vision)
+    p1 = doc.new_page(width=1190, height=842)
+    p1.insert_text((1015, 658), "JUDUL GAMBAR : Drawing Title", fontsize=7)
+    p1.insert_text((1025, 686), "DENAH BALOK LT. MEZZANINE", fontsize=9)
+    p1.insert_text((1015, 782), "NO. GAMBAR", fontsize=7)
+    p1.insert_text((1015, 792), "Drawing Code", fontsize=7)
+    p1.insert_text((1075, 808), "STR-01-14", fontsize=10)
+
+    # Page 2: local heuristic finds a generic/different heading, while AI Vision returns the true sheet title
+    p2 = doc.new_page(width=1190, height=842)
+    p2.insert_text((1015, 658), "SHEET TITLE: DETAIL SAMBUNGAN", fontsize=9)
+    p2.insert_text((1075, 808), "STR-01-15", fontsize=10)
+
+    pdf_path = project_dir / "source" / "struktur_vis.pdf"
+    doc.save(pdf_path)
+    sha = _sha256(pdf_path)
+
+    replies = {
+        1: {"sheet_no": "STR-01-14", "sheet_title": "DENAH BALOK LT. MEZZANINE", "scale": "1:150", "tables": [], "rooms": [], "legends": []},
+        2: {"sheet_no": "STR-01-15", "sheet_title": "DENAH KOLOM LT. 1", "scale": "1:100", "tables": [], "rooms": [], "legends": []},
+    }
+    orig_render = lpi.pdfdoc.render_png
+
+    def tagged_render(path, page=1, *, scale=1):
+        return orig_render(path, page=page, scale=scale) + f":PAGE={page}".encode()
+
+    def fake_vision_json(feature, image_bytes, mime_type, prompt, **kwargs):
+        pno = int(image_bytes.rsplit(b":PAGE=", 1)[-1].decode())
+        return replies[pno]
+
+    monkeypatch.delenv(lpi.VISION_INDEX_ENV, raising=False)
+    monkeypatch.setattr(lpi.pdfdoc, "render_png", tagged_render)
+    monkeypatch.setattr(ai_features, "vision_available", lambda: True)
+    monkeypatch.setattr(ai_features, "vision_json", fake_vision_json)
+
+    res = lpi.index_drawings_locally("proj_vision_pref", project_dir, [{"name": "struktur_vis.pdf", "sha256": sha}])
+    sidx = res["drawings"]["sheet_index"][sha]
+    assert sidx[0]["sheet_no"] == "STR-01-14"
+    assert sidx[0]["title"] == "DENAH BALOK LT. MEZZANINE"
+    assert sidx[0]["read_by"] == "ai_vision"
+    assert sidx[1]["sheet_no"] == "STR-01-15"
+    assert sidx[1]["title"] == "DENAH KOLOM LT. 1"
+    assert res["record"]["entities"]["sheet:struktur_vis.pdf#2"]["facts"]["resolved"]["title"] == "DENAH KOLOM LT. 1"
+
+
+def test_offline_fallback_reads_bilingual_judul_gambar_and_str_sheet_number(tmp_path, monkeypatch):
+    """Offline fallback (OTP_VISION_INDEX=0) extracts STR-xx-xx numbers and Indonesian DENAH/POTONGAN titles."""
+    project_dir = tmp_path / "proj_offline_id"
+    (project_dir / "source").mkdir(parents=True)
+    pdf_path = _build_bilingual_indonesian_structural_pdf(project_dir / "source" / "struktur_offline.pdf")
+    sha = _sha256(pdf_path)
+
+    monkeypatch.setenv(lpi.VISION_INDEX_ENV, "0")
+    res = lpi.index_drawings_locally("proj_offline_id", project_dir, [{"name": "struktur_offline.pdf", "sha256": sha}])
+
+    sidx = res["drawings"]["sheet_index"][sha]
+    assert [(r["sheet_no"], r["title"]) for r in sidx] == [
+        ("STR-01-14", "DENAH BALOK LT. MEZZANINE"),
+        ("STR-01-15", "DENAH KOLOM LT. 1"),
+        ("STR-01-16", "POTONGAN A-A"),
+    ]
+    assert all(r["title"] not in ("Drawing Title", "LIST OF PROPERTIES") for r in sidx)
+
+    rec = res["record"]
+    sh1_resolved = rec["entities"]["sheet:struktur_offline.pdf"]["facts"]["resolved"]
+    assert sh1_resolved["number"] == "STR-01-14"
+    assert sh1_resolved["title"] == "DENAH BALOK LT. MEZZANINE"
+    assert sh1_resolved["discipline"] == "structural"
+    assert sh1_resolved["sheet_type"] == "plans"
+    assert sh1_resolved["levels"] == ["MEZZ"]
+
+    assert finish_plan.view_titles(
+        [["DENAH BALOK LT. MEZZANINE", [], -1], ["DENAH", [], -1], ["DENAH CATATAN UMUM", [], -1]]
+    ) == ["DENAH BALOK LT. MEZZANINE"]
+
+    # Unit checks on bilingual label variants, missing title-block labels, and split tokens / placeholders
+    assert lpi._extract_sheet_title(
+        "STR-01-14",
+        {"lines": []},
+        [
+            {"text": "JUDUL GAMBAR / Drawing Title", "bbox": [0.85, 0.78, 0.94, 0.79]},
+            {"text": "DENAH BALOK LT. MEZZANINE", "bbox": [0.86, 0.81, 0.96, 0.82]},
+        ],
+        {},
+        [],
+    ) == "DENAH BALOK LT. MEZZANINE"
+
+    assert lpi._extract_sheet_title(
+        "STR-01-14",
+        {"lines": []},
+        [
+            {"text": "JUDUL GAMBAR", "bbox": [0.85, 0.77, 0.91, 0.78]},
+            {"text": "Drawing Title", "bbox": [0.85, 0.782, 0.91, 0.79]},
+            {"text": "DENAH BALOK LT. MEZZANINE", "bbox": [0.86, 0.81, 0.96, 0.82]},
+        ],
+        {},
+        [],
+    ) == "DENAH BALOK LT. MEZZANINE"
+
+    assert lpi._extract_sheet_title(
+        "STR-01-14",
+        {"lines": [[ "DENAH BALOK LT. MEZZANINE", [], 0 ]]},
+        [{"text": "DENAH BALOK LT. MEZZANINE", "bbox": [0.36, 0.83, 0.54, 0.842]}],
+        {},
+        [],
+    ) == "DENAH BALOK LT. MEZZANINE"
+
+    split_items = [
+        ["STR", 0.90, 0.95, 0.91, 0.96],
+        ["-", 0.91, 0.95, 0.915, 0.96],
+        ["01", 0.915, 0.95, 0.925, 0.96],
+        ["-", 0.925, 0.95, 0.93, 0.96],
+        ["14", 0.93, 0.95, 0.945, 0.96],
+    ]
+    split_lines = [{"text": "STR - 01 - 14", "bbox": [0.90, 0.95, 0.945, 0.96]}]
+    assert lpi._detect_sheet_number(None, split_items, split_lines)[0] == "STR-01-14"
+    assert lpi._detect_sheet_number("p23", split_items, split_lines)[0] == "STR-01-14"
+    assert lpi._detect_sheet_number("p.23", split_items, split_lines)[0] == "STR-01-14"
+    assert lpi._detect_sheet_number("P23", [], [])[0] == "P23"
+
+
+def _build_two_column_daftar_gambar_pdf(path: Path) -> Path:
+    """Create a 4-page fictional PDF with a two-column DAFTAR GAMBAR STRUKTUR sheet and SD-00-03a/b + STR-01-31 detail sheets."""
+    doc = fitz.open()
+
+    # Page 1: Two-column DAFTAR GAMBAR STRUKTUR + right-hand title block (whose own label must not create a phantom table).
+    p1 = doc.new_page(width=1190, height=842)
+    p1.insert_text((280, 72), "DAFTAR GAMBAR STRUKTUR", fontsize=12)
+    p1.insert_text((50, 110), "NOMOR LEMBAR", fontsize=9)
+    p1.insert_text((140, 110), "KODE GAMBAR", fontsize=9)
+    p1.insert_text((235, 110), "JUDUL GAMBAR", fontsize=9)
+    p1.insert_text((420, 110), "SKALA", fontsize=9)
+    p1.insert_text((500, 110), "NOMOR LEMBAR", fontsize=9)
+    p1.insert_text((590, 110), "KODE GAMBAR", fontsize=9)
+    p1.insert_text((685, 110), "JUDUL GAMBAR", fontsize=9)
+    p1.insert_text((860, 110), "SKALA", fontsize=9)
+
+    left_rows = [
+        ("01", "SD-00-00", "DAFTAR GAMBAR STRUKTUR", "N.T.S"),
+        ("02", "SD-00-03a", "STANDARD DETAIL 3A", "1:10, 1:20"),
+        ("03", "SD-00-03b", "STANDARD DETAIL 3B", "N.T.S"),
+        ("04", "SD-00-04", "DETAIL DINDING TANPA SKALA", ""),
+    ]
+    right_rows = [
+        ("31", "STR-01-31", "DENAH BALOK LANTAI 1", "1 : 100"),
+        ("32", "STR-01-32", "DENAH PELAT LANTAI 2", "1:150"),
+        ("33", "STR-01-33", "POTONGAN PORTAL A", "N.T.S"),
+    ]
+    for idx_r, (ord_no, code, title, scale_s) in enumerate(left_rows):
+        y = 140 + idx_r * 24
+        p1.insert_text((55, y), ord_no, fontsize=9)
+        p1.insert_text((140, y), code, fontsize=9)
+        p1.insert_text((235, y), title, fontsize=9)
+        if scale_s:
+            p1.insert_text((420, y), scale_s, fontsize=9)
+    for idx_r, (ord_no, code, title, scale_s) in enumerate(right_rows):
+        y = 140 + idx_r * 24
+        p1.insert_text((505, y), ord_no, fontsize=9)
+        p1.insert_text((590, y), code, fontsize=9)
+        p1.insert_text((685, y), title, fontsize=9)
+        p1.insert_text((860, y), scale_s, fontsize=9)
+
+    # Title block on far right (x >= 0.78*w)
+    p1.insert_text((965, 680), "JUDUL GAMBAR", fontsize=8)
+    p1.insert_text((965, 700), "DAFTAR GAMBAR STRUKTUR", fontsize=9)
+    p1.insert_text((965, 745), "NO. GAMBAR", fontsize=8)
+    p1.insert_text((965, 770), "SD-00-00", fontsize=11)
+
+    # Page 2: Lowercase suffix SD-00-03b + bogus viewport callout "S1" + typo heuristic candidate
+    p2 = doc.new_page(width=1190, height=842)
+    p2.insert_text((220, 260), "S1", fontsize=10)
+    p2.insert_text((240, 320), "A-32", fontsize=10)
+    p2.insert_text((965, 690), "STANDART DETAIL 3B", fontsize=10)
+    p2.insert_text((965, 745), "NO. GAMBAR", fontsize=8)
+    p2.insert_text((965, 770), "SD-00-03b", fontsize=11)
+
+    # Page 3: Right-panel sheet STR-01-31 with no printed scale (takes 1:100 fallback from index)
+    p3 = doc.new_page(width=1190, height=842)
+    p3.insert_text((965, 745), "NO. GAMBAR", fontsize=8)
+    p3.insert_text((965, 770), "STR-01-31", fontsize=11)
+
+    # Page 4: Lowercase suffix SD-00-03a
+    p4 = doc.new_page(width=1190, height=842)
+    p4.insert_text((965, 745), "KODE GAMBAR", fontsize=8)
+    p4.insert_text((965, 770), "SD-00-03a", fontsize=11)
+
+    doc.save(path)
+    return path
+
+
+def test_two_column_daftar_gambar_and_lowercase_sheet_nos(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv(lpi.VISION_INDEX_ENV, "0")
+    import os_reading
+    from project_record import inventory
+
+    project_dir = tmp_path / "p_idx"
+    (project_dir / "source").mkdir(parents=True)
+    pdf_path = _build_two_column_daftar_gambar_pdf(project_dir / "source" / "struct_set.pdf")
+    sha = _sha256(pdf_path)
+
+    # Simulate os_reading picking viewport rebar/detail callouts "S1" and "A-32" instead of title-block SD-00-03b/STR-01-31.
+    monkeypatch.setattr(
+        os_reading,
+        "run",
+        lambda *_a, **_kw: {
+            "pages": [
+                {"file": "struct_set.pdf", "page": 2, "sheet_number": "S1", "spans": [], "width_px": 1190, "height_px": 842},
+                {"file": "struct_set.pdf", "page": 3, "sheet_number": "A-32", "spans": [], "width_px": 1190, "height_px": 842},
+            ],
+            "graph": {"tables": [], "rooms": [], "sheets": []},
+        },
+    )
+
+    res = lpi.index_drawings_locally("p_idx", project_dir, [{"name": "struct_set.pdf", "sha256": sha}])
+    sidx = res["drawings"]["sheet_index"][sha]
+    by_page = {r["page"]: r for r in sidx}
+
+    assert by_page[1]["sheet_no"] == "SD-00-00"
+    assert by_page[1]["title"] == "DAFTAR GAMBAR STRUKTUR"
+    assert by_page[2]["sheet_no"] == "SD-00-03B"
+    assert by_page[2]["title"] == "STANDARD DETAIL 3B"
+    assert by_page[3]["sheet_no"] == "STR-01-31"
+    assert by_page[3]["title"] == "DENAH BALOK LANTAI 1"
+    assert by_page[4]["sheet_no"] == "SD-00-03A"
+    assert by_page[4]["title"] == "STANDARD DETAIL 3A"
+
+    # Right-panel index scale fallback applied cleanly to page 3
+    p3_row = res["drawings"]["pages"][sha]["pages"][2]
+    assert (p3_row.get("scale") or {}).get("label") == "1:100"
+
+    # drawing_index in project record preserves both panels without trailing SKALA glued onto titles
+    idx_entries = {e["number"]: e for e in res["record"]["parts"]["plans"]["inventory"]["index"]["entries"]}
+    assert idx_entries["SD-00-03B"]["title"] == "STANDARD DETAIL 3B"
+    assert idx_entries["SD-00-04"]["title"] == "DETAIL DINDING"
+    assert idx_entries["STR-01-31"]["title"] == "DENAH BALOK LANTAI 1"
+    assert idx_entries["STR-01-33"]["title"] == "POTONGAN PORTAL A"
+    assert len(res["drawings"]["graph"]["graph"]["tables"]) == 1
+
+    # inventory.read_index also sees merged drawing_index_entries directly
+    pages_map = {f"struct_set.pdf#{p['page']}": p for p in res["drawings"]["pages"][sha]["pages"]}
+    inv_entries = inventory.read_index(
+        pages_map,
+        {"drawing_index_entries": res["record"]["parts"]["plans"]["inventory"]["index"]["entries"]},
+    )
+    inv_nums = {e["number"]: e for e in inv_entries}
+    assert inv_nums["STR-01-32"]["title"] == "DENAH PELAT LANTAI 2"
+
+
+def test_off_title_block_os_sheet_number_and_vision_multipanel_table():
+    items = [
+        ["S1", 0.22, 0.28, 0.25, 0.31],
+        ["SD-00-03b", 0.84, 0.88, 0.94, 0.91],
+    ]
+    line_dicts = [
+        {"text": "S1", "bbox": [0.22, 0.28, 0.25, 0.31]},
+        {"text": "SD-00-03b", "bbox": [0.84, 0.88, 0.94, 0.91]},
+    ]
+    sno, sbox = lpi._detect_sheet_number("S1", items, line_dicts)
+    assert sno == "SD-00-03B"
+    assert lpi._in_title_block_box(sbox)
+
+    assert lpi._is_valid_sheet_no_token("SD-00-03b") is True
+    assert lpi._is_valid_sheet_no_token("S10m") is False
+
+    vt = {
+        "title": "DAFTAR GAMBAR STRUKTUR",
+        "kind": "drawing_index",
+        "headers": ["NOMOR LEMBAR", "KODE GAMBAR", "NAMA GAMBAR", "NOMOR LEMBAR", "KODE GAMBAR", "NAMA GAMBAR"],
+        "rows": [
+            ["01", "SD-00-03b", "STANDARD DETAIL 3B", "31", "STR-01-31", "DENAH BALOK LANTAI 1"],
+        ],
+    }
+    gt = lpi._vision_table_to_graph_table(vt, "struct_set.pdf#1", [], 1190.0, 842.0, {})
+    assert gt is not None
+    assert gt["schedule_type"] == "drawing-index"
+    keys = {r["key"]: r["cells"]["NAMA GAMBAR"]["text"] for r in gt["rows"]}
+    assert keys == {
+        "SD-00-03B": "STANDARD DETAIL 3B",
+        "STR-01-31": "DENAH BALOK LANTAI 1",
+    }
+
+
+def test_local_indexer_progress_events_and_stop_abort(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv(lpi.VISION_INDEX_ENV, "0")
+    import plan_indexer_client as pic
+
+    project_dir = tmp_path / "p_prog"
+    (project_dir / "source").mkdir(parents=True)
+    doc = fitz.open()
+    for n in (1, 2):
+        pg = doc.new_page(width=800, height=600)
+        pg.insert_text((700, 560), f"A-10{n}", fontsize=10)
+    pdf_path = project_dir / "source" / "fictional_set.pdf"
+    doc.save(pdf_path)
+    sha = _sha256(pdf_path)
+
+    events: list[dict] = []
+    lpi.index_drawings_locally(
+        "p_prog",
+        project_dir,
+        [{"name": "fictional_set.pdf", "sha256": sha}],
+        on_progress=events.append,
+    )
+    steps = [e["step"] for e in events]
+    assert "reading_pages" in steps
+    assert "extracting_schedules" in steps
+    assert "reading_doors" in steps
+    assert "building_record" in steps
+    assert steps[-1] == "done"
+
+    page_ev = [e for e in events if e["step"] == "reading_pages" and e.get("done") == 2]
+    assert page_ev
+    assert page_ev[-1]["pages_total"] == 2
+    assert page_ev[-1]["pages_read"] == 2
+    assert page_ev[-1]["file_sha"] == sha
+    assert page_ev[-1]["file_pages_read"] == 2
+
+    def stop_on_first_page(ev: dict) -> None:
+        if ev.get("step") == "reading_pages" and ev.get("done", 0) >= 1:
+            raise pic.JobStopped("Indexing stopped")
+
+    with pytest.raises(pic.JobStopped):
+        lpi.index_drawings_locally(
+            "p_stop",
+            project_dir,
+            [{"name": "fictional_set.pdf", "sha256": sha}],
+            on_progress=stop_on_first_page,
+        )
 
 

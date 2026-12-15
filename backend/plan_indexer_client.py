@@ -497,7 +497,7 @@ def _local_job(project_id, project_dir, live, led, key, graph_path, index_versio
         project_id,
         project_dir,
         live,
-        on_progress=_progress_saver(project_dir, context),
+        on_progress=_progress_saver(project_dir, context, stop_key=key),
     )
     if (_read_ledger(project_dir).get("sets", {}).get(key) or {}).get("state") == "stopped":
         return None
@@ -517,17 +517,36 @@ def _local_job(project_id, project_dir, live, led, key, graph_path, index_versio
     return graph
 
 
-def _progress_saver(project_dir: Path, context: dict | None):
+def _progress_saver(project_dir: Path, context: dict | None, *, stop_key: str | None = None):
     st = (context or {}).get("st")
     if not isinstance(st, dict):
         return None
+    pdir = Path(project_dir)
 
     def save(prog: dict) -> None:
-        if st.get("progress") == {"stage": "indexer", **prog}:
+        if stop_key and ((_read_ledger(pdir).get("sets") or {}).get(stop_key) or {}).get("state") == "stopped":
+            raise JobStopped(STOPPED_MESSAGE)
+        raw = dict(prog or {})
+        file_sha = str(raw.pop("file_sha", "") or "").strip()
+        file_pages_read = raw.pop("file_pages_read", None)
+        next_prog = {"stage": "indexer", **raw}
+        changed = next_prog != st.get("progress")
+        if file_sha and file_pages_read is not None:
+            try:
+                cnt = max(0, int(file_pages_read))
+            except (TypeError, ValueError):
+                cnt = None
+            if cnt is not None:
+                fentry = st.setdefault("files", {}).setdefault(file_sha, {})
+                prev = int(fentry.get("pages_read") or 0)
+                if cnt > prev:
+                    fentry["pages_read"] = cnt
+                    changed = True
+        if not changed:
             return
-        st["progress"] = {"stage": "indexer", **prog}
+        st["progress"] = next_prog
         import plan_index
-        plan_index._save_state(Path(project_dir), st)
+        plan_index._save_state(pdir, st)
     return save
 
 

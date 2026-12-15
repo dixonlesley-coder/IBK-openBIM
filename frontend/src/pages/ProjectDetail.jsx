@@ -1679,7 +1679,7 @@ export default function ProjectDetail() {
         style={{ height: active === "documents" && !notices.length ? 0 : 49, boxSizing: "border-box", flexShrink: 0 }}>
         {notices.length > 0 && <StatusSlot notices={notices} />}
         {docs.length > 0 && <div className="pw-progress" hidden={active === "documents" || notices.length > 0} style={{ padding: 0, border: 0, flex: 1, minWidth: 0 }}>
-          <PlanIndexProgress index={planIndex} projectId={id} projectName={project.name} quietWhenReady compact
+          <PlanIndexProgress index={planIndex} projectId={id} projectName={project.name} quietWhenReady compact surface="light"
             hidden={active === "documents"} quietToast={active === "documents"}
             onOpen={() => nav(`/projects/${id}/canvas`)} onReview={() => go("documents")} /></div>}
       </div>

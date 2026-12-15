@@ -33,10 +33,15 @@ NOT_ARCH = re.compile(r"\b(?:PLUMBING|SANITARY|MECHANICAL|HVAC|DUCT|ELECTRICAL|L
                       r"LANDSCAPE|KEY|ENGINE|TELECOM|TECHNOLOGY|DATA|SECURITY|AUDIO|SIGNAGE)\b", re.I)
 NORTH_LABEL = re.compile(r"^\s*(?:TRUE|PLAN)\s+(?:PLAN|NORTH)\b|\bNORTH\s*$")   # north-arrow labels ("TRUE PLAN", "PLAN NORTH")
 MEP_SHEET = re.compile(r"^(?:P|M|E|EL|EP|FP|FA|T|S|C|L|PME|MP|MEP)[-.]?\d", re.I)
-TITLE_LINE = re.compile(r"^\s*(?:[A-Z]?\d{1,2}\s+)?([A-Z][A-Z0-9 &/\-(),'#]*\bPLANS?\b[A-Z0-9 &/\-(),'#]*)$")
+TITLE_LINE = re.compile(
+    r"^\s*(?:[A-Z]?\d{1,2}\s+)?((?:[A-Z][A-Z0-9 &/\-.,()'#]*\b(?:PLANS?|DENAH)\b|\bDENAH\s+[A-Z0-9])[A-Z0-9 &/\-.,()'#]*)$"
+)
 SHEET_NO_LEAD = re.compile(r"^\s*[A-Z]{1,3}-?\d+[.\-]\d")   # "A1.1 FINISH FLOOR PLAN": a drawing list, not a view title
 COVER_TITLES = 6        # a page printing more plan titles than this is a drawing list / cover sheet
-NOT_TITLE = re.compile(r"\b(?:NOTES?|LEGEND|SCHEDULE|SEE|REFER|FOR|TO|OF|WITH|ARE|IS|ALL|PROVIDE|VERIFY)\b", re.I)
+NOT_TITLE = re.compile(
+    r"\b(?:NOTES?|CATATAN|LEGEND|LEGENDA|SCHEDULE|DAFTAR|SEE|REFER|FOR|TO|OF|WITH|ARE|IS|ALL|PROVIDE|VERIFY)\b",
+    re.I,
+)
 _ORD = {"FIRST": "1", "SECOND": "2", "THIRD": "3", "FOURTH": "4", "FIFTH": "5", "GROUND": "G", "BASEMENT": "B"}
 LEVEL = re.compile(r"\b(?:(BUILDING|BLDG\.?|LEVEL|LVL\.?|AREA|WING|ZONE)\s+([A-Z0-9]{1,3})\b|"
                    r"\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|GROUND|BASEMENT|[1-9](?:ST|ND|RD|TH))\s+(?:FLOOR|LEVEL)\b)", re.I)
@@ -60,7 +65,7 @@ def view_titles(lines) -> list[str]:
         else:
             text = str(ln or "")
         text = " ".join(text.split()).upper()
-        if SHEET_NO_LEAD.match(text) or "KEY PLAN" in text or NORTH_LABEL.search(text):
+        if not text or text.endswith(".") or SHEET_NO_LEAD.match(text) or "KEY PLAN" in text or NORTH_LABEL.search(text):
             continue
         m = TITLE_LINE.match(text)
         if not m or len(text.split()) > 9 or NOT_TITLE.search(m.group(1)):

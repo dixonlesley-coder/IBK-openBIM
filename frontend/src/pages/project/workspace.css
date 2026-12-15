@@ -137,7 +137,7 @@ a.src-thumb:focus-visible { outline: none; box-shadow: var(--set-focus-ring); }
 .pw-notices.is-folded { padding-block: 0; border-bottom: 0; overflow: hidden; }
 .pw-progress { padding: 0 var(--pw-gutter); border-bottom: 1px solid var(--set-rule); }
 .pw-progress:empty { display: none; }
-.pw-progress :is(span, p, b, small, strong) { color: var(--ink-soft); font-size: 13px; }
+.pw-progress :is(span:not([role="progressbar"]):not(.ot-readprog-pct), p, b, small, strong) { color: var(--ink-soft); font-size: 13px; }
 /* the workspace band has the room: the whole line (stage, count, time left), never cut at the canvas status bar's 320 px */
 .pw-progress .ot-readprog.is-compact button > span { max-width: min(640px, 70vw) !important; }
 

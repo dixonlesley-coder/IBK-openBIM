@@ -56,7 +56,7 @@ export function IndexActions({ pid, status, onIndex, dark = false }) {
   );
 }
 
-export default function PlanIndexProgress({ index: given, compact = false, onOpen, onReview, projectId = null, projectName = "", quietWhenReady = false, hidden = false, quietToast = false }) {
+export default function PlanIndexProgress({ index: given, compact = false, surface = "dark", onOpen, onReview, projectId = null, projectName = "", quietWhenReady = false, hidden = false, quietToast = false }) {
   const params = useParams();
   const pid = projectId || params.id || null;
   // what Stop indexing / Index again answered, until the parent's next poll brings a newer summary
@@ -79,24 +79,33 @@ export default function PlanIndexProgress({ index: given, compact = false, onOpe
   const live = status.busy ? `${words}${left ? `, ${left}` : ""}` : status.title;
 
   if (compact) {
-    // Compact sits in the dark canvas status bar.
-    const color = status.warning ? "var(--status-danger, #FF9E8A)"
-      : tone === "warn" ? "var(--status-warn, #F5C542)" : status.ready ? "#9AF0C0" : "var(--status-acc, #73AEFF)";
+    const isLight = surface === "light";
+    const color = isLight
+      ? (status.warning ? "var(--c-danger, #C62828)"
+        : tone === "warn" ? "var(--c-warning, #B45309)" : status.ready ? "var(--c-positive, #0F766E)" : "var(--cobalt, #1D4ED8)")
+      : (status.warning ? "var(--status-danger, #FF9E8A)"
+        : tone === "warn" ? "var(--status-warn, #F5C542)" : status.ready ? "#9AF0C0" : "var(--status-acc, #73AEFF)");
+    const labelColor = isLight ? "var(--ink, #141B24)" : color;
+    const trackBg = isLight ? "#DCE3EC" : "rgba(232, 238, 248, .28)";
+    const displayPct = status.overall == null ? null : Math.max(status.busy ? 6 : 0, Math.min(100, status.overall));
     return (
-      <div data-index-progress data-phase={index.progress?.stage || index.state} className="ot-readprog is-compact" style={{ marginLeft: 12 }}>
+      <div data-index-progress data-phase={index.progress?.stage || index.state} className={`ot-readprog is-compact${isLight ? " is-light" : ""}`} style={{ marginLeft: isLight ? 0 : 12 }}>
         <button type="button" onClick={onOpen} disabled={!onOpen} title={`${status.title}. ${status.message}`}
-          style={{ border: 0, padding: 0, background: "transparent", color, font: "inherit", cursor: onOpen ? "pointer" : "default", textAlign: "left", minWidth: 0 }}>
+          style={{ border: 0, padding: 0, background: "transparent", color: labelColor, font: "inherit", fontWeight: isLight ? 600 : undefined, cursor: onOpen ? "pointer" : "default", textAlign: "left", minWidth: 0 }}>
           <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 420 }}>
             {status.busy ? `${words}${left ? ` · ${left}` : ""}` : status.title}
           </span>
         </button>
         <span role="progressbar" aria-label={tx("Drawing reading progress")} aria-valuemin={0} aria-valuemax={100}
           aria-valuenow={status.overall ?? undefined} aria-valuetext={live}
-          style={{ width: 72, flexShrink: 0, height: 5, borderRadius: 3, background: "rgba(232,238,248,.22)", overflow: "hidden" }}>
+          style={{ width: isLight ? 180 : 120, flexShrink: 0, height: isLight ? 8 : 6, borderRadius: 999, background: trackBg, border: isLight ? "1px solid #C5D0DF" : "none", overflow: "hidden" }}>
           <span className={status.overall == null && status.busy ? "plan-index-pulse" : undefined}
-            style={{ display: "block", height: "100%", width: status.overall == null ? "35%" : `${status.overall}%`, background: color, transition: "width 120ms linear" }} />
+            style={{ display: "block", height: "100%", width: displayPct == null ? "35%" : `${displayPct}%`, background: color, borderRadius: 999, transition: "width 120ms linear" }} />
         </span>
-        <IndexActions pid={pid} status={status} onIndex={(r) => setAnswered(r)} dark />
+        {status.overall != null && status.busy && (
+          <span className="ot-readprog-pct">{status.overall}%</span>
+        )}
+        <IndexActions pid={pid} status={status} onIndex={(r) => setAnswered(r)} dark={!isLight} />
       </div>
     );
   }

@@ -192,7 +192,7 @@ export function planIndexStatus(index, labelOf) {
   if (indexerProgress) {
     const [lo, hi] = indexerStep.span;
     const p = index.progress || {};
-    const countable = p.step === "drawings" || p.step === "reading_pages" || p.step === "ai_vision_indexing";
+    const countable = p.step === "drawings" || p.step === "reading_pages" || p.step === "ai_vision_indexing" || p.step === "extracting_schedules" || p.step === "reading_doors";
     const frac = countable && p.total > 0 ? Math.max(0, Math.min(1, p.done / p.total)) : 0;
     overall = Math.round(lo + (hi - lo) * frac);
   } else if (busy && (known || stage !== "pages")) {
@@ -224,7 +224,8 @@ export function quietInBar(status, index) {
 export function progressWords(status) {
   if (!status?.busy) return "";
   if (status.finishing) return `${status.stageLabel} · finishing`;
-  return status.determinate ? tx("{{stageLabel}} · {{done}} of {{total}} {{unit}}", { stageLabel: status.stageLabel, done: status.done, total: status.total, unit: status.unit }) : status.stageLabel || status.title;
+  if (status.determinate) return tx("{{stageLabel}} · {{done}} of {{total}} {{unit}}", { stageLabel: status.stageLabel, done: status.done, total: status.total, unit: status.unit });
+  return status.stageLabel || status.title;
 }
 
 /**

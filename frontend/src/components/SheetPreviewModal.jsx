@@ -187,7 +187,7 @@ export default function SheetPreviewModal({ open, projectId, sheets = [], curren
   if (!open || !sheet) return null;
 
   const sheetCode = sheet.sheet_no || tx("p.{{page}}", { page: sheet.page || idx + 1 });
-  const sheetTitle = sheet.title || sheet.layout || tx("Untitled");
+  const sheetTitle = sheet.title || sheet.sheet_title || sheet.layout || tx("Untitled");
   const scaleText = sheet.scale?.label
     ? scaleWords(sheet.scale)
     : sheet.indexing_pending
@@ -342,7 +342,7 @@ export default function SheetPreviewModal({ open, projectId, sheets = [], curren
                   data-active={i === idx ? "true" : "false"}
                   className={`ds-lightbox-chip${i === idx ? " is-active" : ""}`}
                   onClick={() => onIndexChange?.(i)}
-                  title={s.title || s.layout || chipCode}
+                  title={s.title || s.sheet_title || s.layout || chipCode}
                 >
                   {chipCode}
                 </button>

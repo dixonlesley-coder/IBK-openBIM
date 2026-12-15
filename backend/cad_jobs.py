@@ -287,6 +287,8 @@ def _run_job(
             "pages": len(sheets_meta),
             "cad": {
                 "layouts": [str(sh.get("layout", "")) for sh in sheets_meta],
+                "sheet_nos": [str(sh.get("sheet_no", "")) for sh in sheets_meta],
+                "sheet_titles": [str(sh.get("sheet_title", "")) for sh in sheets_meta],
                 "split_mode": report.get("split_mode") or "paper_space",
                 "text_lines": sum(int(sh.get("text_lines") or 0) for sh in sheets_meta),
                 "pictures_not_drawn": sum(int(sh.get("pictures") or 0) for sh in sheets_meta),

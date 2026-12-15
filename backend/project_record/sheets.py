@@ -31,7 +31,15 @@ TWO_LETTER = {
 }
 # Three-letter designators read before the two-letter ones: ESC is civil erosion & sediment control, not ES
 # (electrical site) + C (e2e round 4: ESC1 was filed under Electrical). EC (erosion control) likewise.
-THREE_LETTER = {"ESC": "civil"}
+THREE_LETTER = {
+    "ESC": "civil",
+    "STR": "structural",
+    "ARS": "architectural",
+    "ARC": "architectural",
+    "MEP": "mechanical",
+    "ELV": "electrical",
+    "PLB": "plumbing",
+}
 TWO_LETTER["EC"] = "civil"
 SHEET_TYPES = {"0": "general", "1": "plans", "2": "elevations", "3": "sections", "4": "large_scale_views",
                "5": "details", "6": "schedules_and_diagrams", "7": "user_defined", "8": "user_defined",
@@ -105,11 +113,15 @@ def view_titles(page: dict | None) -> list[str]:
 # not plans"; the title block read only the project name, so the "6" decided). A plan view on a sheet that also carries a
 # schedule is a plan; elevation views make it an elevations sheet.
 _DIGIT_ONLY = frozenset({"schedules_and_diagrams", "user_defined", "unknown", ""})
-_PLAN_VIEW = re.compile(r"\bPLANS?\b|\bRCP\b", re.I)
+_PLAN_VIEW = re.compile(r"\bPLANS?\b|\bRCP\b|\bDENAH\b", re.I)
 _NOT_A_VIEW = re.compile(r"\bKEY\s+PLAN\b|\bPLAN\s+(?:NOTES?|LEGEND)\b", re.I)
-_ELEVATION = re.compile(r"\bELEVATIONS?\b", re.I)
-_ELEVATION_VIEW = re.compile(r"^\s*(?:[A-Z]?\d{1,2}\s+)?(?:(?:INTERIOR|EXTERIOR|BUILDING|ENLARGED|CASEWORK|MILLWORK|"
-                             r"TOILET|RESTROOM|KITCHEN|WALL)\s+)*ELEVATIONS?\b(?!.*\b(?:NOTES?|LEGEND|SHALL|ARE|IS)\b)")
+_ELEVATION = re.compile(r"\bELEVATIONS?\b|\bTAMPAK\b", re.I)
+_ELEVATION_VIEW = re.compile(
+    r"^\s*(?:[A-Z]?\d{1,2}\s+)?(?:(?:(?:INTERIOR|EXTERIOR|BUILDING|ENLARGED|CASEWORK|MILLWORK|"
+    r"TOILET|RESTROOM|KITCHEN|WALL)\s+)*ELEVATIONS?\b|"
+    r"TAMPAK\s+(?:DEPAN|BELAKANG|SAMPING|KANAN|KIRI|UTARA|SELATAN|TIMUR|BARAT|[A-Z0-9\-]+)\b)"
+    r"(?!.*\b(?:NOTES?|LEGEND|SHALL|ARE|IS)\b)"
+)
 
 
 def elevation_titles(page: dict | None) -> list[str]:

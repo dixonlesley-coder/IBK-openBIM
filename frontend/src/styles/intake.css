@@ -29,19 +29,39 @@
 .ot-readprog-stages li[data-state="done"]::before { background: currentColor; }
 .ot-readprog-stages li[data-state="now"]::before { background: var(--tone, var(--cobalt)); border-color: var(--tone, var(--cobalt)); }
 .ot-readprog.is-compact { padding: 0; background: transparent; border: 0; display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
-/* Stop indexing / Index again in the canvas status bar. That bar is dark in the light and the dark theme alike, so the
-   ghost and danger buttons take the bar's own colours (they were dark grey on near-black, and the confirm's red sat on a
-   white chip). Found with the first browser look at the button, pass 2 novice lane. */
-.ot-readprog.is-compact .ot-readprog-actions { margin-left: 0; align-items: center; gap: var(--sp-2); white-space: nowrap; }
-.ot-readprog.is-compact .ot-readprog-actions .ot-btn { min-height: 22px; padding: 0 9px; font-size: 12px; background: transparent;
+.ot-readprog-pct { font: 600 12px/1 var(--f-body); font-variant-numeric: tabular-nums; min-width: 34px; color: #E8EEF8; }
+.ot-readprog.is-compact.is-light .ot-readprog-pct,
+.pw-progress .ot-readprog.is-compact .ot-readprog-pct { color: var(--ink, #141B24); }
+/* Stop indexing / Index again in the canvas status bar (dark background). */
+.ot-readprog.is-compact:not(.is-light) .ot-readprog-actions { margin-left: 0; align-items: center; gap: var(--sp-2); white-space: nowrap; }
+.ot-readprog.is-compact:not(.is-light) .ot-readprog-actions .ot-btn { min-height: 22px; padding: 0 9px; font-size: 12px; background: transparent;
   border: 1px solid rgba(232, 238, 248, .42); color: #E8EEF8; }
-.ot-readprog.is-compact .ot-readprog-actions .ot-btn:hover:not(:disabled) { background: rgba(232, 238, 248, .14); border-color: rgba(232, 238, 248, .7); color: #fff; }
-.ot-readprog.is-compact .ot-readprog-actions .ot-btn-danger { color: #FF9E8A; border-color: rgba(255, 158, 138, .65); }
-.ot-readprog.is-compact .ot-readprog-actions .ot-btn-danger:hover:not(:disabled) { background: rgba(255, 158, 138, .16); border-color: #FF9E8A; color: #FF9E8A; }
-.ot-readprog.is-compact .ot-readprog-actions .ot-help { color: #C9D3E3; font-size: 12px; }
+.ot-readprog.is-compact:not(.is-light) .ot-readprog-actions .ot-btn:hover:not(:disabled) { background: rgba(232, 238, 248, .14); border-color: rgba(232, 238, 248, .7); color: #fff; }
+.ot-readprog.is-compact:not(.is-light) .ot-readprog-actions .ot-btn-danger { color: #FF9E8A; border-color: rgba(255, 158, 138, .65); }
+.ot-readprog.is-compact:not(.is-light) .ot-readprog-actions .ot-btn-danger:hover:not(:disabled) { background: rgba(255, 158, 138, .16); border-color: #FF9E8A; color: #FF9E8A; }
+.ot-readprog.is-compact:not(.is-light) .ot-readprog-actions .ot-help { color: #C9D3E3; font-size: 12px; }
+/* Stop indexing / Index again on the light project workspace status strip. */
+.ot-readprog.is-compact.is-light .ot-readprog-actions,
+.pw-progress .ot-readprog.is-compact .ot-readprog-actions { margin-left: 0; align-items: center; gap: var(--sp-2); white-space: nowrap; }
+.ot-readprog.is-compact.is-light .ot-readprog-actions .ot-btn,
+.pw-progress .ot-readprog.is-compact .ot-readprog-actions .ot-btn { min-height: 24px; padding: 0 10px; font-size: 12px; font-weight: 600;
+  background: #FFFFFF; color: #1E293B; border: 1px solid #94A3B8; }
+.ot-readprog.is-compact.is-light .ot-readprog-actions .ot-btn:hover:not(:disabled),
+.pw-progress .ot-readprog.is-compact .ot-readprog-actions .ot-btn:hover:not(:disabled) { background: #F1F5F9; border-color: #64748B; color: #0F172A; }
+.ot-readprog.is-compact.is-light [data-index-action="stop"] .ot-btn,
+.pw-progress .ot-readprog.is-compact [data-index-action="stop"] .ot-btn,
+.ot-readprog.is-compact.is-light .ot-readprog-actions .ot-btn-danger,
+.pw-progress .ot-readprog.is-compact .ot-readprog-actions .ot-btn-danger { background: #FEF2F2; color: #B42318; border-color: #EF4444; font-weight: 600; }
+.ot-readprog.is-compact.is-light [data-index-action="stop"] .ot-btn:hover:not(:disabled),
+.pw-progress .ot-readprog.is-compact [data-index-action="stop"] .ot-btn:hover:not(:disabled),
+.ot-readprog.is-compact.is-light .ot-readprog-actions .ot-btn-danger:hover:not(:disabled),
+.pw-progress .ot-readprog.is-compact .ot-readprog-actions .ot-btn-danger:hover:not(:disabled) { background: #FEE2E2; border-color: #DC2626; color: #991B1B; }
+.ot-readprog.is-compact.is-light .ot-readprog-actions .ot-help,
+.pw-progress .ot-readprog.is-compact .ot-readprog-actions .ot-help { color: var(--ink, #141B24); font-size: 12px; }
 /* while the stop question is asked the bar has no room for the progress words (they shrank to "R"): the question replaces them */
 .ot-readprog.is-compact:has([data-index-action="confirm"]) > button,
-.ot-readprog.is-compact:has([data-index-action="confirm"]) > [role="progressbar"] { display: none; }
+.ot-readprog.is-compact:has([data-index-action="confirm"]) > [role="progressbar"],
+.ot-readprog.is-compact:has([data-index-action="confirm"]) > .ot-readprog-pct { display: none; }
 
 /* Pages that could not be read, with recovery (PlanIndexChip panel, Docs tab, DocumentsReady). */
 .ot-unread { display: grid; gap: var(--sp-2); }
