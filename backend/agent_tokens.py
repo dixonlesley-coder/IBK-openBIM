@@ -96,7 +96,11 @@ def mint_turn(name: str, ttl_s: float = TURN_TTL_S, sheets: Optional[list[str]] 
             if not person: raise ValueError("not an unambiguous active account")
             user_id=person["user_id"]
         elif name not in config.ROSTER:
-            raise ValueError(f"{name!r} is not on the roster")
+            import local_mode
+            if local_mode.enabled() and name == local_mode.user_name():
+                config.ROSTER.setdefault(name, local_mode.LOCAL_ROLE)
+            else:
+                raise ValueError(f"{name!r} is not on the roster")
     from collab import workspace
     if workspace.enabled():
         import db
@@ -316,7 +320,11 @@ def mint(name: str) -> str:
         from collab.identity import by_name
         if not by_name(name): raise ValueError("not an unambiguous active account")
     elif name not in config.ROSTER:
-        raise ValueError(f"{name!r} is not on the roster")
+        import local_mode
+        if local_mode.enabled() and name == local_mode.user_name():
+            config.ROSTER.setdefault(name, local_mode.LOCAL_ROLE)
+        else:
+            raise ValueError(f"{name!r} is not on the roster")
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     rows = [r for r in _load() if r["name"] != name]
     rows.append({"name": name, "sha256": _digest(token),

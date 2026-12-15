@@ -1,6 +1,7 @@
 """Tests for Windows \\\\?\\ verbatim path normalization, 1-click Google Antigravity MCP connector,
 mcp_api Antigravity routes & install formats, and connectors.account_refusal() with Google AI."""
 import json
+import os
 import shutil
 import zipfile
 from pathlib import Path
@@ -309,6 +310,74 @@ def test_antigravity_route_refuses_agent_token(ws, monkeypatch):
     r = ws.post("/api/mcp/connect/antigravity", json={},
                 headers={"X-Spline-Agent-Token": token, "X-OTP-Connector": "opentakeoff-mcp/test"})
     assert r.status_code in (401, 403)
+
+
+def test_antigravity_verify_succeeds_in_local_mode_without_otp_users_file(tmp_path, monkeypatch, home, entry):
+    """Local desktop mode has no otp_users.json: verify must validate the local seat's token via roster lookup,
+    preserve it across startup/restarts on a new port, and reject bogus tokens."""
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    monkeypatch.setattr(store, "PROJECTS_DIR", projects)
+    monkeypatch.setattr(config, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setenv("OTP_LOCAL", "1")
+    monkeypatch.setenv("OTP_LOCAL_PORT", "8765")
+    monkeypatch.delenv("OTP_LOCAL_TOKEN", raising=False)
+    monkeypatch.delenv("OTP_LOCAL_USER_NAME", raising=False)
+    monkeypatch.setattr(mcp_api, "bundle_entry", lambda: entry)
+    monkeypatch.setattr(mcp_api, "_desktop_node", lambda: entry)  # existing file satisfies node_ok check
+
+    assert not otp_users.users_path().exists()
+    client = TestClient(main.app)
+    client.cookies.clear()  # authenticate as local_mode.implicit_user ("Local estimator")
+
+    r = client.post("/api/mcp/connect/antigravity", json={})
+    assert r.status_code == 200, r.text
+    tok = mcp_api._discovered_token("http://127.0.0.1:8765")
+    assert tok
+
+    vr = client.post("/api/mcp/connect/antigravity/verify", json={})
+    assert vr.status_code == 200, vr.text
+    vb = vr.json()
+    assert vb["ok"] is True
+    assert all(c["ok"] for c in vb["checks"])
+    assert next(c for c in vb["checks"] if c["id"] == "discovery")["ok"] is True
+
+    who = client.get(
+        "/api/mcp/whoami",
+        headers={"X-Spline-Agent-Token": tok, "X-OTP-Connector": "opentakeoff-mcp/test"},
+    )
+    assert who.status_code == 200, who.text
+    assert who.json()["acting_for"] == "Local estimator"
+
+    # Startup on the same port keeps the valid local token untouched (no unnecessary rotation)
+    mcp_api.publish_on_startup()
+    assert mcp_api._discovered_token("http://127.0.0.1:8765") == tok
+
+    # Restart on a new port after the previous PID exited carries the token over (including on Windows)
+    disc = json.loads(mcp_api.discovery_path().read_text(encoding="utf-8-sig"))
+    disc["apps"]["http://127.0.0.1:8765"]["pid"] = 99999999
+    mcp_api.discovery_path().write_text(json.dumps(disc), encoding="utf-8")
+    monkeypatch.setenv("OTP_LOCAL_PORT", "9124")
+    mcp_api.publish_on_startup()
+    assert mcp_api._discovered_token("http://127.0.0.1:9124") == tok
+    vr2 = client.post("/api/mcp/connect/antigravity/verify", json={})
+    assert vr2.status_code == 200 and vr2.json()["ok"] is True
+
+    # A bogus or revoked token in mcp.json must still fail verification
+    mcp_api.publish_discovery("http://127.0.0.1:9124", "spl_revoked_or_bogus")
+    vr3 = client.post("/api/mcp/connect/antigravity/verify", json={})
+    assert vr3.status_code == 200
+    vb3 = vr3.json()
+    assert vb3["ok"] is False
+    assert next(c for c in vb3["checks"] if c["id"] == "discovery")["ok"] is False
+
+
+def test_alive_distinguishes_dead_and_live_pids():
+    assert mcp_api._alive(99999999) is False
+    assert mcp_api._alive(os.getpid()) is False
+    assert mcp_api._alive(0) is False
+    assert mcp_api._alive(True) is False
+    assert mcp_api._alive(4 if os.name == "nt" else 1) is True
 
 
 # ── connectors.account_refusal with Google AI ────────────────────────────────────────────────────────────────

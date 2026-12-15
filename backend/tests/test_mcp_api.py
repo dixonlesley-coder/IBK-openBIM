@@ -399,7 +399,7 @@ def test_two_apps_keep_their_own_tokens_in_the_discovery_file(tmp_path, monkeypa
     a, b = "http://127.0.0.1:8773", "http://127.0.0.1:8772"
     mcp_api.publish_discovery(a, "t-8773")
     d = json.loads((tmp_path / "mcp.json").read_text())
-    d["apps"][a]["pid"] = 1                                    # the 8773 app is another running process (launchd's pid)
+    d["apps"][a]["pid"] = 4 if os.name == "nt" else 1          # the 8773 app is another running process (System / launchd)
     (tmp_path / "mcp.json").write_text(json.dumps(d))
     mcp_api.publish_discovery(b)                               # the second app starts: no token of its own yet
     d = json.loads((tmp_path / "mcp.json").read_text())

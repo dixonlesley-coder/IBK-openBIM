@@ -70,7 +70,7 @@ def discovery_path() -> Path:
 
 def _read_discovery() -> dict:
     try:
-        data = json.loads(discovery_path().read_text())
+        data = json.loads(discovery_path().read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -85,7 +85,7 @@ def _write_discovery(data: dict) -> None:
         pass
     tmp = p.with_name(f".{p.name}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as stream:
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
         stream.write(json.dumps(data, indent=2) + "\n")
     durable.replace(tmp, p)
 
@@ -134,11 +134,36 @@ def publish_discovery(url: str, token: str | None = None, *, keep_token: bool = 
     return data
 
 
+def _win_pid_alive(pid: int) -> bool:
+    import ctypes
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel32.GetExitCodeProcess.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if not handle:
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        code = ctypes.c_uint32()
+        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        return bool(ok and code.value == STILL_ACTIVE)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _alive(pid) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
     if pid == os.getpid():
         return False          # this process is (re)publishing: an entry it wrote under another url is its own
+    if os.name == "nt":
+        return _win_pid_alive(pid)
     try:
         os.kill(pid, 0)
         return True
@@ -172,8 +197,20 @@ def publish_on_startup() -> None:
 
 def _token_valid(token: str) -> bool:
     import agent_tokens
+    import config
+    import deps
+    from collab.config import enabled as collab_enabled
+    if not token:
+        return False
     try:
-        return bool(token) and agent_tokens.lookup_identity(token) is not None
+        if collab_enabled():
+            return agent_tokens.lookup_identity(token) is not None
+        person = agent_tokens.lookup(token)
+        if not person:
+            return False
+        if person not in config.ROSTER:
+            deps._reload_roster()
+        return person in config.ROSTER
     except Exception:  # noqa: BLE001 - an unreadable registry proves nothing; the token is left as it is
         return True
 
