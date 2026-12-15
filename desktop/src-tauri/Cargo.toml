@@ -83,7 +83,6 @@ windows-sys = { version = "0.59", features = [
 tempfile = "3"
 
 [profile.release]
-codegen-units = 1
-lto = true
+lto = "thin"
 opt-level = "s"
 strip = true

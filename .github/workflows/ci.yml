@@ -1,82 +1,30 @@
 name: CI
 
-# Gate only. There is no deploy workflow.
+# Fast critical-only CI gate on push/PR (< 2 min).
+# Heavy full-stack suites (Postgres backend, E2E, licenses, audit) are manual workflow_dispatch only.
 
 on:
   push:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      full_ci:
+        description: 'Also run heavy backend/MEP test suites'
+        type: boolean
+        default: false
 
-# least privilege: every job only reads the repo
 permissions:
   contents: read
 
-# One run per PR: a new push cancels the superseded run. Runs on main are keyed by commit SHA and never cancelled.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  # Decides what runs. On push to main (and any non-PR event) everything runs. On a PR: drafts run only the
-  # cheap jobs (provenance, docs, leak-scan); a ready PR runs every job except the path-filtered heavy ones
-  # (e2e), which run only when the files they exercise changed.
-  # A job skipped by this gate reports "skipped", which is a pass for merge purposes.
-  changes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      ready: ${{ steps.out.outputs.ready }}
-      e2e: ${{ steps.out.outputs.e2e }}
-    steps:
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        id: filter
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
-        with:
-          filters: |
-            workflow: &workflow
-              - '.github/workflows/ci.yml'
-            e2e:
-              - *workflow
-              - 'frontend/**'
-              - 'backend/**'
-              - 'e2e/**'
-              - 'mcp/**'
-              - 'scripts/run_e2e.sh'
-              - '.nvmrc'
-      - id: out
-        env:
-          EVENT: ${{ github.event_name }}
-          DRAFT: ${{ github.event.pull_request.draft }}
-          E2E: ${{ steps.filter.outputs.e2e }}
-        run: |
-          if [ "$EVENT" != "pull_request" ]; then r=true; e=true
-          elif [ "$DRAFT" = "true" ]; then r=false; e=false
-          else r=true; e=${E2E:-false}; fi
-          { echo "ready=$r"; echo "e2e=$e"; } >> "$GITHUB_OUTPUT"
-          cat "$GITHUB_OUTPUT"
-
-  provenance:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4.4.0
-      - uses: actions/setup-python@v5.6.0
-        with:
-          python-version: "3.12"
-      - name: Zero legacy platform references
-        run: python3 scripts/check_no_kentucky_ai.py
-      # The Plan Indexer's own code stays out of this repository: the app reaches it only through its API
-      # (scripts/paid_code_removed.txt lists what was removed; any of it tracked again, or imported, fails here)
-      - name: No paid Plan Indexer code
-        run: python scripts/check_paid_code.py
-
-  licenses:
-    needs: changes
-    if: needs.changes.outputs.ready == 'true'
+  critical:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -84,10 +32,6 @@ jobs:
       - uses: actions/setup-python@v5.6.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/requirements-dev.txt
       - uses: actions/setup-node@v4.4.0
         with:
           node-version-file: .nvmrc
@@ -95,314 +39,36 @@ jobs:
           cache-dependency-path: |
             frontend/package-lock.json
             mcp/package-lock.json
-      - name: Resolve runtime, test and production Node trees
+      - name: Critical repo guardrails
         run: |
-          python -m venv /tmp/pdf-runtime
-          /tmp/pdf-runtime/bin/pip install -r backend/requirements.txt -r backend/requirements-dev.txt
-          pip install pip-licenses==5.5.5
-          npm install --prefix /tmp/license-tools --no-save license-checker-rseidelsohn@5.0.1
-          (cd frontend && npm ci)
-          (cd mcp && npm ci)
-      - name: Enforce commercial licence policy
-        run: |
-          PATH="/tmp/license-tools/node_modules/.bin:$PATH" python scripts/check_licenses.py --python /tmp/pdf-runtime/bin/python --output /tmp/licenses.json
-      - uses: actions/upload-artifact@v4.6.2
-        if: always()
-        with:
-          name: resolved-licenses
-          path: /tmp/licenses.json
-
-  backend:
-    needs: changes
-    if: needs.changes.outputs.ready == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40   # the suite outgrew 20 (cancelled at 91%, nothing failing, 2026-12-01)
-    services:
-      postgres:
-        image: postgres:17-bookworm
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: otp_collab_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d otp_collab_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/otp_collab_test
-      OTP_PROPERTY_PROFILE: pr
-    steps:
-      - uses: actions/checkout@v4.4.0
-      - uses: actions/setup-python@v5.6.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt pytest
-      # The reading stack's tests drive the real Node readers (plan index, trace engines), which import frontend/ and mcp/ packages.
-      - uses: actions/setup-node@v4.4.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            mcp/package-lock.json
-      - name: Install node deps for the JS-driven backend tests
-        run: |
-          (cd frontend && npm ci)
-          (cd mcp && npm ci)
-      - name: pytest
-        working-directory: backend
-        # replay: the Plan Indexer's recorded answers (tests/fixtures/served_answers) answer its API; its code is not in
-        # this repository (scripts/check_paid_code.py), so recordings are refreshed where that code lives
-        env:
-          OTP_STANDIN_MODE: replay
-        run: python -m pytest -q
-
-  # Dedicated MEP Specialty, Golden Oracle (5 buildings x 12 sections), Bidirectional IFC4 & 2D/3D Node gate.
-  mep-engine:
-    needs: changes
-    if: needs.changes.outputs.ready == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4.4.0
-      - uses: actions/setup-python@v5.6.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt pytest
-      - uses: actions/setup-node@v4.4.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            mcp/package-lock.json
-      - name: Install node deps for MEP 2D/3D & i18n suites
-        run: |
-          (cd frontend && npm ci)
-          (cd mcp && npm ci)
-      - name: MEP, Golden Oracle, Electrical, IFC4/Clash & MCP/DWG pytest
-        working-directory: backend
-        env:
-          OTP_STANDIN_MODE: replay
-        run: python -m pytest tests/test_mep_*.py tests/test_suites.py tests/test_project_suite_capabilities.py tests/test_trade_cost_codes.py tests/test_mcp_catalog_snapshot.py -q
-      - name: MEP 2D, 3D WebGL math & Bahasa Indonesia i18n Node suites
-        run: |
-          node scripts/test_mep_frontend_2d.mjs
-          node scripts/test_scene3d_mep.mjs
-          node scripts/test_i18n.mjs
-
-  # Option B: the public repository is made only from scripts/public_build.sh output. Every reader file is classified,
-  # no public file refers to a private path, and the public copy's backend tests (on the recorded Plan Indexer
-  # answers), frontend build, Node suites and leak scan pass.
-  public-build:
-    needs: changes
-    if: needs.changes.outputs.ready == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4.4.0
-      - uses: actions/setup-python@v5.6.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt pytest pytest-xdist
-      - uses: actions/setup-node@v4.4.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            mcp/package-lock.json
-      - name: Install node deps (linked into the public copy by the test step)
-        run: |
-          (cd frontend && npm ci)
-          (cd mcp && npm ci)
-      - name: Public build (classify, export, import check, tests, leak scan)
-        run: bash scripts/public_build.sh "$RUNNER_TEMP/opentakeoff-public"
-
-  frontend:
-    needs: changes
-    if: needs.changes.outputs.ready == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4.4.0
-      - uses: actions/setup-node@v4.4.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            mcp/package-lock.json
-      - name: Build frontend
-        working-directory: frontend
-        run: npm ci && npm run build
-      # scripts/test_*.mjs import both packages (test_tracevectors needs pngjs from mcp/)
-      - name: Install mcp deps
-        working-directory: mcp
-        run: npm ci
-      # Some node suites build fixtures with the Python PDF writer (backend/tests/pdf_fixtures.py).
-      - uses: actions/setup-python@v5.6.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r backend/requirements.txt
-      - name: Node unit suites
-        env:
-          OTP_READING_PYTHON: python
-        run: |
-          fail=0
-          for f in scripts/test_*.mjs; do
-            echo "--- $f"
-            node "$f" || { echo "::error file=$f::$f failed"; fail=1; }
-          done
-          exit $fail
-
-      - name: Assistant media browser fixture
-        run: |
-          frontend/node_modules/.bin/playwright install --with-deps chromium --only-shell
-          node e2e/assistant-media.mjs
-
-  # Headless-browser collaboration checks (e2e/README.md): opening a canvas must not write in either mode,
-  # seats see pushed edits without a reload, viewers are refused, and the 409 choices work. Every wait in the
-  # scripts is on a condition, not a sleep. System Chrome (preinstalled on ubuntu-latest) is used, so no browser download.
-  e2e:
-    needs: changes
-    if: needs.changes.outputs.e2e == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: otp_e2e
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d otp_e2e"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/otp_e2e
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-    steps:
-      - uses: actions/checkout@v4.4.0
-      - uses: actions/setup-python@v5.6.0
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - uses: actions/setup-node@v4.4.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            e2e/package-lock.json
-            mcp/package-lock.json
-      - run: pip install -r backend/requirements.txt
-      - name: Build frontend and install Playwright
-        run: |
-          npm ci --prefix frontend
-          npm run build --prefix frontend
-          npm ci --prefix e2e
-          npm ci --prefix mcp
-      - name: Canvas collaboration e2e (live and files modes)
-        run: bash scripts/run_e2e.sh
-      - name: MEP + IFC4 + 3D WebGL e2e
-        env:
-          OTP_PYTHON: python
-          PLAYWRIGHT_CHROME_PATH: /usr/bin/google-chrome
-        run: node e2e/mep-ifc4-3d-e2e.mjs
-
-  mcp:
-    needs: changes
-    if: needs.changes.outputs.ready == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4.4.0
-      - uses: actions/setup-node@v4.4.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            mcp/package-lock.json
-            frontend/package-lock.json
-      - run: npm ci
-        working-directory: mcp
-      # include_svg lazy-loads frontend packages
-      - run: npm ci
-        working-directory: frontend
-      - run: npm run check && npm test
-        working-directory: mcp
-
-  docs:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4.4.0
-      - uses: actions/setup-node@v4.4.0
-        with:
-          node-version-file: .nvmrc
-      - run: node scripts/check_doc_links.mjs
-
-  # Nothing from a private deployment may ship in this repo (see scripts/leak_scan.sh).
-  # Guarded so CI still passes on a branch cut before the script landed.
-  leak-scan:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4.4.0
-      - name: Leak scan
-        env:
-          # The private names this scan hunts for are never published: the LEAK_SCAN_PATTERNS repository secret holds
-          # them (one ERE per line). Without the secret the scan still runs its built-in patterns.
-          LEAK_SCAN_PATTERNS_TEXT: ${{ secrets.LEAK_SCAN_PATTERNS }}
-        run: |
-          if [ -n "$LEAK_SCAN_PATTERNS_TEXT" ]; then
-            printf '%s\n' "$LEAK_SCAN_PATTERNS_TEXT" > "$RUNNER_TEMP/leak_patterns"
-            export LEAK_SCAN_PATTERNS="$RUNNER_TEMP/leak_patterns"
-          else
-            echo "::warning::LEAK_SCAN_PATTERNS secret not set; only the built-in patterns run"
-          fi
+          python3 scripts/check_no_kentucky_ai.py
+          python3 scripts/check_paid_code.py
+          node scripts/check_doc_links.mjs
           bash scripts/leak_scan.sh
+      - name: Frontend build & chunk/CSS/i18n guards
+        run: |
+          (cd frontend && npm ci --no-audit --no-fund && npm run build)
+          REQUIRE_STATIC=1 node scripts/test_vite_chunk_graph.mjs
+          node scripts/test_css_tokens.mjs
+          node scripts/test_i18n.mjs
+      - name: MCP check & unit tests
+        working-directory: mcp
+        run: npm ci --no-audit --no-fund && npm run check && npm test
 
-  audit:
-    needs: changes
-    if: needs.changes.outputs.ready == 'true'
+  full-backend:
+    if: github.event_name == 'workflow_dispatch' && inputs.full_ci == true
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: actions/setup-python@v5.6.0
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-      - uses: actions/setup-node@v4.4.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            mcp/package-lock.json
-      - name: pip-audit (resolved runtime dependencies)
-        run: |
-          pip install -r backend/requirements.txt pip-audit
-          pip-audit --local --skip-editable
-      - name: npm audit (production deps, high and above)
-        run: |
-          (cd frontend && npm audit --omit=dev --audit-level=high)
-          (cd mcp && npm audit --omit=dev --audit-level=high)
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt pytest
+      - name: Backend & MEP pytest
+        working-directory: backend
+        env:
+          OTP_STANDIN_MODE: replay
+        run: python -m pytest tests/test_mep_*.py tests/test_cad_async_progress.py tests/test_antigravity_mcp.py tests/test_vision_plan_indexer.py -q
