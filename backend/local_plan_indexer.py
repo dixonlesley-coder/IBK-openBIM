@@ -40,26 +40,44 @@ _SHEET_NO_RE = re.compile(
     r"^(?:\d{1,4}[-. ])?[A-Z]{1,3}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:[.\-]\d{1,3}){0,2}[A-Z]{0,2}$"
 )
 _LABELED_SHEET_NO_RE = re.compile(
-    r"^(?:SHEET(?:\s+NO\.?|\s+NUMBER|\s*#)?|DWG\.?(?:\s+NO\.?|\s*#)?|DRAWING(?:\s+NO\.?|\s+NUMBER)?|"
-    r"NO\.?\s*GAMBAR|NOMOR\s+GAMBAR)\s*[:.]?\s*"
+    r"^(?:SHEET(?:\s+NO\.?|\s+NUMBER|\s*#)?|DWG\.?(?:\s+NO\.?|\s*#)?|DRAWING(?:\s+NO\.?|\s*#|\s+NUMBER)?|"
+    r"NO\.?\s*GAMBAR|NOMOR\s+GAMBAR)"
+    r"(?:\s*[|/\\]\s*(?:SHEET(?:\s+NO\.?|\s+NUMBER|\s*#)?|DWG\.?(?:\s+NO\.?|\s*#)?|DRAWING(?:\s+NO\.?|\s*#|\s+NUMBER)?|"
+    r"NO\.?\s*GAMBAR|NOMOR\s+GAMBAR))?\s*[:.]?\s*"
     r"((?:\d{1,4}[-. ])?[A-Z]{1,3}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:[.\-]\d{1,3}){0,2}[A-Z]{0,2})\s*$",
     re.I,
 )
+_SHEET_NO_LABEL_ONLY_RE = re.compile(
+    r"^(?:SHEET(?:\s+NO\.?|\s+NUMBER|\s*#)|DWG\.?(?:\s+NO\.?|\s*#)|DRAWING(?:\s+NO\.?|\s*#|\s+NUMBER)|"
+    r"NO\.?\s*GAMBAR|NOMOR\s+GAMBAR)"
+    r"(?:\s*[|/\\]\s*(?:SHEET(?:\s+NO\.?|\s+NUMBER|\s*#)?|DWG\.?(?:\s+NO\.?|\s*#)?|DRAWING(?:\s+NO\.?|\s*#|\s+NUMBER)?|"
+    r"NO\.?\s*GAMBAR|NOMOR\s+GAMBAR))?\s*[:.]?\s*$",
+    re.I,
+)
 _TB_TITLE_LABEL_RE = re.compile(
-    r"^(?:SHEET\s+TITLE|DRAWING\s+TITLE|SHEET\s+NAME|DRAWING\s+NAME|JUDUL\s+GAMBAR|NAMA\s+GAMBAR|TITLE)\s*[:.]?\s*(.*)$",
+    r"^(?:SHEET\s+TITLE|DRAWING\s+TITLE|SHEET\s+NAME|DRAWING\s+NAME|JUDUL\s+GAMBAR|NAMA\s+GAMBAR|TITLE)"
+    r"(?:\s*[|/\\]\s*(?:SHEET\s+TITLE|DRAWING\s+TITLE|SHEET\s+NAME|DRAWING\s+NAME|JUDUL\s+GAMBAR|NAMA\s+GAMBAR|TITLE)\b)?"
+    r"\s*[:.]?\s*(.*)$",
     re.I,
 )
 _TB_SKIP_RE = re.compile(
     r"^(?:SCALE\b|SKALA\b|DATE\b|TANGGAL\b|DRAWN\b|CHECKED\b|APPROVED\b|PROJECT\s*(?:NO|NUMBER|#)\b|JOB\s*(?:NO|#)\b|"
     r"ISSUE[D]?\b|REV(?:ISION|ISI)?S?\b|ARCHITECT\b|OWNER\b|CLIENT\b|ENGINEER\b|CONSULTANT\b|"
+    r"SHEET\s+(?:TITLE|NAME|NO\.?|NUMBER)\b|DRAWING\s+(?:TITLE|NAME|NO\.?|NUMBER)\b|"
+    r"JUDUL\s+GAMBAR\b|NAMA\s+GAMBAR\b|NO\.?\s*GAMBAR\b|NOMOR\s+GAMBAR\b|"
     r"SHEET\b|DWG\b|OF\s+\d+\b|NORTH\b|KEY\s*PLAN\b|SEAL\b|COPYRIGHT\b)",
     re.I,
 )
 _DRAWING_TITLE_HINT_RE = re.compile(
     r"\b(?:PLAN|PLANS|RCP|SCHEDULE|SCHEDULES|ELEVATION|ELEVATIONS|SECTION|SECTIONS|"
-    r"DETAIL|DETAILS|NOTES|COVER\s+SHEET|TITLE\s*SHEET|LEGEND|DIAGRAM|INDEX|RISER)\b",
+    r"DETAIL|DETAILS|NOTES|COVER\s+SHEET|TITLE\s*SHEET|LEGEND|DIAGRAM|INDEX|RISER|"
+    r"DENAH|POTONGAN|TAMPAK|KOLOM|BALOK|PONDASI|PELAT|PLAT|TANGGA|ATAP|STRUKTUR|ARSITEKTUR|"
+    r"DAFTAR\s+GAMBAR|STANDAR[DT]?\s+DETAIL|PILE\s+CAP|TIE\s+BEAM|SLOOF)\b",
     re.I,
 )
+_VISION_SHEET_NO_PLACEHOLDERS = frozenset({
+    "NONE", "NULL", "N/A", "NA", "NTS", "N.T.S.", "UNKNOWN", "SHEET", "DRAWING", "TITLE", "COVER",
+})
 _SCOPE_KEY_RE = re.compile(
     r"\b(?:HATCH(?:ED|ING)?|SHAD(?:ED|ING)|GRAY|GREY|DASHED)\b.*\b(?:NOT\s+IN\s+(?:CONTRACT|SCOPE)|"
     r"N\.?I\.?C\.?|NOT\s+PART\s+OF\s+SCOPE|BY\s+OTHERS|EXISTING\s+TO\s+REMAIN)\b",
@@ -225,38 +243,15 @@ def _build_items_and_lines(
     return items, item_sources, item_confs, lines, line_dicts
 
 
-def _detect_sheet_number(
-    os_sheet_no: str | None,
+def _find_sheet_no_bbox(
+    sheet_no: str,
     items: list[list],
     line_dicts: list[dict],
-) -> tuple[str | None, list[float] | None]:
-    """Resolve sheet number and its normalized title-block bounding box."""
-    sheet_no = str(os_sheet_no).strip() if os_sheet_no else None
-    if not sheet_no:
-        # Check labeled lines ("SHEET NO: A-101") preferring bottom-right title block.
-        for ld in sorted(line_dicts, key=lambda l: (-(l["bbox"][0] + l["bbox"][1]))):
-            m = _LABELED_SHEET_NO_RE.match(ld["text"].strip())
-            if m:
-                sheet_no = m.group(1).upper()
-                return sheet_no, list(ld["bbox"])
-        # Check standalone sheet number tokens in bottom-right / right-hand title block.
-        tb_cands = []
-        for txt, x0, y0, x1, y1 in items:
-            s = txt.strip()
-            if (x0 >= 0.68 and y0 >= 0.72) or (x0 >= 0.80 and y0 >= 0.55) or (y0 >= 0.86 and x0 >= 0.55):
-                if _SHEET_NO_RE.match(s) and any(c.isdigit() for c in s) and any(c.isalpha() for c in s):
-                    from project_record import sheets as sheetmeta
-                    if sheetmeta.parse_number(s):
-                        score = x0 + y0 + (y1 - y0) * 10.0
-                        tb_cands.append((score, s.upper(), [x0, y0, x1, y1]))
-        if tb_cands:
-            tb_cands.sort(key=lambda c: -c[0])
-            return tb_cands[0][1], tb_cands[0][2]
-
-    if not sheet_no:
-        return None, None
-
+) -> list[float] | None:
+    """Locate the normalized bounding box for ``sheet_no`` in ``items`` or ``line_dicts``."""
     want = _norm_sheet_no(sheet_no)
+    if not want:
+        return None
     best_box = None
     best_score = -1.0
     for txt, x0, y0, x1, y1 in items:
@@ -270,7 +265,111 @@ def _detect_sheet_number(
             if _norm_sheet_no(ld["text"]) == want:
                 best_box = list(ld["bbox"])
                 break
-    return sheet_no, best_box
+    return best_box
+
+
+def _valid_vision_sheet_no(raw: Any) -> str | None:
+    """Validate a sheet number returned by AI Vision."""
+    s = re.sub(r"\s+", " ", str(raw or "")).strip()
+    if not s or len(s) > 24:
+        return None
+    if s.upper() in _VISION_SHEET_NO_PLACEHOLDERS:
+        return None
+    if _SHEET_NO_RE.match(s) and any(c.isdigit() for c in s) and any(c.isalpha() for c in s):
+        return s
+    if (
+        len(s) <= 20
+        and " " not in s
+        and any(c.isdigit() for c in s)
+        and any(c.isalpha() for c in s)
+        and re.fullmatch(r"[A-Za-z0-9._\-/]+", s)
+    ):
+        return s
+    return None
+
+
+def _clean_sheet_title(cand: Any, sheet_no: str | None = None) -> str | None:
+    """Sanitize and validate a candidate sheet title, rejecting title-block field headers."""
+    from project_record import inventory
+
+    t = re.sub(r"\s+", " ", str(cand or "")).strip(" :;-–—|/\\")
+    if not t or len(t) < 3 or len(t) > 110:
+        return None
+    if sheet_no and _norm_sheet_no(t) == _norm_sheet_no(sheet_no):
+        return None
+    if _SHEET_NO_RE.match(t) or inventory.is_stamp(t) or _TB_SKIP_RE.match(t):
+        return None
+    m_lbl = _TB_TITLE_LABEL_RE.match(t)
+    if m_lbl and not str(m_lbl.group(1) or "").strip(" :;-–—|/\\"):
+        return None
+    if re.fullmatch(r"[\d\W]+", t):
+        return None
+    return t
+
+
+def _is_short_bare_sheet_no(val: str) -> bool:
+    s = str(val or "").strip()
+    return bool(s) and len(s) <= 3 and not any(ch in s for ch in ("-", ".", " "))
+
+
+def _is_structured_sheet_no(val: str) -> bool:
+    s = str(val or "").strip()
+    return len(s) >= 5 and any(ch in s for ch in ("-", ".")) and any(c.isalpha() for c in s) and any(c.isdigit() for c in s)
+
+
+def _detect_sheet_number(
+    os_sheet_no: str | None,
+    items: list[list],
+    line_dicts: list[dict],
+) -> tuple[str | None, list[float] | None]:
+    """Resolve sheet number and its normalized title-block bounding box."""
+    # 1. Explicit labeled lines in title block ("SHEET NO: A-101", "NO. GAMBAR | Drawing No.: STR-01-06",
+    #    or a bilingual header line with the sheet number directly below it).
+    tb_sorted = sorted(line_dicts, key=lambda l: (-(l["bbox"][0] + l["bbox"][1])))
+    for ld in tb_sorted:
+        m = _LABELED_SHEET_NO_RE.match(ld["text"].strip())
+        if m:
+            sheet_no = m.group(1).strip()
+            return sheet_no, _find_sheet_no_bbox(sheet_no, items, line_dicts) or list(ld["bbox"])
+
+    tb_by_pos = sorted(
+        [ld for ld in line_dicts if ld["bbox"][0] >= 0.55 and ld["bbox"][1] >= 0.45],
+        key=lambda l: (l["bbox"][1], l["bbox"][0]),
+    )
+    for i, ld in enumerate(tb_by_pos):
+        if _SHEET_NO_LABEL_ONLY_RE.match(ld["text"].strip()):
+            for nxt in tb_by_pos[i + 1 : i + 4]:
+                if 0 <= nxt["bbox"][1] - ld["bbox"][3] <= 0.05 and abs(nxt["bbox"][0] - ld["bbox"][0]) <= 0.08:
+                    cand = nxt["text"].strip()
+                    if _SHEET_NO_RE.match(cand) and any(c.isdigit() for c in cand) and any(c.isalpha() for c in cand):
+                        return cand, _find_sheet_no_bbox(cand, items, line_dicts) or list(nxt["bbox"])
+
+    # 2. Standalone sheet number tokens in bottom-right / right-hand title block.
+    tb_cands: list[tuple[float, str, list[float]]] = []
+    for txt, x0, y0, x1, y1 in items:
+        s = txt.strip()
+        if (x0 >= 0.68 and y0 >= 0.72) or (x0 >= 0.80 and y0 >= 0.55) or (y0 >= 0.86 and x0 >= 0.55):
+            if _SHEET_NO_RE.match(s) and any(c.isdigit() for c in s) and any(c.isalpha() for c in s):
+                from project_record import sheets as sheetmeta
+                if sheetmeta.parse_number(s):
+                    structured_bonus = 3.0 if _is_structured_sheet_no(s) else 0.0
+                    score = structured_bonus + x0 + y0 + (y1 - y0) * 10.0
+                    tb_cands.append((score, s, [x0, y0, x1, y1]))
+    tb_cands.sort(key=lambda c: -c[0])
+
+    sheet_no = str(os_sheet_no).strip() if os_sheet_no else None
+    if sheet_no and _is_short_bare_sheet_no(sheet_no):
+        structured = next((c for c in tb_cands if _is_structured_sheet_no(c[1])), None)
+        if structured is not None:
+            return structured[1], structured[2]
+
+    if not sheet_no and tb_cands:
+        return tb_cands[0][1], tb_cands[0][2]
+
+    if not sheet_no:
+        return None, None
+
+    return sheet_no, _find_sheet_no_bbox(sheet_no, items, line_dicts)
 
 
 def _detect_page_scale(
@@ -344,16 +443,7 @@ def _extract_sheet_title(
     from project_record import inventory, sheets as sheetmeta
 
     def _valid_title(cand: str) -> str | None:
-        t = re.sub(r"\s+", " ", str(cand or "")).strip(" :;-–—")
-        if not t or len(t) < 3 or len(t) > 110:
-            return None
-        if sheet_no and _norm_sheet_no(t) == _norm_sheet_no(sheet_no):
-            return None
-        if _SHEET_NO_RE.match(t) or inventory.is_stamp(t) or _TB_SKIP_RE.match(t):
-            return None
-        if re.fullmatch(r"[\d\W]+", t):
-            return None
-        return t
+        return _clean_sheet_title(cand, sheet_no)
 
     # 1. Explicit SHEET TITLE / DRAWING TITLE label in title block.
     tb_lines = [ld for ld in line_dicts if ld["bbox"][0] >= 0.58 and ld["bbox"][1] >= 0.45]
@@ -2748,8 +2838,7 @@ def index_drawings_locally(
 
     project_dir = Path(project_dir)
     live_files = [f for f in (files or []) if isinstance(f, dict) and f.get("name") and not f.get("superseded_by")]
-    total_steps = max(4, len(live_files) + 3)
-    _report_progress(on_progress, 0, total_steps, "reading_pages")
+    _report_progress(on_progress, 0, max(1, len(live_files)), "reading_pages")
 
     resolved_files: list[dict] = []
     for f in live_files:
@@ -2823,11 +2912,12 @@ def index_drawings_locally(
     spec_generations: dict[str, dict] = {}
     extra_spec_books: list[dict] = []
 
+    total_files = max(1, len(resolved_files))
     for f_idx, rf in enumerate(resolved_files):
         fname = rf["name"]
         sha = rf["sha256"]
         pdf_path: Path = rf["path"]
-        _report_progress(on_progress, f_idx + 1, total_steps, "reading_pages")
+        _report_progress(on_progress, f_idx + 1, total_files, "reading_pages")
 
         file_blocks_all: list[list] = []
         raw_page_info: list[dict] = []
@@ -3079,9 +3169,11 @@ def index_drawings_locally(
     if resolved_files and _vision_indexing_enabled():
         vision_targets = _select_vision_pages(resolved_files, pages_out, lines_by_sheet, img_frac_by_sheet)
         if vision_targets:
-            _report_progress(on_progress, len(resolved_files), total_steps, "ai_vision_indexing")
+            vision_total = len(vision_targets)
+            vision_done = 0
+            _report_progress(on_progress, 0, vision_total, "ai_vision_indexing")
             cache_dir = _vision_cache_dir(project_dir)
-            max_workers = min(4, len(vision_targets))
+            max_workers = min(4, vision_total)
 
             def _run_one(target: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
                 try:
@@ -3103,6 +3195,8 @@ def index_drawings_locally(
                 futures = [pool.submit(_run_one, t) for t in vision_targets]
                 for fut in as_completed(futures):
                     skey_v, vdata = fut.result()
+                    vision_done += 1
+                    _report_progress(on_progress, vision_done, vision_total, "ai_vision_indexing")
                     if isinstance(vdata, dict):
                         vision_by_sheet[skey_v] = vdata
 
@@ -3113,11 +3207,16 @@ def index_drawings_locally(
                     continue
                 sha_v = sha_by_sheet.get(skey_v, "")
                 p_1based = int(pr.get("page") or 1)
-                v_sno = str(vdata.get("sheet_no") or "").strip()
-                if v_sno and not pr.get("sheet_no"):
+                v_sno = _valid_vision_sheet_no(vdata.get("sheet_no"))
+                if v_sno:
                     pr["sheet_no"] = v_sno
                     sheet_no_by_key[skey_v] = v_sno
-                v_title = str(vdata.get("sheet_title") or "").strip()
+                    v_bbox = _find_sheet_no_bbox(v_sno, pr.get("items") or [], lines_by_sheet.get(skey_v) or [])
+                    if v_bbox:
+                        pr["sheet_no_bbox"] = v_bbox
+                    else:
+                        pr.pop("sheet_no_bbox", None)
+                v_title = _clean_sheet_title(vdata.get("sheet_title"), pr.get("sheet_no"))
                 if v_title:
                     vision_titles_by_sheet[skey_v] = v_title
 
@@ -3221,7 +3320,7 @@ def index_drawings_locally(
                         not_searched_sheets.remove(skey_v)
 
     # 3. Enrich sheet graph: tables (text_tables + drawing index tables + AI Vision tables), sheets, rooms, tags, callouts, source_links.
-    _report_progress(on_progress, len(resolved_files) + 1, total_steps, "extracting_schedules")
+    _report_progress(on_progress, 0, 1, "extracting_schedules")
 
     existing_tables: list[dict] = [
         _normalize_table(t, sheet_no_by_key)
@@ -3395,13 +3494,14 @@ def index_drawings_locally(
         for pr in p_rows:
             p_1based = int(pr["page"])
             skey = _sheet_key(fname, p_1based)
-            title = _extract_sheet_title(
+            v_title = _clean_sheet_title(vision_titles_by_sheet.get(skey), pr.get("sheet_no"))
+            title = v_title or _extract_sheet_title(
                 pr.get("sheet_no"),
                 pr,
                 lines_by_sheet.get(skey) or [],
                 drawing_index_titles,
                 tables_by_sheet.get(skey) or [],
-            ) or vision_titles_by_sheet.get(skey)
+            )
             used_ocr = used_ocr_by_sheet.get(skey, False)
             used_vision = skey in vision_by_sheet
             has_text = bool(pr.get("has_text"))
@@ -3620,7 +3720,7 @@ def index_drawings_locally(
         log.debug("source_links.build skipped", exc_info=True)
 
     # 4. Run WASM door-swing reader on plan sheets.
-    _report_progress(on_progress, len(resolved_files) + 2, total_steps, "reading_doors")
+    _report_progress(on_progress, 0, 1, "reading_doors")
     scheduled_door_marks = {
         _canonical(r.get("key"))
         for tbl in graph["tables"]
@@ -3667,7 +3767,7 @@ def index_drawings_locally(
         }
 
     # 5. Title-block plans_info, search_index, and Project Record.
-    _report_progress(on_progress, len(resolved_files) + 3, total_steps, "building_record")
+    _report_progress(on_progress, 0, 1, "building_record")
     plans_info_data = _extract_plans_info_from_lines(all_sheet_ids, lines_by_sheet)
 
     search_units: list[dict] = []
@@ -3797,7 +3897,7 @@ def index_drawings_locally(
             "active": spec_active,
             "generations": spec_generations,
         }
-    _report_progress(on_progress, total_steps, total_steps, "done")
+    _report_progress(on_progress, 1, 1, "done")
     return result
 
 

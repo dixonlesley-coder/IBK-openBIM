@@ -371,7 +371,16 @@ def _parse_agy_model_table_line(line: str) -> tuple[str, str] | None:
     if not s:
         return None
     low = s.lower()
-    if low.startswith(("usage:", "try ", "hint:", "available models:")):
+    if low.startswith((
+        "fetching available models",
+        "usage:",
+        "try ",
+        "hint:",
+        "flags:",
+        "list available models",
+        "error:",
+        "available models:",
+    )):
         return None
     if re.fullmatch(r"[-_=─│+| ]+", s):
         return None
@@ -425,10 +434,11 @@ def probe_agy_models(fresh: bool = False) -> list[dict[str, Any]]:
             return [_agy_model_entry(mid, lbl) for mid, lbl in merged_pairs]
 
     probed_pairs: list[tuple[str, str]] = []
-    # 1. Try explicit JSON model catalog subcommand if supported
+    # 1. Run plain `agy models` first (real agy CLI rejects `--output-format` and emits TSV `slug\tDisplay Name`;
+    #    also supports JSON output if a newer CLI emits it).
     try:
         proc = subprocess.run(
-            [agy_bin, "models", "--output-format", "json"],
+            [agy_bin, "models"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -465,35 +475,15 @@ def probe_agy_models(fresh: bool = False) -> list[dict[str, Any]]:
     except (OSError, subprocess.TimeoutExpired):
         pass
 
-    # 2. Fallback: plain `agy models` table output
-    if not probed_pairs:
-        try:
-            proc_tbl = subprocess.run(
-                [agy_bin, "models"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=8.0,
-                env=_clean_cli_env(),
-                **_subprocess_kwargs(),
-            )
-            if proc_tbl.returncode == 0 and (proc_tbl.stdout or "").strip():
-                for ln in proc_tbl.stdout.splitlines():
-                    parsed_line = _parse_agy_model_table_line(ln)
-                    if parsed_line:
-                        probed_pairs.append(parsed_line)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-
-    # 3. Fallback: parse advertised list from agy invalid-model error message
+    # 2. Fallback: parse advertised list from agy invalid-model error message (--model before -p)
     if not probed_pairs:
         try:
             proc2 = subprocess.run(
-                [agy_bin, "-p", "", "--model", "__list_models__"],
+                [agy_bin, "--model", "__list_models__", "-p", "hi"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
-                timeout=8.0,
+                timeout=6.0,
                 env=_clean_cli_env(),
                 **_subprocess_kwargs(),
             )
@@ -518,8 +508,9 @@ def probe_agy_models(fresh: bool = False) -> list[dict[str, Any]]:
         cli_provider.record_discovered_agy_models([mid for mid, _ in deduped])
 
     entries = [_agy_model_entry(mid, lbl) for mid, lbl in deduped]
+    cache_ts = time.monotonic() if entries else time.monotonic() - max(0.0, AGY_MODELS_TTL_S - 10.0)
     with _probe_lock:
-        _agy_models_cache[cache_key] = (time.monotonic(), [dict(e) for e in entries])
+        _agy_models_cache[cache_key] = (cache_ts, [dict(e) for e in entries])
     return entries
 
 

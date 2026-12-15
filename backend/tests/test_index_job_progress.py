@@ -53,3 +53,42 @@ def test_local_job_forwards_progress_to_state(monkeypatch, tmp_path):
     assert graph == {"tables": [], "rooms": [{"number": "101"}]}
     assert st["progress"] == {"stage": "indexer", "done": 2, "total": 2, "step": "graph"}
     assert pic._progress_saver("/nowhere", None) is None
+
+
+def test_local_vision_indexing_reports_per_sheet_progress(monkeypatch, tmp_path):
+    """AI Vision indexing emits 0/N .. N/N progress updates as each sheet completes."""
+    import fitz
+
+    (tmp_path / "source").mkdir()
+    (tmp_path / "index").mkdir()
+    pdf_path = tmp_path / "source" / "set.pdf"
+    doc = fitz.open()
+    for i in range(3):
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), f"SHEET S-{i + 1}")
+    doc.save(str(pdf_path))
+    doc.close()
+    sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
+
+    monkeypatch.setattr(local_plan_indexer, "_vision_indexing_enabled", lambda: True)
+    monkeypatch.setattr(
+        local_plan_indexer,
+        "_vision_index_sheet",
+        lambda pdf_p, page, w, h, skey, s_sha, cdir: {"version": 3, "sheet": skey, "sheet_no": f"S-{page}"},
+    )
+
+    events = []
+    local_plan_indexer.index_drawings_locally(
+        "p-vis-prog",
+        tmp_path,
+        [{"name": "set.pdf", "sha256": sha}],
+        on_progress=lambda prog: events.append(dict(prog)),
+    )
+    vision_events = [e for e in events if e.get("step") == "ai_vision_indexing"]
+    assert vision_events == [
+        {"done": 0, "total": 3, "step": "ai_vision_indexing"},
+        {"done": 1, "total": 3, "step": "ai_vision_indexing"},
+        {"done": 2, "total": 3, "step": "ai_vision_indexing"},
+        {"done": 3, "total": 3, "step": "ai_vision_indexing"},
+    ]
+    assert events[-1] == {"done": 1, "total": 1, "step": "done"}

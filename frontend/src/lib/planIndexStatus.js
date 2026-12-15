@@ -30,14 +30,20 @@ const STAGE_OF = { pages: "pages", tables: "schedules", schedules: "schedules", 
 // that finished in two minutes; the count was an inner stage's (pages, then schedule sheets) and the time left was
 // guessed from it. Now the bar names the stage and shows how long it has been reading, never a guessed time left.
 const INDEXER_STEPS = {
-  queued: { label: tx("Waiting for the Plan Indexer"), span: [0, 4] },
-  starting: { label: tx("Sending the set"), span: [4, 8] },
-  staging: { label: tx("Sending the set"), span: [4, 8] },
-  drawings: { label: tx("Reading sheets"), span: [8, 60] },
-  scale_reads: { label: tx("Reading scales"), span: [60, 72] },
-  search_index: { label: tx("Making the text searchable"), span: [72, 82] },
-  record: { label: tx("Cross-referencing sheets and schedules"), span: [82, 95] },
-  export: { label: tx("Sending the results back"), span: [95, 99] },
+  queued: { label: tx("Waiting for the Plan Indexer"), span: [0, 4], stage: "pages" },
+  starting: { label: tx("Sending the set"), span: [4, 8], stage: "pages" },
+  staging: { label: tx("Sending the set"), span: [4, 8], stage: "pages" },
+  drawings: { label: tx("Reading sheets"), span: [8, 60], stage: "pages" },
+  reading_pages: { label: tx("Reading sheets"), span: [4, 18], stage: "pages" },
+  ai_vision_indexing: { label: tx("Reading sheets with AI Vision"), span: [18, 78], stage: "pages", countUnit: tx("sheets") },
+  scale_reads: { label: tx("Reading scales"), span: [60, 72], stage: "pages" },
+  extracting_schedules: { label: tx("Finding schedules"), span: [78, 86], stage: "schedules" },
+  reading_doors: { label: tx("Reading legends and doors"), span: [86, 92], stage: "legends" },
+  search_index: { label: tx("Making the text searchable"), span: [72, 82], stage: "legends" },
+  building_record: { label: tx("Cross-referencing sheets and schedules"), span: [92, 98], stage: "record" },
+  record: { label: tx("Cross-referencing sheets and schedules"), span: [82, 95], stage: "record" },
+  export: { label: tx("Sending the results back"), span: [95, 99], stage: "record" },
+  done: { label: tx("Storing index results"), span: [98, 99], stage: "record" },
 };
 // Share of the whole pass each stage takes (measured on the County set: pages ~65 %, schedules ~25 %).
 const SPAN = { pages: [0, 68], schedules: [68, 92], legends: [92, 96], record: [96, 100] };
@@ -108,7 +114,11 @@ export function planIndexStatus(index, labelOf) {
   const known = index.pages_total_known !== false && total > 0;
   const rawStage = index.progress?.stage;
   const busy = ["indexing", "stale"].includes(index.state);
-  const stage = busy ? STAGE_OF[rawStage] || "pages" : null;
+  // the Plan Indexer's own steps (local_plan_indexer + hosted): its count, never "0 of 39 pages read" for the
+  // whole time it reads (platform e2e 2026-11-24)
+  const indexerStep = busy && rawStage === "indexer" ? INDEXER_STEPS[index.progress?.step] || null : null;
+  const indexerProgress = !!indexerStep;
+  const stage = busy ? (indexerStep?.stage || STAGE_OF[rawStage] || "pages") : null;
   const tables = index.graph?.tables;
   const warning = !stopped && (index.state === "error" || failed.length > 0 || degraded);
   let title, message;
@@ -130,7 +140,12 @@ export function planIndexStatus(index, labelOf) {
     const tableProgress = rawStage === "tables" && index.progress?.total > 0;
     title = "Reading your drawings";
     message = rawStage === "indexer"
-      ? (INDEXER_STEPS[index.progress?.step] ? `The Plan Indexer: ${INDEXER_STEPS[index.progress.step].label.toLowerCase()}.`
+      ? (indexerStep
+        ? (indexerStep.countUnit && index.progress?.total > 0
+          ? (index.progress.done > 0
+            ? tx("AI Vision: {{done}} of {{total}} {{unit}} read.", { done: Math.min(index.progress.done, index.progress.total), total: index.progress.total, unit: indexerStep.countUnit })
+            : tx("AI Vision: reading {{total}} {{unit}}…", { total: index.progress.total, unit: indexerStep.countUnit }))
+          : `The Plan Indexer: ${indexerStep.label.toLowerCase()}.`)
         : "The set is with the Plan Indexer; reading starts shortly.")
       : stage === "pages"
       ? (known ? `${count} of ${total} page${total === 1 ? "" : "s"} read.` : "Checking the uploaded PDFs and counting their pages.")
@@ -157,14 +172,10 @@ export function planIndexStatus(index, labelOf) {
     message = `${total} page${total === 1 ? "" : "s"} read${tables != null ? ` · ${tables} schedule${tables === 1 ? "" : "s"}` : ""}.`;
   }
   const tableProgress = busy && rawStage === "tables" && index.progress.total > 0;
-  // the hosted Plan Indexer's own steps (plan_indexer_client.job_progress): its count, never "0 of 39 pages read" for the
-  // whole time it reads (platform e2e 2026-11-24)
-  const indexerStep = busy && rawStage === "indexer" ? INDEXER_STEPS[index.progress?.step] || null : null;
-  const indexerProgress = !!indexerStep;
   // A stage whose count is complete ("48 of 48", "65 of 65") is still working on what it read: it says it is finishing,
   // with no count and no time left, instead of a frozen "48 of 48 · less than a minute left" (fix round F3).
   // the Plan Indexer is finishing only once it is sending its answer back (an inner count reaching its total is not)
-  const finishing = busy && (indexerProgress ? index.progress.step === "export"
+  const finishing = busy && (indexerProgress ? (index.progress.step === "export" || index.progress.step === "done")
     : tableProgress ? index.progress.done >= index.progress.total
     : stage === "pages" && rawStage !== "indexer" && known && count >= total);
   if (finishing) message = indexerProgress ? "The Plan Indexer has read the set; storing its answer." : stage === "pages" ? "Every page is read; putting the sheets in order." : "Every sheet is checked; building the schedules found.";
@@ -181,7 +192,8 @@ export function planIndexStatus(index, labelOf) {
   if (indexerProgress) {
     const [lo, hi] = indexerStep.span;
     const p = index.progress || {};
-    const frac = p.step === "drawings" && p.total > 0 ? Math.min(1, p.done / p.total) : 0;
+    const countable = p.step === "drawings" || p.step === "reading_pages" || p.step === "ai_vision_indexing";
+    const frac = countable && p.total > 0 ? Math.max(0, Math.min(1, p.done / p.total)) : 0;
     overall = Math.round(lo + (hi - lo) * frac);
   } else if (busy && (known || stage !== "pages")) {
     const [lo, hi] = SPAN[stage];

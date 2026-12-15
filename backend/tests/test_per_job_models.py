@@ -242,3 +242,54 @@ def test_agy_live_model_discovery_and_assistant_stream_model_override(ai_workspa
     assert sr.status_code == 200
     assert seen["model"] == "Gemini 4 Neon (High)"
 
+
+def test_agy_models_subcommand_parses_tsv_display_names(ai_workspace, tmp_path, monkeypatch):
+    """Real `agy models` rejects `--output-format` and emits `slug\\tDisplay Name` TSV lines on stdout."""
+    import stat
+    import sys
+
+    import cli_auth_bridge
+    from agent_runtime import cli_provider
+
+    fake_agy = tmp_path / "fake_agy_tsv.py"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "args = sys.argv[1:]\n"
+        "if '--output-format' in args:\n"
+        "    sys.stderr.write('Error: flags provided but not defined: -output-format\\n')\n"
+        "    sys.exit(1)\n"
+        "if args == ['models']:\n"
+        "    sys.stderr.write('Fetching available models...\\n')\n"
+        "    sys.stdout.write(\n"
+        "        'gemini-4-neon-high\\tGemini 4 Neon (High)\\n'\n"
+        "        'gemini-4-carbon-medium\\tGemini 4 Carbon (Medium)\\n'\n"
+        "        'gemini-pro-orchestrator-neon\\tOrchestrator (Neon)\\n'\n"
+        "        'claude-sonnet-5-5-high\\tClaude Sonnet 5.5 (High)\\n'\n"
+        "    )\n"
+        "    sys.exit(0)\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(fake_agy.stat().st_mode | stat.S_IXUSR | stat.S_IRUSR | stat.S_IWUSR)
+
+    monkeypatch.setenv("OTP_AGY_BIN", str(fake_agy))
+    cli_auth_bridge.clear_probe_cache()
+    cli_provider.clear_resolved_model_cache()
+
+    entries = cli_auth_bridge.probe_agy_models(fresh=True)
+    by_id = {m["id"]: m for m in entries}
+    assert set(by_id) == {
+        "gemini-4-neon-high",
+        "gemini-4-carbon-medium",
+        "claude-sonnet-5-5-high",
+    }
+    assert by_id["gemini-4-neon-high"]["name"] == "Gemini 4 Neon (High)"
+    assert by_id["gemini-4-neon-high"]["family"] == "gemini"
+    assert by_id["gemini-4-neon-high"]["backend"] == "antigravity_cli"
+    assert by_id["gemini-4-carbon-medium"]["name"] == "Gemini 4 Carbon (Medium)"
+    assert by_id["claude-sonnet-5-5-high"]["name"] == "Claude Sonnet 5.5 (High)"
+    assert by_id["claude-sonnet-5-5-high"]["family"] == "claude"
+    assert by_id["claude-sonnet-5-5-high"]["backend"] == "antigravity_cli"
+    assert "gemini-pro-orchestrator-neon" not in by_id
+
