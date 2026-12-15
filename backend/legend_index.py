@@ -101,7 +101,11 @@ def read(project_dir: Path) -> list[dict]:
 def for_sheet(project_dir: Path, sheet_id: str) -> list[dict]:
     import plan_reading
     plan_reading.require()   # reading results are the Plan Indexer (plan_reading.py)
-    return [e for e in read(project_dir) if isinstance(e, dict) and (e.get("sheet_id") or e.get("sheet")) == sheet_id]
+    target = str(sheet_id or "").removesuffix("#1")
+    return [
+        e for e in read(project_dir)
+        if isinstance(e, dict) and str(e.get("sheet_id") or e.get("sheet") or "").removesuffix("#1") == target
+    ]
 
 
 def indexed(project_dir: Path, sheet_id: str) -> bool:

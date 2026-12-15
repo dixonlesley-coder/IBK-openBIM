@@ -126,7 +126,7 @@ def test_ai_vision_is_default_when_vision_available_and_indexes_vector_shx_sched
     k1 = next((e for e in leg_entries if e["code"] == "K1"), None)
     assert k1 is not None
     assert k1["kind"] == "symbol"
-    assert k1["sheet_id"] == "struktur.pdf#1"
+    assert k1["sheet_id"] == "struktur.pdf"
     assert k1["legend_title"] == "AI Vision Legend"
 
     import legend_index
@@ -134,6 +134,8 @@ def test_ai_vision_is_default_when_vision_available_and_indexes_vector_shx_sched
     leg_status = legend_index.status(project_dir)
     assert leg_status["entries"] >= 1
     assert leg_status["kinds"].get("symbol", 0) >= 1
+    assert any(e["code"] == "K1" for e in legend_index.for_sheet(project_dir, "struktur.pdf"))
+    assert any(e["code"] == "K1" for e in legend_index.for_sheet(project_dir, "struktur.pdf#1"))
 
     # Second run reuses the on-disk vision cache without calling vision_json again.
     result_cached = lpi.index_drawings_locally("proj_vision", project_dir, files)
