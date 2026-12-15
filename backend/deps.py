@@ -132,8 +132,13 @@ def current_user(request: Request) -> dict:
         if enabled():
             person = agent_tokens.lookup_identity(agent_tok)
             if person:
-                return {"name": AGENT_ACTOR, "role": "agent", "user_id": AGENT_ACTOR,
-                        "on_behalf_of": person["name"], "on_behalf_of_id": person["user_id"], "person_role": person["role"]}
+                u = {"name": AGENT_ACTOR, "role": "agent", "user_id": AGENT_ACTOR,
+                     "on_behalf_of": person["name"], "on_behalf_of_id": person["user_id"], "person_role": person["role"]}
+                if agent_tok.startswith(agent_tokens.TURN_PREFIX):
+                    u["turn"] = True
+                    u["turn_sheets"] = agent_tokens.turn_sheets(agent_tok)
+                    u["turn_floor_lock"] = agent_tokens.turn_lock(agent_tok)
+                return u
             raise HTTPException(status_code=401, detail="invalid agent token")
         # A personal token (agent_tokens.py): the same agent principal, plus who
         # it acts for. A holder who has left the roster is refused outright.
@@ -232,3 +237,20 @@ def can_administer(u: dict) -> bool:
     if u.get("role") == "agent":
         return bool(u.get("on_behalf_of")) and u.get("person_role") == "precon_manager"
     return u.get("role") in ("precon_manager", "service")
+
+
+def is_assistant_turn(u: dict) -> bool:
+    """True only for the in-app assistant's short-lived turn token acting for a signed-in user."""
+    return bool(u.get("role") == "agent" and u.get("turn") is True and u.get("on_behalf_of"))
+
+
+def is_assistant_manager(u: dict) -> bool:
+    """True only for the in-app assistant's turn token acting for a signed-in company admin."""
+    return is_assistant_turn(u) and u.get("person_role") == "precon_manager"
+
+
+def is_assistant_manager_request(request: Request) -> bool:
+    try:
+        return is_assistant_manager(current_user(request))
+    except HTTPException:
+        return False

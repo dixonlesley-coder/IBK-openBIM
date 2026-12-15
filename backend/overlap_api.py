@@ -336,9 +336,10 @@ class ReviewBody(BaseModel):
 def review_overlap(project_id: str, key: str, body: ReviewBody, request: Request) -> dict:
     """Mark one pair intentional (both kept on purpose: two layers, an alternate, a deliberate repeat) or open it
     again. The note says why; the quantity is recorded so an overlap that later grows asks again."""
+    from deps import is_assistant_turn
     user = current_user(request)
     _require(project_id, user, "edit")
-    if user.get("role") in ("agent", "service", "system"):
+    if user.get("role") in ("agent", "service", "system") and not is_assistant_turn(user):
         raise HTTPException(status_code=403, detail="Only a person can mark a double count intentional.")
     if body.status == "intentional" and len(body.note.strip()) < 3:
         raise HTTPException(status_code=422, detail="Say why both measurements stay (a few words).")

@@ -59,6 +59,61 @@ def takeoff_ask(message: str) -> bool:
     return bool(_TAKEOFF_ASK.search(message or ""))
 
 
+_SHEET_DOC_ASK = re.compile(
+    r"\b(sheets?|pages?|documents?|pdf|pdfs|delete|remove|drop|void|rename|rotate|reorder|"
+    r"extract|merge|insert|restore|unsplit|addend(?:a|um)|slip[- ]sheet|plan[- ]index|reread)\b",
+    re.I,
+)
+SHEET_DOC_KIT = (
+    "list_sheets", "delete_sheets", "rename_sheet", "void_sheet", "list_voided_sheets",
+    "check_document_removal", "remove_document", "restore_document", "rotate_sheet_pages",
+    "reorder_sheet_pages", "delete_sheet_pages", "extract_sheet_pages", "merge_sheet_pdfs",
+    "insert_sheet_pages", "rebuild_plan_index", "reread_plan_index", "stop_plan_index",
+    "rematch_addendum", "delete_addendum", "preview_slip_sheet", "apply_slip_sheet",
+)
+
+_REBAR_BIM_ASK = re.compile(
+    r"\b(rebar|reinforc(?:ing|ement)|3d|bim|levels?|grids?|elements?|straighten|terminals?|duplicate[- ]floor)\b",
+    re.I,
+)
+REBAR_BIM_KIT = (
+    "get_rebar_details", "save_rebar_details", "extract_rebar_details", "auto_count_rebar",
+    "sync_rebar_to_canvas", "get_bim_model", "save_bim_model", "set_bim_sheet_alignment",
+    "update_bim_element", "delete_bim_element", "accept_bim_proposals",
+    "mep_straighten_runs", "mep_auto_place_terminals", "mep_duplicate_floor", "mep_export_mechx",
+)
+
+_ESTIMATE_OPS_ASK = re.compile(
+    r"\b(status|bid[- ]date|owner|address|gc|award|won|share[- ]link|accept[- ]link|readiness|"
+    r"digest|work[- ]package|suite|suites|ai[- ]settings|overlap|double[- ]count|revision|"
+    r"snapshot|provenance|estimate[- ]diff|attic[- ]stock|rounding|reprice|freeze|"
+    r"proposal[- ]layout|boq|bid[- ]summary|change[- ]order|co[- ]|purchase[- ]order|po[- ]|"
+    r"decision|question|issue|material|template|condition[- ]library|costbook|contact|"
+    r"company[- ]settings|provider|model|backup|cloud[- ]backup|drive)\b",
+    re.I,
+)
+ESTIMATE_OPS_KIT = (
+    "set_project_status", "set_bid_date", "set_project_owner", "toggle_project_suite",
+    "list_overlaps", "review_overlap", "list_bid_snapshots", "save_bid_snapshot",
+    "list_change_orders", "create_change_order", "list_purchase_orders",
+    "answer_decision", "promote_decision_to_rfi", "list_issues", "update_issue",
+    "list_company_suites", "set_company_suites", "get_ai_provider_status", "configure_ai_provider",
+    "get_cloud_backup_status", "update_cloud_backup_settings", "run_cloud_backup",
+)
+
+
+def sheet_doc_ask(message: str) -> bool:
+    return bool(_SHEET_DOC_ASK.search(message or ""))
+
+
+def rebar_bim_ask(message: str) -> bool:
+    return bool(_REBAR_BIM_ASK.search(message or ""))
+
+
+def estimate_ops_ask(message: str) -> bool:
+    return bool(_ESTIMATE_OPS_ASK.search(message or ""))
+
+
 # "trace everything", "do all the sheets", "take off every room", "finish the rest": the person approved the whole job.
 # Live walkthrough 2026-12-04 (owner): "trace everything" was answered "I'll do it in batches ... unless you want a
 # different order", and asked again when he repeated it. An approved job runs to the end without asking at every step.
@@ -314,6 +369,12 @@ class Registry:
             kit += [n for n in SCALE_KIT if n in self.local and n not in kit]
         if mep_ask(message):
             kit += [n for n in MEP_KIT if n in self.local and n not in kit]
+        if sheet_doc_ask(message):
+            kit += [n for n in SHEET_DOC_KIT if n in self.local and n not in kit]
+        if rebar_bim_ask(message):
+            kit += [n for n in REBAR_BIM_KIT if n in self.local and n not in kit]
+        if estimate_ops_ask(message):
+            kit += [n for n in ESTIMATE_OPS_KIT if n in self.local and n not in kit]
         return kit + [n for kind, n in self.search(message, PRESELECT, kinds=("tool",)) if n not in CORE and n not in kit]
 
     def named_in(self, text: str, limit: int = 8) -> list[str]:

@@ -1647,7 +1647,8 @@ def set_project_owner(project_id: str, body: OwnerBody, request: Request) -> dic
     """Hand a project to someone on the roster. Signed-in manager (or the service
     token) only — this is how a project an agent created under the shared token
     gets a real owner."""
-    if not is_real_manager(request):
+    from deps import is_assistant_manager_request
+    if not (is_real_manager(request) or is_assistant_manager_request(request)):
         raise HTTPException(status_code=403, detail="manager only")
     name = body.owner.strip()
     if name not in ROSTER:
@@ -4142,8 +4143,9 @@ def get_company_settings(_: None = Depends(require_auth)) -> dict:
 def set_company_settings(body: dict, request: Request) -> dict:
     """Patch company settings (unknown keys ignored, bad numbers skipped). Company
     settings feed every seat's bids, so only a company admin may change them."""
-    current_user(request)   # 401 before 403 for a signed-out caller
-    if not is_real_manager(request):
+    from deps import is_assistant_manager
+    u = current_user(request)   # 401 before 403 for a signed-out caller
+    if not (is_real_manager(request) or is_assistant_manager(u)):
         raise HTTPException(status_code=403, detail="company admins only")
     import settings as settings_mod
     problems = settings_mod.field_errors(body or {})
@@ -20411,9 +20413,12 @@ def void_sheet(project_id: str, body: SheetVoidBody, request: Request) -> dict:
     One step each way; un-voiding restores every count exactly. A sheet an addendum voided is un-voided by removing
     that addendum's decision (unlink its page), not here."""
     import voided
+    from deps import is_assistant_turn, is_read_only
     u = current_user(request)
-    if u.get("role") == "agent":
+    if u.get("role") == "agent" and not is_assistant_turn(u):
         raise HTTPException(403, "voiding a sheet is the estimator's call")
+    if is_read_only(u) or not can_access(project_id, u, "edit"):
+        raise HTTPException(403, "project editing permission required")
     _require_canvas_project(project_id)
     actor = u.get("name") or u.get("role") or ""
     cur_rec = store.get_project(project_id)
@@ -26913,6 +26918,11 @@ def _assistant_stream(body: ChatBody, request: Request):
                 # an unclassified failure is a bug: keep its traceback (held-out set 3, 2026-10-26: an AttributeError
                 # ended a turn mid-tool and left nothing to find it by)
                 logging.getLogger("spline").error("assistant turn %s failed", turn_id, exc_info=True)
+            else:
+                logging.getLogger("spline").warning(
+                    "assistant turn %s classified error %s (provider_code=%s status=%s): %.240s",
+                    turn_id, code, getattr(e, "code", ""), getattr(e, "status_code", ""), str(e),
+                )
             turn.update(error=message, error_code=code)
             try:
                 on_event("error", {"code": code, "message": message})

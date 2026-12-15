@@ -294,6 +294,51 @@ _group("bim_detect_levels bim_align_sheets", R, M, coverage=Coverage.OPERATION, 
 _group("bim_build_3d", R, P, coverage=Coverage.OPERATION, prerequisites=("project_access", "project_edit_access"))
 _group("bim_export_unified_ifc", R, Effect.EXPORT, prerequisites=("project_access",))
 
+# Comprehensive software control tools (software_control_tools.py)
+_group("list_sheets list_voided_sheets check_document_removal preview_slip_sheet "
+       "get_project_readiness get_project_digest get_project_capabilities get_project_ai_settings "
+       "list_overlaps get_ai_takeoff_scope list_ai_takeoff_runs get_ai_takeoff_run "
+       "list_canvas_revisions list_bid_snapshots get_estimate_provenance get_estimate_diff "
+       "get_estimating_rules list_corrections list_project_changes get_client_readiness "
+       "get_proposal_layout get_rebar_details get_bim_model list_change_orders get_change_order "
+       "list_purchase_orders get_purchase_order list_issues get_project_contacts",
+       R, coverage=Coverage.STATE)
+_group("get_dashboard list_company_suites list_trade_catalog list_project_templates "
+       "list_condition_library read_costbook list_contacts_directory get_ai_provider_status "
+       "get_cloud_backup_status",
+       R, authority=Authority.SEAT, prerequisites=("authenticated_seat",), coverage=Coverage.STATE)
+_group("export_boq export_rooms export_bid_summary mep_export_mechx export_purchase_orders",
+       R, Effect.EXPORT, prerequisites=("project_access",))
+_group("rename_sheet void_sheet restore_document unsplit_document rotate_sheet_pages "
+       "reorder_sheet_pages extract_sheet_pages merge_sheet_pdfs insert_sheet_pages "
+       "rebuild_plan_index reread_plan_index stop_plan_index rematch_addendum apply_slip_sheet "
+       "set_project_status set_bid_date set_project_owner set_takeoff_mode set_project_address "
+       "set_gc_contact accept_bid create_share_link set_project_work_packages toggle_project_suite "
+       "set_project_ai_settings review_overlap start_ai_takeoff stop_ai_takeoff_run "
+       "restore_canvas_revision save_bid_snapshot set_scope_measure set_container_rounding "
+       "set_attic_stock reprice_bid save_proposal_layout create_accept_link save_rebar_details "
+       "extract_rebar_details auto_count_rebar sync_rebar_to_canvas save_bim_model "
+       "set_bim_sheet_alignment update_bim_element accept_bim_proposals mep_straighten_runs "
+       "mep_auto_place_terminals mep_duplicate_floor create_change_order update_change_order "
+       "set_change_order_status update_purchase_order set_purchase_order_status answer_decision "
+       "promote_decision_to_rfi update_issue add_project_material update_project_material "
+       "apply_project_template",
+       R, M, prerequisites=("project_access",))
+_group("delete_sheets remove_document delete_sheet_pages delete_addendum remove_condition "
+       "delete_canvas_revision delete_bid_snapshot delete_bim_element delete_decision "
+       "delete_project_material",
+       R, M, Effect.DESTRUCTIVE, authority=Authority.EXPLICIT_ACTION,
+       prerequisites=("project_access", "explicit_action_authority"))
+_group("set_company_suites save_project_template save_condition_library_entry "
+       "update_condition_library_entry update_costbook_entry bulk_adjust_costbook "
+       "add_contact_person update_contact_person update_company_settings configure_ai_provider "
+       "update_cloud_backup_settings run_cloud_backup",
+       R, M, authority=Authority.SEAT, prerequisites=("authenticated_seat",))
+_group("delete_project_template delete_condition_library_entry delete_costbook_entry "
+       "delete_contact_person",
+       R, M, Effect.DESTRUCTIVE, authority=Authority.EXPLICIT_ACTION,
+       prerequisites=("authenticated_seat", "explicit_action_authority"))
+
 
 def bind_contracts(specs: list[dict]) -> None:
     """Require complete coverage so new tools cannot inherit a read default."""

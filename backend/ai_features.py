@@ -136,13 +136,6 @@ def vision_available() -> bool:
             return True
     except Exception:  # noqa: BLE001
         pass
-    try:
-        import cli_auth_bridge
-        tools = cli_auth_bridge.detect_cli_tools()
-        if (tools.get("agy") or {}).get("signed_in") or (tools.get("claude") or {}).get("signed_in"):
-            return True
-    except Exception:  # noqa: BLE001
-        pass
     return False
 
 

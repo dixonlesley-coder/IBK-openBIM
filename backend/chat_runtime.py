@@ -257,8 +257,17 @@ def classify_error(e: BaseException) -> tuple[str, str]:
     if isinstance(e, ModelProtocolError):
         return "incomplete_model_response", str(e)
     if isinstance(e, ProviderFailure):
+        err_code = str(getattr(e, "code", "") or "")
         if status == 401:
             return "signed_out", SIGNED_OUT
+        if err_code in ("model_not_found", "cli_invalid_request", "cli_error"):
+            import re as _re
+            raw_msg = _re.sub(r"[\x00-\x1f\x7f]+", " ", str(e)).strip()
+            raw_msg = raw_msg.split("Available models:")[0].strip().rstrip("-: ")
+            concise = raw_msg[:280] if raw_msg else "The selected CLI model could not run this request."
+            if err_code == "model_not_found":
+                return "error", f"{concise}. Choose another model in the model picker or Settings → Account & AI."
+            return "error", f"{concise}"
         if status is not None and int(status) >= 500:
             return "service_error", SERVICE_ERROR
         if e.category == "provider_edge_access_denied":

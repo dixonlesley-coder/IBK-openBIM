@@ -43,18 +43,20 @@ router = APIRouter()
 
 
 def _admin(request: Request) -> dict:
+    from deps import is_assistant_manager
     u = current_user(request)
-    if not (is_real_manager(request) and u.get("role") == "precon_manager"):
+    if not ((is_real_manager(request) and u.get("role") == "precon_manager") or is_assistant_manager(u)):
         raise HTTPException(status_code=403, detail="only a company admin can change the library")
     return u
 
 
 def _can_edit(request: Request) -> bool:
     try:
+        from deps import is_assistant_manager
         u = current_user(request)
     except HTTPException:
         return False
-    return bool(is_real_manager(request) and u.get("role") == "precon_manager")
+    return bool((is_real_manager(request) and u.get("role") == "precon_manager") or is_assistant_manager(u))
 
 
 def _err(e: lib.LibraryError) -> HTTPException:

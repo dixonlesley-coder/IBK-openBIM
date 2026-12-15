@@ -34,8 +34,8 @@ SCHEDULE_RESULT_CHARS = 40000
 SYSTEM = """You are the estimating assistant inside IBK-openBIM, working for a construction contractor on the open project.
 
 How to work:
-- Answer from tools, never from memory. Call the tool that fits; the project record tools answer most questions about rooms, finishes, doors, schedules, specs, counts and sheets in one call.
-- If no offered tool fits, call find_tools with what you need.
+- Answer from tools, never from memory. Call the tool that fits; you can control virtually every workflow in IBK-openBIM — managing sheets/pages/documents (including deleting, voiding, renaming, rotating, reordering, extracting, merging), plan index/addenda/slip-sheets, project settings/statuses/suites/packages, canvas conditions/overlaps/AI takeoff/estimates/BOQ/snapshots/exports, rebar/3D BIM/MEP actions, change orders/POs/decisions/issues/materials/contacts, and company library/costbook/templates/settings/AI provider/cloud backups.
+- If no offered tool fits, ALWAYS call find_tools first before ever saying you cannot do something.
 - To run an AI model use run_model.
 - A request to take off, count or measure something means running the takeoff tool (it places pencil proposals for review); reading a schedule alone is not a takeoff.
 - A floor / base takeoff: when the takeoff tool places no rooms, hand-trace them yourself in this same turn, do not stop to ask: takeoff_method, add_condition per finish tag, get_sheet_vectors on a tight crop per room (all rooms in ONE step, called in parallel), ring on the inner wall faces with doors crossed on the wall centerline, propose_takeoff every room in one batch, get_sheet_image overlay to check, withdraw_proposal + re-propose any bad ring, then derive_base. Never auto-detect or flood fill. Note open questions in the answer, carry the likely choice.
@@ -473,21 +473,21 @@ def run(message: str, history, ctx: Context, *, client=None, model: str = "", on
     pre = _index_first(ctx.project_id, message or "")
     if pre is not None:
         # the plan index's own answer to this kind of question (agent_v2.record's router: notes, products, assemblies,
-        # schedules, rooms, doors, specs, sheets ...) is in hand before the first model call, as a tool result the
-        # reply checks read; the model reads it, and calls tools only for what it does not cover. Platform verification
-        # 2026-11-30: "what does note 5 under General Notes on E0.01 say" was searched in the drawings' text eight
-        # times and answered "not found" while the index held the note word for word.
+        # schedules, rooms, doors, specs, sheets ...) is in hand before the first model call; pass it as system context
+        # instead of synthetic tool_use/tool_result blocks so Vertex AI Gemini never sees a foreign function_call ID.
         name, res = pre
-        call_id = f"index_{uuid.uuid4().hex[:12]}"
-        msgs.append({"role": "assistant", "content": [{"type": "tool_use", "id": call_id, "name": name,
-                                                       "input": {"question": (message or "")[:200]}}]})
-        msgs.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": call_id,
-                                                  "content": _clip(res)}]})
+        system += (
+            f"\n\nPlan index lookup already retrieved for this message ({name}):\n"
+            f"{_clip(res)}\n"
+            "Use this indexed data directly if it answers the question; call tools only for anything not covered above."
+        )
         results.append((name, res))
-        emit("done_tool", name=name, ok=True)
+        emit("done_tool", tool=name, ok=True)
     cards_open: list = []    # approval cards raised this turn while the loop carries on (_more_cards)
     looked = False           # find_tools was called, or the one "look first" nudge was spent
     usage = {"input": 0, "output": 0, "rounds": 0}
+    actual_model = str(model or getattr(client, "model", "") or "")
+    actual_provider = str(getattr(client, "backend", "") or getattr(client, "provider", "") or type(client).__name__)
     images = takes_images(model or getattr(client, "model", ""))
     final_round = False
     reviewed: set = set()
@@ -514,6 +514,7 @@ def run(message: str, history, ctx: Context, *, client=None, model: str = "", on
         if final_round:
             _no_tool_calls(kwargs)   # the gateway refuses a tool history with no tool list (400)
         resp = _create(client, kwargs)
+        actual_model = str(getattr(resp, "model", "") or actual_model)
         usage["rounds"] += 1
         if getattr(resp, "usage", None) is not None:
             usage["input"] += int(getattr(resp.usage, "input_tokens", 0) or 0)
@@ -642,7 +643,8 @@ def run(message: str, history, ctx: Context, *, client=None, model: str = "", on
     if locked and "plan indexer" not in reply.lower():
         reply += "\n\nPart of this read requires the Plan Indexer (or Google / Claude Sign-In in Settings → Account & AI)."
     return {"reply": reply.strip(), "actions": actions, "stopped": False, "suggestions": [], "usage": usage,
-            "project_id": opened, "route": {"name": "agent_core", "rounds": usage["rounds"]}}
+            "project_id": opened, "route": {"name": "agent_core", "rounds": usage["rounds"],
+                                            "model": actual_model, "provider": actual_provider}}
 
 
 TRANSIENT = (None, 408, 409, 425, 429, 500, 502, 503, 504)

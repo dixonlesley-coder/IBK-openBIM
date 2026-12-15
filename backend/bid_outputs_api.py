@@ -148,9 +148,14 @@ def mint_accept_link(project_id: str) -> dict:
 
 @router.post("/api/projects/{project_id}/accept-link")
 def create_accept_link(project_id: str, request: Request, _: None = Depends(require_auth)) -> dict:
+    from deps import is_assistant_turn, is_read_only
+    from project_access import can_access
     rec = _record(project_id)
-    if (current_user(request) or {}).get("role") in ("agent", "service"):
+    u = current_user(request) or {}
+    if u.get("role") in ("agent", "service") and not is_assistant_turn(u):
         raise HTTPException(403, "A person shares the accept link; the assistant can only draft the email.")
+    if is_read_only(u) or not can_access(project_id, u, "edit"):
+        raise HTTPException(403, "project editing permission required")
     if rec.get("status") in ("won", "lost"):
         raise HTTPException(409, f"This bid is already marked {rec['status']}.")
     # The client accepts the client document; it is offered only when that document may go out (bid_gate.py).

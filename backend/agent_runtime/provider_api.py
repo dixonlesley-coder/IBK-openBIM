@@ -19,8 +19,13 @@ class ProviderBody(BaseModel):
 
 
 def admin(request):
+    from deps import is_assistant_turn
     user = current_user(request)
-    if local_mode.enabled() or user.get("role") in ("precon_manager", "owner"):
+    if (
+        local_mode.enabled()
+        or user.get("role") in ("precon_manager", "owner")
+        or (is_assistant_turn(user) and user.get("person_role") in ("precon_manager", "owner"))
+    ):
         return
     raise HTTPException(403, "Only a signed-in account admin can configure the assistant provider")
 

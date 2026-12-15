@@ -135,8 +135,10 @@ def _drive_error_http(code: str, message: str) -> HTTPException:
 @router.get("/api/workspace/cloud-backup")
 def cloud_backup_status(request: Request) -> dict:
     import cloud_backup
-    current_user(request)
-    if not may_export(request):
+    from deps import is_assistant_manager, is_assistant_turn
+    u = current_user(request)
+    allowed = may_export(request) or is_assistant_manager(u) or (is_assistant_turn(u) and u.get("person_role") == "owner")
+    if not allowed:
         raise HTTPException(status_code=403, detail="Only a company admin or the owner can see Google Drive Backup.")
     return cloud_backup.status()
 
@@ -150,7 +152,10 @@ class CloudBackupSettingsBody(BaseModel):
 @router.post("/api/workspace/cloud-backup/settings")
 def cloud_backup_settings(body: CloudBackupSettingsBody, request: Request) -> dict:
     import cloud_backup
-    _restorer(request)
+    from deps import is_assistant_manager
+    u = current_user(request)
+    if not (is_real_manager(request) or is_assistant_manager(u)):
+        raise HTTPException(status_code=403, detail="Only a company admin can change Google Drive Backup settings.")
     cloud_backup.save_settings(
         enabled=body.enabled,
         nightly_hour=body.nightly_hour,
@@ -163,7 +168,10 @@ def cloud_backup_settings(body: CloudBackupSettingsBody, request: Request) -> di
 def cloud_backup_run(request: Request) -> dict:
     """Start a Google Drive backup now."""
     import cloud_backup
-    _restorer(request)
+    from deps import is_assistant_manager
+    u = current_user(request)
+    if not (is_real_manager(request) or is_assistant_manager(u)):
+        raise HTTPException(status_code=403, detail="Only a company admin can run Google Drive Backup.")
     out = cloud_backup.start_run("manual")
     if not out.get("started"):
         reason = str(out.get("reason") or "error")

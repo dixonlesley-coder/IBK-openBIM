@@ -3392,6 +3392,8 @@ from trade_suites_tools import TOOLS as TRADE_SUITE_TOOLS
 TOOLS.extend(TRADE_SUITE_TOOLS)
 from mep_mcp_tools import TOOLS as MEP_TOOLS, HANDLERS as MEP_HANDLERS
 TOOLS.extend(MEP_TOOLS)
+from software_control_tools import SOFTWARE_CONTROL_TOOLS
+TOOLS.extend(SOFTWARE_CONTROL_TOOLS)
 
 bind_contracts(TOOLS)
 BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOLS}
@@ -3589,8 +3591,15 @@ def _build(spec: dict, project_id: str, args: dict) -> tuple[str, dict, dict | N
                     params[k] = _qs_value(obj[k])
 
     body: dict | None = None
+    if spec.get("body_from"):
+        raw_obj = args.get(spec["body_from"])
+        body = dict(raw_obj) if isinstance(raw_obj, dict) else {}
     if spec.get("body"):
-        body = {k: args[k] for k in spec["body"] if args.get(k) is not None}
+        rename = spec.get("body_rename") or {}
+        part = {rename.get(k, k): args[k] for k in spec["body"] if args.get(k) is not None}
+        body = {**(body or {}), **part}
+    if spec.get("body_fixed"):
+        body = {**(body or {}), **spec["body_fixed"]}
     if spec["name"] == "floor_model_status":
         wait = floor_model_wait()
         if wait:
@@ -6355,6 +6364,20 @@ def summarize(name: str, args: dict | None, result: dict | None, error: str = ""
             t = data.get("templates") or {}
             return (f"list_library — {len(data.get('bidsheets') or [])} bid sheet(s), "
                     f"{sum(len(v) for v in t.values())} template(s)")
+        if name == "list_sheets":
+            return f"list_sheets — {len(data.get('sheets') or [])} plan file(s)"
+        if name == "delete_sheets":
+            deleted = data.get("deleted_sheets") or []
+            return f"delete_sheets — deleted {len(deleted)} sheet(s)"
+        if name == "rename_sheet":
+            return f"rename_sheet — renamed {args.get('sheet_id', '')}"
+        if name == "void_sheet":
+            act = "voided" if args.get("void", True) else "restored"
+            return f"void_sheet — {act} {args.get('sheet_id', '')}"
+        if name == "remove_document":
+            return f"remove_document — removed {data.get('removed', args.get('name', ''))}"
+        if name == "restore_document":
+            return "restore_document — restored removed document"
         if name == "preview_estimate_template":
             return "preview_estimate_template — previewed what the template would change (nothing changed)"
         if name == "apply_estimate_template":

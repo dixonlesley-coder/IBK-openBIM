@@ -335,13 +335,15 @@ export default function Assistant() {
   const [providerStatus, setProviderStatus] = useState(null);
   const [modelsRefreshing, setModelsRefreshing] = useState(false);
   const loadProviderModels = useCallback(async (fresh = false) => {
-    if (!available) return;
+    if (!available) return null;
     if (fresh) setModelsRefreshing(true);
     try {
       const status = await api.assistantProviderStatus(fresh);
       if (status) setProviderStatus(status);
+      return status || null;
     } catch {
       /* keep last known model list if status fails */
+      return null;
     } finally {
       if (fresh) setModelsRefreshing(false);
     }
@@ -354,10 +356,16 @@ export default function Assistant() {
 
   useEffect(() => {
     if (!available) return undefined;
-    const onProviderChanged = () => loadProviderModels(true);
+    const onProviderChanged = async () => {
+      const status = await loadProviderModels(true);
+      if (!status) return;
+      const assistantJob = (status.jobs || []).find((j) => j.id === "assistant");
+      const resolved = assistantJob?.effective_model || assistantJob?.model || status.model || "";
+      setPref({ model: resolved });
+    };
     window.addEventListener("otp:ai-provider-changed", onProviderChanged);
     return () => window.removeEventListener("otp:ai-provider-changed", onProviderChanged);
-  }, [available, loadProviderModels]);
+  }, [available, loadProviderModels, setPref]);
 
   const modelGroups = groupAvailableModels(providerStatus);
   const activeModel = resolveSelectedModel(prefs.model, providerStatus);

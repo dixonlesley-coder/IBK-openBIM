@@ -27,15 +27,23 @@ router = APIRouter()
 
 
 def _writer(request: Request) -> dict:
+    from deps import is_assistant_turn
     user = current_user(request)
-    if user.get("role") not in conditions.WRITER_ROLES:
+    allowed = user.get("role") in conditions.WRITER_ROLES or (
+        is_assistant_turn(user) and user.get("person_role") in conditions.WRITER_ROLES
+    )
+    if not allowed:
         raise HTTPException(status_code=403, detail="only a signed-in estimator or manager can change your conditions")
     return user
 
 
 def _can_save(request: Request) -> bool:
     try:
-        return current_user(request).get("role") in conditions.WRITER_ROLES
+        from deps import is_assistant_turn
+        u = current_user(request)
+        return u.get("role") in conditions.WRITER_ROLES or (
+            is_assistant_turn(u) and u.get("person_role") in conditions.WRITER_ROLES
+        )
     except HTTPException:
         return False
 

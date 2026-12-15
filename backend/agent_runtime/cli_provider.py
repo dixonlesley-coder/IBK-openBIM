@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -28,6 +29,7 @@ from agent_runtime.vertex_provider import Message, TextBlock, ToolUseBlock, Usag
 DEFAULT_CLAUDE_MODEL = "sonnet"
 DEFAULT_AGY_MODEL = ""
 CLI_TIMEOUT_S = 300.0
+CLI_STDIN_THRESHOLD = 4000
 
 _RESOLVED_MODELS_LOCK = threading.Lock()
 _RESOLVED_CLI_MODELS: dict[tuple[str, str], str] = {}
@@ -113,6 +115,41 @@ def _is_invalid_model_error(text: str) -> bool:
     )
 
 
+def _is_unknown_flag_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(
+        marker in low
+        for marker in (
+            "unknown option",
+            "unrecognized option",
+            "unexpected argument",
+            "unknown flag",
+            "unknown command-line option",
+            "unrecognized arguments",
+            "unknown argument",
+        )
+    )
+
+
+def _is_deterministic_cli_error(text: str) -> bool:
+    low = (text or "").lower()
+    return (
+        _is_invalid_model_error(low)
+        or _is_unknown_flag_error(low)
+        or any(
+            marker in low
+            for marker in (
+                "winerror 206",
+                "filename or extension is too long",
+                "argument list too long",
+                "prompt is too long",
+                "invalid json schema",
+                "schema error",
+            )
+        )
+    )
+
+
 def _is_vertex_api_model_id(model: str) -> bool:
     """Return True for Vertex AI / Anthropic REST API model IDs that ``agy`` CLI does not recognize."""
     m = str(model or "").strip().lower()
@@ -120,7 +157,25 @@ def _is_vertex_api_model_id(model: str) -> bool:
         return True
     if "@" in m:
         return True
-    if m.startswith(("gemini-1.", "gemini-2.", "gemini-3", "claude-")):
+    with _RESOLVED_MODELS_LOCK:
+        discovered_low = {d.lower() for d in _DISCOVERED_AGY_MODELS}
+    if m in discovered_low:
+        return False
+    if m.startswith(("gemini-1.", "gemini-2.")):
+        return True
+    if m in ("gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-3-pro-preview"):
+        return True
+    try:
+        import google_ai_account
+        vertex_ids = {str(x.get("id") or "").strip().lower() for x in google_ai_account.VERTEX_MODELS}
+        cli_ids = {str(x.get("id") or "").strip().lower() for x in google_ai_account.CLI_MODELS}
+    except Exception:  # noqa: BLE001
+        vertex_ids, cli_ids = set(), set()
+    if m in vertex_ids or m in cli_ids:
+        return True
+    if re.fullmatch(r"claude-(?:sonnet|opus|haiku)-[\d.]+(?:-\d{8})?", m):
+        return True
+    if re.fullmatch(r"claude-\d+(?:-\d+)?-(?:sonnet|opus|haiku)", m):
         return True
     return False
 
@@ -165,11 +220,14 @@ def _pick_available_model(models: list[str], requested: str = "") -> str:
     if not models:
         return ""
     req = str(requested or "").lower()
+    req_tokens = {t for t in re.findall(r"[a-z0-9.]+", req) if t}
     non_orch = [m for m in models if "orchestrator" not in m.lower()]
     pool = non_orch or models
 
-    def _score(name: str) -> tuple[int, int, int]:
+    def _score(name: str) -> tuple[int, int, int, int]:
         low = name.lower()
+        cand_tokens = {t for t in re.findall(r"[a-z0-9.]+", low) if t}
+        overlap = len(req_tokens & cand_tokens) if req_tokens else 0
         want_claude = "claude" in req or "sonnet" in req or "opus" in req or "haiku" in req
         if want_claude:
             if "opus" in req and "opus" in low:
@@ -203,7 +261,7 @@ def _pick_available_model(models: list[str], requested: str = "") -> str:
             effort = 2
         else:
             effort = 1
-        return (fam, tier, effort)
+        return (overlap, fam, tier, effort)
 
     return max(pool, key=_score)
 
@@ -211,8 +269,6 @@ def _pick_available_model(models: list[str], requested: str = "") -> str:
 def _retry_model_candidates(current_model: str, detail: str, requested: str, tried: set[str]) -> list[str]:
     """Build ordered fallback model names after a CLI invalid-model error."""
     out: list[str] = []
-    if current_model and "" not in tried:
-        out.append("")
     parsed = _parse_available_models(detail)
     if parsed:
         record_discovered_agy_models(parsed)
@@ -223,15 +279,41 @@ def _retry_model_candidates(current_model: str, detail: str, requested: str, tri
             if "orchestrator" not in alt.lower() and alt not in tried and alt not in out:
                 out.append(alt)
                 break
+    allow_empty = not str(requested or "").strip() or _is_vertex_api_model_id(requested)
+    if allow_empty and current_model and "" not in tried and "" not in out:
+        out.append("")
     return out
 
 
-def _make_cli_failure(backend: str, message: str, *, status_code: int | None = None) -> ProviderFailure:
-    is_auth = status_code == 401 or _is_auth_error(message)
-    code = 401 if is_auth else (status_code or 502)
-    category = "provider_access_denied" if is_auth else "provider_failure"
-    err = ProviderFailure(message.strip() or f"{backend} CLI failed.", status_code=code, category=category)
-    err.code = "unauthorized" if is_auth else "cli_error"
+def _make_cli_failure(
+    backend: str,
+    message: str,
+    *,
+    status_code: int | None = None,
+    err_code: str | None = None,
+) -> ProviderFailure:
+    clean = message.strip() or f"{backend} CLI failed."
+    is_auth = status_code == 401 or _is_auth_error(clean)
+    is_invalid_model = _is_invalid_model_error(clean)
+    is_deterministic = is_invalid_model or _is_deterministic_cli_error(clean)
+    if is_auth:
+        code = 401
+        category = "provider_access_denied"
+        resolved_code = err_code or "unauthorized"
+    elif status_code is not None:
+        code = status_code
+        category = "cli_invalid_request" if 400 <= code < 500 else "provider_failure"
+        resolved_code = err_code or ("model_not_found" if is_invalid_model else "cli_invalid_request" if code < 500 else "cli_error")
+    elif is_deterministic:
+        code = 400
+        category = "cli_invalid_request"
+        resolved_code = err_code or ("model_not_found" if is_invalid_model else "cli_invalid_request")
+    else:
+        code = 502
+        category = "provider_failure"
+        resolved_code = err_code or "cli_error"
+    err = ProviderFailure(clean, status_code=code, category=category)
+    err.code = resolved_code
     return err
 
 
@@ -521,6 +603,112 @@ def _extract_usage(data: dict[str, Any] | None) -> Usage:
     )
 
 
+_AGY_FAIL_STATUSES = frozenset({"ERROR", "INVALID", "CANCELED", "INTERRUPTED"})
+
+
+def _check_envelope_error(envelope: dict[str, Any], backend: str) -> None:
+    if not isinstance(envelope, dict) or not envelope:
+        return
+    status = str(envelope.get("status") or "").strip().upper()
+    if (
+        envelope.get("is_error") is True
+        or status in _AGY_FAIL_STATUSES
+        or (envelope.get("error") and not envelope.get("result") and not envelope.get("response") and not envelope.get("structured_output"))
+    ):
+        err_obj = envelope.get("error")
+        if isinstance(err_obj, dict):
+            err_msg = str(err_obj.get("message") or err_obj.get("error") or err_obj)
+        else:
+            err_msg = str(err_obj or "")
+        err_text = str(err_msg or envelope.get("result") or envelope.get("message") or f"{backend} CLI returned an error.")
+        raise _make_cli_failure(backend, err_text)
+
+
+def _combine_cli_error(stdout: str, stderr: str, rc: int) -> str:
+    """Prefer structured CLI errors in stdout over non-fatal stderr warnings/notices."""
+    raw_out = (stdout or "").strip()
+    raw_err = (stderr or "").strip()
+    if raw_out:
+        objs: list[dict[str, Any]] = []
+        single = _parse_json_object(raw_out)
+        if single:
+            objs.append(single)
+        else:
+            for ln in raw_out.splitlines():
+                cand = _parse_json_object(ln)
+                if cand:
+                    objs.append(cand)
+        for obj in reversed(objs):
+            ev_kind = str(obj.get("event") or obj.get("type") or "").lower()
+            st = str(obj.get("status") or "").strip().upper()
+            if obj.get("is_error") is True or st in _AGY_FAIL_STATUSES or ev_kind == "error" or obj.get("error"):
+                err_obj = obj.get("error")
+                if isinstance(err_obj, dict):
+                    msg = str(err_obj.get("message") or err_obj.get("error") or err_obj)
+                else:
+                    msg = str(err_obj or "")
+                res_obj = obj.get("result")
+                if isinstance(res_obj, dict):
+                    res_msg = str(res_obj.get("error") or res_obj.get("message") or res_obj.get("response") or "")
+                else:
+                    res_msg = str(res_obj or "")
+                chosen = (msg or res_msg or str(obj.get("message") or "")).strip()
+                if chosen:
+                    return chosen
+    return (raw_err or raw_out or f"Exited with status {rc}").strip()
+
+
+def _use_stdin_prompt(prompt: str) -> bool:
+    return len(prompt or "") >= CLI_STDIN_THRESHOLD or sys.platform == "win32"
+
+
+def _parse_agy_stream_output(stdout: str) -> str:
+    """Collapse ``agy --output-format stream-json`` NDJSON into one envelope JSON string and raise on stream errors."""
+    raw = (stdout or "").strip()
+    if not raw:
+        return stdout
+    events: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        cand = _parse_json_object(line)
+        if cand:
+            events.append(cand)
+    if not events:
+        return stdout
+
+    last_result: dict[str, Any] | None = None
+    delta_parts: list[str] = []
+    for ev in events:
+        ev_kind = str(ev.get("event") or ev.get("type") or "").lower()
+        status = str(ev.get("status") or "").strip().upper()
+        if ev_kind == "error" or ev.get("is_error") is True or status in _AGY_FAIL_STATUSES:
+            _check_envelope_error({**ev, "is_error": True}, "antigravity")
+        if ev_kind == "step_update":
+            su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else ev
+            chunk = str(su.get("text_delta") or ev.get("text_delta") or "")
+            if chunk:
+                delta_parts.append(chunk)
+        elif ev_kind == "result":
+            res = ev.get("result")
+            if isinstance(res, dict):
+                merged = {**ev, **res}
+                if "usage" not in merged and isinstance(ev.get("usage"), dict):
+                    merged["usage"] = ev["usage"]
+                _check_envelope_error(merged, "antigravity")
+                last_result = merged
+            else:
+                _check_envelope_error(ev, "antigravity")
+                last_result = ev
+        else:
+            _check_envelope_error(ev, "antigravity")
+            last_result = ev
+
+    if last_result is None:
+        last_result = events[-1]
+    if delta_parts and not any(last_result.get(k) for k in ("structured_output", "response", "result", "text")):
+        last_result = {**last_result, "response": "".join(delta_parts)}
+    return json.dumps(last_result, ensure_ascii=False)
+
+
 def _parse_structured_envelope(stdout: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return ``(envelope_dict, structured_payload_dict)`` from CLI ``--output-format json``."""
     envelope = _parse_json_object(stdout)
@@ -551,11 +739,10 @@ def _build_tool_message(
     stdout: str,
     model: str,
     forced_name: str | None,
+    backend: str = "cli",
 ) -> Message:
     envelope, structured = _parse_structured_envelope(stdout)
-    if envelope.get("is_error") is True:
-        err_text = str(envelope.get("result") or envelope.get("error") or "CLI returned an error.")
-        raise _make_cli_failure("cli", err_text)
+    _check_envelope_error(envelope, backend)
 
     usage = _extract_usage(envelope)
     blocks: list[Any] = []
@@ -621,7 +808,7 @@ def _build_tool_message(
     )
 
 
-def _build_text_message(stdout: str, model: str) -> Message:
+def _build_text_message(stdout: str, model: str, *, backend: str = "cli") -> Message:
     envelope = _parse_json_object(stdout)
     if not envelope and stdout.strip():
         for line in reversed(stdout.strip().splitlines()):
@@ -629,9 +816,7 @@ def _build_text_message(stdout: str, model: str) -> Message:
             if cand:
                 envelope = cand
                 break
-    if envelope.get("is_error") is True:
-        err_text = str(envelope.get("result") or envelope.get("error") or "CLI returned an error.")
-        raise _make_cli_failure("cli", err_text)
+    _check_envelope_error(envelope, backend)
 
     text = ""
     for key in ("result", "response", "text"):
@@ -707,19 +892,55 @@ class CliProviderClient:
         tmp_dir: Path,
         has_images: bool,
         schema_obj: dict[str, Any] | None,
+        use_stdin: bool = False,
+        minimal_flags: bool = False,
     ) -> list[str]:
-        args = [cli_bin, "-p", prompt, "--output-format", output_format]
-        if stream_partial and self.backend == "claude":
-            args.extend(["--verbose", "--include-partial-messages"])
+        if self.backend == "antigravity":
+            if use_stdin:
+                args = [cli_bin, "--input-format", "stream-json", "--output-format", "stream-json"]
+            else:
+                args = [cli_bin, "-p", prompt, "--output-format", output_format]
+            if not minimal_flags:
+                args.append("--disable-slash-commands")
+        else:
+            if use_stdin:
+                args = [cli_bin, "-p", "--output-format", output_format]
+            else:
+                args = [cli_bin, "-p", prompt, "--output-format", output_format]
+            if stream_partial:
+                args.extend(["--verbose", "--include-partial-messages"])
+            if not minimal_flags:
+                disallowed = "Bash,Edit,Write,MultiEdit,Glob,Grep,WebFetch,WebSearch,NotebookEdit,Agent,mcp__*"
+                if not has_images:
+                    disallowed += ",Read"
+                args.extend([
+                    "--no-session-persistence",
+                    "--disable-slash-commands",
+                    "--disallowedTools",
+                    disallowed,
+                ])
         if target_model:
             args.extend(["--model", target_model])
         if schema_obj is not None:
-            args.extend(["--json-schema", json.dumps(schema_obj, separators=(",", ":"))])
+            schema_json = json.dumps(schema_obj, separators=(",", ":"))
+            if self.backend == "antigravity" and (len(schema_json) > 1500 or sys.platform == "win32"):
+                schema_path = tmp_dir / "schema.json"
+                schema_path.write_text(schema_json, encoding="utf-8")
+                args.extend(["--json-schema", str(schema_path)])
+            else:
+                args.extend(["--json-schema", schema_json])
         if has_images:
             args.extend(["--add-dir", str(tmp_dir)])
             if self.backend == "claude":
                 args.extend(["--allowedTools", "Read"])
         return args
+
+    def _stdin_payload(self, prompt: str, *, use_stdin: bool) -> str | None:
+        if not use_stdin:
+            return None
+        if self.backend == "antigravity":
+            return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+        return prompt
 
 
 class CliMessages:
@@ -757,6 +978,9 @@ class CliMessages:
             used_model = initial_model
             proc: subprocess.CompletedProcess[str] | None = None
             last_detail = ""
+            use_stdin = _use_stdin_prompt(prompt)
+            minimal_flags = False
+            used_stdin = use_stdin
 
             while queue:
                 candidate = queue.pop(0)
@@ -764,37 +988,62 @@ class CliMessages:
                     continue
                 tried.add(candidate)
                 used_model = candidate
-                cmd = self.client._build_args(
-                    cli_bin=cli_bin,
-                    prompt=prompt,
-                    target_model=candidate,
-                    output_format="json",
-                    stream_partial=False,
-                    tmp_dir=tmp_dir,
-                    has_images=has_images,
-                    schema_obj=schema_obj,
-                )
-                try:
-                    proc = subprocess.run(
-                        cmd,
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        text=True,
-                        timeout=CLI_TIMEOUT_S,
-                        cwd=str(tmp_dir),
-                        env=_cli_env(self.client.backend),
-                        **_subprocess_kwargs(),
-                    )
-                except (OSError, subprocess.TimeoutExpired) as exc:
-                    raise _make_cli_failure(self.client.backend, f"{self.client.backend} CLI execution failed: {exc}") from exc
 
-                if proc.returncode == 0:
+                cur_stdin = use_stdin
+                cur_minimal = minimal_flags
+                retried_flags = False
+                while True:
+                    cmd = self.client._build_args(
+                        cli_bin=cli_bin,
+                        prompt=prompt,
+                        target_model=candidate,
+                        output_format="json",
+                        stream_partial=False,
+                        tmp_dir=tmp_dir,
+                        has_images=has_images,
+                        schema_obj=schema_obj,
+                        use_stdin=cur_stdin,
+                        minimal_flags=cur_minimal,
+                    )
+                    stdin_data = self.client._stdin_payload(prompt, use_stdin=cur_stdin)
+                    try:
+                        run_kwargs: dict[str, Any] = {
+                            "capture_output": True,
+                            "text": True,
+                            "timeout": CLI_TIMEOUT_S,
+                            "cwd": str(tmp_dir),
+                            "env": _cli_env(self.client.backend),
+                            **_subprocess_kwargs(),
+                        }
+                        if stdin_data is not None:
+                            run_kwargs["input"] = stdin_data
+                        else:
+                            run_kwargs["stdin"] = subprocess.DEVNULL
+                        proc = subprocess.run(cmd, **run_kwargs)
+                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        raise _make_cli_failure(self.client.backend, f"{self.client.backend} CLI execution failed: {exc}") from exc
+
+                    if proc.returncode == 0:
+                        used_stdin = cur_stdin
+                        minimal_flags = cur_minimal
+                        use_stdin = cur_stdin
+                        break
+
+                    last_detail = _combine_cli_error(proc.stdout or "", proc.stderr or "", proc.returncode)
+                    if not retried_flags and _is_unknown_flag_error(last_detail):
+                        retried_flags = True
+                        cur_minimal = True
+                        if self.client.backend == "antigravity" and cur_stdin and len(prompt) <= 24000:
+                            cur_stdin = False
+                        continue
+                    break
+
+                if proc is not None and proc.returncode == 0:
                     if candidate != initial_model or cached is not None:
                         with _RESOLVED_MODELS_LOCK:
                             _RESOLVED_CLI_MODELS[(cli_bin, raw_requested)] = candidate
                     break
 
-                last_detail = (proc.stderr or proc.stdout or f"Exited with status {proc.returncode}").strip()
                 if _is_invalid_model_error(last_detail) and len(tried) < 3:
                     for fb in _retry_model_candidates(candidate, last_detail, raw_requested, tried):
                         if fb not in queue and fb not in tried:
@@ -806,16 +1055,22 @@ class CliMessages:
             if proc is None or proc.returncode != 0:
                 raise _make_cli_failure(self.client.backend, last_detail or "CLI execution failed.")
 
+            stdout_text = proc.stdout or ""
+            if self.client.backend == "antigravity" and used_stdin:
+                stdout_text = _parse_agy_stream_output(stdout_text)
+
             if schema_obj is not None:
                 msg = _build_tool_message(
-                    stdout=proc.stdout or "",
+                    stdout=stdout_text,
                     model=used_model or self.client.model,
                     forced_name=forced_name,
+                    backend=self.client.backend,
                 )
             else:
                 msg = _build_text_message(
-                    stdout=proc.stdout or "",
+                    stdout=stdout_text,
                     model=used_model or self.client.model,
+                    backend=self.client.backend,
                 )
 
             self.client.completed_responses += 1
@@ -842,10 +1097,13 @@ class _CliStream:
         self._cli_bin: str = ""
         self._prompt: str = ""
         self._has_images: bool = False
+        self._use_stdin: bool = False
+        self._minimal_flags: bool = False
         self._tmp_dir: Path | None = None
         self._proc: subprocess.Popen[str] | None = None
         self._stderr_lines: list[str] = []
         self._stderr_thread: threading.Thread | None = None
+        self._stdin_thread: threading.Thread | None = None
         self._consumed = False
         self._completed = False
         self._prose: list[str] = []
@@ -867,6 +1125,12 @@ class _CliStream:
             except OSError:
                 pass
             self._proc = None
+        if self._stdin_thread is not None:
+            try:
+                self._stdin_thread.join(timeout=1.0)
+            except Exception:  # noqa: BLE001
+                pass
+            self._stdin_thread = None
         if self._stderr_thread is not None:
             try:
                 self._stderr_thread.join(timeout=1.0)
@@ -874,11 +1138,34 @@ class _CliStream:
                 pass
             self._stderr_thread = None
 
-    def _spawn_proc(self, model_name: str) -> None:
+    @staticmethod
+    def _write_stdin(pipe: Any, payload: str) -> None:
+        try:
+            pipe.write(payload)
+            pipe.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                pipe.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _spawn_proc(
+        self,
+        model_name: str,
+        *,
+        use_stdin: bool | None = None,
+        minimal_flags: bool | None = None,
+    ) -> None:
         assert self._tmp_dir is not None
         self._close_proc()
         self._stderr_lines = []
         self.target_model = model_name
+        if use_stdin is not None:
+            self._use_stdin = use_stdin
+        if minimal_flags is not None:
+            self._minimal_flags = minimal_flags
         if self._schema_obj is not None:
             cmd = self.client._build_args(
                 cli_bin=self._cli_bin,
@@ -889,6 +1176,8 @@ class _CliStream:
                 tmp_dir=self._tmp_dir,
                 has_images=self._has_images,
                 schema_obj=self._schema_obj,
+                use_stdin=self._use_stdin,
+                minimal_flags=self._minimal_flags,
             )
         else:
             cmd = self.client._build_args(
@@ -900,11 +1189,14 @@ class _CliStream:
                 tmp_dir=self._tmp_dir,
                 has_images=self._has_images,
                 schema_obj=None,
+                use_stdin=self._use_stdin,
+                minimal_flags=self._minimal_flags,
             )
 
+        stdin_data = self.client._stdin_payload(self._prompt, use_stdin=self._use_stdin)
         self._proc = subprocess.Popen(
             cmd,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -913,6 +1205,13 @@ class _CliStream:
             env=_cli_env(self.client.backend),
             **_subprocess_kwargs(),
         )
+        if stdin_data is not None and self._proc.stdin is not None:
+            self._stdin_thread = threading.Thread(
+                target=self._write_stdin,
+                args=(self._proc.stdin, stdin_data),
+                daemon=True,
+            )
+            self._stdin_thread.start()
         self._stderr_thread = threading.Thread(
             target=self._drain_stderr,
             daemon=True,
@@ -945,6 +1244,8 @@ class _CliStream:
             self._has_images = has_images
             self._schema_obj = schema_obj
             self._forced_name = forced_name
+            self._use_stdin = _use_stdin_prompt(prompt)
+            self._minimal_flags = False
             self._spawn_proc(self.target_model)
             return self
         except Exception:
@@ -980,12 +1281,15 @@ class _CliStream:
         initial_model = self.target_model
         tried: set[str] = {initial_model}
         queue: list[str] = []
+        retried_flags = False
 
         if self._schema_obj is not None:
             while True:
                 assert self._proc is not None and self._proc.stdout is not None
                 raw_stdout = self._proc.stdout.read()
                 rc = self._proc.wait(timeout=CLI_TIMEOUT_S)
+                if self._stdin_thread is not None:
+                    self._stdin_thread.join(timeout=2.0)
                 if self._stderr_thread is not None:
                     self._stderr_thread.join(timeout=2.0)
                 if rc == 0:
@@ -993,7 +1297,12 @@ class _CliStream:
                         with _RESOLVED_MODELS_LOCK:
                             _RESOLVED_CLI_MODELS[(self._cli_bin, self._raw_requested)] = self.target_model
                     break
-                detail = ("".join(self._stderr_lines) or raw_stdout or f"Exited {rc}").strip()
+                detail = _combine_cli_error(raw_stdout, "".join(self._stderr_lines), rc)
+                if not retried_flags and _is_unknown_flag_error(detail):
+                    retried_flags = True
+                    nxt_stdin = False if (self.client.backend == "antigravity" and self._use_stdin and len(self._prompt) <= 24000) else self._use_stdin
+                    self._spawn_proc(self.target_model, use_stdin=nxt_stdin, minimal_flags=True)
+                    continue
                 if _is_invalid_model_error(detail) and len(tried) < 3:
                     for fb in _retry_model_candidates(self.target_model, detail, self._raw_requested, tried):
                         if fb not in queue and fb not in tried:
@@ -1005,10 +1314,15 @@ class _CliStream:
                         continue
                 raise _make_cli_failure(self.client.backend, detail)
 
+            stdout_text = raw_stdout
+            if self.client.backend == "antigravity" and self._use_stdin:
+                stdout_text = _parse_agy_stream_output(stdout_text)
+
             msg = _build_tool_message(
-                stdout=raw_stdout,
+                stdout=stdout_text,
                 model=self.target_model or self.client.model,
                 forced_name=self._forced_name,
+                backend=self.client.backend,
             )
             self._final_msg = msg
             for blk in msg.content:
@@ -1075,6 +1389,12 @@ class _CliStream:
                             yield chunk
                     elif ev_kind == "result":
                         res = ev.get("result") if isinstance(ev.get("result"), dict) else ev
+                        res_status = str(ev.get("status") or (res.get("status") if isinstance(res, dict) else "") or "").strip().upper()
+                        res_err = (res.get("error") if isinstance(res, dict) else None) or ev.get("error")
+                        if res_status in _AGY_FAIL_STATUSES or res_err or ev.get("is_error") is True:
+                            err_msg = res_err.get("message") if isinstance(res_err, dict) else res_err
+                            stream_err_detail = str(err_msg or ev.get("message") or f"Antigravity CLI returned status {res_status or 'ERROR'}.")
+                            break
                         self._usage = _extract_usage(res if isinstance(res, dict) else ev)
                         resp_text = (res.get("response") if isinstance(res, dict) else "") or ev.get("response") or ""
                         if isinstance(resp_text, str) and resp_text and not emitted_any:
@@ -1084,16 +1404,21 @@ class _CliStream:
                         break
 
             rc = self._proc.wait(timeout=CLI_TIMEOUT_S)
+            if self._stdin_thread is not None:
+                self._stdin_thread.join(timeout=2.0)
             if self._stderr_thread is not None:
                 self._stderr_thread.join(timeout=2.0)
 
             if stream_err_detail is not None or rc != 0:
                 detail = (
                     stream_err_detail
-                    or "".join(self._stderr_lines)
-                    or "\n".join(raw_non_json)
-                    or f"Exited with status {rc}"
+                    or _combine_cli_error("\n".join(raw_non_json), "".join(self._stderr_lines), rc)
                 ).strip()
+                if not emitted_any and not retried_flags and _is_unknown_flag_error(detail):
+                    retried_flags = True
+                    nxt_stdin = False if (self.client.backend == "antigravity" and self._use_stdin and len(self._prompt) <= 24000) else self._use_stdin
+                    self._spawn_proc(self.target_model, use_stdin=nxt_stdin, minimal_flags=True)
+                    continue
                 if not emitted_any and _is_invalid_model_error(detail) and len(tried) < 3:
                     for fb in _retry_model_candidates(self.target_model, detail, self._raw_requested, tried):
                         if fb not in queue and fb not in tried:

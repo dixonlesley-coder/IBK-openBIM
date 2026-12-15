@@ -112,18 +112,57 @@ def is_configured() -> bool:
 
 
 def _looks_claude_cli_model(model: str) -> bool:
-    low = str(model or "").strip().lower()
-    return low in ("sonnet", "opus", "haiku") or (low.startswith("claude-") and "@" not in low)
+    import re
+    m = str(model or "").strip()
+    low = m.lower()
+    if not low or "@" in low or ("(" in m and ")" in m):
+        return False
+    try:
+        from agent_runtime import cli_provider
+        discovered = {d.lower() for d in cli_provider.get_discovered_agy_models()}
+        if low in discovered:
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    if low in ("sonnet", "opus", "haiku"):
+        return True
+    try:
+        import google_ai_account
+        cli_ids = {str(x.get("id") or "").strip().lower() for x in google_ai_account.CLI_MODELS}
+        if low in cli_ids:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    if re.fullmatch(r"claude-(?:sonnet|opus|haiku)-[\d.]+(?:-\d{8})?", low):
+        return True
+    if re.fullmatch(r"claude-\d+(?:-\d+)?-(?:sonnet|opus|haiku)", low):
+        return True
+    return False
 
 
 def _looks_agy_cli_model(model: str) -> bool:
     m = str(model or "").strip()
     low = m.lower()
-    return (
+    try:
+        from agent_runtime import cli_provider
+        discovered = {d.lower() for d in cli_provider.get_discovered_agy_models()}
+        if low in discovered:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    if (
         low in ("agy-default", "auto", "default")
-        or low.startswith(("agy-", "gemini-", "gemini ", "claude "))
+        or low.startswith(("agy-", "gemini ", "claude "))
         or ("(" in m and ")" in m)
-    )
+    ):
+        return True
+    if low.startswith(("gemini-", "claude-")) and "@" not in low and not _looks_claude_cli_model(m):
+        try:
+            from agent_runtime import cli_provider
+            return not cli_provider._is_vertex_api_model_id(m)
+        except Exception:  # noqa: BLE001
+            return False
+    return False
 
 
 def get_client(model: str | None = None, *, job: str | None = None) -> Optional[Any]:
@@ -158,12 +197,12 @@ def get_client(model: str | None = None, *, job: str | None = None) -> Optional[
             tools = cli_auth_bridge.detect_cli_tools() or {}
         except Exception:  # noqa: BLE001
             tools = {}
-        if src == "antigravity_cli" and _looks_claude_cli_model(chosen_model) and (tools.get("claude") or {}).get("signed_in"):
-            from agent_runtime.cli_provider import CliProviderClient
-            return CliProviderClient(backend="claude", model=chosen_model)
-        if src == "claude_cli" and _looks_agy_cli_model(chosen_model) and (tools.get("agy") or {}).get("signed_in"):
+        if _looks_agy_cli_model(chosen_model) and (src == "antigravity_cli" or (tools.get("agy") or {}).get("signed_in")):
             from agent_runtime.cli_provider import CliProviderClient
             return CliProviderClient(backend="antigravity", model=chosen_model)
+        if _looks_claude_cli_model(chosen_model) and (src == "claude_cli" or (tools.get("claude") or {}).get("signed_in")):
+            from agent_runtime.cli_provider import CliProviderClient
+            return CliProviderClient(backend="claude", model=chosen_model)
         if src == "claude_cli":
             from agent_runtime.cli_provider import CliProviderClient
             return CliProviderClient(backend="claude", model=chosen_model)

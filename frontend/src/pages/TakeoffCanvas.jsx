@@ -4195,11 +4195,19 @@ export default function TakeoffCanvas() {
       } catch { if (force) forceDue = true; /* a poll that fails is a poll that retries in two seconds */ }
       finally { inFlight = false; }
     };
+    const refreshSheetsNow = () => {
+      api.canvasSheets(id).then((sh) => {
+        if (stopped || !sh) return;
+        for (const x of sh.sheets || []) if (x.sha256) shaByFileRef.current.set(x.name, x.sha256);
+        for (const x of sh.sheets || []) if (x.pages > 0) pagesByFileRef.current.set(x.name, x.pages);
+        setSheets(sh.sheets || []); setPageRevisions(sh.page_revisions || {}); setVoidedMap(sh.voided || {});
+      }).catch(() => {});
+    };
     const onAssistantWrote = (e) => {
       if (e.detail?.projectId && e.detail.projectId !== id) return;
       forceDue = true;
       clearTimeout(wroteTimer);
-      wroteTimer = setTimeout(tick, 300);   // a burst of tool results is one fetch
+      wroteTimer = setTimeout(() => { tick(); refreshSheetsNow(); }, 300);   // a burst of tool results is one fetch
       Promise.resolve(refreshCapsRef.current?.()).catch(() => {});   // a new work package (e.g. "Plumbing") joins the switcher
     };
     const t = setInterval(tick, LIVE_POLL_MS);

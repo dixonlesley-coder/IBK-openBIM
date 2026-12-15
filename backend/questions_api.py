@@ -27,7 +27,7 @@ from fastapi.responses import PlainTextResponse
 
 import store
 from project_lock import project_write_lock
-from deps import ModelWriteBody, model_base_rev, actor_fields, acting_name, current_user, require_auth
+from deps import ModelWriteBody, model_base_rev, actor_fields, acting_name, current_user, is_assistant_turn, require_auth
 
 router = APIRouter()
 
@@ -38,6 +38,10 @@ def _now() -> str:
 
 def _is_agent(u: dict) -> bool:
     return u.get("role") in ("agent", "service")
+
+
+def _is_external_agent(u: dict) -> bool:
+    return _is_agent(u) and not is_assistant_turn(u)
 
 
 def _model_or_bootstrap(project_id: str, by: str = "", *, persist: bool = True):
@@ -181,7 +185,7 @@ def answer_question(project_id: str, qid: str, body: AnswerBody, request: Reques
 
     with project_write_lock(project_id):
         u = current_user(request)
-        if _is_agent(u):
+        if _is_external_agent(u):
             raise HTTPException(status_code=403, detail="the estimator answers a decision — an agent can raise one, not answer it")
         model = _model_or_bootstrap(project_id, by=acting_name(u))
         q = next((x for x in model.questions if x.id == qid), None)
@@ -212,7 +216,7 @@ def delete_question(project_id: str, qid: str, request: Request, body: ModelWrit
         q = next((x for x in model.questions if x.id == qid), None)
         if q is None:
             raise HTTPException(status_code=404, detail="question not found")
-        if _is_agent(u) and (q.source != "agent" or q.status != "open"):
+        if _is_external_agent(u) and (q.source != "agent" or q.status != "open"):
             raise HTTPException(status_code=403, detail="an agent may withdraw only its own unanswered question")
         model = pipeline.record_and_project(project_id, {"target": "question_delete", "id": qid, "fields": {}}, actor=actor_fields(u), base_rev=model_base_rev(request, body), initial_model=model)
         return _payload(model)
@@ -235,7 +239,7 @@ def send_as_rfi(project_id: str, qid: str, request: Request, body: SendAsRfiBody
     body = body or SendAsRfiBody()
     with project_write_lock(project_id):
         u = current_user(request)
-        if _is_agent(u):
+        if _is_external_agent(u):
             raise HTTPException(status_code=403, detail="a person sends a decision as an RFI; the assistant can only suggest it")
         model = _model_or_bootstrap(project_id, by=acting_name(u))
         q = next((x for x in model.questions if x.id == qid), None)

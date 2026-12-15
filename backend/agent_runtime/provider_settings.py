@@ -162,14 +162,12 @@ def job_models() -> dict[str, str]:
 def _effective_model_for_cli(chosen: str) -> str:
     """Apply the antigravity CLI guard only when the resolved backend for this model is agy."""
     try:
+        import claude as _claude
         import google_ai_account
         src = google_ai_account.session_source()
         if src == "antigravity_cli":
             # Keep Claude CLI models intact when Claude CLI is also signed in (cross-CLI routing).
-            low = str(chosen or "").lower()
-            looks_claude_cli = (
-                low in ("sonnet", "opus", "haiku") or (low.startswith("claude-") and "@" not in low)
-            )
+            looks_claude_cli = _claude._looks_claude_cli_model(chosen)
             claude_ready = False
             if looks_claude_cli:
                 try:

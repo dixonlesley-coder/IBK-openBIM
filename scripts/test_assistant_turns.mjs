@@ -268,3 +268,17 @@ console.log("\nall assistant turn tests passed");
   if (cleanChanges(null) !== null || cleanChanges({ changes: [] }) !== null) throw new Error('empty ledger');
   console.log('turn ledger: carried on final and stored turns');
 }
+
+{
+  const { routeNote } = await import('../frontend/src/lib/assistantTurns.js');
+  if (routeNote({ model: 'gemini-3.1-pro', provider: 'antigravity' }, true) !== 'gemini-3.1-pro (antigravity)') {
+    throw new Error('routeNote with developer=true mismatch');
+  }
+  if (routeNote({ model: 'gemini-3.1-pro', provider: 'antigravity' }, false) !== '') {
+    throw new Error('routeNote with developer=false should be empty');
+  }
+  if (routeNote({ tier: 'assistant_question' }, true) !== 'Quick answer') {
+    throw new Error('routeNote tier=assistant_question mismatch');
+  }
+  console.log('routeNote: model and provider shown only in developer mode');
+}

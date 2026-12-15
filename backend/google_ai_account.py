@@ -703,6 +703,7 @@ def finish_oauth(
     with _lock:
         _session_store().save(session)
         _last_error.clear()
+        set_prefs(explicit_sign_out=False)
 
     return {**status_view(), "next": flow.get("next", "")}
 
@@ -785,6 +786,7 @@ def sign_in_from_local_cli() -> dict[str, Any]:
     with _lock:
         _session_store().save(session)
         _last_error.clear()
+        set_prefs(explicit_sign_out=False)
 
     return status_view()
 
@@ -865,8 +867,7 @@ def refresh_access_token() -> bool:
     return bool(access_token(force_refresh=True))
 
 
-def sign_in_with_cli_session(source: str, *, email: str = "", name: str = "") -> dict[str, Any]:
-    """Persist a CLI-authenticated browser session (``antigravity_cli`` or ``claude_cli``)."""
+def _persist_cli_session(source: str, *, email: str = "", name: str = "") -> None:
     src = str(source or "").strip()
     if src not in ("antigravity_cli", "claude_cli"):
         raise GoogleAuthError("invalid_source", f"Unsupported CLI session source: {src!r}")
@@ -891,6 +892,7 @@ def sign_in_with_cli_session(source: str, *, email: str = "", name: str = "") ->
     with _lock:
         _session_store().save(session)
         _last_error.clear()
+        set_prefs(explicit_sign_out=False)
 
     try:
         from agent_runtime import cli_provider, provider_settings
@@ -903,14 +905,14 @@ def sign_in_with_cli_session(source: str, *, email: str = "", name: str = "") ->
     except Exception:  # noqa: BLE001
         pass
 
+
+def sign_in_with_cli_session(source: str, *, email: str = "", name: str = "") -> dict[str, Any]:
+    """Persist a CLI-authenticated browser session (``antigravity_cli`` or ``claude_cli``)."""
+    _persist_cli_session(source, email=email, name=name)
     return status_view()
 
 
-def session_source() -> str:
-    return str((_session_store().load() or {}).get("source") or "")
-
-
-def signed_in() -> bool:
+def _has_stored_session() -> bool:
     session = _session_store().load()
     return bool(
         session
@@ -920,6 +922,39 @@ def signed_in() -> bool:
             or session.get("cli_authenticated")
         )
     )
+
+
+def auto_adopt_cli_session() -> bool:
+    """Adopt an already signed-in official ``agy`` or ``claude`` CLI session unless user explicitly signed out."""
+    with _lock:
+        if _has_stored_session():
+            return True
+        if prefs().get("explicit_sign_out"):
+            return False
+    try:
+        import cli_auth_bridge
+        tools = cli_auth_bridge.detect_cli_tools() or {}
+    except Exception:  # noqa: BLE001
+        return False
+    agy = tools.get("agy") or {}
+    claude_tool = tools.get("claude") or {}
+    if agy.get("signed_in"):
+        _persist_cli_session("antigravity_cli", email=str(agy.get("email") or ""))
+        return True
+    if claude_tool.get("signed_in"):
+        _persist_cli_session("claude_cli", email=str(claude_tool.get("email") or ""))
+        return True
+    return False
+
+
+def session_source() -> str:
+    return str((_session_store().load() or {}).get("source") or "")
+
+
+def signed_in() -> bool:
+    if _has_stored_session():
+        return True
+    return auto_adopt_cli_session()
 
 
 def ready() -> bool:
@@ -935,6 +970,7 @@ def sign_out() -> dict[str, Any]:
         session = _session_store().load()
         _session_store().clear()
         _last_error.clear()
+        set_prefs(explicit_sign_out=True)
     if session:
         tok = str(session.get("refresh_token") or session.get("access_token") or "").strip()
         if tok:

@@ -348,13 +348,15 @@ def probe_agy_auth(fresh: bool = False) -> dict[str, Any]:
     return result
 
 
-def _agy_model_entry(name: str) -> dict[str, Any]:
-    low = name.lower()
+def _agy_model_entry(model_id: str, label: str | None = None) -> dict[str, Any]:
+    mid = str(model_id or "").strip()
+    disp = str(label or mid).strip() or mid
+    low = f"{mid} {disp}".lower()
     is_claude = any(k in low for k in ("claude", "sonnet", "opus", "haiku"))
     family = "claude" if is_claude else "gemini"
     return {
-        "id": name,
-        "name": name,
+        "id": mid,
+        "name": disp,
         "family": family,
         "backend": "antigravity_cli",
         "publisher": "anthropic" if is_claude else "google",
@@ -363,8 +365,30 @@ def _agy_model_entry(name: str) -> dict[str, Any]:
     }
 
 
+def _parse_agy_model_table_line(line: str) -> tuple[str, str] | None:
+    """Parse ``agy models`` lines like ``gemini-4-neon-high   Gemini 4 Neon (High)``."""
+    s = str(line or "").strip().lstrip("-*•").strip()
+    if not s:
+        return None
+    low = s.lower()
+    if low.startswith(("usage:", "try ", "hint:", "available models:")):
+        return None
+    if re.fullmatch(r"[-_=─│+| ]+", s):
+        return None
+    parts = [p.strip() for p in re.split(r"\t+|\s{2,}", s) if p.strip()]
+    if len(parts) >= 2:
+        first_low = parts[0].lower()
+        second_low = parts[1].lower()
+        if first_low in ("id", "slug", "model", "name") and second_low in ("name", "label", "description", "display", "display name"):
+            return None
+        return parts[0], parts[1]
+    if low in ("id", "slug", "model", "name", "models"):
+        return None
+    return s, s
+
+
 def probe_agy_models(fresh: bool = False) -> list[dict[str, Any]]:
-    """Discover real model display names advertised by the local ``agy`` CLI."""
+    """Discover real model IDs and display names advertised by the local ``agy`` CLI."""
     from agent_runtime import cli_provider
 
     discovered = cli_provider.get_discovered_agy_models()
@@ -386,20 +410,21 @@ def probe_agy_models(fresh: bool = False) -> list[dict[str, Any]]:
         with _probe_lock:
             cached = _agy_models_cache.get(cache_key)
         if cached and now - cached[0] < AGY_MODELS_TTL_S:
-            merged_names: list[str] = []
+            merged_pairs: list[tuple[str, str]] = []
             seen: set[str] = set()
             for item in cached[1]:
                 mid = str(item.get("id") or "").strip()
+                lbl = str(item.get("name") or mid).strip() or mid
                 if mid and mid not in seen:
                     seen.add(mid)
-                    merged_names.append(mid)
+                    merged_pairs.append((mid, lbl))
             for name in discovered:
                 if name and name not in seen:
                     seen.add(name)
-                    merged_names.append(name)
-            return [_agy_model_entry(n) for n in merged_names]
+                    merged_pairs.append((name, name))
+            return [_agy_model_entry(mid, lbl) for mid, lbl in merged_pairs]
 
-    probed_names: list[str] = []
+    probed_pairs: list[tuple[str, str]] = []
     # 1. Try explicit JSON model catalog subcommand if supported
     try:
         proc = subprocess.run(
@@ -407,7 +432,7 @@ def probe_agy_models(fresh: bool = False) -> list[dict[str, Any]]:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=4.0,
+            timeout=8.0,
             env=_clean_cli_env(),
             **_subprocess_kwargs(),
         )
@@ -426,50 +451,73 @@ def probe_agy_models(fresh: bool = False) -> list[dict[str, Any]]:
             if items:
                 for it in items:
                     if isinstance(it, str) and it.strip():
-                        probed_names.append(it.strip())
+                        probed_pairs.append((it.strip(), it.strip()))
                     elif isinstance(it, dict):
-                        nm = str(it.get("name") or it.get("id") or "").strip()
-                        if nm:
-                            probed_names.append(nm)
+                        mid = str(it.get("id") or it.get("slug") or it.get("model") or it.get("name") or "").strip()
+                        lbl = str(it.get("displayName") or it.get("display_name") or it.get("label") or it.get("name") or mid).strip()
+                        if mid:
+                            probed_pairs.append((mid, lbl or mid))
             elif raw_out and not raw_out.startswith("{"):
                 for ln in raw_out.splitlines():
-                    s = ln.strip().lstrip("-*•").strip()
-                    if s and not s.lower().startswith(("usage:", "try ", "hint:")):
-                        probed_names.append(s)
+                    parsed_line = _parse_agy_model_table_line(ln)
+                    if parsed_line:
+                        probed_pairs.append(parsed_line)
     except (OSError, subprocess.TimeoutExpired):
         pass
 
-    # 2. Fallback: parse advertised list from agy invalid-model error message
-    if not probed_names:
+    # 2. Fallback: plain `agy models` table output
+    if not probed_pairs:
+        try:
+            proc_tbl = subprocess.run(
+                [agy_bin, "models"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=8.0,
+                env=_clean_cli_env(),
+                **_subprocess_kwargs(),
+            )
+            if proc_tbl.returncode == 0 and (proc_tbl.stdout or "").strip():
+                for ln in proc_tbl.stdout.splitlines():
+                    parsed_line = _parse_agy_model_table_line(ln)
+                    if parsed_line:
+                        probed_pairs.append(parsed_line)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    # 3. Fallback: parse advertised list from agy invalid-model error message
+    if not probed_pairs:
         try:
             proc2 = subprocess.run(
                 [agy_bin, "-p", "", "--model", "__list_models__"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
-                timeout=4.0,
+                timeout=8.0,
                 env=_clean_cli_env(),
                 **_subprocess_kwargs(),
             )
             combined = f"{proc2.stdout or ''}\n{proc2.stderr or ''}".strip()
-            probed_names = cli_provider._parse_available_models(combined)
+            for nm in cli_provider._parse_available_models(combined):
+                if nm and nm.strip():
+                    probed_pairs.append((nm.strip(), nm.strip()))
         except (OSError, subprocess.TimeoutExpired):
             pass
 
-    all_raw = [str(m or "").strip() for m in [*probed_names, *discovered] if str(m or "").strip()]
-    non_orch = [m for m in all_raw if "orchestrator" not in m.lower()]
-    pool = non_orch or all_raw
-    deduped: list[str] = []
+    all_pairs = [(mid, lbl) for mid, lbl in probed_pairs if mid] + [(str(m or "").strip(), str(m or "").strip()) for m in discovered if str(m or "").strip()]
+    non_orch = [(mid, lbl) for mid, lbl in all_pairs if "orchestrator" not in mid.lower() and "orchestrator" not in lbl.lower()]
+    pool = non_orch or all_pairs
+    deduped: list[tuple[str, str]] = []
     seen_out: set[str] = set()
-    for nm in pool:
-        if nm not in seen_out:
-            seen_out.add(nm)
-            deduped.append(nm)
+    for mid, lbl in pool:
+        if mid not in seen_out:
+            seen_out.add(mid)
+            deduped.append((mid, lbl or mid))
 
     if deduped:
-        cli_provider.record_discovered_agy_models(deduped)
+        cli_provider.record_discovered_agy_models([mid for mid, _ in deduped])
 
-    entries = [_agy_model_entry(nm) for nm in deduped]
+    entries = [_agy_model_entry(mid, lbl) for mid, lbl in deduped]
     with _probe_lock:
         _agy_models_cache[cache_key] = (time.monotonic(), [dict(e) for e in entries])
     return entries
