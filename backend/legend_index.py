@@ -101,7 +101,7 @@ def read(project_dir: Path) -> list[dict]:
 def for_sheet(project_dir: Path, sheet_id: str) -> list[dict]:
     import plan_reading
     plan_reading.require()   # reading results are the Plan Indexer (plan_reading.py)
-    return [e for e in read(project_dir) if e.get("sheet_id") == sheet_id]
+    return [e for e in read(project_dir) if isinstance(e, dict) and (e.get("sheet_id") or e.get("sheet")) == sheet_id]
 
 
 def indexed(project_dir: Path, sheet_id: str) -> bool:
@@ -133,8 +133,11 @@ def status(project_dir: Path) -> dict:
             continue
         legends += len(f.get("legends") or [])
         for e in f.get("entries") or []:
+            if not isinstance(e, dict):
+                continue
             entries += 1
-            kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
+            kind = str(e.get("kind") or "symbol")
+            kinds[kind] = kinds.get(kind, 0) + 1
         for fl in f.get("failures") or []:
             failed.append({"file": f.get("name"), **fl})
     return {"version": LEGEND_VERSION, "files": len(files) - stale, "stale_files": stale, "legends": legends,

@@ -1540,10 +1540,10 @@ def _build_project_record(
 
     # ── 5. Legends ──
     for idx_l, lg in enumerate(legend_entries_list):
-        l_sheet = _norm_key(lg.get("sheet_id") or "")
+        l_sheet = _norm_key(lg.get("sheet_id") or lg.get("sheet") or "")
         l_code = lg.get("code")
         l_desc = str(lg.get("description") or "").strip()
-        l_title = str(lg.get("legend_title") or "LEGEND")
+        l_title = str(lg.get("legend_title") or lg.get("legend") or "LEGEND")
         l_kind = str(lg.get("kind") or "symbol")
         l_key = f"{l_sheet}:{_canonical(l_code) if l_code else '~' + schema.digest([l_desc, idx_l], 8)}"
         sheet_ent = part.entities.get(f"sheet:{l_sheet}") or {}
@@ -3453,10 +3453,14 @@ def index_drawings_locally(
                     continue
                 seen_leg_codes.add(ck)
                 ent = {
+                    "sheet_id": skey,
+                    "legend_title": str(vl.get("legend_title") or vl.get("legend") or "AI Vision Legend").strip() or "AI Vision Legend",
+                    "kind": str(vl.get("kind") or "symbol").strip().lower() or "symbol",
                     "code": code,
                     "description": desc,
-                    "sheet": skey,
-                    "legend": "AI Vision Legend",
+                    "swatch_bbox_norm": None,
+                    "signature": {"type": "ai_vision"},
+                    "text_bbox_norm": None,
                     "source": "ai_vision",
                 }
                 file_leg_entries.append(ent)

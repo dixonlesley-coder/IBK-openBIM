@@ -122,7 +122,18 @@ def test_ai_vision_is_default_when_vision_available_and_indexes_vector_shx_sched
     assert srow["read_by"] == "ai_vision"
     assert srow["has_text"] is True
     assert result["search_index"]["not_searched"] == []
-    assert any(e["code"] == "K1" for e in result["drawings"]["legends"]["files"][sha]["entries"])
+    leg_entries = result["drawings"]["legends"]["files"][sha]["entries"]
+    k1 = next((e for e in leg_entries if e["code"] == "K1"), None)
+    assert k1 is not None
+    assert k1["kind"] == "symbol"
+    assert k1["sheet_id"] == "struktur.pdf#1"
+    assert k1["legend_title"] == "AI Vision Legend"
+
+    import legend_index
+    legend_index._save(project_dir, result["drawings"]["legends"])
+    leg_status = legend_index.status(project_dir)
+    assert leg_status["entries"] >= 1
+    assert leg_status["kinds"].get("symbol", 0) >= 1
 
     # Second run reuses the on-disk vision cache without calling vision_json again.
     result_cached = lpi.index_drawings_locally("proj_vision", project_dir, files)
@@ -481,4 +492,42 @@ def test_local_metric_fallback_drawing_index_skala_and_ai_scale_offer_metric(tmp
     monkeypatch.setattr(sheet_image, "render_sheet_image", lambda *a, **k: (b"\x89PNG fake", {}))
     offer = main._ai_scale_offer("idx_skala", "idx.pdf#2")
     assert offer is not None and offer["label"] == "1:100" and offer["ai"] is True
+
+
+def test_legend_index_handles_legacy_entries_missing_kind_and_sheet_id(tmp_path):
+    """Legacy AI Vision legend entries missing 'kind' or using 'sheet' must not crash legend_index."""
+    import legend_index
+
+    pdir = tmp_path / "proj_legacy_legends"
+    pdir.mkdir(parents=True)
+    legend_index._save(
+        pdir,
+        {
+            "version": legend_index.LEGEND_VERSION,
+            "files": {
+                "deadbeef" * 8: {
+                    "name": "plan.pdf",
+                    "version": legend_index.LEGEND_VERSION,
+                    "legends": [],
+                    "entries": [
+                        {
+                            "code": "K1",
+                            "description": "KOLOM 400x400",
+                            "sheet": "plan.pdf#1",
+                            "legend": "AI Vision Legend",
+                            "source": "ai_vision",
+                        }
+                    ],
+                    "failures": [],
+                }
+            },
+        },
+    )
+    st = legend_index.status(pdir)
+    assert st["entries"] == 1
+    assert st["kinds"] == {"symbol": 1}
+    matched = legend_index.for_sheet(pdir, "plan.pdf#1")
+    assert len(matched) == 1
+    assert matched[0]["code"] == "K1"
+
 

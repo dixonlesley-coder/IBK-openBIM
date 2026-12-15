@@ -54,18 +54,20 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        // Vite 8 / Rolldown codeSplitting with includeDependenciesRecursively: false keeps
-        // lazy vendor chunks (pdfjs-dist, three, react-data-grid, jsts/turf) from pulling in
-        // shared React or Vite preload helpers onto the initial boot modulepreload graph.
+        // Vite 8 / Rolldown codeSplitting: keep transitive dependencies inside their
+        // own vendor group so lazy vendor chunks (e.g. jsts/@turf -> fastpriorityqueue)
+        // never import back from lazy app chunks (TakeoffCanvas <-> vendor-geo cycle
+        // caused `TypeError: t is not a function` at runtime). Higher priority on
+        // vendor-react / vendor-i18n ensures React stays out of lazy vendor chunks.
         codeSplitting: {
-          includeDependenciesRecursively: false,
+          includeDependenciesRecursively: true,
           groups: [
-            { name: "vendor-react", test: /[\\/]node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/ },
-            { name: "vendor-pdf", test: /[\\/]node_modules[\\/]pdfjs-dist[\\/]/ },
-            { name: "vendor-three", test: /[\\/]node_modules[\\/]three[\\/]/ },
-            { name: "vendor-grid", test: /[\\/]node_modules[\\/]react-data-grid[\\/]/ },
-            { name: "vendor-geo", test: /[\\/]node_modules[\\/](jsts|@turf|flatbush|kdbush|robust-predicates)[\\/]/ },
-            { name: "vendor-i18n", test: /[\\/]node_modules[\\/](i18next|react-i18next)[\\/]/ },
+            { name: "vendor-react", priority: 40, test: /[\\/]node_modules[\\/](react|react-dom|react-router|scheduler|@remix-run|cookie-es)[\\/]/ },
+            { name: "vendor-i18n", priority: 30, test: /[\\/]node_modules[\\/](i18next|react-i18next|html-parse-stringify|void-elements|use-sync-external-store)[\\/]/ },
+            { name: "vendor-pdf", priority: 10, test: /[\\/]node_modules[\\/]pdfjs-dist[\\/]/ },
+            { name: "vendor-three", priority: 10, test: /[\\/]node_modules[\\/]three[\\/]/ },
+            { name: "vendor-grid", priority: 10, test: /[\\/]node_modules[\\/]react-data-grid[\\/]/ },
+            { name: "vendor-geo", priority: 10, test: /[\\/]node_modules[\\/](jsts|@turf|flatbush|kdbush|robust-predicates)[\\/]/ },
           ],
         },
       },
