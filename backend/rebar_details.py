@@ -795,6 +795,11 @@ def save_raw(project_id: str, settings: Mapping[str, Any] | None, members: list[
     return payload
 
 
+def _norm_sheet_key(sid: Any) -> str:
+    s = str(sid or "").strip()
+    return s[:-2] if s.endswith("#1") else s
+
+
 def resolve_project_rebar(
     project_id: str,
     *,
@@ -869,6 +874,7 @@ def resolve_project_rebar(
         area, room = boq_export._resolve_shape_area_room(sh, cond, s_levels, s_titles, s_vocab)
         qty_val, unit_str, role_str = boq_export._shape_qty(sh, cond, source_dir, upp_by_sheet, frames, "metric")
         shapes_by_cond.setdefault(cid, []).append({
+            "sheet_id": _norm_sheet_key(sid),
             "sheet_label": boq_export._display_sheet(sid, s_info),
             "area": area,
             "room": room,
@@ -899,6 +905,7 @@ def resolve_project_rebar(
 
         canvas_shapes = shapes_by_cond.get(linked_cid, []) if linked_cid else []
         by_area: dict[str, dict[str, Any]] = {}
+        by_sheet_raw: dict[str, dict[str, Any]] = {}
         qty_source = "manual"
         measured_qty = 0.0
 
@@ -916,14 +923,31 @@ def resolve_project_rebar(
                     continue
                 if mem["type"] == "column" and cs["unit"] == "EA":
                     eff_q = q_raw * float(mem.get("height_m") or 3.5)
+                    sh_cnt = int(round(q_raw))
                 else:
                     eff_q = q_raw
+                    sh_cnt = int(round(q_raw)) if cs["unit"] == "EA" else 1
                 sl = by_area.setdefault(cs["area"], {"area": cs["area"], "qty": 0.0, "sheets": set(), "rooms": set()})
                 sl["qty"] += eff_q
                 if cs["sheet_label"]:
                     sl["sheets"].add(cs["sheet_label"])
                 if cs["room"]:
                     sl["rooms"].add(cs["room"])
+                sk = cs.get("sheet_id") or ""
+                if sk:
+                    sb = by_sheet_raw.setdefault(sk, {
+                        "sheet_id": sk,
+                        "sheet_no": cs["sheet_label"] or "",
+                        "floor_name": cs["area"] or "",
+                        "count": 0,
+                        "span_count": 0,
+                        "height_m": float(mem.get("height_m") or 0.0),
+                        "qty": 0.0,
+                    })
+                    sb["qty"] += eff_q
+                    sb["count"] += sh_cnt
+                    if mem["type"] in ("beam", "tie_beam"):
+                        sb["span_count"] += 1
             measured_qty = sum(sl["qty"] for sl in by_area.values())
 
         # Fallback to explicit override, geometric plan measurement, or AI tag counts when canvas shapes don't provide quantity
@@ -959,6 +983,23 @@ def resolve_project_rebar(
                     sh_lbl = str(fb.get("sheet_no") or fb.get("sheet_id") or "").strip()
                     if sh_lbl:
                         sl["sheets"].add(sh_lbl)
+                    sk = _norm_sheet_key(fb.get("sheet_id") or "")
+                    if sk:
+                        sb = by_sheet_raw.setdefault(sk, {
+                            "sheet_id": sk,
+                            "sheet_no": str(fb.get("sheet_no") or "").strip(),
+                            "floor_name": area_nm,
+                            "count": 0,
+                            "span_count": 0,
+                            "height_m": float(fb.get("height_m") or mem.get("height_m") or 0.0),
+                            "qty": 0.0,
+                        })
+                        sb["qty"] += q_val
+                        sb["count"] += int(fb.get("count") or 0)
+                        if mem["type"] in ("beam", "tie_beam"):
+                            sb["span_count"] += int(fb.get("count") or 0)
+                        if fb.get("height_m"):
+                            sb["height_m"] = float(fb["height_m"])
                 measured_qty = sum(sl["qty"] for sl in by_area.values())
                 if measured_qty <= 0:
                     if mem["type"] in ("column", "beam", "tie_beam"):
@@ -1027,6 +1068,29 @@ def resolve_project_rebar(
             agg["net_kg"] = round(agg["net_kg"] + measured_qty * bd["net_kg_per_unit"], 2)
             agg["overlap_kg"] = round(agg["overlap_kg"] + measured_qty * bd["lap_hook_kg_per_unit"], 2)
 
+        sheet_breakdown: dict[str, dict[str, Any]] = {}
+        for sk, sb in by_sheet_raw.items():
+            sq = float(sb.get("qty") or 0.0)
+            if sq <= 0:
+                continue
+            sheet_breakdown[sk] = {
+                "sheet_id": sk,
+                "sheet_no": sb.get("sheet_no") or "",
+                "floor_name": sb.get("floor_name") or "",
+                "count": int(sb.get("count") or 0),
+                "span_count": int(sb.get("span_count") or 0),
+                "height_m": round(float(sb.get("height_m") or 0.0), 3),
+                "qty": round(sq, 4),
+                "concrete_m3": round(sq * metrics["concrete_unit_m3"], 3),
+                "formwork_m2": round(sq * metrics["formwork_unit_m2"], 3),
+                "net_rebar_kg": round(sq * metrics["net_kg_per_unit"], 2),
+                "lap_splice_kg": round(sq * metrics["lap_splice_kg_per_unit"], 2),
+                "hook_anchorage_kg": round(sq * metrics["hook_anchorage_kg_per_unit"], 2),
+                "overlap_kg": round(sq * metrics["overlap_kg_per_unit"], 2),
+                "waste_kg": round(sq * metrics["waste_kg_per_unit"], 2),
+                "rebar_kg": round(sq * metrics["rebar_unit_kg"], 2),
+            }
+
         resolved_members.append({
             **mem,
             "linked_condition_id": linked_cid,
@@ -1035,6 +1099,7 @@ def resolve_project_rebar(
             "measured_qty": round(measured_qty, 4),
             "qty_source": qty_source,
             "area_breakdown": area_breakdown,
+            "sheet_breakdown": sheet_breakdown,
             "total_concrete_m3": mem_conc,
             "total_formwork_m2": mem_form,
             "total_net_rebar_kg": mem_net,
@@ -1144,7 +1209,9 @@ _REBAR_SCHEDULE_DETAIL_RE = re.compile(
 _EXCLUDE_DETAIL_RE = re.compile(
     r"\b(?:TANGGA|STAIR|STAIRS|KANOPI|CANOPY|GROUND\s*WATER\s*TANK|GWT|SEPTIC|STP|"
     r"CATATAN|GENERAL\s+NOTES|COVER|DAFTAR\s+GAMBAR|SHEET\s+LIST|SITE\s+PLAN|"
-    r"POTONGAN|SECTION|TAMPAK|ELEVATION|TOILET|RAMP|PARAPET|PAGAR|FENCE)\b",
+    r"POTONGAN|SECTION|TAMPAK|ELEVATION|TOILET|RAMP|PARAPET|PAGAR|FENCE|"
+    r"STANDAR[DT]?\s+DETAIL|TYPICAL\s+DETAIL|GENERAL\s+DETAIL|DETAIL\s+STANDAR|"
+    r"SIRIP\s+FASAD|FACADE\s+FIN|MACHINE\s+FOUNDATION|PENINGGIAN\s+LANTAI)\b",
     re.I,
 )
 _PURE_PLAN_RE = re.compile(r"\b(?:DENAH|FLOOR\s+PLAN|FRAMING\s+PLAN|COLUMN\s+PLAN|BEAM\s+PLAN|SLAB\s+PLAN|LAYOUT\s+PLAN)\b", re.I)
@@ -1689,7 +1756,10 @@ def _select_detail_schedule_sheets(
     # 1. Highest priority: detail/schedule sheets that ALREADY have structural rebar tables in plan_index_vision_cache
     for sid, vc in vision_cache.items():
         v_title = str(vc.get("sheet_title") or "")
+        v_no = str(vc.get("sheet_no") or "").strip().upper()
         v_kind = str(vc.get("sheet_kind") or "").lower()
+        if v_no.startswith("SD-") or _EXCLUDE_DETAIL_RE.search(v_title):
+            continue
         tbls = vc.get("tables") or []
         has_rebar_tbl = any(
             isinstance(t, Mapping)
@@ -1717,9 +1787,10 @@ def _select_detail_schedule_sheets(
         if not sid or sid in seen:
             continue
         vc = vision_cache.get(sid) or {}
+        sno = str(sh.get("sheet_no") or vc.get("sheet_no") or "").strip().upper()
         title = str(sh.get("title") or vc.get("sheet_title") or "")
         kind = str(vc.get("sheet_kind") or sh.get("sheet_kind") or "").lower()
-        if _EXCLUDE_DETAIL_RE.search(title) or _PURE_PLAN_RE.search(title):
+        if sno.startswith("SD-") or _EXCLUDE_DETAIL_RE.search(title) or _PURE_PLAN_RE.search(title):
             continue
         if _REBAR_SCHEDULE_DETAIL_RE.search(title):
             _add(sid, 1)
@@ -1878,7 +1949,34 @@ def extract_rebar_details(
         try:
             measured_res = auto_count_plan_tags(project_id)
             measure_meta = measured_res.get("measurement") or {}
-            resolved = {k: v for k, v in measured_res.items() if k != "measurement"}
+            # On full structural set scan, prune stale 0-qty boilerplate members from excluded standard-detail sheets
+            if sheet_ids is None and scanned_sheets:
+                scanned_norm = {_norm_sheet_key(s) for s in scanned_sheets}
+                kept_raw: list[dict[str, Any]] = []
+                pruned = 0
+                with project_write_lock(project_id):
+                    cur_after = load_raw(project_id)
+                    resolved_by_code = {m["code"]: m for m in (measured_res.get("members") or [])}
+                    for rm in cur_after["members"]:
+                        res_m = resolved_by_code.get(rm["code"]) or {}
+                        has_qty = float(res_m.get("measured_qty") or 0.0) > 0
+                        src_norm = _norm_sheet_key(rm.get("source_sheet") or "")
+                        if (
+                            not rm.get("manual_edit")
+                            and not has_qty
+                            and src_norm
+                            and src_norm not in scanned_norm
+                        ):
+                            pruned += 1
+                            continue
+                        kept_raw.append(rm)
+                    if pruned > 0:
+                        save_raw(project_id, cur_after["settings"], kept_raw)
+                        resolved = resolve_project_rebar(project_id)
+                    else:
+                        resolved = {k: v for k, v in measured_res.items() if k != "measurement"}
+            else:
+                resolved = {k: v for k, v in measured_res.items() if k != "measurement"}
         except Exception as exc:  # noqa: BLE001
             log.warning("rebar_details: auto-measure after extract failed: %s", exc, exc_info=True)
             resolved = resolve_project_rebar(project_id)

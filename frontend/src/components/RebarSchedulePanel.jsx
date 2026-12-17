@@ -110,6 +110,11 @@ function basisFactorText(mem) {
   return `${rUnit} kg/${unit}`;
 }
 
+function normSheetKey(sid) {
+  const s = String(sid || "").trim();
+  return s.endsWith("#1") ? s.slice(0, -2) : s;
+}
+
 export default function RebarSchedulePanel({
   projectId,
   activeSheetId = "",
@@ -125,6 +130,8 @@ export default function RebarSchedulePanel({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [filterType, setFilterType] = useState("all");
+  const [scopeMode, setScopeMode] = useState(activeSheetId ? "sheet" : "all");
+  const [hideZero, setHideZero] = useState(false);
   const [addType, setAddType] = useState("column");
   const [showAssumptions, setShowAssumptions] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
@@ -294,14 +301,167 @@ export default function RebarSchedulePanel({
     setDirty(true);
   };
 
-  const filtered = useMemo(() => {
-    return members
-      .map((m, idx) => ({ m, idx }))
-      .filter(({ m }) => filterType === "all" || m.type === filterType);
-  }, [members, filterType]);
+  const activeSheetKey = useMemo(() => normSheetKey(activeSheetId), [activeSheetId]);
+  const isSheetScope = Boolean(activeSheetKey) && scopeMode === "sheet";
 
-  const totals = data?.totals || {};
-  const byDia = Array.isArray(totals.by_diameter) ? totals.by_diameter : [];
+  // When switching between sheets, keep filterType clean so a sheet with only columns doesn't look empty under "Beams"
+  useEffect(() => {
+    setFilterType("all");
+  }, [activeSheetKey, scopeMode]);
+
+  const scopedEntries = useMemo(() => {
+    const withIdx = members.map((m, idx) => ({ m, idx }));
+    if (isSheetScope) {
+      const hasAnyMeasuredOnSheet = withIdx.some(
+        ({ m }) => Number(m?.sheet_breakdown?.[activeSheetKey]?.qty || 0) > 0
+      );
+      if (hasAnyMeasuredOnSheet) {
+        return withIdx
+          .map(({ m, idx }) => {
+            const sb = m?.sheet_breakdown?.[activeSheetKey];
+            if (!sb || !(Number(sb.qty) > 0)) return null;
+            return {
+              m,
+              idx,
+              view: {
+                measured_qty: Number(sb.qty || 0),
+                measured_count: Number(sb.count || 0),
+                measured_span_count: Number(sb.span_count || 0),
+                height_m: Number(sb.height_m || m.height_m || 3.5),
+                concrete_m3: Number(sb.concrete_m3 || 0),
+                formwork_m2: Number(sb.formwork_m2 || 0),
+                net_rebar_kg: Number(sb.net_rebar_kg || 0),
+                lap_splice_kg: Number(sb.lap_splice_kg || 0),
+                hook_anchorage_kg: Number(sb.hook_anchorage_kg || 0),
+                overlap_kg: Number(sb.overlap_kg || 0),
+                waste_kg: Number(sb.waste_kg || 0),
+                rebar_kg: Number(sb.rebar_kg || 0),
+              },
+            };
+          })
+          .filter(Boolean);
+      }
+      // On a detail/schedule sheet (e.g. STR-01-35) with no plan measurements, show members defined on this sheet
+      return withIdx
+        .filter(({ m }) => normSheetKey(m?.source_sheet) === activeSheetKey)
+        .map(({ m, idx }) => ({
+          m,
+          idx,
+          view: {
+            measured_qty: Number(m.measured_qty || 0),
+            measured_count: Number(m.measured_count || 0),
+            measured_span_count: Number(m.measured_span_count || 0),
+            height_m: Number(m.height_m || 3.5),
+            concrete_m3: Number(m.total_concrete_m3 || 0),
+            formwork_m2: Number(m.total_formwork_m2 || 0),
+            net_rebar_kg: Number(m.total_net_rebar_kg || 0),
+            lap_splice_kg: Number(m.total_lap_splice_kg || 0),
+            hook_anchorage_kg: Number(m.total_hook_anchorage_kg || 0),
+            overlap_kg: Number(m.total_overlap_kg || 0),
+            waste_kg: Number(m.total_waste_kg || 0),
+            rebar_kg: Number(m.total_rebar_kg || 0),
+          },
+        }));
+    }
+
+    return withIdx
+      .filter(({ m }) => !hideZero || Number(m.measured_qty || 0) > 0)
+      .map(({ m, idx }) => ({
+        m,
+        idx,
+        view: {
+          measured_qty: Number(m.measured_qty || 0),
+          measured_count: Number(m.measured_count || 0),
+          measured_span_count: Number(m.measured_span_count || 0),
+          height_m: Number(m.height_m || 3.5),
+          concrete_m3: Number(m.total_concrete_m3 || 0),
+          formwork_m2: Number(m.total_formwork_m2 || 0),
+          net_rebar_kg: Number(m.total_net_rebar_kg || 0),
+          lap_splice_kg: Number(m.total_lap_splice_kg || 0),
+          hook_anchorage_kg: Number(m.total_hook_anchorage_kg || 0),
+          overlap_kg: Number(m.total_overlap_kg || 0),
+          waste_kg: Number(m.total_waste_kg || 0),
+          rebar_kg: Number(m.total_rebar_kg || 0),
+        },
+      }));
+  }, [members, isSheetScope, activeSheetKey, hideZero]);
+
+  const filtered = useMemo(() => {
+    return scopedEntries.filter(({ m }) => filterType === "all" || m.type === filterType);
+  }, [scopedEntries, filterType]);
+
+  const { totals, byDia } = useMemo(() => {
+    if (!isSheetScope && !hideZero && data?.totals) {
+      return {
+        totals: data.totals,
+        byDia: Array.isArray(data.totals.by_diameter)
+          ? data.totals.by_diameter.filter((d) => Number(d.total_kg || 0) > 0)
+          : [],
+      };
+    }
+    let concrete_m3 = 0;
+    let formwork_m2 = 0;
+    let net_rebar_kg = 0;
+    let lap_splice_kg = 0;
+    let hook_anchorage_kg = 0;
+    let overlap_kg = 0;
+    let waste_kg = 0;
+    let rebar_kg = 0;
+    const diaMap = new Map();
+    const stockLen = Number(settings?.stock_length_m || 12) || 12;
+
+    for (const { m, view } of scopedEntries) {
+      concrete_m3 += view.concrete_m3;
+      formwork_m2 += view.formwork_m2;
+      net_rebar_kg += view.net_rebar_kg;
+      lap_splice_kg += view.lap_splice_kg;
+      hook_anchorage_kg += view.hook_anchorage_kg;
+      overlap_kg += view.overlap_kg;
+      waste_kg += view.waste_kg;
+      rebar_kg += view.rebar_kg;
+      const qty = view.measured_qty;
+      if (qty > 0 && Array.isArray(m?.metrics?.bars_by_diameter)) {
+        for (const bd of m.metrics.bars_by_diameter) {
+          const addKg = qty * Number(bd.total_kg_per_unit || 0);
+          if (!(addKg > 0)) continue;
+          const prev = diaMap.get(bd.label) || {
+            label: bd.label,
+            dia_mm: Number(bd.dia_mm || 0),
+            unit_weight_kg_per_m: Number(bd.unit_weight_kg_per_m || 0),
+            total_kg: 0,
+          };
+          prev.total_kg += addKg;
+          diaMap.set(bd.label, prev);
+        }
+      }
+    }
+    const diaList = Array.from(diaMap.values())
+      .sort((a, b) => a.dia_mm - b.dia_mm || a.label.localeCompare(b.label))
+      .map((d) => {
+        const lenM = d.unit_weight_kg_per_m > 0 ? d.total_kg / d.unit_weight_kg_per_m : 0;
+        return {
+          ...d,
+          total_kg: Math.round(d.total_kg * 100) / 100,
+          estimated_stock_bars: Math.round((lenM / stockLen) * 10) / 10,
+        };
+      });
+    return {
+      totals: {
+        member_count: scopedEntries.length,
+        concrete_m3,
+        formwork_m2,
+        net_rebar_kg,
+        lap_splice_kg,
+        hook_anchorage_kg,
+        overlap_kg,
+        waste_kg,
+        rebar_kg,
+        rebar_ton: rebar_kg / 1000,
+      },
+      byDia: diaList,
+    };
+  }, [isSheetScope, hideZero, data, scopedEntries, settings]);
+
   const activeSheetShort = activeSheetId && labelOf ? labelOf(activeSheetId) : activeSheetId;
 
   return (
@@ -485,10 +645,41 @@ export default function RebarSchedulePanel({
         </div>
       )}
 
+      {activeSheetKey && (
+        <div className="rb-type-filters" role="group" aria-label={tx("Quantity scope")}>
+          <button
+            type="button"
+            className="rb-filter-chip"
+            aria-pressed={scopeMode === "sheet"}
+            onClick={() => setScopeMode("sheet")}
+          >
+            {tx("This sheet ({{sheet}})", { sheet: activeSheetShort || tx("Open") })}
+          </button>
+          <button
+            type="button"
+            className="rb-filter-chip"
+            aria-pressed={scopeMode === "all"}
+            onClick={() => setScopeMode("all")}
+          >
+            {tx("All sheets ({{count}})", { count: members.length })}
+          </button>
+          {scopeMode === "all" && (
+            <button
+              type="button"
+              className="rb-filter-chip"
+              aria-pressed={hideZero}
+              onClick={() => setHideZero((v) => !v)}
+            >
+              {tx("Hide 0 qty")}
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="rb-kpis">
         <div className="rb-kpi">
           <small>{tx("Members")}</small>
-          <strong>{members.length}</strong>
+          <strong>{scopedEntries.length}</strong>
         </div>
         <div className="rb-kpi">
           <small>{tx("Concrete")}</small>
@@ -540,10 +731,10 @@ export default function RebarSchedulePanel({
           className="rb-filter-chip"
           onClick={() => setFilterType("all")}
         >
-          {tx("All")} ({members.length})
+          {tx("All")} ({scopedEntries.length})
         </button>
         {TYPE_OPTIONS.map((t) => {
-          const count = members.filter((m) => m.type === t.id).length;
+          const count = scopedEntries.filter(({ m }) => m.type === t.id).length;
           return (
             <button
               key={t.id}
@@ -564,15 +755,31 @@ export default function RebarSchedulePanel({
           <p className="ps-muted">{tx("Loading structural rebar details…")}</p>
         ) : !filtered.length ? (
           <div className="ps-empty">
-            <h3>{tx("No structural rebar members yet")}</h3>
-            <p>
-              {tx(
-                "Click Extract Sheet to read column, beam, sloof, pile cap, and slab rebar details with AI Vision, or add a coded member manually above."
-              )}
-            </p>
+            {isSheetScope && members.length > 0 ? (
+              <>
+                <h3>{tx("No structural members on {{sheet}}", { sheet: activeSheetShort || tx("this sheet") })}</h3>
+                <p>
+                  {tx(
+                    "Only members measured on or defined on this sheet are shown here. Switch to All sheets to view the full project schedule."
+                  )}
+                </p>
+                <button type="button" className="ot-btn ot-btn-sm" onClick={() => setScopeMode("all")}>
+                  {tx("Show all sheets ({{count}})", { count: members.length })}
+                </button>
+              </>
+            ) : (
+              <>
+                <h3>{tx("No structural rebar members yet")}</h3>
+                <p>
+                  {tx(
+                    "Click Scan Structural Set to read column, beam, sloof, pile cap, and slab rebar details and auto-measure plans, or add a coded member manually above."
+                  )}
+                </p>
+              </>
+            )}
           </div>
         ) : (
-          filtered.map(({ m, idx }) => {
+          filtered.map(({ m, idx, view }) => {
             const key = m.id || `${m.code}:${idx}`;
             const isOpen = expandedId === key;
             const metrics = m.metrics || {};
@@ -601,16 +808,16 @@ export default function RebarSchedulePanel({
                         <span className="rb-submetric">{Number(metrics.rebar_ratio_kg_per_m3 || 0).toFixed(0)} kg/m³</span>
                         <span
                           className="rb-qty-badge"
-                          title={tx("Overlaps & hooks: {{ov}} kg", { ov: Number(m.total_overlap_kg || 0).toFixed(1) })}
+                          title={tx("Overlaps & hooks: {{ov}} kg", { ov: Number(view.overlap_kg || 0).toFixed(1) })}
                         >
-                          {m.type === "column" && m.measured_count > 0
-                            ? `${m.measured_count} × ${Number(m.height_m || 3.5).toFixed(2)}m = ${Number(m.measured_qty || 0).toFixed(1)} m`
-                            : (m.type === "beam" || m.type === "tie_beam") && m.measured_span_count > 0
-                              ? `${m.measured_span_count} ${tx("spans")} = ${Number(m.measured_qty || 0).toFixed(1)} m`
-                              : m.type === "slab" && m.measured_count > 0
-                                ? `${m.measured_count} ${tx("bays")} = ${Number(m.measured_qty || 0).toFixed(1)} m²`
-                                : `${Number(m.measured_qty || 0).toFixed(2)} ${metrics.basis_unit || "m"}`}{" "}
-                          → <strong>{Number(m.total_rebar_kg || 0).toFixed(1)} kg</strong>
+                          {m.type === "column" && view.measured_count > 0
+                            ? `${view.measured_count} × ${Number(view.height_m || 3.5).toFixed(2)}m = ${Number(view.measured_qty || 0).toFixed(1)} m`
+                            : (m.type === "beam" || m.type === "tie_beam") && view.measured_span_count > 0
+                              ? `${view.measured_span_count} ${tx("spans")} = ${Number(view.measured_qty || 0).toFixed(1)} m`
+                              : m.type === "slab" && view.measured_count > 0
+                                ? `${view.measured_count} ${tx("bays")} = ${Number(view.measured_qty || 0).toFixed(1)} m²`
+                                : `${Number(view.measured_qty || 0).toFixed(2)} ${metrics.basis_unit || "m"}`}{" "}
+                          → <strong>{Number(view.rebar_kg || 0).toFixed(1)} kg</strong>
                         </span>
                       </>
                     ) : (

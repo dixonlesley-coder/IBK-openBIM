@@ -568,7 +568,27 @@ def test_automatic_structural_set_scan_parses_indexed_tables_measures_grids_and_
     assert by_code["S1"]["measured_count"] == 1
     assert by_code["S1"]["measured_qty"] == pytest.approx(28.8, abs=0.5)
 
-    # 6. Explicit overlap & hook kg calculated and rolled up in totals
+    # 6. Per-sheet breakdown isolates each sheet's members & quantities cleanly
+    assert "struct_set.pdf#3" in by_code["K1-2"]["sheet_breakdown"]
+    assert by_code["K1-2"]["sheet_breakdown"]["struct_set.pdf#3"]["qty"] == pytest.approx(8.0, abs=0.05)
+    assert "struct_set.pdf#3" not in by_code["BU1-1"]["sheet_breakdown"]
+    assert "struct_set.pdf#3" not in by_code["S1"]["sheet_breakdown"]
+    assert by_code["BU1-1"]["sheet_breakdown"]["struct_set.pdf#4"]["qty"] == pytest.approx(6.0, abs=0.1)
+    assert by_code["S1"]["sheet_breakdown"]["struct_set.pdf#4"]["qty"] == pytest.approx(28.8, abs=0.5)
+    assert "struct_set.pdf#4" not in by_code["K1-2"]["sheet_breakdown"]
+
+    # 7. Standard detail boilerplate sheets (SD-00-01 STANDART DETAIL 1) are excluded by target selector
+    sel = rebar_details._select_detail_schedule_sheets(
+        [
+            {"sheet_id": "a.pdf#3", "sheet_no": "SD-00-01", "title": "STANDART DETAIL 1", "sheet_kind": "detail"},
+            {"sheet_id": "a.pdf#44", "sheet_no": "STR-01-35", "title": "DETAIL PENULANGAN KOLOM, BALOK & PELAT", "sheet_kind": "schedule"},
+        ],
+        {},
+        {},
+    )
+    assert sel == ["a.pdf#44"]
+
+    # 8. Explicit overlap & hook kg calculated and rolled up in totals
     assert res["totals"]["net_rebar_kg"] > 0
     assert res["totals"]["overlap_kg"] > 0
     assert res["totals"]["waste_kg"] > 0
