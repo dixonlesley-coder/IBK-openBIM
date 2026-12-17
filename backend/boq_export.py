@@ -81,6 +81,16 @@ _TRADE_TO_DISC: dict[str, str] = {
     "glazing": "architectural",
     "siding": "architectural",
     "specialties": "architectural",
+    "floor_ceramic": "architectural",
+    "floor_stone": "architectural",
+    "floor_wood_vinyl": "architectural",
+    "floor_epoxy": "architectural",
+    "wall_ceramic": "architectural",
+    "wall_paint": "architectural",
+    "wall_panel": "architectural",
+    "ceiling": "architectural",
+    "skirting": "architectural",
+    "detail_finishes": "architectural",
     "plumbing": "plumbing",
     "fire sprinkler": "fire_protection",
     "mechanical": "hvac",
@@ -112,6 +122,8 @@ _ARCH_TRADE_WORDS = (
     "architectural", "arsitektur", "flooring", "drywall", "gypsum", "paint",
     "ceiling", "wall covering", "door", "window", "casework", "millwork",
     "roofing", "waterproofing", "insulation", "glazing", "siding", "specialties", "finishes",
+    "detail finishes", "floor ceramic", "floor stone", "floor wood vinyl", "floor epoxy",
+    "wall ceramic", "wall paint", "wall panel", "skirting", "plint", "keramik", "wpc", "fluted", "hpl",
 )
 _SITE_TRADE_WORDS = ("sitework", "site", "civil", "landscaping", "earthwork", "paving", "grading", "utilities")
 
@@ -119,7 +131,8 @@ _ELECTRONICS_KW = (
     "fire alarm", "smoke detector", "heat detector", "facp", "mcfa", "manual call point", "alarm bell", "strobe",
     "cctv", "ip camera", "ptz camera", "nvr", "dvr", "surveillance",
     "access control", "card reader", "maglock", "door controller",
-    "networking", "data outlet", "rj45", "cat6", "cat6a", "cat5e", "fiber optic", "patch panel", "network switch",
+    "networking", "data outlet", "rj45", "cat6", "cat6a", "cat5e", "cat 6", "cat 6a", "cat 5e",
+    "fiber optic", "patch panel", "network switch",
     "server rack", "rack server", "wifi", "access point", "structured cabling",
     "sound system", "speaker", "ceiling speaker", "horn speaker", "amplifier", "public address", "pa system", "av ",
     "bas", "bms", "ddc", "building automation", "automation", "plc", "intercom", "matv", "iptv", "nurse call", "elv",
@@ -155,9 +168,22 @@ _STRUCTURAL_KW = (
     "column", "kolom", "beam", "balok", "slab", "plat lantai", "shear wall",
     "structural steel", "h beam", "wf beam", "i beam", "base plate", "anchor bolt", "masonry", "cmu", "brick", "bata",
 )
+_ARCH_PRIORITY_KW = (
+    "plafon pvc", "pvc ceiling", "pvc panel", "pvc wall", "pvc wall panel",
+    "pvc skirting", "pvc plint", "pvc tile", "pvc flooring", "vinyl pvc",
+    "wall ceramic", "wall tile", "keramik", "homogeneous tile", "porcelain",
+    "porcelain tile", "porcelain slab", "marble slab", "granite slab", "marmer",
+    "batu alam", "natural stone", "terrazzo", "plafon", "cat dinding", "cat tembok", "cat plafon",
+    "wall panel", "wpc", "fluted", "fluted panel", "hpl", "plint", "skirting",
+)
 _ARCH_KW = (
-    "tile", "keramik", "granit", "homogeneous", "marble", "marmer", "vinyl", "lvt", "vct", "carpet", "terrazzo", "epoxy",
-    "gypsum", "drywall", "partition", "partisi", "ceiling", "plafon", "acoustical", "paint", "cat",
+    "tile", "keramik", "homogeneous tile", "ht", "porcelain", "porcelain tile",
+    "granit", "homogeneous", "marble", "marmer", "batu alam", "natural stone", "andesit",
+    "vinyl", "lvt", "vct", "parquet", "parket", "laminate", "spc", "carpet", "terrazzo", "epoxy",
+    "gypsum", "drywall", "partition", "partisi", "ceiling", "plafon", "plafon pvc", "pvc ceiling",
+    "acoustical", "acoustic", "acoustic panel", "paint", "cat", "cat dinding", "cat tembok", "cat plafon",
+    "wall panel", "wpc", "fluted", "fluted panel", "hpl", "plint", "skirting",
+    "pvc wall panel", "pvc skirting", "pvc plint",
     "door", "pintu", "window", "jendela", "curtain wall", "glazing", "aluminum frame", "kusen",
     "roof", "atap", "waterproofing", "membrane", "insulation", "rockwool", "glasswool", "casework", "millwork", "vanity cabinet", "kitchen cabinet",
 )
@@ -191,6 +217,7 @@ _FIRE_KW_RX = _compile_kw(_FIRE_KW)
 _PLUMBING_KW_RX = _compile_kw(_PLUMBING_KW)
 _HVAC_KW_RX = _compile_kw(_HVAC_KW)
 _STRUCTURAL_KW_RX = _compile_kw(_STRUCTURAL_KW)
+_ARCH_PRIORITY_KW_RX = _compile_kw(_ARCH_PRIORITY_KW)
 _ARCH_KW_RX = _compile_kw(_ARCH_KW)
 _SITE_KW_RX = _compile_kw(_SITE_KW)
 
@@ -250,6 +277,8 @@ def classify_discipline(
         known = trade_catalog.find(trade)
         if known is not None and known.id in _TRADE_TO_DISC:
             return _TRADE_TO_DISC[known.id]
+        if tnorm in _TRADE_TO_DISC:
+            return _TRADE_TO_DISC[tnorm]
         if _ELECTRONICS_TRADE_RX.search(tnorm):
             return "electronics"
         if _ELECTRICAL_TRADE_RX.search(tnorm):
@@ -277,6 +306,8 @@ def classify_discipline(
         return "electrical"
     if _FIRE_KW_RX.search(blob) or pfx in ("FP", "FS", "FF"):
         return "fire_protection"
+    if _ARCH_PRIORITY_KW_RX.search(blob):
+        return "architectural"
     if _PLUMBING_KW_RX.search(blob) or pfx in ("P", "PL", "PD"):
         return "plumbing"
     if _HVAC_KW_RX.search(blob) or pfx in ("M", "MC", "MH", "AC", "HV"):
@@ -433,6 +464,14 @@ def _nice_unit(unit: Any, units_system: str) -> str:
         return "LS"
     if up in ("HR", "HRS", "HOUR", "HOURS"):
         return "HR"
+    if up in ("SF", "SQFT", "SQ FT", "FT2") and units_system != "metric":
+        return "SF"
+    if up in ("LF", "FT") and units_system != "metric":
+        return "LF"
+    if up in ("SY", "YD2", "SQ YD") and units_system != "metric":
+        return "SY"
+    if up in ("CY", "CF") and units_system != "metric":
+        return up
     if up in ("M", "M²", "M2", "M³", "M3", "KG", "TON", "TONS", "KW", "KVA"):
         return up.replace("M2", "m²").replace("M3", "m³") if "M2" in up or "M3" in up else ("m" if up == "M" else raw)
     return raw
@@ -448,15 +487,37 @@ def _display_sheet(sheet_id: str, sheet_info: Mapping[str, tuple[str, str]]) -> 
     return sid.replace("#", " p.")
 
 
-def _shape_qty(
+def _cond_waste_frac(cond: Mapping[str, Any]) -> float:
+    """Resolve a condition's waste allowance as a fraction (0.10 == 10%)."""
+    is_percent_field = (
+        cond.get("detail_finishes_source") == "detail_finishes"
+        or cond.get("material_waste_pct") is not None
+    )
+    raw_cond_w = _finite(cond.get("waste_pct"))
+    if raw_cond_w is not None and raw_cond_w > 0:
+        if is_percent_field or raw_cond_w > 1.0:
+            return max(0.0, raw_cond_w / 100.0)
+        return max(0.0, raw_cond_w)
+    for b in cond.get("buildup") or []:
+        if isinstance(b, Mapping) and str(b.get("role") or "").lower() in ("finish", "material"):
+            bw = _finite(b.get("waste_pct"))
+            if bw is not None and bw > 0:
+                return max(0.0, bw / 100.0 if bw > 1.0 else bw)
+    raw_mat_w = _finite(cond.get("material_waste_pct"))
+    if raw_mat_w is not None and raw_mat_w > 0:
+        return max(0.0, raw_mat_w / 100.0 if raw_mat_w > 1.0 else raw_mat_w)
+    return 0.0
+
+
+def _shape_qty_parts(
     shape: Mapping[str, Any],
     cond: Mapping[str, Any],
     source_dir: Path,
     upp_by_sheet: Mapping[str, float],
     frames: dict[str, tuple[float, float]],
     units_system: str,
-) -> tuple[float, str, str]:
-    """Compute ``(bill_qty, display_unit, measure_label)`` for one shape using canvas/vertex geometry."""
+) -> tuple[float, float, str, str]:
+    """Compute ``(net_qty, bill_qty_with_waste, display_unit, measure_label)`` for one shape."""
     role = str(shape.get("measure_role") or "floor_area")
     computed = dict(shape.get("computed") or {})
     sid = str(shape.get("sheet_id") or "")
@@ -468,9 +529,7 @@ def _shape_qty(
     mult = _finite(cond.get("multiplier")) or 1.0
     if mult <= 0:
         mult = 1.0
-    waste = _finite(cond.get("waste_pct")) or 0.0
-    if waste < 0:
-        waste = 0.0
+    waste = _cond_waste_frac(cond)
 
     raw_qty: float | None = None
     imp_unit = "EA"
@@ -479,7 +538,8 @@ def _shape_qty(
         imp_unit = "SF"
     elif role == "deduct":
         if shape.get("cuts_shape_id"):
-            return 0.0, ("m²" if units_system == "metric" else "SF"), role
+            u_d = "m²" if units_system == "metric" else "SF"
+            return 0.0, 0.0, u_d, role
         raw_qty = -(_finite(computed.get("area_sf")) or 0.0)
         imp_unit = "SF"
     elif role == "surface_area":
@@ -499,9 +559,25 @@ def _shape_qty(
 
     if raw_qty is None:
         raw_qty = 0.0
-    total_imp = raw_qty * mult * (1.0 + waste)
-    q_val, u_label = export_units.qty(total_imp, imp_unit, units_system, 4)
-    return round(float(q_val or 0.0), 4), _nice_unit(u_label, units_system), role
+    net_imp = raw_qty * mult
+    bill_imp = net_imp * (1.0 + waste)
+    q_net, u_label = export_units.qty(net_imp, imp_unit, units_system, 4)
+    q_bill, _ = export_units.qty(bill_imp, imp_unit, units_system, 4)
+    nice_u = _nice_unit(u_label, units_system)
+    return round(float(q_net or 0.0), 4), round(float(q_bill or 0.0), 4), nice_u, role
+
+
+def _shape_qty(
+    shape: Mapping[str, Any],
+    cond: Mapping[str, Any],
+    source_dir: Path,
+    upp_by_sheet: Mapping[str, float],
+    frames: dict[str, tuple[float, float]],
+    units_system: str,
+) -> tuple[float, str, str]:
+    """Compute ``(bill_qty, display_unit, measure_label)`` for one shape using canvas/vertex geometry."""
+    _net_q, bill_q, nice_u, role = _shape_qty_parts(shape, cond, source_dir, upp_by_sheet, frames, units_system)
+    return bill_q, nice_u, role
 
 
 def _costbook_unit_cost(
@@ -607,7 +683,7 @@ def build(
         priced = None
 
     comp_settings = app_settings.get_settings()
-    resolved_units = units or export_units.project_system(project_id, model, comp_settings)
+    resolved_units = export_units.project_system(project_id, model, comp_settings, units=units)
     if resolved_units not in ("metric", "imperial"):
         resolved_units = "metric"
 
@@ -670,13 +746,37 @@ def build(
         cond = conds_raw.get(cid, {})
         sid = str(sh.get("sheet_id") or "")
         area, room = _resolve_shape_area_room(sh, cond, sheet_levels, sheet_titles, vocab)
-        qty_val, unit_str, role_str = _shape_qty(sh, cond, source_dir, upp_by_sheet, frames, resolved_units)
+        net_qty_val, bill_qty_val, unit_str, role_str = _shape_qty_parts(
+            sh, cond, source_dir, upp_by_sheet, frames, resolved_units
+        )
         sh_no, _sh_title = sheet_info.get(sid, ("", ""))
         trade = str(cond.get("trade") or pkg_trades.get(str(cond.get("work_package_id") or ""), "") or "")
         desc = str(cond.get("name") or cond.get("description") or cond.get("finish_tag") or cid or "Takeoff item")
         tag = str(cond.get("finish_tag") or cond.get("tag") or "")
         csi = str(cond.get("mep_csi_code") or "")
         disc = classify_discipline(trade=trade, csi_code=csi, tag=tag, description=desc, sheet_no=sh_no)
+
+        sh_computed = sh.get("computed") if isinstance(sh.get("computed"), Mapping) else {}
+        thick_mm = _finite(sh_computed.get("thickness_mm")) or _finite(sh.get("thickness_mm")) or _finite(cond.get("thickness_mm"))
+        vol_m3 = _finite(sh_computed.get("volume_m3"))
+        if vol_m3 is None and thick_mm is not None and thick_mm > 0:
+            area_m2_v = _finite(sh_computed.get("area_m2"))
+            if area_m2_v is None and role_str in ("floor_area", "surface_area"):
+                area_m2_v = net_qty_val if unit_str == "m²" else (net_qty_val * export_units.M2_PER_SF if unit_str == "SF" else None)
+            if area_m2_v is not None and area_m2_v > 0:
+                vol_m3 = round(area_m2_v * (thick_mm / 1000.0), 6)
+        thick_out = round(float(thick_mm), 2) if (thick_mm is not None and thick_mm > 0) else None
+        vol_out = round(float(vol_m3), 6) if (vol_m3 is not None and vol_m3 > 0) else None
+        sh_source = "detail_finishes" if origin.get("source") == "detail_finishes" else "canvas"
+        subtype_str = str(origin.get("subtype") or cond.get("finish_category") or cond.get("category") or "").strip().lower()
+        if subtype_str == "ceiling":
+            measure_lbl = "ceiling area"
+        elif subtype_str == "waterproofing":
+            measure_lbl = "waterproofing area"
+        elif subtype_str == "skirting":
+            measure_lbl = "linear run"
+        else:
+            measure_lbl = role_str.replace("_", " ")
 
         info_entry = {
             "shape": sh,
@@ -686,10 +786,13 @@ def build(
             "sheet_no": sh_no,
             "area": area,
             "room": room,
-            "qty": qty_val,
+            "qty": bill_qty_val,
+            "net_qty": net_qty_val,
             "unit": unit_str,
             "role": role_str,
             "disc": disc,
+            "thickness_mm": thick_out,
+            "volume_m3": vol_out,
         }
         shapes_by_cond.setdefault(cid, []).append(info_entry)
         audit_rows.append({
@@ -699,10 +802,12 @@ def build(
             "sheet": _display_sheet(sid, sheet_info),
             "tag": tag,
             "description": desc,
-            "measure": role_str.replace("_", " "),
-            "qty": qty_val,
+            "measure": measure_lbl,
+            "qty": net_qty_val,
             "unit": unit_str,
-            "source": "canvas",
+            "thickness_mm": thick_out,
+            "volume_m3": vol_out,
+            "source": sh_source,
             "ref_id": str(sh.get("id") or cid),
         })
 
@@ -735,6 +840,8 @@ def build(
         note: str = "",
         pair_key: str = "",
         rebar_link: Mapping[str, Any] | None = None,
+        thickness_mm: float | None = None,
+        volume_m3: float | None = None,
     ) -> None:
         if not description or (qty == 0 and base_mat is None and base_lab is None):
             return
@@ -751,6 +858,8 @@ def build(
             "rooms": [r for r in rooms if r],
             "note": str(note or "").strip(),
             "pair_key": pair_key,
+            "thickness_mm": thickness_mm,
+            "volume_m3": volume_m3,
         }
         if rebar_link:
             entry["rebar_link"] = dict(rebar_link)
@@ -905,20 +1014,13 @@ def build(
                 continue
 
             tag = str(src_line.get("finish_tag") or getattr(scope, "finish_tag", "") or "").strip()
-            if tag:
-                covered_tags.add(tag)
 
             # Match canvas condition
             matched_cid = ""
-            if est and getattr(est, "source", None) and isinstance(est.source, dict):
-                if est.source.get("method") == "isystem_mep_v1" and est.source.get("row"):
-                    covered_mep_keys.add(str(est.source["row"]))
             if scope_ref in conds_raw:
                 matched_cid = scope_ref
             elif tag and tag in cond_by_tag:
                 matched_cid = cond_by_tag[tag]
-            if matched_cid:
-                covered_cond_ids.add(matched_cid)
 
             if (
                 (tag and tag.upper() in rebar_covered_tags)
@@ -930,6 +1032,14 @@ def build(
             qty_imp = _finite(src_line.get("qty"))
             if qty_imp is None or qty_imp == 0:
                 continue
+
+            if tag:
+                covered_tags.add(tag)
+            if matched_cid:
+                covered_cond_ids.add(matched_cid)
+            if est and getattr(est, "source", None) and isinstance(est.source, dict):
+                if est.source.get("method") == "isystem_mep_v1" and est.source.get("row"):
+                    covered_mep_keys.add(str(est.source["row"]))
             raw_unit = str(src_line.get("unit") or "EA")
             q_val, u_label = export_units.qty(qty_imp, raw_unit, resolved_units, 4)
             qty_out = float(q_val or 0.0)
@@ -957,6 +1067,9 @@ def build(
                 or ""
             )
             desc = str(src_line.get("item") or getattr(scope, "description", "") or tag or "BOQ Item")
+            cond_name = str(conds_raw.get(matched_cid, {}).get("name") or "").strip() if matched_cid else ""
+            if cond_name and tag and desc.strip().upper() == tag.strip().upper():
+                desc = cond_name
             cond_shapes = shapes_by_cond.get(matched_cid, [])
             sample_sh_no = cond_shapes[0]["sheet_no"] if cond_shapes else ""
             spec_tag = csi_code if (csi_code and re.match(r"^\d{2}\s+\d{2}", csi_code)) else (tag or csi_code)
@@ -1015,8 +1128,11 @@ def build(
             # Pair primary material and primary labor for same scope_item + unit when clearly paired
             pair_k = f"{scope_ref}:{unit_out}:{tag}" if scope_ref else ""
             note_txt = str(src_line.get("qty_note") or getattr(est, "qty_note", "") or "")
+            cond_thick = next((cs.get("thickness_mm") for cs in cond_shapes if cs.get("thickness_mm")), None)
+            cond_vol_total = sum(float(cs.get("volume_m3") or 0.0) for cs in cond_shapes)
             for sl in area_slices:
                 sl_qty = round(qty_out * sl["frac"], 4)
+                sl_vol = round(cond_vol_total * sl["frac"], 6) if (cond_vol_total > 0 and not is_lab) else None
                 _emit_item(
                     disc=disc,
                     area=sl["area"],
@@ -1030,6 +1146,8 @@ def build(
                     rooms=sl["rooms"],
                     note=note_txt,
                     pair_key=pair_k,
+                    thickness_mm=cond_thick if sl_vol else None,
+                    volume_m3=sl_vol,
                 )
 
     # ── Source 2: Uncommitted Takeoff Canvas Conditions & Shapes ───────────────
@@ -1051,8 +1169,15 @@ def build(
             total_area_qty = sum(abs(float(cs["qty"] or 0.0)) for cs in cond_shapes) or float(len(cond_shapes))
             by_area_sh: dict[str, dict[str, Any]] = {}
             for cs in cond_shapes:
-                sl = by_area_sh.setdefault(cs["area"], {"qty": 0.0, "sheets": set(), "rooms": set(), "sheet_no": cs["sheet_no"]})
+                sl = by_area_sh.setdefault(
+                    cs["area"],
+                    {"qty": 0.0, "sheets": set(), "rooms": set(), "sheet_no": cs["sheet_no"], "thick_mm": None, "vol": 0.0},
+                )
                 sl["qty"] += float(cs["qty"] or 0.0)
+                if sl["thick_mm"] is None and cs.get("thickness_mm"):
+                    sl["thick_mm"] = cs["thickness_mm"]
+                if cs.get("volume_m3"):
+                    sl["vol"] += float(cs["volume_m3"])
                 if cs["sheet_label"]:
                     sl["sheets"].add(cs["sheet_label"])
                 if cs["room"]:
@@ -1066,9 +1191,11 @@ def build(
                 explicit_qty = _finite(b.get("qty"))
                 b_mat, b_lab = _costbook_unit_cost(b.get("cost_item_ref"), book_by_key, units_system=resolved_units, target_unit=b_unit)
                 disc = classify_discipline(trade=trade, csi_code=csi, tag=tag, description=b_desc, sheet_no=cond_shapes[0]["sheet_no"])
+                keep_vol = not is_lab and (b_role == "finish" or len(buildups) == 1)
                 for area, sl in by_area_sh.items():
                     frac = (abs(sl["qty"]) / total_area_qty) if total_area_qty else (1.0 / len(by_area_sh))
                     item_qty = round((explicit_qty * frac) if explicit_qty else sl["qty"], 4)
+                    sl_vol = round(float(sl["vol"]), 6) if (keep_vol and sl["vol"] > 0) else None
                     _emit_item(
                         disc=disc,
                         area=area,
@@ -1081,6 +1208,8 @@ def build(
                         sheets=sorted(sl["sheets"]),
                         rooms=sorted(sl["rooms"]),
                         note=str(b.get("qty_note") or ""),
+                        thickness_mm=(sl["thick_mm"] if sl_vol else None),
+                        volume_m3=sl_vol,
                     )
             continue
 
@@ -1100,6 +1229,8 @@ def build(
                 base_lab=b_lab,
                 sheets=[cs["sheet_label"]] if cs["sheet_label"] else (),
                 rooms=[cs["room"]] if cs["room"] else (),
+                thickness_mm=cs.get("thickness_mm"),
+                volume_m3=cs.get("volume_m3"),
             )
 
     # ── Source 3: Solved iSystem MEP Model (deduplicated against Source 1/2) ─
@@ -1233,6 +1364,8 @@ def build(
                 "rooms": list(dict.fromkeys(it["rooms"])),
                 "notes": [it["note"]] if it["note"] else [],
                 "rebar_link": dict(it["rebar_link"]) if it.get("rebar_link") else None,
+                "thickness_mm": it.get("thickness_mm"),
+                "volume_m3": float(it["volume_m3"]) if it.get("volume_m3") else 0.0,
             }
         else:
             add_q = float(it["qty"])
@@ -1256,6 +1389,10 @@ def build(
                         existing["base_lab"] = round((existing["base_lab"] * w0 + it["base_lab"] * w1) / (w0 + w1), 4)
                     existing["_lab_w"] = w0 + w1
             existing["qty"] = new_q
+            if it.get("volume_m3"):
+                existing["volume_m3"] = round(float(existing.get("volume_m3") or 0.0) + float(it["volume_m3"]), 6)
+            if existing.get("thickness_mm") is None and it.get("thickness_mm") is not None:
+                existing["thickness_mm"] = it["thickness_mm"]
             if existing.get("rebar_link") and it.get("rebar_link"):
                 existing["rebar_link"]["area_qty"] = round(
                     float(existing["rebar_link"].get("area_qty") or 0.0)
@@ -1289,6 +1426,14 @@ def build(
                     remarks_parts.append("Sheet: " + ", ".join(row["sheets"][:6]) + ("…" if len(row["sheets"]) > 6 else ""))
                 if row["rooms"]:
                     remarks_parts.append("Room: " + ", ".join(row["rooms"][:6]) + ("…" if len(row["rooms"]) > 6 else ""))
+                if row.get("thickness_mm") and float(row["thickness_mm"]) > 0 and row.get("volume_m3") and float(row["volume_m3"]) > 0:
+                    vol_f = float(row["volume_m3"])
+                    vol_s = f"{vol_f:.4f}" if abs(vol_f) < 1.0 else f"{vol_f:.3f}"
+                    remarks_parts.append(f"t={float(row['thickness_mm']):g} mm · Vol: {vol_s} m³")
+                elif row.get("volume_m3") and float(row["volume_m3"]) > 0:
+                    vol_f = float(row["volume_m3"])
+                    vol_s = f"{vol_f:.4f}" if abs(vol_f) < 1.0 else f"{vol_f:.3f}"
+                    remarks_parts.append(f"Vol: {vol_s} m³")
                 if row["notes"]:
                     remarks_parts.append("; ".join(row["notes"][:2]))
                 item_payload: dict[str, Any] = {
@@ -1300,6 +1445,10 @@ def build(
                     "base_lab": round(float(row["base_lab"]), 4) if row["base_lab"] is not None else None,
                     "remarks": " · ".join(remarks_parts),
                 }
+                if row.get("thickness_mm") and float(row["thickness_mm"]) > 0:
+                    item_payload["thickness_mm"] = round(float(row["thickness_mm"]), 2)
+                if row.get("volume_m3") and float(row["volume_m3"]) > 0:
+                    item_payload["volume_m3"] = round(float(row["volume_m3"]), 6)
                 if row.get("rebar_link"):
                     item_payload["rebar_link"] = row["rebar_link"]
                 area_items.append(item_payload)
@@ -1963,14 +2112,18 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
         ws_aud = wb.create_sheet(title="Measurement_Audit")
         audit_headers = (
             "Discipline", "Area", "Room", "Sheet", "Spec / Tag",
-            "Description", "Measure", "Net Qty", "Unit", "Source", "Ref ID",
+            "Description", "Measure", "Net Qty", "Unit",
+            "Thickness (mm)", "Volume (m³)", "Source", "Ref ID",
         )
         for c, title in enumerate(audit_headers, start=1):
             cell = _text_cell(ws_aud, 1, c, title)
             cell.font = f_hdr
             cell.fill = hdr_fill
             cell.border = border_hdr
-        aud_widths = {"A": 26, "B": 20, "C": 18, "D": 14, "E": 15, "F": 38, "G": 14, "H": 12, "I": 8, "J": 13, "K": 24}
+        aud_widths = {
+            "A": 26, "B": 20, "C": 18, "D": 14, "E": 15, "F": 38, "G": 14,
+            "H": 12, "I": 8, "J": 15, "K": 15, "L": 15, "M": 24,
+        }
         for col_letter, w in aud_widths.items():
             ws_aud.column_dimensions[col_letter].width = w
 
@@ -1986,15 +2139,25 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
             c_aq = ws_aud.cell(row=r_i, column=8, value=float(ar.get("qty") or 0.0))
             c_aq.number_format = qty_fmt
             _text_cell(ws_aud, r_i, 9, ar.get("unit"))
-            _text_cell(ws_aud, r_i, 10, ar.get("source"))
-            _text_cell(ws_aud, r_i, 11, ar.get("ref_id"))
-            for c in range(1, 12):
+            t_mm = _finite(ar.get("thickness_mm"))
+            c_tm = ws_aud.cell(row=r_i, column=10, value=(float(t_mm) if (t_mm is not None and t_mm > 0) else None))
+            if t_mm is not None and t_mm > 0:
+                c_tm.number_format = "#,##0.#"
+                c_tm.alignment = Alignment(horizontal="right")
+            v_m3 = _finite(ar.get("volume_m3"))
+            c_vm = ws_aud.cell(row=r_i, column=11, value=(float(v_m3) if (v_m3 is not None and v_m3 > 0) else None))
+            if v_m3 is not None and v_m3 > 0:
+                c_vm.number_format = "#,##0.000"
+                c_vm.alignment = Alignment(horizontal="right")
+            _text_cell(ws_aud, r_i, 12, ar.get("source"))
+            _text_cell(ws_aud, r_i, 13, ar.get("ref_id"))
+            for c in range(1, 14):
                 ws_aud.cell(row=r_i, column=c).border = border_data
                 ws_aud.cell(row=r_i, column=c).font = f_val
 
         ws_aud.freeze_panes = "A2"
-        ws_aud.auto_filter.ref = f"A1:K{max(1, 1 + len(a_rows))}"
-        _print_setup(ws_aud, print_area=f"A1:K{max(1, 1 + len(a_rows))}", title_rows="1:1", landscape=True)
+        ws_aud.auto_filter.ref = f"A1:M{max(1, 1 + len(a_rows))}"
+        _print_setup(ws_aud, print_area=f"A1:M{max(1, 1 + len(a_rows))}", title_rows="1:1", landscape=True)
 
     # Stamp footer watermark in-memory directly on Workbook (never re-loads bytes, preserving column outline grouping)
     watermark.stamp_xlsx(wb)

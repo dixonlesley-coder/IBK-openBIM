@@ -47,13 +47,14 @@ NEAR_CHARS = 300
 
 
 def plan_files(record: dict, source_dir: Path) -> list[dict]:
-    """The PDFs the canvas lists as sheets (same rule as /canvas/sheets):
-    non-attachment PDF sources that exist on disk, in upload order."""
+    """The drawings the canvas lists as sheets (same rule as /canvas/sheets):
+    non-attachment PDF and native .cad sources that exist on disk, in upload order."""
     out = []
     for entry in record.get("source_files") or []:
         name = entry.get("name") if isinstance(entry, dict) else entry
         kind = entry.get("kind") if isinstance(entry, dict) else ""
-        if kind == "attachment" or not name or not str(name).lower().endswith(".pdf"):
+        low = str(name or "").lower()
+        if kind == "attachment" or not name or not (low.endswith(".pdf") or low.endswith(".cad")):
             continue
         base = Path(str(name)).name
         if not (source_dir / base).exists():
@@ -69,6 +70,20 @@ def _labels(project_dir: Path, f: dict) -> dict[int, dict]:
     try:
         return {int(p["page"]): p for p in sheet_index.index_file(project_dir, f["name"], f["sha256"])}
     except Exception:   # noqa: BLE001 — labels are a convenience, never a failure
+        if str(f.get("name") or "").lower().endswith(".cad"):
+            try:
+                import cad_scene
+                m = cad_scene.read_cad_manifest(project_dir / "source", f["name"])
+                return {
+                    int(r.get("page") or idx + 1): {
+                        "page": int(r.get("page") or idx + 1),
+                        "sheet_no": str(r.get("sheet_no") or ""),
+                        "title": str(r.get("sheet_title") or ""),
+                    }
+                    for idx, r in enumerate(m.get("sheets") or [])
+                }
+            except Exception:  # noqa: BLE001
+                pass
         return {}
 
 
@@ -347,6 +362,74 @@ def search_plan_set(project_dir: Path, record: dict, q: str, limit: int = DEFAUL
             pages_indexed += len(pages)
             if _search_indexed(project_dir, f, pages, needle, limit, hits, sheets, no_text, near):
                 truncated = True
+                break
+            continue
+        if str(f["name"]).lower().endswith(".cad"):
+            try:
+                import cad_scene
+                import sheet_image
+
+                manifest = cad_scene.read_cad_manifest(source_dir, f["name"])
+                cad_rows = manifest.get("sheets") or []
+            except Exception:  # noqa: BLE001
+                sheets.append({"file": f["name"], "error": "could not open"})
+                continue
+            pages_total += len(cad_rows)
+            n_low = needle.lower()
+            n_compact = re.sub(r"\s+", "", n_low)
+            for idx_row, row in enumerate(cad_rows):
+                if partial or truncated:
+                    break
+                if time.monotonic() - t0 > TIME_BUDGET_S:
+                    partial = True
+                    break
+                p_num = int(row.get("page") or (idx_row + 1))
+                key = str(row.get("sheet_id") or sheet_index.sheet_key(f["name"], p_num))
+                pages_searched += 1
+                try:
+                    sc = cad_scene.load_cad_scene(source_dir, key)
+                    _w, cad_lines, _b, _W, _H = sheet_image.cad_scene_words_and_lines(sc)
+                except Exception:  # noqa: BLE001
+                    continue
+                if not cad_lines:
+                    no_text.append(key)
+                    continue
+                matched_lines = []
+                for ln in cad_lines:
+                    txt = str(ln.get("text") or "")
+                    low_t = txt.lower()
+                    at = low_t.find(n_low)
+                    if at == -1 and n_compact:
+                        comp_t = re.sub(r"\s+", "", low_t)
+                        if n_compact in comp_t:
+                            at = 0
+                    if at != -1:
+                        matched_lines.append((ln, at))
+                if not matched_lines:
+                    continue
+                n_shown = 0
+                for ln, at in matched_lines[:PAGE_CAP]:
+                    if len(hits) >= limit:
+                        truncated = True
+                        break
+                    txt = str(ln.get("text") or "")
+                    hits.append({
+                        "sheet_id": key,
+                        "bbox_norm": list(ln["bbox"]),
+                        "text": _window(txt, at, at + len(needle)),
+                    })
+                    n_shown += 1
+                sheets.append({
+                    "sheet_id": key,
+                    "file": f["name"],
+                    "page": p_num,
+                    "sheet_no": str(sc.get("sheet_no") or row.get("sheet_no") or ""),
+                    "title": str(sc.get("sheet_title") or row.get("sheet_title") or ""),
+                    "count": len(matched_lines),
+                    "shown": n_shown,
+                    **({"superseded_by": f["superseded_by"]} if f.get("superseded_by") else {}),
+                })
+            if partial or truncated:
                 break
             continue
         try:

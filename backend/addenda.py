@@ -61,10 +61,11 @@ def _entries(record: dict) -> list[dict]:
 
 
 def is_sheet_file(entry: dict) -> bool:
-    """Plan paper: a PDF source that is not an attachment. Spec books stay out
-    of the prior-page pool (their pages carry no sheet numbers and a 500-page
+    """Plan paper: a PDF or native .cad source that is not an attachment. Spec books
+    stay out of the prior-page pool (their pages carry no sheet numbers and a 500-page
     book would be read for nothing) but may still BE an addendum's file."""
-    return (entry.get("kind") != "attachment" and str(entry.get("name", "")).lower().endswith(".pdf"))
+    low = str(entry.get("name", "")).lower()
+    return entry.get("kind") != "attachment" and (low.endswith(".pdf") or low.endswith(".cad"))
 
 
 def owner_of(record: dict) -> dict[str, str]:
@@ -76,13 +77,29 @@ def owner_of(record: dict) -> dict[str, str]:
     return out
 
 
+def _cad_page_count(project_dir: Path, entry: dict) -> int:
+    name = str(entry.get("name") or "")
+    n = int(entry.get("pages") or 0)
+    if n > 0:
+        return n
+    try:
+        import cad_scene
+        m = cad_scene.read_cad_manifest(Path(project_dir) / "source", name)
+        return int(m.get("pages") or len(m.get("sheets") or []) or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _bare_pages(project_dir: Path, entry: dict, reason: str) -> list[dict]:
     """A file's pages with no reading at all: the page number and size."""
     import sheet_image
     from modules.estimator_guide import pipeline
     name = entry["name"]
     path = Path(project_dir) / "source" / Path(name).name
-    n = int(entry.get("pages") or 0) or max(0, int(pipeline._pdf_page_count(path, entry.get("sha256", "")) or 0))
+    if str(name).lower().endswith(".cad"):
+        n = _cad_page_count(Path(project_dir), entry)
+    else:
+        n = int(entry.get("pages") or 0) or max(0, int(pipeline._pdf_page_count(path, entry.get("sha256", "")) or 0))
     out = []
     for i in range(1, n + 1):
         key = sheet_index.sheet_key(name, i)
@@ -140,8 +157,10 @@ def prior_pool(record: dict, project_dir: Path, addendum_id: str | None,
     owners = owner_of(record)
     own = [order.index(f) for f in files if f in order]
     after = max(own) if own else None
+    file_set = set(files)
     for e in _entries(record):
-        if not is_sheet_file(e) or e.get("kind") == "spec" or e["name"] in excluded or e.get("superseded_by"):
+        sup_by = e.get("superseded_by")
+        if not is_sheet_file(e) or e.get("kind") == "spec" or e["name"] in excluded or (sup_by and sup_by not in file_set):
             continue
         if after is not None and owners.get(e["name"]) is None and order.index(e["name"]) > after:
             continue
@@ -182,15 +201,18 @@ def match_addendum(record: dict, project_dir: Path, addendum_id: str | None, fil
 
 
 def _unread_rows(project_dir: Path, entries: list[dict]) -> list[dict]:
-    """Every page of the files as an unread row (page count only: opening a PDF needs no reading)."""
+    """Every page of the files as an unread row (page count only: opening a PDF/CAD needs no reading)."""
     import pdfdoc
     rows = []
     for e in entries:
         path = project_dir / "source" / Path(e["name"]).name
         if not path.exists():
             continue
-        with pdfdoc.open_pdf(str(path)) as doc:
-            n = pdfdoc.page_count(doc)
+        if str(e["name"]).lower().endswith(".cad"):
+            n = _cad_page_count(project_dir, e)
+        else:
+            with pdfdoc.open_pdf(str(path)) as doc:
+                n = pdfdoc.page_count(doc)
         for page in range(1, n + 1):
             rows.append({"sheet_id": sheet_index.sheet_key(e["name"], page), "file": e["name"], "page": page,
                          "sheet_no": None, "title": None, "read_by": None, "rev_notes": [], "revises": None,
@@ -248,7 +270,7 @@ def validate_files(record: dict, files: list[str], addendum_id: str | None = Non
         if e is None:
             raise AddendumError(f"{f}: not a document on this project — upload it first", 404)
         if not is_sheet_file(e):
-            raise AddendumError(f"{f}: attachments and non-PDF files cannot be addendum pages")
+            raise AddendumError(f"{f}: attachments and non-plan files cannot be addendum pages")
         if owners.get(f) and owners[f] != addendum_id:
             raise AddendumError(f"{f}: already recorded under {owners[f]}", 409)
         if f not in clean:

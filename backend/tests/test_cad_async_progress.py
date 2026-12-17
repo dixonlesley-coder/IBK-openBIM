@@ -168,6 +168,54 @@ def test_partition_geometry_by_frames_matches_crop_sheet_geometry():
         assert got[2] == want[2]
 
 
+def test_cad_scene_parse_cli_writes_progress_and_webp_previews(tmp_path: Path):
+    dxf_path = tmp_path / "two_frames.dxf"
+    cad_path = tmp_path / "two_frames.cad"
+    prog_path = tmp_path / "progress.json"
+    prev_dir = tmp_path / "previews"
+    _make_two_frame_dxf(dxf_path)
+
+    r = subprocess.run(
+        [
+            sys.executable,
+            str(BACKEND_DIR / "cad_scene.py"),
+            "parse",
+            str(dxf_path),
+            str(cad_path),
+            "--bundle-dir",
+            str(tmp_path),
+            "--stem",
+            "two_frames",
+            "--progress-file",
+            str(prog_path),
+            "--preview-dir",
+            str(prev_dir),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0, r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["ok"] is True
+    assert len(payload["sheets"]) == 2
+    assert cad_path.is_file()
+    assert (tmp_path / "two_frames.cad.sheets" / "sheet_001.cad.json.gz").is_file()
+    assert (tmp_path / "two_frames.cad.sheets" / "sheet_002.cad.json.gz").is_file()
+
+    prog = json.loads(prog_path.read_text(encoding="utf-8"))
+    assert prog["sheets_total"] == 2
+    assert len(prog["sheets"]) == 2
+    assert prog["sheets"][0]["preview_file"] == "sheet_001.webp"
+
+    for idx in (1, 2):
+        wp = prev_dir / f"sheet_{idx:03d}.webp"
+        assert wp.is_file()
+        raw = wp.read_bytes()
+        assert raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+        assert len(raw) > 100
+
+
 def test_cad_to_pdf_cli_writes_progress_and_webp_previews(tmp_path: Path):
     dxf_path = tmp_path / "two_frames.dxf"
     pdf_path = tmp_path / "two_frames.pdf"
@@ -268,14 +316,19 @@ def test_async_cad_chunk_upload_polls_progress_preview_and_commits(client: TestC
     with Image.open(io.BytesIO(prev_hi.content)) as im_hi:
         assert max(im_hi.size) >= 3800, f"zoomed preview too small: {im_hi.size}"
 
-    # Verify committed PDF and CAD metadata in project source directory
+    # Verify committed native .cad bundle and CAD metadata in project source directory (zero PDFs!)
     proj = store.get_project("proj1")
     src_names = [s["name"] for s in proj["source_files"]]
-    assert "StructSet.pdf" in src_names
-    struct_entry = next(s for s in proj["source_files"] if s["name"] == "StructSet.pdf")
+    assert "StructSet.cad" in src_names
+    struct_entry = next(s for s in proj["source_files"] if s["name"] == "StructSet.cad")
+    assert struct_entry["format"] == "cad"
     assert struct_entry["pages"] == 2
     assert struct_entry["converted_from"] == "dxf"
-    meta_file = tmp_path / "proj1" / "source" / "StructSet.cad_meta.json"
+    src_dir = tmp_path / "proj1" / "source"
+    assert not list(src_dir.glob("*.pdf"))
+    assert (src_dir / "StructSet.cad.sheets" / "sheet_001.cad.json.gz").is_file()
+    assert (src_dir / "StructSet.cad.sheets" / "sheet_002.cad.json.gz").is_file()
+    meta_file = src_dir / "StructSet.cad_meta.json"
     assert meta_file.is_file()
     assert json.loads(meta_file.read_text(encoding="utf-8"))["split_mode"] == "model_frames"
 
@@ -299,10 +352,10 @@ def test_async_cad_cancel_and_duplicate_fast_skip(client: TestClient, tmp_path: 
         if cancel_ev is not None:
             cancel_ev.wait(timeout=5.0)
         finished.set()
-        return b"%PDF-1.4\n%%EOF\n", {"sheets": []}
+        return {"sheets": []}, {"sheets": []}
 
     with monkeypatch.context() as mp:
-        mp.setattr(main, "_cad_to_pdf", slow_cad)
+        mp.setattr(main, "_cad_to_scene", slow_cad)
 
         res = _post_chunk(client, "cad-cancel-1", "SlowSet.dxf", 0, 1, body, async_cad="1")
         assert res.status_code == 200
@@ -326,6 +379,7 @@ def test_async_cad_cancel_and_duplicate_fast_skip(client: TestClient, tmp_path: 
         files={"chunk": ("chunk", dup_bytes, "application/octet-stream")},
     )
     assert r_sync.status_code == 200 and r_sync.json()["added"] == 1
+    assert r_sync.json()["source_files"][0]["name"] == "DupSet.cad"
 
     # Duplicate async upload returns fast-skip immediately without starting a job
     r_dup = _post_chunk(client, "dup-async", "DupSet.dxf", 0, 1, dup_bytes, async_cad="1")

@@ -115,9 +115,9 @@ _FT_IN_ELEV_RE = re.compile(
     re.I,
 )
 _ELEV_CALLOUT_RE = re.compile(
-    r"(?:(?P<tag>EL(?:EV(?:ATION|ASI)?)?\.?|F\.?F\.?L\.?|S\.?F\.?L\.?|T\.?O\.?C\.?|T\.?O\.?S\.?|S\.?S\.?L\.?|PEIL)\s*[:=]?\s*)?"
+    r"(?:\b(?P<tag>EL(?:EV(?:ATION|ASI)?)?\.?|F\.?F\.?L\.?|S\.?F\.?L\.?|T\.?O\.?C\.?|T\.?O\.?S\.?|S\.?S\.?L\.?|PEIL)\s*[:=]?\s*|(?<![A-Za-z0-9_/-]))"
     r"(?P<sign>±|\+/-|\+-|\+|-)"
-    r"\s*(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>mm|cm|m)?(?![A-Za-z0-9/])",
+    r"(?(tag)\s*|(?=\d))\s*(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>mm|cm|m)?(?![A-Za-z0-9/])",
     re.I,
 )
 _BARE_TAGGED_ELEV_RE = re.compile(
@@ -132,6 +132,23 @@ _CEILING_HEIGHT_RE = re.compile(
 )
 _GRID_LAYER_RE = re.compile(r"(?:^|[-_\s])(?:GRID|GRIDS|GRD|AXIS|AS|GRIDLINE|S-GRID|A-GRID)(?:$|[-_\s0-9])", re.I)
 _GRID_LABEL_RE = re.compile(r"^(?:[A-Z]{1,2}(?:\.\d{1,2})?|\d{1,3}(?:\.\d{1,2})?|[A-Z]{1,2}\d{1,3}(?:\.\d)?|\d{1,3}[A-Z])$")
+
+
+def _search_elev_callout(text: str) -> re.Match[str] | None:
+    """Search for an elevation callout in free text, ignoring bare untagged/unitless small integers like 'Level -1'."""
+    for m in _ELEV_CALLOUT_RE.finditer(text):
+        has_tag = bool(m.group("tag"))
+        has_unit = bool(m.group("unit"))
+        num_str = m.group("num") or ""
+        has_dec = ("." in num_str) or ("," in num_str)
+        sign_str = m.group("sign") or ""
+        try:
+            raw_v = float(num_str.replace(",", "."))
+        except ValueError:
+            raw_v = 0.0
+        if has_tag or has_unit or has_dec or sign_str in ("±", "+/-", "+-") or abs(raw_v) >= 300.0:
+            return m
+    return _BARE_TAGGED_ELEV_RE.search(text)
 
 
 def canonical_floor_name(raw: Any) -> str:
@@ -215,14 +232,12 @@ def parse_elevation_m(raw: Any, *, allow_negative: bool = True, max_abs_m: float
                 return None
             return round(val, 4)
 
-    m = _ELEV_CALLOUT_RE.search(text) or _BARE_TAGGED_ELEV_RE.search(text)
-    if m is None:
-        m_plain = re.match(
-            r"^\s*(?P<sign>±|\+/-|\+-|\+|-)?\s*(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>mm|cm|m)?\s*$",
-            text,
-            re.I,
-        )
-        m = m_plain
+    m_plain = re.match(
+        r"^\s*(?P<sign>±|\+/-|\+-|\+|-)?\s*(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>mm|cm|m)?\s*$",
+        text,
+        re.I,
+    )
+    m = m_plain if m_plain is not None else _search_elev_callout(text)
     if m is None:
         return None
 
@@ -420,18 +435,42 @@ def _sheet_key(fname: str, page_1based: int) -> str:
 
 
 def _load_cad_meta_for_sheet(project_dir: Path, fname: str, page_1based: int) -> dict[str, Any] | None:
+    meta: dict[str, Any] = {}
     try:
         meta_path = project_dir / "source" / f"{Path(fname).stem}.cad_meta.json"
-        if not meta_path.is_file():
-            return None
-        payload = json.loads(meta_path.read_text(encoding="utf-8"))
-        sheets = payload.get("sheets") or []
-        idx = int(page_1based) - 1
-        if 0 <= idx < len(sheets) and isinstance(sheets[idx], dict):
-            return sheets[idx]
+        if meta_path.is_file():
+            payload = json.loads(meta_path.read_text(encoding="utf-8"))
+            sheets = payload.get("sheets") or []
+            idx = int(page_1based) - 1
+            if 0 <= idx < len(sheets) and isinstance(sheets[idx], dict):
+                meta = dict(sheets[idx])
     except Exception:  # noqa: BLE001
-        return None
-    return None
+        pass
+    if str(fname).lower().endswith(".cad"):
+        try:
+            import cad_scene
+            sc = cad_scene.load_cad_scene(project_dir / "source", _sheet_key(fname, page_1based))
+            units = sc.get("units") or {}
+            vp = sc.get("viewport") or {}
+            fr = sc.get("frame") or {}
+            meta.setdefault("layout", str(sc.get("layout") or ""))
+            if not meta.get("sheet_no") and sc.get("sheet_no"):
+                meta["sheet_no"] = str(sc["sheet_no"])
+            if not meta.get("sheet_title") and sc.get("sheet_title"):
+                meta["sheet_title"] = str(sc["sheet_title"])
+            if vp.get("units_per_px"):
+                meta.setdefault("units_per_px", float(vp["units_per_px"]))
+            if vp.get("logical_w") and vp.get("logical_h"):
+                meta.setdefault("pdf_width_pt", float(vp["logical_w"]) / PX_PER_PT)
+                meta.setdefault("pdf_height_pt", float(vp["logical_h"]) / PX_PER_PT)
+            if units.get("meters_per_unit"):
+                meta.setdefault("meters_per_cad_unit", float(units["meters_per_unit"]))
+            if isinstance(fr, Mapping) and all(k in fr for k in ("minX", "minY", "maxX", "maxY")):
+                meta.setdefault("cad_bbox", [float(fr["minX"]), float(fr["minY"]), float(fr["maxX"]), float(fr["maxY"])])
+            meta["_cad_scene"] = sc
+        except Exception:  # noqa: BLE001
+            pass
+    return meta or None
 
 
 def _classify_sheet_kind(
@@ -467,10 +506,24 @@ def _classify_sheet_kind(
 
 
 def _read_page_text_lines(project_dir: Path, fname: str, page_1based: int, cad_meta: Mapping[str, Any] | None) -> list[str]:
-    """Extract readable text lines from PDF words and CAD key_texts (best-effort, non-throwing)."""
+    """Extract readable text lines from PDF words, native .cad scenes, and CAD key_texts (best-effort, non-throwing)."""
     lines: list[str] = []
     pdf_path = project_dir / "source" / Path(fname).name
-    if pdf_path.is_file():
+    if pdf_path.is_file() and pdf_path.suffix.lower() == ".cad":
+        try:
+            import sheet_image
+            sc = cad_meta.get("_cad_scene") if isinstance(cad_meta, Mapping) else None
+            if not isinstance(sc, Mapping):
+                import cad_scene
+                sc = cad_scene.load_cad_scene(pdf_path.parent, _sheet_key(fname, page_1based))
+            _w, cad_lines, _b, _W, _H = sheet_image.cad_scene_words_and_lines(dict(sc))
+            for ln in cad_lines:
+                txt = str(ln.get("text") or "").strip()
+                if txt:
+                    lines.append(txt)
+        except Exception:  # noqa: BLE001
+            pass
+    elif pdf_path.is_file():
         try:
             import pdfdoc
             words = pdfdoc.page_words(pdf_path, page=page_1based) or []
@@ -514,9 +567,30 @@ def _collect_project_sheets(project_id: str) -> list[dict[str, Any]]:
 
     project_dir = store.PROJECTS_DIR / project_id
     rec = store.get_project(project_id) or {}
+    sf_list = [sf for sf in (rec.get("source_files") or []) if isinstance(sf, Mapping) and sf.get("name")]
+    superseded_names = {Path(str(sf["name"])).name for sf in sf_list if sf.get("superseded_by")}
+    attachment_names = {Path(str(sf["name"])).name for sf in sf_list if sf.get("kind") == "attachment"}
+    active_sf_names = {
+        Path(str(sf["name"])).name
+        for sf in sf_list
+        if not sf.get("superseded_by") and sf.get("kind") != "attachment"
+    }
+    src_dir = project_dir / "source"
+    has_src_files_on_disk = src_dir.is_dir() and (any(src_dir.glob("*.pdf")) or any(src_dir.glob("*.cad")))
+
+    def _is_active_file(fname_val: str) -> bool:
+        fn = Path(str(fname_val or "")).name
+        if not fn or fn in superseded_names or fn in attachment_names:
+            return False
+        if sf_list and fn not in active_sf_names:
+            return False
+        if has_src_files_on_disk and not (src_dir / fn).is_file():
+            return False
+        return True
+
     sha_by_name: dict[str, str] = {}
-    for sf in rec.get("source_files") or []:
-        if isinstance(sf, Mapping) and sf.get("name") and not sf.get("superseded_by"):
+    for sf in sf_list:
+        if not sf.get("superseded_by"):
             sha = str(sf.get("sha256") or "").strip().lower()
             if sha:
                 sha_by_name[str(sf["name"])] = sha
@@ -528,7 +602,8 @@ def _collect_project_sheets(project_id: str) -> list[dict[str, Any]]:
         summ = {}
     for f in summ.get("files") or []:
         if isinstance(f, Mapping) and f.get("name") and f.get("sha256") and not f.get("superseded_by"):
-            sha_by_name.setdefault(str(f["name"]), str(f["sha256"]).lower())
+            if _is_active_file(str(f["name"])):
+                sha_by_name.setdefault(str(f["name"]), str(f["sha256"]).lower())
     for sh in summ.get("sheets") or []:
         if not isinstance(sh, Mapping) or sh.get("superseded_by"):
             continue
@@ -536,6 +611,8 @@ def _collect_project_sheets(project_id: str) -> list[dict[str, Any]]:
         if not sid:
             continue
         fname = str(sh.get("file") or _parse_sheet_key(sid)[0])
+        if not _is_active_file(fname):
+            continue
         page = int(sh.get("page") or _parse_sheet_key(sid)[1])
         by_sid[sid] = {
             "sheet_id": sid,
@@ -557,8 +634,10 @@ def _collect_project_sheets(project_id: str) -> list[dict[str, Any]]:
         if not isinstance(sh, Mapping) or not sh.get("sheet_id"):
             continue
         sid = _norm_sheet_id(str(sh["sheet_id"]))
+        fname, page = _parse_sheet_key(sid)
+        if not _is_active_file(fname):
+            continue
         if sid not in by_sid:
-            fname, page = _parse_sheet_key(sid)
             by_sid[sid] = {
                 "sheet_id": sid,
                 "file": fname,
@@ -575,6 +654,34 @@ def _collect_project_sheets(project_id: str) -> list[dict[str, Any]]:
             except (TypeError, ValueError):
                 pass
 
+    # Always include active .cad bundles from source_files (even when PDFs are already indexed)
+    for sf in rec.get("source_files") or []:
+        if not isinstance(sf, Mapping) or sf.get("superseded_by") or not sf.get("name"):
+            continue
+        fname = str(sf["name"])
+        if not fname.lower().endswith(".cad"):
+            continue
+        cad_path = project_dir / "source" / Path(fname).name
+        if not cad_path.is_file():
+            continue
+        try:
+            import cad_scene
+            manifest = cad_scene.read_cad_manifest(cad_path.parent, cad_path.name)
+            for row in manifest.get("sheets") or []:
+                pno = int(row.get("page") or 1)
+                sid = _sheet_key(fname, pno)
+                if sid not in by_sid:
+                    by_sid[sid] = {
+                        "sheet_id": sid,
+                        "file": fname,
+                        "page": pno,
+                        "sheet_no": str(row.get("sheet_no") or "").strip(),
+                        "title": str(row.get("sheet_title") or "").strip(),
+                        "scale": None,
+                    }
+        except Exception:  # noqa: BLE001
+            pass
+
     # Fallback: discover PDFs from source_files if plan_index & annotations were both empty
     if not by_sid:
         for sf in rec.get("source_files") or []:
@@ -583,7 +690,7 @@ def _collect_project_sheets(project_id: str) -> list[dict[str, Any]]:
             fname = str(sf["name"])
             pdf_path = project_dir / "source" / Path(fname).name
             n_pages = 1
-            if pdf_path.is_file():
+            if pdf_path.is_file() and not fname.lower().endswith(".cad"):
                 try:
                     import pdfdoc
                     with pdfdoc.open_pdf(pdf_path) as doc:
@@ -615,16 +722,17 @@ def _collect_project_sheets(project_id: str) -> list[dict[str, Any]]:
                 sha = ""
         vision = lpi.read_vision_cache(project_dir, sha, page, skey=sid) if sha else None
         cad_meta = _load_cad_meta_for_sheet(project_dir, fname, page)
-        title = (
-            info["title"]
-            or (str(vision.get("sheet_title") or "").strip() if isinstance(vision, Mapping) else "")
-            or (str(cad_meta.get("sheet_title") or "").strip() if isinstance(cad_meta, Mapping) else "")
-        )
+        title = info["title"]
         sheet_no = (
             info["sheet_no"]
             or (str(vision.get("sheet_no") or "").strip() if isinstance(vision, Mapping) else "")
             or (str(cad_meta.get("sheet_no") or "").strip() if isinstance(cad_meta, Mapping) else "")
         )
+        vis_title = str(vision.get("sheet_title") or "").strip() if isinstance(vision, Mapping) else ""
+        cad_title = str(cad_meta.get("sheet_title") or "").strip() if isinstance(cad_meta, Mapping) else ""
+        is_generic_info = not title or (sheet_no and title.upper() == sheet_no.upper()) or bool(re.fullmatch(r"(?:[A-Z]{1,3}[-.]?\d{1,3}[A-Z]?|Sheet\s*\d+)", title, re.I))
+        if is_generic_info:
+            title = vis_title or cad_title or title
         cad_layout = str(cad_meta.get("layout") or "").strip() if isinstance(cad_meta, Mapping) else ""
         has_scale = bool(
             info.get("ann_units_per_px")
@@ -633,9 +741,9 @@ def _collect_project_sheets(project_id: str) -> list[dict[str, Any]]:
         )
         kind = _classify_sheet_kind(
             vision_kind=vision.get("sheet_kind") if isinstance(vision, Mapping) else None,
-            title=title,
+            title=title or Path(fname).stem.replace("_", " "),
             sheet_no=sheet_no,
-            cad_layout=cad_layout,
+            cad_layout=f"{cad_layout} {Path(fname).stem.replace('_', ' ')}".strip(),
             has_scale=has_scale,
         )
         out.append({
@@ -668,7 +776,7 @@ def _extract_level_markers_from_lines(lines: Sequence[str]) -> list[dict[str, An
 
         fl_name = canonical_floor_name(line)
         elev_m = None
-        m_e = _ELEV_CALLOUT_RE.search(line) or _BARE_TAGGED_ELEV_RE.search(line)
+        m_e = _search_elev_callout(line)
         if m_e:
             elev_m = parse_elevation_m(m_e.group(0), allow_negative=True)
         if fl_name and elev_m is None:
@@ -676,7 +784,7 @@ def _extract_level_markers_from_lines(lines: Sequence[str]) -> list[dict[str, An
             for delta in (1, -1):
                 j = idx + delta
                 if 0 <= j < len(cleaned) and not canonical_floor_name(cleaned[j]):
-                    m_adj = _ELEV_CALLOUT_RE.search(cleaned[j]) or _BARE_TAGGED_ELEV_RE.search(cleaned[j])
+                    m_adj = _search_elev_callout(cleaned[j])
                     if m_adj:
                         elev_m = parse_elevation_m(m_adj.group(0), allow_negative=True)
                         if elev_m is not None:
@@ -1333,7 +1441,7 @@ def extract_project_levels(project_id: str, *, force: bool = False) -> dict[str,
 
     # Tier 2: Plan sheets (elevation callouts -> plan_elevation; title/floor_name -> plan_title)
     for sh in sheets:
-        if sh["sheet_kind"] in ("section", "elevation", "cover", "schedule"):
+        if sh["sheet_kind"] in ("section", "elevation", "cover", "schedule", "detail"):
             continue
         vis = sh.get("vision")
         title = sh.get("title") or ""
@@ -1360,7 +1468,7 @@ def extract_project_levels(project_id: str, *, force: bool = False) -> dict[str,
         elev_m = parse_elevation_m(vis_elev, allow_negative=True) if vis_elev is not None else None
         if elev_m is None:
             # Check for elevation printed in title itself (e.g. "DENAH LANTAI 2 (EL. +4.00)")
-            m_te = _ELEV_CALLOUT_RE.search(title) or _BARE_TAGGED_ELEV_RE.search(title)
+            m_te = _search_elev_callout(title)
             if m_te:
                 elev_m = parse_elevation_m(m_te.group(0), allow_negative=True)
         if elev_m is None and fl_name:
@@ -1368,7 +1476,7 @@ def extract_project_levels(project_id: str, *, force: bool = False) -> dict[str,
             lines = _read_page_text_lines(project_dir, sh["file"], sh["page"], sh.get("cad_meta"))
             for ln in lines[:120]:
                 if re.search(r"\b(?:F\.?F\.?L\.?|S\.?F\.?L\.?|EL(?:EV(?:ASI)?)?\.?|PEIL)\b", ln, re.I):
-                    m_ln = _BARE_TAGGED_ELEV_RE.search(ln) or _ELEV_CALLOUT_RE.search(ln)
+                    m_ln = _BARE_TAGGED_ELEV_RE.search(ln) or _search_elev_callout(ln)
                     if m_ln:
                         val = parse_elevation_m(m_ln.group(0), allow_negative=True)
                         if val is not None:
@@ -1426,12 +1534,18 @@ def extract_project_levels(project_id: str, *, force: bool = False) -> dict[str,
         bim["ground_index"] = ground_index
         if force:
             bim["manual_locked"] = False
-        # Keep non-manual sheet_alignments floor metadata in sync
+        # Keep non-manual sheet_alignments floor metadata in sync and prune superseded/removed files
+        active_sids = {str(sh.get("sheet_id") or "") for sh in sheets}
+        pruned_alignments: dict[str, Any] = {}
         for sid, al in (bim.get("sheet_alignments") or {}).items():
+            if sid not in active_sids:
+                continue
             if isinstance(al, dict) and not al.get("manual_edit") and sid in sheet_floors:
                 fi = sheet_floors[sid]
                 al["floor_index"] = fi
                 al["floor_name"] = levels[fi]["name"]
+            pruned_alignments[sid] = al
+        bim["sheet_alignments"] = pruned_alignments
         saved_bim = _write_bim_locked(project_id, bim)
 
     mep_synced = _sync_mep_model_levels(project_id, levels, ground_index, sheet_floors, force=force)
@@ -1634,6 +1748,172 @@ def _detect_grids_vector_pdf(pdf_path: Path, page_1based: int) -> list[dict[str,
     return out
 
 
+def _detect_grids_from_cad_scene(scene: Mapping[str, Any] | None, w_px: float, h_px: float) -> list[dict[str, Any]]:
+    """Detect structural grid lines and bubble labels natively from an ibk-cad-scene/1 scene."""
+    if not isinstance(scene, Mapping):
+        return []
+    frame = scene.get("frame") or scene.get("extents") or {}
+    try:
+        fx0, fy0 = float(frame["minX"]), float(frame["minY"])
+        fw = max(1e-9, float(frame["maxX"]) - fx0)
+        fh = max(1e-9, float(frame["maxY"]) - fy0)
+    except (KeyError, TypeError, ValueError):
+        return []
+
+    def to_px(wx: float, wy: float) -> tuple[float, float]:
+        return ((float(wx) - fx0) / fw * w_px, (1.0 - (float(wy) - fy0) / fh) * h_px)
+
+    layer_map = {str(l["name"]): l for l in (scene.get("layers") or []) if isinstance(l, dict) and l.get("name")}
+    blocks = scene.get("blocks") or {}
+    v_lines: list[tuple[float, float, float]] = []  # (x_px, y0_px, y1_px)
+    h_lines: list[tuple[float, float, float]] = []  # (y_px, x0_px, x1_px)
+    bubbles: list[tuple[str, float, float, bool]] = []  # (label, x_px, y_px, on_grid_layer)
+    circles: list[tuple[float, float, float]] = []
+
+    import cad_scene
+
+    def _walk(ent: Mapping[str, Any], *, depth: int = 0, parent_layer: str | None = None) -> None:
+        lay_name = str(ent.get("layer") or "0")
+        if lay_name == "0" and parent_layer:
+            lay_name = parent_layer
+        lay = layer_map.get(lay_name)
+        if lay is not None and (not lay.get("on", True) or lay.get("frozen", False)):
+            return
+        on_grid_lay = bool(_GRID_LAYER_RE.search(lay_name))
+        et = ent.get("type")
+        if et == "LINE":
+            x1, y1 = to_px(ent["x1"], ent["y1"])
+            x2, y2 = to_px(ent["x2"], ent["y2"])
+            if abs(x2 - x1) <= 2.5 and abs(y2 - y1) >= 0.15 * h_px:
+                v_lines.append((0.5 * (x1 + x2), min(y1, y2), max(y1, y2)))
+            elif abs(y2 - y1) <= 2.5 and abs(x2 - x1) >= 0.15 * w_px:
+                h_lines.append((0.5 * (y1 + y2), min(x1, x2), max(x1, x2)))
+        elif et == "CIRCLE":
+            cx, cy = to_px(ent["cx"], ent["cy"])
+            r_px = abs(float(ent.get("r") or 0.0)) / fw * w_px
+            if 3.0 <= r_px <= 60.0:
+                circles.append((cx, cy, r_px))
+        elif et in ("TEXT", "MTEXT"):
+            lbl = _norm_grid_label(ent.get("text"))
+            if lbl:
+                bx, by = to_px(ent["x"], ent["y"])
+                bubbles.append((lbl, bx, by, on_grid_lay))
+        elif et == "INSERT":
+            attribs = ent.get("attribs")
+            ix, iy = to_px(ent.get("x") or 0.0, ent.get("y") or 0.0)
+            if isinstance(attribs, dict):
+                for av in attribs.values():
+                    lbl = _norm_grid_label(av)
+                    if lbl:
+                        bubbles.append((lbl, ix, iy, on_grid_lay))
+            elif isinstance(attribs, list):
+                for att in attribs:
+                    if isinstance(att, Mapping):
+                        lbl = _norm_grid_label(att.get("text"))
+                        if lbl:
+                            ax, ay = to_px(att.get("x") or ent.get("x") or 0.0, att.get("y") or ent.get("y") or 0.0)
+                            bubbles.append((lbl, ax, ay, on_grid_lay))
+            if depth < 4:
+                blk = blocks.get(str(ent.get("block") or ""))
+                if isinstance(blk, Mapping):
+                    base = blk.get("base") or [0.0, 0.0]
+                    ox, oy = float(base[0]), float(base[1])
+                    sx, sy = float(ent.get("sx") or 1.0), float(ent.get("sy") or 1.0)
+                    rot = math.radians(float(ent.get("rotation") or 0.0))
+                    ca, sa = math.cos(rot), math.sin(rot)
+                    m_a, m_b = ca * sx, sa * sx
+                    m_c, m_d = -sa * sy, ca * sy
+                    m_tx = float(ent.get("x") or 0.0) - (m_a * ox + m_c * oy)
+                    m_ty = float(ent.get("y") or 0.0) - (m_b * ox + m_d * oy)
+                    mat = (m_a, m_b, m_c, m_d, m_tx, m_ty)
+                    for ce in blk.get("entities") or []:
+                        if isinstance(ce, Mapping):
+                            _walk(cad_scene._transform_entity(dict(ce), mat), depth=depth + 1, parent_layer=lay_name)
+
+    for ent in scene.get("entities") or []:
+        if isinstance(ent, Mapping):
+            _walk(ent)
+
+    if not bubbles:
+        return []
+
+    out: list[dict[str, Any]] = []
+    # Match bubbles inside a circle or on a grid layer to vertical/horizontal grid lines
+    tol_px = max(14.0, 0.018 * max(w_px, h_px))
+    matched_x: set[str] = set()
+    matched_y: set[str] = set()
+
+    def _in_circle(bx: float, by: float) -> bool:
+        return any(math.hypot(bx - cx, by - cy) <= r * 1.45 for cx, cy, r in circles)
+
+    for lbl, bx, by, on_grid in bubbles:
+        in_c = on_grid or _in_circle(bx, by)
+        if not in_c:
+            continue
+        best_v = min(
+            (vl for vl in v_lines if abs(vl[0] - bx) <= tol_px and (by <= vl[1] + tol_px * 2 or by >= vl[2] - tol_px * 2)),
+            key=lambda vl: abs(vl[0] - bx),
+            default=None,
+        )
+        if best_v is not None and lbl not in matched_x:
+            matched_x.add(lbl)
+            out.append({
+                "label": lbl,
+                "axis": "x",
+                "pos_px": round(best_v[0], 3),
+                "ext_px": (round(best_v[1], 2), round(best_v[2], 2)),
+                "confidence": 0.92,
+                "source": "grid_vector",
+            })
+        best_h = min(
+            (hl for hl in h_lines if abs(hl[0] - by) <= tol_px and (bx <= hl[1] + tol_px * 2 or bx >= hl[2] - tol_px * 2)),
+            key=lambda hl: abs(hl[0] - by),
+            default=None,
+        )
+        if best_h is not None and lbl not in matched_y:
+            matched_y.add(lbl)
+            out.append({
+                "label": lbl,
+                "axis": "y",
+                "pos_px": round(best_h[0], 3),
+                "ext_px": (round(best_h[1], 2), round(best_h[2], 2)),
+                "confidence": 0.92,
+                "source": "grid_vector",
+            })
+
+    if out:
+        return out
+
+    # Fallback: align horizontal/vertical bubble rows on grid layers when grid lines weren't drawn separately
+    grid_cands = [(lbl, bx / w_px, by / h_px) for lbl, bx, by, on_grid in bubbles if on_grid]
+    if len(grid_cands) >= 2:
+        row_groups: list[list[tuple[str, float, float]]] = []
+        for item in sorted(grid_cands, key=lambda t: t[2]):
+            for grp in row_groups:
+                if abs(grp[0][2] - item[2]) <= 0.035:
+                    grp.append(item)
+                    break
+            else:
+                row_groups.append([item])
+        for grp in row_groups:
+            if len({x[0] for x in grp}) >= 2:
+                for lbl, nx, _ny in grp:
+                    out.append({"label": lbl, "axis": "x", "pos_px": round(nx * w_px, 3), "ext_px": (round(0.1 * h_px, 2), round(0.9 * h_px, 2)), "confidence": 0.85, "source": "grid_vector"})
+        col_groups: list[list[tuple[str, float, float]]] = []
+        for item in sorted(grid_cands, key=lambda t: t[1]):
+            for grp in col_groups:
+                if abs(grp[0][1] - item[1]) <= 0.035:
+                    grp.append(item)
+                    break
+            else:
+                col_groups.append([item])
+        for grp in col_groups:
+            if len({x[0] for x in grp}) >= 2:
+                for lbl, _nx, ny in grp:
+                    out.append({"label": lbl, "axis": "y", "pos_px": round(ny * h_px, 3), "ext_px": (round(0.1 * w_px, 2), round(0.9 * w_px, 2)), "confidence": 0.85, "source": "grid_vector"})
+    return out
+
+
 def _detect_grids_from_cad_meta(cad_meta: Mapping[str, Any] | None, w_px: float, h_px: float) -> list[dict[str, Any]]:
     """Recover structural grid bubble labels from CAD ``.cad_meta.json`` grid layers if vector detection missed them."""
     if not isinstance(cad_meta, Mapping):
@@ -1800,7 +2080,7 @@ def _cad_wcs_alignment(
     mpp: float,
     ref_cad_origin_m: tuple[float, float] | None,
 ) -> dict[str, Any] | None:
-    """Compute CAD WCS fallback alignment when ``.cad_meta.json`` carries explicit WCS bounds/origin."""
+    """Compute CAD WCS fallback alignment when ``.cad_meta.json`` or native ``.cad`` carries explicit WCS bounds/origin."""
     cad = sh.get("cad_meta")
     if not isinstance(cad, Mapping) or mpp <= 0.0:
         return None
@@ -1808,6 +2088,33 @@ def _cad_wcs_alignment(
         ox = float(cad["wcs_origin_px"][0])
         oy = float(cad["wcs_origin_px"][1])
         return {"origin_x_px": round(ox, 3), "origin_y_px": round(oy, 3), "rotation_deg": 0.0, "method": "cad_wcs", "confidence": 0.75}
+    sc = cad.get("_cad_scene") if isinstance(cad.get("_cad_scene"), Mapping) else None
+    if isinstance(sc, Mapping) and isinstance(sc.get("frame"), Mapping):
+        try:
+            fr = sc["frame"]
+            vp = sc.get("viewport") or {}
+            units = sc.get("units") or {}
+            mcu = float(units.get("meters_per_unit") or 0.0)
+            lw = float(vp.get("logical_w") or 0.0)
+            lh = float(vp.get("logical_h") or 0.0)
+            min_x, min_y, max_x, max_y = float(fr["minX"]), float(fr["minY"]), float(fr["maxX"]), float(fr["maxY"])
+            fw, fh = max_x - min_x, max_y - min_y
+            if mcu > 0 and lw > 0 and lh > 0 and fw > 1e-6 and fh > 1e-6:
+                ref_x_m, ref_y_m = ref_cad_origin_m if ref_cad_origin_m is not None else (0.0, 0.0)
+                wcs = sc.get("wcs_origin") or {}
+                ref_x_c = ref_x_m / mcu - float(wcs.get("x") or 0.0)
+                ref_y_c = ref_y_m / mcu - float(wcs.get("y") or 0.0)
+                origin_x_px = (ref_x_c - min_x) / fw * lw
+                origin_y_px = (max_y - ref_y_c) / fh * lh
+                return {
+                    "origin_x_px": round(origin_x_px, 3),
+                    "origin_y_px": round(origin_y_px, 3),
+                    "rotation_deg": round(float(wcs.get("rotation_deg") or 0.0), 4),
+                    "method": "cad_wcs",
+                    "confidence": 0.8,
+                }
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
     bbox = cad.get("cad_bbox") or cad.get("wcs_bbox")
     m_per_cad = cad.get("meters_per_cad_unit")
     pdf_k = cad.get("pdf_k")
@@ -1895,7 +2202,7 @@ def align_project_sheets(project_id: str, *, force: bool = False) -> dict[str, A
     sheets = _collect_project_sheets(project_id)
     plan_sheets = [
         sh for sh in sheets
-        if sh["sheet_kind"] == "plan" or (sh["sheet_kind"] not in ("cover", "schedule", "section", "elevation") and sh.get("ann_units_per_px"))
+        if sh["sheet_kind"] == "plan" or (sh["sheet_kind"] not in ("cover", "schedule", "section", "elevation", "detail") and sh.get("ann_units_per_px"))
     ]
 
     # Per-sheet scale, floor, and grid detection
@@ -1918,7 +2225,11 @@ def align_project_sheets(project_id: str, *, force: bool = False) -> dict[str, A
             )
         fl_name = str(levels[fl_idx]["name"]) if 0 <= fl_idx < len(levels) else "Ground Floor"
 
-        vec_grids = _detect_grids_vector_pdf(sh["pdf_path"], sh["page"])
+        if isinstance(sh.get("pdf_path"), Path) and sh["pdf_path"].suffix.lower() == ".cad":
+            sc = (sh.get("cad_meta") or {}).get("_cad_scene") if isinstance(sh.get("cad_meta"), Mapping) else None
+            vec_grids = _detect_grids_from_cad_scene(sc, w_px, h_px)
+        else:
+            vec_grids = _detect_grids_vector_pdf(sh["pdf_path"], sh["page"])
         if not vec_grids:
             vec_grids = _detect_grids_from_cad_meta(sh.get("cad_meta"), w_px, h_px)
         vis_grids = _detect_grids_from_vision(sh.get("vision"), w_px, h_px)
@@ -2171,7 +2482,7 @@ def align_project_sheets(project_id: str, *, force: bool = False) -> dict[str, A
             "max_m": round(float(mx), 4),
         })
 
-    # Reference CAD WCS origin if any sheet carries cad_bbox
+    # Reference CAD WCS origin if any sheet carries cad_bbox or native _cad_scene
     ref_cad_origin_m: tuple[float, float] | None = None
     for sd in sheet_data.values():
         cad = sd["sheet"].get("cad_meta")
@@ -2179,12 +2490,20 @@ def align_project_sheets(project_id: str, *, force: bool = False) -> dict[str, A
             mcu = float(cad["meters_per_cad_unit"])
             ref_cad_origin_m = (float(cad["cad_bbox"][0]) * mcu, float(cad["cad_bbox"][3]) * mcu)
             break
+        sc = cad.get("_cad_scene") if isinstance(cad, Mapping) else None
+        if isinstance(sc, Mapping) and isinstance(sc.get("frame"), Mapping):
+            mcu = float((sc.get("units") or {}).get("meters_per_unit") or 0.0)
+            fr = sc["frame"]
+            if mcu > 0:
+                ref_cad_origin_m = (float(fr["minX"]) * mcu, float(fr["maxY"]) * mcu)
+                break
 
-    # Build final sheet_alignments preserving manual_edit=True sheets unless force=True
+    # Build final sheet_alignments preserving manual_edit=True sheets unless force=True or file removed/superseded
+    active_sids = {str(sh.get("sheet_id") or "") for sh in sheets}
     final_alignments: dict[str, dict[str, Any]] = {}
     if not force:
         for sid, old_al in existing_alignments.items():
-            if isinstance(old_al, Mapping) and old_al.get("manual_edit"):
+            if sid in active_sids and isinstance(old_al, Mapping) and old_al.get("manual_edit"):
                 final_alignments[sid] = dict(old_al)
 
     fallback_mpp = round(float(median(positive_mpps)), 8) if positive_mpps else 0.0

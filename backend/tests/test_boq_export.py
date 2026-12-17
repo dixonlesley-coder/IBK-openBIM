@@ -407,3 +407,171 @@ def test_boq_http_endpoints_and_empty_header(boq_env):
     assert wb["06_ELECTRICAL"].column_dimensions["K"].hidden is True
     assert wb["06_ELECTRICAL"].column_dimensions["L"].hidden is True
     assert "Made with OpenTakeoff" in str(wb["SUMMARY"].oddFooter.right.text)
+
+
+def test_surface_area_wall_finishes_collapse_and_reach_boq_even_with_stub_estimate(boq_env):
+    from modules.estimator_guide.engines import takeoff as T
+
+    pid = store.create_project("Wall Surface BOQ Check", "", "", "")["id"]
+    pdir = boq_env / pid
+    (pdir / "takeoff_canvas").mkdir(parents=True, exist_ok=True)
+    (pdir / "takeoff_canvas" / "annotations.json").write_text(json.dumps({
+        "units": "metric",
+        "sheets": [{"sheet_id": "a.pdf", "units_per_px": 0.1}],
+        "conditions": [
+            {"id": "df_wt", "finish_tag": "WT-3060", "name": "WT-3060 — Wall Ceramic", "trade": "flooring", "measure_role": "surface_area"},
+            {"id": "df_pt", "finish_tag": "PT-INT", "name": "PT-INT — Wall Paint", "trade": "paint", "measure_role": "surface_area"},
+        ],
+        "shapes": [
+            {"id": "s_wt", "condition_id": "df_wt", "sheet_id": "a.pdf", "measure_role": "surface_area", "label": "Level 1 — Bath", "computed": {"area_sf": 240.0, "area_m2": 22.2967, "thickness_mm": 20.0, "volume_m3": 0.4459}},
+            {"id": "s_pt", "condition_id": "df_pt", "sheet_id": "a.pdf", "measure_role": "surface_area", "label": "Level 1 — Living", "computed": {"area_sf": 350.0, "area_m2": 32.5161, "thickness_mm": 1.0, "volume_m3": 0.0325}},
+        ],
+    }))
+
+    # 1. takeoff.py collapses equal area_sf + wall_sf (produced by main.py for surface_area) cleanly to wall_sf
+    model = WorksheetModel(
+        project_id=pid,
+        currency="USD",
+        units_system="metric",
+        scope_items=[
+            ScopeItem(
+                id="df_wt",
+                finish_tag="WT-3060",
+                trade="flooring",
+                description="WT-3060 — Wall Ceramic",
+                measure=Measure(source="canvas", area_sf=240.0, wall_sf=240.0, perimeter_lf=80.0),
+            ),
+            # Simulate an un-priced/stub ScopeItem whose EstimateLine still has qty=None
+            ScopeItem(
+                id="df_pt",
+                finish_tag="PT-INT",
+                trade="paint",
+                description="PT-INT — Wall Paint",
+                measure=Measure(),
+            ),
+        ],
+    )
+    T.run_takeoff(model)
+    wt_lines = [ln for ln in model.estimate_lines if ln.scope_item_ref == "df_wt"]
+    assert len(wt_lines) == 1
+    assert not wt_lines[0].needs_qty
+    assert wt_lines[0].basis == "wall_sf"
+    assert wt_lines[0].unit == "sf"
+    assert wt_lines[0].qty == pytest.approx(240.0)
+
+    pt_lines = [ln for ln in model.estimate_lines if ln.scope_item_ref == "df_pt"]
+    assert len(pt_lines) == 1 and pt_lines[0].qty is None
+    pipeline.save_model(pid, model)
+
+    # 2. boq_export must emit BOTH WT-3060 (from Source 1) and PT-INT (via Source 2 fallback, NOT masked by null stub line!)
+    boq = boq_export.build(pid, units="metric", include_audit=True)
+    arch = next(d for d in boq["disciplines"] if d["key"] == "architectural")
+    items = [it for ar in arch["areas"] for it in ar["items"]]
+    tags = {it["tag"] for it in items}
+    assert {"WT-3060", "PT-INT"} <= tags
+    pt_item = next(it for it in items if it["tag"] == "PT-INT")
+    assert pt_item["qty"] == pytest.approx(350.0 * (0.3048 ** 2), rel=1e-3)
+
+
+def test_boq_http_units_query_waste_pct_full_desc_and_sub1m3_vol_remarks(boq_env):
+    c = TestClient(main.app)
+    pid = store.create_project("BOQ Wave B Parity", "", "", "")["id"]
+    pdir = boq_env / pid
+    (pdir / "takeoff_canvas").mkdir(parents=True, exist_ok=True)
+    (pdir / "takeoff_canvas" / "annotations.json").write_text(json.dumps({
+        "units": "metric",
+        "sheets": [{"sheet_id": "a.pdf", "units_per_px": 0.1}],
+        "conditions": [
+            {
+                "id": "df_ht", "finish_tag": "HT-1", "name": "HT-1 — Homogeneous Tile 60x60",
+                "trade": "flooring", "measure_role": "floor_area", "thickness_mm": 40.0,
+                "waste_pct": 10.0, "material_waste_pct": 10.0, "detail_finishes_source": "detail_finishes",
+            },
+            {
+                "id": "df_pt", "finish_tag": "PT-UPPER", "name": "PT-UPPER — Upper Wall Emulsion",
+                "trade": "paint", "measure_role": "surface_area", "thickness_mm": 1.0,
+                "waste_pct": 5.0, "material_waste_pct": 5.0, "detail_finishes_source": "detail_finishes",
+            },
+            {
+                "id": "df_clg", "finish_tag": "CLG-1", "name": "CLG-1 — Gypsum Ceiling",
+                "trade": "acoustical ceiling", "measure_role": "floor_area", "thickness_mm": 12.0,
+                "waste_pct": 8.0, "material_waste_pct": 8.0, "detail_finishes_source": "detail_finishes",
+            },
+        ],
+        "shapes": [
+            {"id": "s_ht", "condition_id": "df_ht", "sheet_id": "a.pdf", "measure_role": "floor_area",
+             "label": "Level 1 — Hall", "computed": {"area_sf": 107.6391, "area_m2": 10.0, "thickness_mm": 40.0, "volume_m3": 0.4},
+             "origin": {"source": "detail_finishes", "subtype": "floor", "room": "Hall"}},
+            {"id": "s_pt", "condition_id": "df_pt", "sheet_id": "a.pdf", "measure_role": "surface_area",
+             "label": "Level 1 — Hall", "computed": {"area_sf": 466.9384, "area_m2": 43.38, "thickness_mm": 1.0, "volume_m3": 0.04338},
+             "origin": {"source": "detail_finishes", "subtype": "wall_band", "room": "Hall"}},
+            {"id": "s_clg", "condition_id": "df_clg", "sheet_id": "a.pdf", "measure_role": "floor_area",
+             "label": "Level 1 — Hall", "computed": {"area_sf": 107.6391, "area_m2": 10.0, "thickness_mm": 12.0, "volume_m3": 0.12},
+             "origin": {"source": "detail_finishes", "subtype": "ceiling", "room": "Hall"}},
+        ],
+    }))
+
+    # Seed a Source 1 line whose item was bare finish_tag ("HT-1") — BOQ must display the full condition name!
+    model = WorksheetModel(
+        project_id=pid,
+        currency="USD",
+        units_system="metric",
+        scope_items=[ScopeItem(id="df_ht", finish_tag="HT-1", trade="flooring", measure=Measure(source="canvas", area_sf=107.6391))],
+        estimate_lines=[EstimateLine(
+            id="EL-1", scope_item_ref="df_ht", finish_tag="HT-1", item="HT-1", role="finish",
+            unit="sf", basis="area_sf", base_qty=107.6391, waste_pct=0.10, qty=107.6391 * 1.10,
+        )],
+    )
+    pipeline.save_model(pid, model)
+
+    # 1. Metric HTTP export
+    r_m = c.get(f"/api/projects/{pid}/exports/boq.xlsx?audit=true&units=metric")
+    assert r_m.status_code == 200
+    wb_m = load_workbook(io.BytesIO(r_m.content), data_only=False)
+    ws_m = wb_m["02_ARCHITECTURAL"]
+    rows_m = {
+        str(ws_m.cell(row=r, column=3).value or ""): (
+            str(ws_m.cell(row=r, column=2).value or ""),
+            float(ws_m.cell(row=r, column=4).value or 0.0),
+            str(ws_m.cell(row=r, column=5).value or ""),
+            str(ws_m.cell(row=r, column=10).value or ""),
+        )
+        for r in range(6, ws_m.max_row + 1)
+        if ws_m.cell(row=r, column=3).value
+    }
+    assert rows_m["HT-1"][0] == "HT-1 — Homogeneous Tile 60x60"
+    assert rows_m["HT-1"][1] == pytest.approx(11.0, abs=1e-2)  # 10.0 net + 10% waste
+    assert rows_m["PT-UPPER"][1] == pytest.approx(43.38 * 1.05, abs=1e-2)
+    assert "Vol: 0.0434 m³" in rows_m["PT-UPPER"][3]
+    assert rows_m["CLG-1"][1] == pytest.approx(10.8, abs=1e-2)
+
+    ws_aud = wb_m["Measurement_Audit"]
+    aud_by_tag = {
+        str(ws_aud.cell(row=r, column=5).value or ""): (
+            str(ws_aud.cell(row=r, column=7).value or ""),
+            float(ws_aud.cell(row=r, column=8).value or 0.0),
+        )
+        for r in range(2, ws_aud.max_row + 1)
+    }
+    assert aud_by_tag["HT-1"][1] == pytest.approx(10.0, abs=1e-2)  # Net Qty!
+    assert aud_by_tag["CLG-1"][0] == "ceiling area"
+
+    # 2. Imperial HTTP override (?units=imperial) returns uppercase SF & exact parity
+    r_i = c.get(f"/api/projects/{pid}/exports/boq.xlsx?audit=true&units=imperial")
+    assert r_i.status_code == 200
+    wb_i = load_workbook(io.BytesIO(r_i.content), data_only=False)
+    ws_i = wb_i["02_ARCHITECTURAL"]
+    rows_i = {
+        str(ws_i.cell(row=r, column=3).value or ""): (
+            float(ws_i.cell(row=r, column=4).value or 0.0),
+            str(ws_i.cell(row=r, column=5).value or ""),
+        )
+        for r in range(6, ws_i.max_row + 1)
+        if ws_i.cell(row=r, column=3).value
+    }
+    assert rows_i["HT-1"][1] == "SF"
+    assert rows_i["HT-1"][0] * 0.09290304 == pytest.approx(rows_m["HT-1"][1], rel=1e-4)
+    assert rows_i["PT-UPPER"][1] == "SF"
+    assert rows_i["PT-UPPER"][0] * 0.09290304 == pytest.approx(rows_m["PT-UPPER"][1], rel=1e-4)
+
+

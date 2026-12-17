@@ -75,7 +75,7 @@ function SheetMiniThumb({ projectId, file, page }) {
     return () => io.disconnect();
   }, [seen]);
   useEffect(() => {
-    if (!seen || !/\.pdf$/i.test(file || "")) return undefined;
+    if (!seen || !/\.(pdf|cad)$/i.test(file || "")) return undefined;
     let live = true, url = null;
     queueThumb(() => authedFetch(`/api/projects/${encodeURIComponent(projectId)}/canvas/thumb/${encodeURIComponent(file)}?page=${page || 1}&w=180`)
       .then(async (r) => (r.ok && (r.headers.get("content-type") || "").startsWith("image/") ? r.blob() : null)))
@@ -348,13 +348,14 @@ function SheetCard({ projectId, sheet, locks, canEdit = false, override = null, 
     return () => io.disconnect();
   }, [seen]);
   useEffect(() => {
-    if (!seen || !/\.pdf$/i.test(sheet.file || "")) return undefined;
+    if (!seen || !/\.(pdf|cad)$/i.test(sheet.file || "")) return undefined;
     let live = true, url = null;
-    queueThumb(() => authedFetch(`/api/projects/${encodeURIComponent(projectId)}/canvas/thumb/${encodeURIComponent(sheet.file)}?page=${sheet.page || 1}&w=360`)
+    const ver = sheet.sha256 || sheet.rev || "";
+    queueThumb(() => authedFetch(`/api/projects/${encodeURIComponent(projectId)}/canvas/thumb/${encodeURIComponent(sheet.file)}?page=${sheet.page || 1}&w=360${ver ? `&v=${encodeURIComponent(ver)}` : ""}`)
       .then(async (r) => (r.ok && (r.headers.get("content-type") || "").startsWith("image/") ? r.blob() : null)))
       .then((b) => { if (live && b) { url = URL.createObjectURL(b); setSrc(url); } });
     return () => { live = false; if (url) URL.revokeObjectURL(url); };
-  }, [seen, projectId, sheet.file, sheet.page]);
+  }, [seen, projectId, sheet.file, sheet.page, sheet.sha256, sheet.rev]);
   return (
     <li ref={ref}>
       <Link className="ds-card" to={canvasHref(projectId, sheet.sheet_id)} aria-label={tx("Open {{v1}} {{v2}} on the canvas", { v1: sheet.sheet_no || `page ${sheet.page}`, v2: sheet.title || "" })}>

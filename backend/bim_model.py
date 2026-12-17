@@ -39,7 +39,7 @@ BIM_FILENAME = "bim_model.json"
 OBSTACLE_SOURCE_BIM = "bim_model"
 OBSTACLE_ID_PREFIX = "bim_obs_"
 
-VALID_KINDS: tuple[str, ...] = ("wall", "slab", "column", "beam", "tie_beam", "footing")
+VALID_KINDS: tuple[str, ...] = ("wall", "slab", "column", "beam", "tie_beam", "footing", "covering")
 VALID_DISCIPLINES: tuple[str, ...] = ("architectural", "structural")
 
 _KIND_TO_IFC_CLASS: dict[str, str] = {
@@ -222,22 +222,138 @@ def normalize_opening(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
     }
 
 
+def _normalize_xy_poly(poly_raw: Any) -> list[list[float]]:
+    poly: list[list[float]] = []
+    if not isinstance(poly_raw, Sequence) or isinstance(poly_raw, (str, bytes)):
+        return poly
+    for pt in poly_raw:
+        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+            poly.append([_r4(pt[0]), _r4(pt[1])])
+        elif isinstance(pt, Mapping) and ("x" in pt or "x_m" in pt) and ("y" in pt or "y_m" in pt):
+            poly.append([_r4(pt.get("x_m", pt.get("x"))), _r4(pt.get("y_m", pt.get("y")))])
+    return poly
+
+
+def _normalize_vec(raw_vec: Any) -> list[float] | None:
+    if isinstance(raw_vec, (list, tuple)) and len(raw_vec) >= 2:
+        out = [_r4(raw_vec[0]), _r4(raw_vec[1])]
+        if len(raw_vec) >= 3 and raw_vec[2] is not None:
+            out.append(_r4(raw_vec[2]))
+        return out
+    return None
+
+
+def _preserve_finish_meta(out: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
+    for key in ("room", "room_id", "finishes", "room_finishes", "finish_metadata"):
+        if key in raw and raw[key] is not None:
+            out[key] = copy.deepcopy(raw[key])
+    return out
+
+
 def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
-    kind = str(raw.get("kind") or "wall").strip().lower().replace("-", "_").replace(" ", "_")
+    raw_type = str(raw.get("type") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    raw_kind = str(raw.get("kind") or ("covering" if raw_type == "covering" else "wall")).strip().lower().replace("-", "_").replace(" ", "_")
+    kind = "covering" if (raw_type == "covering" or raw_kind == "covering") else raw_kind
     if kind not in VALID_KINDS:
         raise ValueError(f"unsupported BIM element kind: {kind!r}")
 
-    default_disc = "architectural" if kind == "wall" else "structural"
+    default_disc = "architectural" if kind in ("wall", "covering") else "structural"
     disc = str(raw.get("discipline") or default_disc).strip().lower()
     if disc not in VALID_DISCIPLINES:
         disc = default_disc
 
     eid = str(raw.get("id") or f"bim_{kind}_{index + 1}_{uuid.uuid4().hex[:6]}").strip()
     floor_index = int(_num(raw.get("floor_index"), 0))
-    source = str(raw.get("source") or "manual").strip()
+    source = str(raw.get("source") or ("detail_finishes" if kind == "covering" else "manual")).strip()
     source_sheet = str(raw.get("source_sheet") or "").strip()
     manual_edit = bool(raw.get("manual_edit", False))
     reviewed = bool(raw.get("reviewed", False))
+
+    if kind == "covering":
+        z_from = _r4(raw.get("z_from_m"), _r4(raw.get("z_offset_m"), 0.0))
+        z_to = _r4(raw.get("z_to_m"), z_from)
+        z_off = _r4(raw.get("z_offset_m"), z_from) if raw.get("z_offset_m") is not None else z_from
+        thick_mm_raw = _num(raw.get("thickness_mm"), -1.0)
+        thick_m_raw = _num(raw.get("thickness_m"), -1.0)
+        if thick_mm_raw >= 0:
+            thick_mm = round(thick_mm_raw, 4)
+            thick_m = round(thick_mm / 1000.0 if thick_mm > 0 else max(0.0, thick_m_raw), 6)
+        elif thick_m_raw >= 0:
+            thick_m = round(thick_m_raw, 6)
+            thick_mm = round(thick_m_raw * 1000.0, 4)
+        else:
+            thick_mm = 0.0
+            thick_m = 0.0
+
+        mat_code = str(raw.get("material_code") or raw.get("code") or "").strip()
+        mat_name = str(raw.get("material_name") or raw.get("name") or mat_code or f"Covering {index + 1}").strip()
+        area_m2 = round(max(0.0, _num(raw.get("area_m2"), 0.0)), 4)
+        gross_area_m2 = round(max(area_m2, _num(raw.get("gross_area_m2"), area_m2)), 4)
+        out: dict[str, Any] = {
+            "id": eid,
+            "type": "covering",
+            "kind": "covering",
+            "discipline": "architectural" if disc not in VALID_DISCIPLINES else disc,
+            "name": str(raw.get("name") or (f"{mat_code} {mat_name}".strip() if mat_code and mat_code != mat_name else mat_name)).strip(),
+            "subtype": str(raw.get("subtype") or "").strip().lower(),
+            "category": str(raw.get("category") or "").strip().lower(),
+            "surface": str(raw.get("surface") or "").strip().lower(),
+            "material_code": mat_code,
+            "material_name": mat_name,
+            "color_hex": str(raw.get("color_hex") or "").strip(),
+            "room": str(raw.get("room") or "").strip(),
+            "room_id": str(raw.get("room_id") or "").strip(),
+            "face": str(raw.get("face") or "").strip(),
+            "floor_index": floor_index,
+            "z_from_m": z_from,
+            "z_to_m": z_to,
+            "z_offset_m": z_off,
+            "thickness_mm": thick_mm,
+            "thickness_m": thick_m,
+            "area_m2": area_m2,
+            "gross_area_m2": gross_area_m2,
+            "length_m": round(max(0.0, _num(raw.get("length_m"), 0.0)), 4),
+            "volume_m3": round(max(0.0, _num(raw.get("volume_m3"), 0.0)), 6),
+            "waste_pct": round(
+                max(
+                    0.0,
+                    _num(
+                        raw.get("waste_pct") if raw.get("waste_pct") is not None else raw.get("material_waste_pct"),
+                        0.0,
+                    ),
+                ),
+                4,
+            ),
+            "source": source,
+            "source_sheet": source_sheet,
+            "manual_edit": manual_edit,
+            "reviewed": reviewed,
+        }
+        poly = _normalize_xy_poly(raw.get("polygon_m"))
+        if poly:
+            out["polygon_m"] = poly
+        raw_holes = raw.get("holes_m")
+        if isinstance(raw_holes, Sequence) and not isinstance(raw_holes, (str, bytes)):
+            holes = [_normalize_xy_poly(h) for h in raw_holes]
+            holes = [h for h in holes if len(h) >= 3]
+            if holes:
+                out["holes_m"] = holes
+        for vec_key in ("start_m", "end_m", "normal_m"):
+            vec = _normalize_vec(raw.get(vec_key))
+            if vec is not None:
+                out[vec_key] = vec
+        if raw.get("openings") is not None:
+            cov_ops = [
+                normalize_opening(op, oi)
+                for oi, op in enumerate(raw.get("openings") or [])
+                if isinstance(op, Mapping)
+            ]
+            cov_ops.sort(key=lambda o: (o["offset_m"], o["id"]))
+            out["openings"] = cov_ops
+        for k, v in raw.items():
+            if k not in out and v is not None:
+                out[str(k)] = copy.deepcopy(v)
+        return out
 
     if kind == "wall":
         openings = [
@@ -246,7 +362,7 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
             if isinstance(op, Mapping)
         ]
         openings.sort(key=lambda o: (o["offset_m"], o["id"]))
-        return {
+        return _preserve_finish_meta({
             "id": eid,
             "kind": "wall",
             "discipline": "architectural",
@@ -266,18 +382,14 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
             "source_sheet": source_sheet,
             "manual_edit": manual_edit,
             "reviewed": reviewed,
-        }
+        }, raw)
 
     if kind == "slab":
-        poly_raw = raw.get("polygon_m") or []
-        poly: list[list[float]] = []
-        for pt in poly_raw:
-            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
-                poly.append([_r4(pt[0]), _r4(pt[1])])
+        poly = _normalize_xy_poly(raw.get("polygon_m"))
         thickness_m = _pos(raw.get("thickness_m"), 0.12 if disc == "structural" else 0.15, minimum=0.03)
         z_off = _r4(raw.get("z_offset_m"), -thickness_m) if raw.get("z_offset_m") is not None else round(-thickness_m, 4)
         code = str(raw.get("code") or raw.get("rebar_code") or "").strip().upper()
-        return {
+        return _preserve_finish_meta({
             "id": eid,
             "kind": "slab",
             "discipline": disc,
@@ -293,7 +405,7 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
             "source_sheet": source_sheet,
             "manual_edit": manual_edit,
             "reviewed": reviewed,
-        }
+        }, raw)
 
     if kind == "column":
         code = str(raw.get("code") or raw.get("rebar_code") or "").strip().upper()
@@ -417,7 +529,7 @@ def normalize_bim(project_id: str, raw: Mapping[str, Any] | None) -> dict[str, A
         seen_ids.add(norm["id"])
         elements.append(norm)
 
-    return {
+    out = {
         "schema": SCHEMA_VERSION,
         "project_id": project_id,
         "rev": max(0, int(_num(raw.get("rev"), 0))),
@@ -429,6 +541,9 @@ def normalize_bim(project_id: str, raw: Mapping[str, Any] | None) -> dict[str, A
         "elements": elements,
         "updated_at": str(raw.get("updated_at") or ""),
     }
+    if isinstance(raw.get("rooms"), list):
+        out["rooms"] = [copy.deepcopy(r) for r in raw["rooms"] if isinstance(r, Mapping)]
+    return out
 
 
 def level_elevation_and_height(bim: Mapping[str, Any], floor_index: int) -> tuple[float, float]:
@@ -455,10 +570,12 @@ def bim_summary(bim: Mapping[str, Any]) -> dict[str, Any]:
     for el in elements:
         if not isinstance(el, Mapping):
             continue
-        k = str(el.get("kind") or "")
+        et = str(el.get("type") or "").lower()
+        k = "covering" if et == "covering" else str(el.get("kind") or "")
         if k in by_kind:
             by_kind[k] += 1
-        if el.get("discipline") == "architectural":
+        disc = str(el.get("discipline") or ("architectural" if k in ("wall", "covering") else "structural")).lower()
+        if disc == "architectural":
             arch_cnt += 1
         else:
             struct_cnt += 1
@@ -534,7 +651,7 @@ def save_bim(
             raise BimConflictError(cur["rev"], int(expected_rev))
 
         merged = copy.deepcopy(cur)
-        for key in (*_ALIGNMENT_TOP_KEYS, "elements"):
+        for key in (*_ALIGNMENT_TOP_KEYS, "elements", "rooms"):
             if preserve_alignment_fields and key in _ALIGNMENT_TOP_KEYS and disk_raw is not None:
                 continue
             if key in data and data[key] is not None:
@@ -644,12 +761,16 @@ def patch_element(
             raise KeyError(f"BIM element not found: {element_id}")
         merged = dict(cur["elements"][target_idx])
         for k, v in patch.items():
-            if k in ("id", "kind") and v is None:
+            if k in ("id", "kind", "type") and v is None:
                 continue
             if k == "id":
                 continue  # ID is immutable via PATCH
             if v is not None:
                 merged[k] = v
+        if "z_from_m" in patch and "z_offset_m" not in patch and patch.get("z_from_m") is not None:
+            merged["z_offset_m"] = patch["z_from_m"]
+        if "thickness_mm" in patch and "thickness_m" not in patch:
+            merged.pop("thickness_m", None)
         if "manual_edit" not in patch:
             merged["manual_edit"] = True
         norm = normalize_element(merged, target_idx)

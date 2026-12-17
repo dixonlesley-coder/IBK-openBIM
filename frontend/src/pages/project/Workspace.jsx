@@ -94,7 +94,31 @@ export function useSectionReveal(rootRef, active, section, tick) {
 /** The project's secondary actions behind one ⋯ button: keyboard operable (focus moves in, arrows, Esc returns). */
 export function ProjectMenu({ items, trigger = null }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef(null), btn = useRef(null);
+  const [menuStyle, setMenuStyle] = useState(null);
+  const ref = useRef(null), btn = useRef(null), menuRef = useRef(null);
+  useLayoutEffect(() => {
+    if (!open) { setMenuStyle(null); return; }
+    const triggerEl = btn.current;
+    const menuEl = menuRef.current;
+    if (!triggerEl || !menuEl) return;
+    const rect = triggerEl.getBoundingClientRect();
+    const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const spaceBelow = Math.max(120, Math.floor(vh - rect.bottom - 12));
+    const spaceAbove = Math.max(120, Math.floor(rect.top - 12));
+    const naturalH = menuEl.scrollHeight || 360;
+    const flipUp = spaceBelow < Math.min(naturalH, 340) && spaceAbove > spaceBelow;
+    const maxH = Math.max(160, Math.min(440, flipUp ? spaceAbove : spaceBelow));
+    const menuW = menuEl.offsetWidth || 240;
+    const alignLeft = rect.right < menuW + 12 && vw - rect.left >= menuW + 12;
+    setMenuStyle({
+      ...(flipUp ? { top: "auto", bottom: "calc(100% + 6px)" } : { top: "calc(100% + 6px)", bottom: "auto" }),
+      ...(alignLeft ? { left: 0, right: "auto" } : { right: 0, left: "auto" }),
+      maxHeight: `${maxH}px`,
+      overflowY: "auto",
+      overscrollBehavior: "contain",
+    });
+  }, [open, items.length]);
   useEffect(() => {
     if (!open) return undefined;
     ref.current?.querySelector("[role=menuitem]:not(:disabled)")?.focus();
@@ -120,7 +144,7 @@ export function ProjectMenu({ items, trigger = null }) {
         {trigger ? <><Icon name={trigger.icon || "download"} size={14} />{trigger.label}<Icon name="chevronDown" size={12} /></> : <Icon name="more" size={18} />}
       </button>
       {open && (
-        <div className="ot-menu ot-more-menu" role="menu" aria-label={trigger ? trigger.label : tx("Project actions")}>
+        <div ref={menuRef} className="ot-menu ot-more-menu" style={menuStyle || undefined} role="menu" aria-label={trigger ? trigger.label : tx("Project actions")}>
           {items.filter(Boolean).map((it, i) => it === "sep"
             ? <div key={i} className="ot-menu-sep" role="separator" />
             : (

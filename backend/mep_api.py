@@ -187,24 +187,156 @@ def takeoff_calibrations(ann: Mapping[str, Any]) -> dict[str, float]:
     return out
 
 
+_MEP_NON_PLAN_RE = re.compile(
+    r"\b(?:SECTIONS?|POTONGAN|ELEVATIONS?|TAMPAK|DETAILS?|SCHEDULES?|DAFTAR|LEGENDS?|COVERS?|NOTES|INDEX)\b",
+    re.I,
+)
+_MEP_FLOOR_PLAN_RE = re.compile(
+    r"\b(?:FLOOR\s+PLAN|DENAH\s+(?:LANTAI|LT|PONDASI|BALOK|KOLOM|ATAP|ROOF))\b",
+    re.I,
+)
+
+
+def _sheet_classification_sets(project_id: str) -> tuple[set[str], dict[str, str]]:
+    """Return ``(excluded_sids, title_by_sid)`` for detail/non-plan, superseded, or removed sheets."""
+    excluded: set[str] = set()
+    titles: dict[str, str] = {}
+    rec = store.get_project(project_id) or {}
+    sf_list = [sf for sf in (rec.get("source_files") or []) if isinstance(sf, Mapping) and sf.get("name")]
+    superseded_names = {Path(str(sf["name"])).name for sf in sf_list if sf.get("superseded_by")}
+    attachment_names = {Path(str(sf["name"])).name for sf in sf_list if sf.get("kind") == "attachment"}
+    active_sf_names = {
+        Path(str(sf["name"])).name
+        for sf in sf_list
+        if not sf.get("superseded_by") and sf.get("kind") != "attachment"
+    }
+    src_dir = store.PROJECTS_DIR / project_id / "source"
+    has_src_files_on_disk = src_dir.is_dir() and (any(src_dir.glob("*.pdf")) or any(src_dir.glob("*.cad")))
+
+    def _check_blob(sid: str, blob: str, *, explicitly_non_plan: bool = False) -> None:
+        fname = Path(sid.rsplit("#", 1)[0]).name
+        if fname in superseded_names or fname in attachment_names:
+            excluded.add(sid)
+            return
+        if sf_list and fname not in active_sf_names:
+            excluded.add(sid)
+            return
+        if has_src_files_on_disk and not (src_dir / fname).is_file():
+            excluded.add(sid)
+            return
+        if explicitly_non_plan:
+            excluded.add(sid)
+            return
+        if _MEP_NON_PLAN_RE.search(blob) and not _MEP_FLOOR_PLAN_RE.search(blob):
+            excluded.add(sid)
+
+    try:
+        import plan_index
+        summ = plan_index.summary(project_id, sheets=True) or {}
+        for sh in summ.get("sheets") or []:
+            if not isinstance(sh, Mapping):
+                continue
+            sid = str(sh.get("sheet_id") or sh.get("key") or "").strip()
+            if not sid:
+                continue
+            ttl = str(sh.get("title") or "").strip()
+            sno = str(sh.get("sheet_no") or "").strip()
+            if ttl:
+                titles[sid] = ttl
+            kind = str(sh.get("kind") or sh.get("sheet_kind") or "").strip().lower()
+            is_non = bool(sh.get("superseded_by")) or kind in ("detail", "schedule", "elevation", "section", "cover")
+            _check_blob(sid, f"{sno} {ttl} {sid}", explicitly_non_plan=is_non)
+    except Exception:  # noqa: BLE001
+        pass
+
+    if src_dir.is_dir():
+        import cad_scene
+        for cad_f in sorted(src_dir.glob("*.cad")):
+            try:
+                manifest = cad_scene.read_cad_manifest(src_dir, cad_f.name)
+            except Exception:  # noqa: BLE001
+                continue
+            for row in manifest.get("sheets") or []:
+                sid = str(row.get("sheet_id") or "").strip()
+                if not sid:
+                    continue
+                ttl = str(row.get("sheet_title") or "").strip()
+                lay = str(row.get("layout") or "").strip()
+                sno = str(row.get("sheet_no") or "").strip()
+                if ttl:
+                    titles.setdefault(sid, ttl)
+                _check_blob(sid, f"{sno} {ttl} {lay} {sid}")
+    return excluded, titles
+
+
+def _drawn_mep_sheet_ids(mechx: Mapping[str, Any]) -> set[str]:
+    out: set[str] = set()
+    net = mechx.get("network") if isinstance(mechx.get("network"), Mapping) else {}
+    for n in net.get("nodes") or []:
+        if isinstance(n, Mapping) and (n.get("sheetId") or n.get("sheet_id")):
+            out.add(str(n.get("sheetId") or n.get("sheet_id")))
+    for r in mechx.get("rooms") or []:
+        if isinstance(r, Mapping) and (r.get("sheetId") or r.get("sheet_id")):
+            out.add(str(r.get("sheetId") or r.get("sheet_id")))
+    for g in mechx.get("gridLines") or []:
+        if isinstance(g, Mapping) and (g.get("sheetId") or g.get("sheet_id")):
+            out.add(str(g.get("sheetId") or g.get("sheet_id")))
+    for rl in mechx.get("referenceLines") or []:
+        if isinstance(rl, Mapping) and (rl.get("sheetId") or rl.get("sheet_id")):
+            out.add(str(rl.get("sheetId") or rl.get("sheet_id")))
+    elec = mechx.get("electrical") if isinstance(mechx.get("electrical"), Mapping) else {}
+    for p in elec.get("panels") or []:
+        if isinstance(p, Mapping) and (p.get("sheetId") or p.get("sheet_id")):
+            out.add(str(p.get("sheetId") or p.get("sheet_id")))
+    return out
+
+
 def effective_mechx(project_id: str, mechx: Mapping[str, Any], ann: Mapping[str, Any]) -> dict[str, Any]:
     """The model as the engine sees it: a copy where every takeoff sheet exists and, absent an explicit calibration in the
     MEP model, carries the takeoff scale converted to SI."""
     doc = json.loads(json.dumps(mechx))
     project = doc.setdefault("project", {})
     calibrations = project.setdefault("calibrations", {})
-    sheets = doc.setdefault("sheets", [])
+    excluded_sids, titles_by_sid = _sheet_classification_sets(project_id)
+    drawn_sids = _drawn_mep_sheet_ids(doc)
+
+    # Filter stale non-plan / superseded sheets that carry no drawn MEP work
+    kept_sheets: list[dict[str, Any]] = []
+    for s in doc.get("sheets") or []:
+        if not isinstance(s, dict):
+            continue
+        sid_s = str(s.get("id") or "")
+        if not sid_s:
+            continue
+        if sid_s in excluded_sids and sid_s not in drawn_sids:
+            continue
+        lbl = str(s.get("name") or "")
+        if sid_s not in drawn_sids and _MEP_NON_PLAN_RE.search(lbl) and not _MEP_FLOOR_PLAN_RE.search(lbl):
+            continue
+        kept_sheets.append(s)
+    doc["sheets"] = kept_sheets
+    if isinstance(doc.get("sheetFloors"), dict):
+        kept_ids = {str(s["id"]) for s in kept_sheets}
+        doc["sheetFloors"] = {k: v for k, v in doc["sheetFloors"].items() if k in kept_ids or k in drawn_sids}
+
+    sheets = doc["sheets"]
     known = {s.get("id") for s in sheets if isinstance(s, dict)}
     for sheet in ann.get("sheets") or []:
         sid = sheet.get("sheet_id") if isinstance(sheet, Mapping) else None
         if not sid or sid in known:
             continue
+        if sid in excluded_sids and sid not in drawn_sids:
+            continue
+        lbl = str(sheet.get("label") or sheet.get("page_label") or titles_by_sid.get(sid) or sid)
+        if sid not in drawn_sids and _MEP_NON_PLAN_RE.search(lbl) and not _MEP_FLOOR_PLAN_RE.search(lbl):
+            continue
         w, h = _sheet_px(project_id, sid) or (2384.0, 1684.0)
-        sheets.append({"id": sid, "name": str(sheet.get("label") or sheet.get("page_label") or sid), "pdfPath": None,
+        sheets.append({"id": sid, "name": lbl, "pdfPath": None,
                        "pageIndex": 0, "w": w, "h": h})
         known.add(sid)
     for sid, mpp in takeoff_calibrations(ann).items():
-        calibrations.setdefault(sid, mpp)
+        if sid in known or sid in drawn_sids:
+            calibrations.setdefault(sid, mpp)
     return doc
 
 
@@ -229,13 +361,17 @@ def _model_path(project_id: str) -> Path:
 
 def _default_mechx(project_id: str, ann: Mapping[str, Any]) -> dict[str, Any]:
     rec = store.get_project(project_id) or {}
+    excluded_sids, titles_by_sid = _sheet_classification_sets(project_id)
     sheets = []
     for sheet in ann.get("sheets") or []:
         sid = sheet.get("sheet_id") if isinstance(sheet, Mapping) else None
-        if not sid:
+        if not sid or sid in excluded_sids:
+            continue
+        lbl = str(sheet.get("label") or sheet.get("page_label") or titles_by_sid.get(sid) or sid)
+        if _MEP_NON_PLAN_RE.search(lbl) and not _MEP_FLOOR_PLAN_RE.search(lbl):
             continue
         w, h = _sheet_px(project_id, sid) or (2384.0, 1684.0)
-        sheets.append({"id": sid, "name": str(sheet.get("label") or sheet.get("page_label") or sid), "pdfPath": None,
+        sheets.append({"id": sid, "name": lbl, "pdfPath": None,
                        "pageIndex": 0, "w": w, "h": h})
     return {
         "version": 2,

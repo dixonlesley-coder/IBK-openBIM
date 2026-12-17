@@ -925,18 +925,128 @@ def _extract_title_from_frame(doc, bbox: tuple[float, float, float, float], text
     return name, sheet_no, sheet_title
 
 
+def _trim_outlier_primitives(
+    lines: list,
+    fills: list,
+    texts: list[dict],
+) -> tuple[list, list, list[dict]]:
+    """Drop extreme faraway outlier primitives separated by >5x core span on X or Y."""
+    line_bbs: list[tuple[float, float, float, float] | None] = []
+    fill_bbs: list[tuple[float, float, float, float] | None] = []
+    text_bbs: list[tuple[float, float, float, float] | None] = []
+    all_bbs: list[tuple[float, float, float, float]] = []
+
+    for _lw, pts, _l in lines:
+        if pts:
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            bb = (min(xs), min(ys), max(xs), max(ys))
+            line_bbs.append(bb)
+            all_bbs.append(bb)
+        else:
+            line_bbs.append(None)
+    for rings, _l in fills:
+        xs = [x for pts in rings for x, _y in pts]
+        ys = [y for pts in rings for _x, y in pts]
+        if xs and ys:
+            bb = (min(xs), min(ys), max(xs), max(ys))
+            fill_bbs.append(bb)
+            all_bbs.append(bb)
+        else:
+            fill_bbs.append(None)
+    for t in texts:
+        cs = text_corners(t)
+        if cs:
+            xs = [c[0] for c in cs]
+            ys = [c[1] for c in cs]
+            bb = (min(xs), min(ys), max(xs), max(ys))
+            text_bbs.append(bb)
+            all_bbs.append(bb)
+        else:
+            text_bbs.append(None)
+
+    if len(all_bbs) < 4:
+        return lines, fills, texts
+
+    def _axis_core_range(intervals: list[tuple[float, float]]) -> tuple[float, float] | None:
+        n = len(intervals)
+        ordered = sorted(intervals, key=lambda iv: (iv[0], iv[1]))
+        prefix_max: list[float] = []
+        pm = ordered[0][1]
+        for s, e in ordered:
+            if e > pm:
+                pm = e
+            prefix_max.append(pm)
+        suffix_min: list[float] = [0.0] * n
+        sm = ordered[-1][0]
+        for idx in range(n - 1, -1, -1):
+            if ordered[idx][0] < sm:
+                sm = ordered[idx][0]
+            suffix_min[idx] = sm
+        suffix_max: list[float] = [0.0] * n
+        sx = ordered[-1][1]
+        for idx in range(n - 1, -1, -1):
+            if ordered[idx][1] > sx:
+                sx = ordered[idx][1]
+            suffix_max[idx] = sx
+
+        full_lo, full_hi = ordered[0][0], suffix_max[0]
+        best_range: tuple[float, float] | None = None
+        for idx in range(n - 1):
+            left_hi = prefix_max[idx]
+            right_lo = ordered[idx + 1][0]
+            if right_lo <= left_hi:
+                continue
+            gap = right_lo - left_hi
+            left_count = idx + 1
+            right_count = n - left_count
+            if left_count >= 0.75 * n:
+                core_span = max(1e-6, left_hi - full_lo)
+                if gap > 5.0 * core_span:
+                    best_range = (full_lo, left_hi)
+                    break
+            if right_count >= 0.75 * n:
+                core_span = max(1e-6, full_hi - right_lo)
+                if gap > 5.0 * core_span:
+                    best_range = (right_lo, full_hi)
+                    break
+        return best_range
+
+    xr = _axis_core_range([(bb[0], bb[2]) for bb in all_bbs])
+    yr = _axis_core_range([(bb[1], bb[3]) for bb in all_bbs])
+    if xr is None and yr is None:
+        return lines, fills, texts
+
+    def _keep(bb: tuple[float, float, float, float] | None) -> bool:
+        if bb is None:
+            return False
+        if xr is not None and (bb[2] < xr[0] or bb[0] > xr[1]):
+            return False
+        if yr is not None and (bb[3] < yr[0] or bb[1] > yr[1]):
+            return False
+        return True
+
+    t_lines = [item for item, bb in zip(lines, line_bbs) if _keep(bb)]
+    t_fills = [item for item, bb in zip(fills, fill_bbs) if _keep(bb)]
+    t_texts = [item for item, bb in zip(texts, text_bbs) if _keep(bb)]
+    if not t_lines and not t_fills and not t_texts:
+        return lines, fills, texts
+    return t_lines, t_fills, t_texts
+
+
 def detect_model_frames(doc, rec, texts: list[dict]) -> list[dict[str, Any]]:
     """Detect >= 2 sheet frames inside Model Space and return them sorted in reading order, else []."""
-    bounds = content_bounds(rec.lines, rec.fills, texts)
+    c_lines, c_fills, c_texts = _trim_outlier_primitives(rec.lines, rec.fills, texts)
+    bounds = content_bounds(c_lines, c_fills, c_texts)
     if bounds is None:
         return []
-    rect_cands = _extract_rect_candidates(rec.lines, bounds)
+    rect_cands = _extract_rect_candidates(c_lines, bounds)
     blk_cands = _extract_block_frame_candidates(doc, bounds)
     frames = _dedup_outer_frames(rect_cands + blk_cands)
 
     # Precompute line bboxes once before checking every frame (avoids O(frames * vertices) scan).
     line_bboxes: list[tuple[float, float, float, float, list[tuple[float, float]]]] = []
-    for _lw, pts, _l in rec.lines:
+    for _lw, pts, _l in c_lines:
         if pts:
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]
@@ -958,7 +1068,7 @@ def detect_model_frames(doc, rec, texts: list[dict]) -> list[dict[str, Any]]:
                 if n_inside >= 6:
                     break
         if n_inside < 6:
-            for t in texts:
+            for t in c_texts:
                 ex, ey = t["m"][4], t["m"][5]
                 if xlo <= ex <= xhi and ylo <= ey <= yhi:
                     n_inside += 1
@@ -968,7 +1078,7 @@ def detect_model_frames(doc, rec, texts: list[dict]) -> list[dict[str, Any]]:
             non_empty.append((fx0, fy0, fx1, fy1, src))
 
     if len(non_empty) < 2:
-        island = _extract_island_candidates(rec.lines, texts, bounds)
+        island = _extract_island_candidates(c_lines, c_texts, bounds)
         if len(island) >= 2:
             non_empty = island
         else:

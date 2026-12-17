@@ -34,11 +34,18 @@ def test_actual_dwg_upload_preserves_original_and_deduplicates(configured):
     result = client.post("/api/projects/p/upload", files=[("files",("A101.dwg",data,"application/acad"))])
     assert result.status_code == 200, result.text
     entry = result.json()["source_files"][0]
+    assert entry["name"] == "A101.cad" and entry["format"] == "cad"
     assert entry["converted_from"] == "dwg" and entry["cad"]["text_lines"] >= 1
     original = project / "source" / entry["original"]["path"]
     assert original.read_bytes() == data and entry["orig_sha256"] == hashlib.sha256(data).hexdigest()
-    from pdfdoc import page_words
-    assert "ROOM 101" in " ".join(str(w[4]) for w in page_words(project / "source" / entry["name"]))
+    import cad_scene
+    import sheet_image
+    src_dir = project / "source"
+    assert not list(src_dir.glob("*.pdf"))
+    sc = cad_scene.load_cad_scene(src_dir, entry["name"])
+    assert sc["schema"] == "ibk-cad-scene/1"
+    extracted = sheet_image.extract_sheet_text(src_dir, entry["name"])
+    assert "ROOM 101" in " ".join(ln["text"] for ln in extracted["lines"])
     again = client.post("/api/projects/p/upload",files=[("files",("renamed.dwg",data,"application/acad"))])
     assert again.json()["added"] == 0
 
@@ -49,6 +56,7 @@ def test_actual_malformed_dwg_has_clean_failure(configured):
     assert result.status_code == 200 and result.json()["added"] == 0
     assert "DWG conversion failed" in result.json()["skipped"][0]["reason"]
     assert not list((project/"source").glob("*.pdf"))
+    assert not list((project/"source").glob("*.cad"))
 
 
 def test_dwg_with_the_reader_off_is_skipped_with_the_original_message(tmp_path, monkeypatch):

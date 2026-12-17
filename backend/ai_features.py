@@ -34,6 +34,7 @@ VISION_MODELS: tuple[str, ...] = (
     "rooms",
     "views",
     "price_list",
+    "detail_finishes",
 )
 
 SIGN_IN_URL = "/settings#account-ai"

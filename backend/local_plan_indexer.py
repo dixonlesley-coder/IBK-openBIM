@@ -552,14 +552,14 @@ def _valid_sheet_title(cand: str, sheet_no: str | None = None) -> str | None:
     return _clean_sheet_title(cand, sheet_no)
 
 
-def _extract_sheet_title(
+def _extract_sheet_title_with_source(
     sheet_no: str | None,
     page_dict: dict,
     line_dicts: list[dict],
     drawing_index_titles: dict[str, str],
     page_tables: list[dict],
-) -> str | None:
-    """Extract clean sheet title from title block, drawing index table, or view titles."""
+) -> tuple[str | None, bool]:
+    """Return ``(title, strong_title_block_or_index)`` so loose body callouts never overwrite explicit CAD titles."""
     from project_record import inventory, sheets as sheetmeta
 
     # 1. Explicit SHEET TITLE / DRAWING TITLE / JUDUL GAMBAR label in title block.
@@ -570,7 +570,7 @@ def _extract_sheet_title(
         if m:
             inline = _valid_sheet_title(m.group(1), sheet_no)
             if inline:
-                return inline
+                return inline, True
             max_x = max(ld["bbox"][2] + 0.08, ld["bbox"][0] + 0.16)
             for j in range(i + 1, min(len(tb_lines), i + 6)):
                 nxt = tb_lines[j]
@@ -598,13 +598,13 @@ def _extract_sheet_title(
                             extra = _valid_sheet_title(nxt2["text"], sheet_no)
                             if extra and not inventory.is_generic_title(extra) and len(below) + 1 + len(extra) <= 110:
                                 below = f"{below} {extra}"
-                    return below
+                    return below, True
 
     # 2. Drawing index table lookup by normalized sheet number (beats loose title-block/view heuristics).
     if sheet_no:
         idx_title = _valid_sheet_title(drawing_index_titles.get(_norm_sheet_no(sheet_no)) or "", sheet_no)
         if idx_title:
-            return idx_title
+            return idx_title, True
 
     # 3. Title-block lines carrying drawing-title keywords (preferring bottom-right title block).
     tb_candidates: list[tuple[float, str]] = []
@@ -620,7 +620,7 @@ def _extract_sheet_title(
             tb_candidates.append((pos_bonus + height_bonus + ld["bbox"][1], t))
     if tb_candidates:
         tb_candidates.sort(key=lambda item: -item[0])
-        return tb_candidates[0][1]
+        return tb_candidates[0][1], True
 
     # 4. View titles printed on the sheet.
     v_titles = sheetmeta.view_titles(page_dict) + sheetmeta.elevation_titles(page_dict)
@@ -628,7 +628,7 @@ def _extract_sheet_title(
         cleaned_vt = re.sub(r"^\s*[A-Z]?\d{1,2}\s+", "", str(vt or "")).strip()
         vt_ok = _valid_sheet_title(cleaned_vt, sheet_no) or _valid_sheet_title(vt, sheet_no)
         if vt_ok and not inventory.is_generic_title(vt_ok):
-            return vt_ok
+            return vt_ok, False
     view_cands: list[tuple[int, float, float, str]] = []
     for ld in line_dicts:
         bx = ld["bbox"]
@@ -649,7 +649,7 @@ def _extract_sheet_title(
                 view_cands.append((prio, -(bx[3] - bx[1]), -bx[1], vt_ok))
     if view_cands:
         view_cands.sort()
-        return view_cands[0][3]
+        return view_cands[0][3], False
 
     # 5. Single or primary schedule title on a schedule sheet.
     for tbl in page_tables:
@@ -659,9 +659,23 @@ def _extract_sheet_title(
         tt = (tbl.get("title") or {}).get("text") if isinstance(tbl.get("title"), dict) else tbl.get("title")
         tt_ok = _valid_sheet_title(str(tt or ""), sheet_no)
         if tt_ok and not inventory.is_generic_title(tt_ok):
-            return tt_ok
+            return tt_ok, False
 
-    return None
+    return None, False
+
+
+def _extract_sheet_title(
+    sheet_no: str | None,
+    page_dict: dict,
+    line_dicts: list[dict],
+    drawing_index_titles: dict[str, str],
+    page_tables: list[dict],
+) -> str | None:
+    """Extract clean sheet title from title block, drawing index table, or view titles."""
+    title, _strong = _extract_sheet_title_with_source(
+        sheet_no, page_dict, line_dicts, drawing_index_titles, page_tables
+    )
+    return title
 
 
 def _drawing_index_tables_on_page(words: list, w: float, h: float, sheet: str) -> list[dict]:
@@ -975,6 +989,8 @@ def _read_placed_doors_for_page(
     scheduled_door_marks: set[str],
 ) -> dict | None:
     """Run the open-source WASM door-swing reader on one page and format in visual page fractions."""
+    if Path(pdf_path).suffix.lower() == ".cad":
+        return None
     import door_swings
     import os_reading
 
@@ -2822,13 +2838,41 @@ def _load_cad_meta_sheets(pdf_path: Path) -> list[dict[str, Any]]:
 
 
 def _load_cad_grounding_hints(pdf_path: Path, page_1based: int) -> str:
-    """Return compact lossless CAD metadata hints from sibling <stem>.cad_meta.json if present."""
+    """Return compact lossless CAD metadata hints from sibling <stem>.cad_meta.json or native .cad scene."""
     try:
+        sh: dict[str, Any] = {}
         sheets = _load_cad_meta_sheets(pdf_path)
         idx = int(page_1based) - 1
-        if idx < 0 or idx >= len(sheets) or not isinstance(sheets[idx], dict):
+        if 0 <= idx < len(sheets) and isinstance(sheets[idx], dict):
+            sh = dict(sheets[idx])
+        if pdf_path.suffix.lower() == ".cad":
+            try:
+                import cad_scene
+                skey = _sheet_key(pdf_path.name, int(page_1based))
+                scene = cad_scene.load_cad_scene(pdf_path.parent, skey)
+                sh.setdefault("layout", scene.get("layout") or "")
+                sh.setdefault("insunits", (scene.get("units") or {}).get("code") or "")
+                sh.setdefault("cad_scale_label", (scene.get("units") or {}).get("scale_hint") or "")
+                if not sh.get("layers"):
+                    sh["layers"] = [str(l.get("name") or "") for l in (scene.get("layers") or []) if l.get("on", True) and not l.get("frozen", False)]
+                if not sh.get("blocks"):
+                    sh["blocks"] = list((scene.get("blocks") or {}).keys())
+                if not sh.get("dimensions"):
+                    dims = []
+                    for ent in scene.get("entities") or []:
+                        if ent.get("type") == "DIMENSION":
+                            dims.append(str(ent.get("textOverride") or round(float(ent.get("measured") or 0.0), 3)))
+                    sh["dimensions"] = dims
+                if not sh.get("key_texts"):
+                    kts = []
+                    for ent in scene.get("entities") or []:
+                        if ent.get("type") in ("TEXT", "MTEXT") and str(ent.get("text") or "").strip():
+                            kts.append(str(ent["text"]).strip()[:120])
+                    sh["key_texts"] = kts
+            except Exception:  # noqa: BLE001
+                pass
+        if not sh:
             return ""
-        sh = sheets[idx]
         compact = {
             "cad_layout": sh.get("layout") or "",
             "insunits": sh.get("insunits") or "",
@@ -2872,7 +2916,12 @@ def _vision_index_sheet(
     long_edge = max(1.0, float(w), float(h))
     # Target ~1800px on the long edge so dense 30+ row CAD tables (including SHX fonts) remain crisp.
     render_scale = min(2.0, max(0.75, 1800.0 / long_edge))
-    png = pdfdoc.render_png(pdf_path, page=page_1based, scale=render_scale)
+    if pdf_path.suffix.lower() == ".cad":
+        import cad_scene
+        scene = cad_scene.load_cad_scene(pdf_path.parent, _sheet_key(pdf_path.name, int(page_1based)))
+        png = cad_scene.render_cad_scene_image(scene, width=min(1800, max(1200, int(round(long_edge * render_scale)))), dark=False, fmt="PNG")
+    else:
+        png = pdfdoc.render_png(pdf_path, page=page_1based, scale=render_scale)
     cad_hints = _load_cad_grounding_hints(pdf_path, page_1based)
     prompt = _VISION_INDEX_PROMPT + cad_hints
     raw = ai_features.vision_json(
@@ -3214,11 +3263,19 @@ def index_drawings_locally(
         if not re.fullmatch(r"[0-9a-f]{64}", sha):
             sha = _file_sha256(pdf_path)
         pc = 0
-        try:
-            with pdfdoc.open_pdf(pdf_path) as _d:
-                pc = int(_d.page_count)
-        except Exception:  # noqa: BLE001
-            pc = 0
+        if pdf_path.suffix.lower() == ".cad":
+            try:
+                import cad_scene
+                manifest = cad_scene.read_cad_manifest(pdf_path.parent, pdf_path.name)
+                pc = int(manifest.get("pages") or len(manifest.get("sheets") or []))
+            except Exception:  # noqa: BLE001
+                pc = 0
+        else:
+            try:
+                with pdfdoc.open_pdf(pdf_path) as _d:
+                    pc = int(_d.page_count)
+            except Exception:  # noqa: BLE001
+                pc = 0
         total_pages += pc
         resolved_files.append({**f, "name": fname, "path": pdf_path, "sha256": sha, "_page_count": pc})
 
@@ -3246,11 +3303,12 @@ def index_drawings_locally(
         "notes": [],
         "tags": [],
     }
-    if resolved_files:
+    pdf_only_files = [rf for rf in resolved_files if not str(rf["name"]).lower().endswith(".cad")]
+    if pdf_only_files:
         try:
             os_out = os_reading.run(
                 "read",
-                {"files": [{"path": str(rf["path"]), "name": rf["name"]} for rf in resolved_files]},
+                {"files": [{"path": str(rf["path"]), "name": rf["name"]} for rf in pdf_only_files]},
             )
             os_pages = os_out.get("pages") or []
             dims: dict[str, tuple[float, float]] = {}
@@ -3267,7 +3325,7 @@ def index_drawings_locally(
         except Exception:  # noqa: BLE001
             log.info("os_reading CLI unavailable or failed; using pure-Python local fallback", exc_info=True)
 
-    # 2. Per-file / per-page reading via pdfdoc + free_reading + optional local ONNX OCR.
+    # 2. Per-file / per-page reading via pdfdoc + free_reading + optional local ONNX OCR (or native cad_scene).
     pages_out: dict[str, dict] = {}
     sheet_index_out: dict[str, list[dict]] = {}
     scale_reads_map: dict[str, dict] = {}
@@ -3283,6 +3341,7 @@ def index_drawings_locally(
     sha_by_sheet: dict[str, str] = {}
     sheet_no_by_key: dict[str, str | None] = {}
     cad_title_by_sheet: dict[str, str] = {}
+    cad_scene_by_sheet: dict[str, dict] = {}
     visual_words_by_sheet: dict[str, tuple[list, float, float]] = {}
     used_ocr_by_sheet: dict[str, bool] = {}
     img_frac_by_sheet: dict[str, float] = {}
@@ -3298,68 +3357,34 @@ def index_drawings_locally(
         fname = rf["name"]
         sha = rf["sha256"]
         pdf_path: Path = rf["path"]
+        is_cad_bundle = pdf_path.suffix.lower() == ".cad"
         cad_sheets_meta = _load_cad_meta_sheets(pdf_path)
 
         file_blocks_all: list[list] = []
         raw_page_info: list[dict] = []
         ocr_needed_pages: list[int] = []
 
-        with pdfdoc.open_pdf(pdf_path) as doc:
-            pcount = int(doc.page_count)
+        if is_cad_bundle:
+            import cad_scene
+            import sheet_image
+
+            manifest = cad_scene.read_cad_manifest(pdf_path.parent, pdf_path.name)
+            pcount = int(manifest.get("pages") or len(manifest.get("sheets") or []))
             for p_1based in range(1, pcount + 1):
-                page = doc[p_1based - 1]
-                rect = pdfdoc.page_rect(page)
-                w, h = max(1.0, float(rect.width)), max(1.0, float(rect.height))
-                rot = local_spec_indexer._snap_rotation(int(getattr(page, "rotation", 0) or 0))
-                v_words, vw, vh = free_reading._visual_words(page)
-                if vw > 0 and vh > 0:
-                    w, h = float(vw), float(vh)
-                raw_blks = [list(b) for b in pdfdoc.blocks(page)]
-                # Estimate image coverage fraction from image blocks or pdf.js picture regions.
                 skey = _sheet_key(fname, p_1based)
-                img_area = 0.0
-                for b in raw_blks:
-                    if len(b) >= 7 and int(b[6] or 0) != 0:
-                        img_area += max(0.0, float(b[2]) - float(b[0])) * max(0.0, float(b[3]) - float(b[1]))
-                os_pg = os_pages_by_key.get(skey) or {}
-                pics = (os_pg.get("index") or {}).get("pictures")
-                if img_area <= 0.0 and isinstance(pics, list):
-                    for pr in pics:
-                        if isinstance(pr, (list, tuple)) and len(pr) == 4:
-                            img_area += max(0.0, float(pr[2]) - float(pr[0])) * max(0.0, float(pr[3]) - float(pr[1]))
-                img_frac = min(1.0, img_area / max(1.0, w * h))
-                if not v_words and not os_pg.get("spans") and img_frac == 0.0:
-                    img_frac = 0.0
-
-                # Fallback to pdf.js spans if pdfdoc returned no words on a text page.
-                if not v_words and os_pg.get("spans"):
-                    wpx = max(1.0, float(os_pg.get("width_px") or (w * 2.0)))
-                    hpx = max(1.0, float(os_pg.get("height_px") or (h * 2.0)))
-                    for sp_i, sp in enumerate(os_pg["spans"]):
-                        stxt = str(sp.get("str") or "").strip()
-                        if stxt:
-                            v_words.append((
-                                float(sp["x0"]) / wpx * w,
-                                float(sp["y0"]) / hpx * h,
-                                float(sp["x1"]) / wpx * w,
-                                float(sp["y1"]) / hpx * h,
-                                stxt,
-                                sp_i,
-                                0,
-                            ))
-
-                if not v_words:
-                    ocr_needed_pages.append(p_1based)
-
+                scene = cad_scene.load_cad_scene(pdf_path.parent, skey)
+                cad_scene_by_sheet[skey] = scene
+                v_words, _cad_lines, raw_blks_tuples, w, h = sheet_image.cad_scene_words_and_lines(scene)
+                raw_blks = [list(b) for b in raw_blks_tuples]
                 file_blocks_all.append(raw_blks)
                 raw_page_info.append({
                     "page": p_1based,
                     "skey": skey,
                     "w": w,
                     "h": h,
-                    "rot": rot,
+                    "rot": 0,
                     "words": v_words,
-                    "img_frac": img_frac,
+                    "img_frac": 0.0,
                     "origin": "text",
                     "confs": None,
                 })
@@ -3374,6 +3399,77 @@ def index_drawings_locally(
                     file_sha=sha,
                     file_pages_read=p_1based,
                 )
+        else:
+            with pdfdoc.open_pdf(pdf_path) as doc:
+                pcount = int(doc.page_count)
+                for p_1based in range(1, pcount + 1):
+                    page = doc[p_1based - 1]
+                    rect = pdfdoc.page_rect(page)
+                    w, h = max(1.0, float(rect.width)), max(1.0, float(rect.height))
+                    rot = local_spec_indexer._snap_rotation(int(getattr(page, "rotation", 0) or 0))
+                    v_words, vw, vh = free_reading._visual_words(page)
+                    if vw > 0 and vh > 0:
+                        w, h = float(vw), float(vh)
+                    raw_blks = [list(b) for b in pdfdoc.blocks(page)]
+                    # Estimate image coverage fraction from image blocks or pdf.js picture regions.
+                    skey = _sheet_key(fname, p_1based)
+                    img_area = 0.0
+                    for b in raw_blks:
+                        if len(b) >= 7 and int(b[6] or 0) != 0:
+                            img_area += max(0.0, float(b[2]) - float(b[0])) * max(0.0, float(b[3]) - float(b[1]))
+                    os_pg = os_pages_by_key.get(skey) or {}
+                    pics = (os_pg.get("index") or {}).get("pictures")
+                    if img_area <= 0.0 and isinstance(pics, list):
+                        for pr in pics:
+                            if isinstance(pr, (list, tuple)) and len(pr) == 4:
+                                img_area += max(0.0, float(pr[2]) - float(pr[0])) * max(0.0, float(pr[3]) - float(pr[1]))
+                    img_frac = min(1.0, img_area / max(1.0, w * h))
+                    if not v_words and not os_pg.get("spans") and img_frac == 0.0:
+                        img_frac = 0.0
+
+                    # Fallback to pdf.js spans if pdfdoc returned no words on a text page.
+                    if not v_words and os_pg.get("spans"):
+                        wpx = max(1.0, float(os_pg.get("width_px") or (w * 2.0)))
+                        hpx = max(1.0, float(os_pg.get("height_px") or (h * 2.0)))
+                        for sp_i, sp in enumerate(os_pg["spans"]):
+                            stxt = str(sp.get("str") or "").strip()
+                            if stxt:
+                                v_words.append((
+                                    float(sp["x0"]) / wpx * w,
+                                    float(sp["y0"]) / hpx * h,
+                                    float(sp["x1"]) / wpx * w,
+                                    float(sp["y1"]) / hpx * h,
+                                    stxt,
+                                    sp_i,
+                                    0,
+                                ))
+
+                    if not v_words:
+                        ocr_needed_pages.append(p_1based)
+
+                    file_blocks_all.append(raw_blks)
+                    raw_page_info.append({
+                        "page": p_1based,
+                        "skey": skey,
+                        "w": w,
+                        "h": h,
+                        "rot": rot,
+                        "words": v_words,
+                        "img_frac": img_frac,
+                        "origin": "text",
+                        "confs": None,
+                    })
+                    pages_done += 1
+                    _report_progress(
+                        on_progress,
+                        pages_done,
+                        max(1, total_pages),
+                        "reading_pages",
+                        pages_read=pages_done,
+                        pages_total=total_pages,
+                        file_sha=sha,
+                        file_pages_read=p_1based,
+                    )
 
         # Optional local ONNX OCR when a page has zero native/SHX words and local models exist on disk.
         if ocr_needed_pages and ocr_models is not None:
@@ -3440,27 +3536,43 @@ def index_drawings_locally(
                 if 0 <= p_1based - 1 < len(cad_sheets_meta) and isinstance(cad_sheets_meta[p_1based - 1], dict)
                 else {}
             )
-            cad_sno = str(cad_sh.get("sheet_no") or "").strip()
+            cad_sc = cad_scene_by_sheet.get(skey) or {}
+            cad_sno = str(cad_sc.get("sheet_no") or cad_sh.get("sheet_no") or "").strip()
             if cad_sno and _is_valid_sheet_no_token(cad_sno):
-                if not sheet_no or not _in_title_block_box(sheet_no_bbox):
+                if (
+                    not sheet_no
+                    or not _in_title_block_box(sheet_no_bbox)
+                    or (_is_structured_sheet_no(cad_sno) and not _is_structured_sheet_no(sheet_no))
+                    or _is_short_bare_sheet_no(sheet_no)
+                ):
                     sheet_no = cad_sno.upper()
                     sheet_no_bbox = _find_sheet_no_bbox(sheet_no, items, line_dicts) or sheet_no_bbox
-            cad_t = str(cad_sh.get("sheet_title") or "").strip()
+            cad_t = str(cad_sc.get("sheet_title") or cad_sh.get("sheet_title") or "").strip()
             if cad_t:
                 cad_title_by_sheet[skey] = cad_t
             scale_obj, scale_why = _detect_page_scale(os_pg.get("detected_scale"), line_dicts)
+            if scale_obj is None and cad_sc:
+                cad_u = cad_sc.get("units") or {}
+                cad_vp = cad_sc.get("viewport") or {}
+                cad_upp = float(cad_vp.get("units_per_px") or 0.0)
+                if cad_upp > 0 and (cad_u.get("verified") or cad_u.get("scale_hint")):
+                    cad_lbl = str(cad_u.get("scale_hint") or f"CAD ({cad_u.get('code') or 'mm'})").strip()
+                    scale_obj = {"label": cad_lbl, "upp": cad_upp, "source": "cad", "verified": bool(cad_u.get("verified"))}
+                    scale_why = "CAD $INSUNITS & geometry"
 
             if scale_obj and scale_obj.get("label"):
                 lbl = scale_obj["label"]
+                upp_val = scale_obj.get("upp") or scale_labels.label_upp(lbl)
+                is_cad_scale = scale_obj.get("source") == "cad"
                 scale_reads_map[f"{sha}:{p_1based - 1}"] = {
                     "label": lbl,
-                    "source": "plan",
+                    "source": "cad" if is_cad_scale else "plan",
                     "why": scale_why,
-                    "ft_per_pt": scale_labels.NOTE_SCALES.get(lbl),
-                    "upp": scale_labels.label_upp(lbl),
-                    "dims": {"measured": 0, "agree": 0},
-                    "verified": False,
-                    "printed": True,
+                    "ft_per_pt": (upp_val * 2.0) if upp_val else scale_labels.NOTE_SCALES.get(lbl),
+                    "upp": upp_val,
+                    "dims": {"measured": len([e for e in cad_sc.get("entities") or [] if e.get("type") == "DIMENSION"]) if is_cad_scale else 0, "agree": 0},
+                    "verified": bool(scale_obj.get("verified")),
+                    "printed": not is_cad_scale,
                 }
             else:
                 scale_reads_map[f"{sha}:{p_1based - 1}"] = None
@@ -3491,9 +3603,10 @@ def index_drawings_locally(
                         0,
                     ])
 
-            has_text = bool(items)
+            has_items = bool(items)
+            has_text = has_items or is_cad_bundle
             raw_joined = "\n".join(ld["text"] for ld in line_dicts)
-            if has_text:
+            if has_items:
                 non_empty_pages += 1
                 if spec_sniff._marks(raw_joined):
                     spec_mark_pages += 1
@@ -3505,6 +3618,7 @@ def index_drawings_locally(
                 "h": h,
                 "rotation": rot,
                 "has_text": has_text,
+                **({"is_cad": True} if is_cad_bundle else {}),
                 "shx_labels": 0,
                 "sheet_no": sheet_no,
                 **({"sheet_no_bbox": sheet_no_bbox} if sheet_no_bbox else {}),
@@ -3532,18 +3646,18 @@ def index_drawings_locally(
             sheet_no_by_key[skey] = sheet_no
             visual_words_by_sheet[skey] = (v_words, w, h)
             used_ocr_by_sheet[skey] = used_ocr
-            img_frac_by_sheet[skey] = pinfo["img_frac"]
+            img_frac_by_sheet[skey] = 0.0 if is_cad_bundle else pinfo["img_frac"]
             all_sheet_ids.append(skey)
             if not has_text:
                 not_searched_sheets.append(skey)
 
             n_chars = sum(len(it[0]) for it in items)
             file_cov_pages[str(p_1based)] = {
-                "scanned": not has_text,
-                "image_fraction": round(pinfo["img_frac"], 4),
+                "scanned": False if is_cad_bundle else (not has_text),
+                "image_fraction": 0.0 if is_cad_bundle else round(pinfo["img_frac"], 4),
                 "text_chars": n_chars,
                 "text_objects": len(items),
-                "unread_fraction": round(pinfo["img_frac"], 4) if not has_text else 0.0,
+                "unread_fraction": 0.0 if is_cad_bundle else (round(pinfo["img_frac"], 4) if not has_text else 0.0),
             }
 
         pages_out[sha] = {"pages": file_pages_rows}
@@ -3994,7 +4108,7 @@ def index_drawings_locally(
         for pr in p_rows:
             p_1based = int(pr["page"])
             skey = _sheet_key(fname, p_1based)
-            local_title = _extract_sheet_title(
+            local_title, strong_local_title = _extract_sheet_title_with_source(
                 pr.get("sheet_no"),
                 pr,
                 lines_by_sheet.get(skey) or [],
@@ -4008,7 +4122,19 @@ def index_drawings_locally(
                 else None
             )
             cad_title = _clean_sheet_title(cad_title_by_sheet.get(skey), pr.get("sheet_no"))
-            title = vision_title or local_title or cad_title or raw_vision_title
+            clean_cad_title = (
+                cad_title
+                if (cad_title and not inventory.is_generic_title(cad_title))
+                else None
+            )
+            title = (
+                vision_title
+                or (local_title if strong_local_title else None)
+                or clean_cad_title
+                or local_title
+                or cad_title
+                or raw_vision_title
+            )
             used_ocr = used_ocr_by_sheet.get(skey, False)
             used_vision = skey in vision_by_sheet
             has_text = bool(pr.get("has_text"))
@@ -4522,6 +4648,18 @@ def refresh_record_locally(
 def _stored_or_live_ocr_words(path: Path, page_no: int) -> tuple[list[dict], float, float]:
     """Return (words [{text, bbox:[x0,y0,x1,y1], conf}], W_pt, H_pt) from retrieval/ocr cache or local ONNX OCR."""
     path = Path(path)
+    if path.suffix.lower() == ".cad":
+        import cad_scene
+        import sheet_image
+
+        skey = _sheet_key(path.name, page_no + 1)
+        scene = cad_scene.load_cad_scene(path.parent, skey)
+        v_words, _lines, _blks, w, h = sheet_image.cad_scene_words_and_lines(scene)
+        return [
+            {"text": str(wd[4]), "bbox": [float(wd[0]), float(wd[1]), float(wd[2]), float(wd[3])], "conf": 1.0}
+            for wd in v_words
+        ], w, h
+
     project_dir = path.parent.parent
     skey = _sheet_key(path.name, page_no + 1)
     try:
@@ -4553,6 +4691,8 @@ def _stored_or_live_ocr_words(path: Path, page_no: int) -> tuple[list[dict], flo
 
 def _local_door_swings_swings(path: Path, page_no: int, fpp: float) -> list[dict]:
     """Return door swings in unrotated page space [{hinge, radius_ft, ends:[closed_pt, tip_pt]}]."""
+    if Path(path).suffix.lower() == ".cad":
+        return []
     import os_reading
 
     try:
@@ -4595,6 +4735,8 @@ def _local_door_swings_swings(path: Path, page_no: int, fpp: float) -> list[dict
 
 def _local_door_swings_doors(path: Path, page_no: int, fpp: float = 0.0, lines: list | None = None, **_kw) -> list[dict]:
     """Return doors on page in unrotated page space [{at, kind, leaves, width_in, hand, hinge, open_tip, tag, jamb}]."""
+    if Path(path).suffix.lower() == ".cad":
+        return []
     import door_swings
     import os_reading
 
@@ -4672,10 +4814,69 @@ def _local_door_swings_doors(path: Path, page_no: int, fpp: float = 0.0, lines: 
     return out
 
 
+def _run_cad_page_text_call(path: Path, page_no: int, fn: str, call: dict):
+    import cad_scene
+    import sheet_image
+
+    skey = _sheet_key(path.name, page_no + 1)
+    if fn == "extract_sheet_text":
+        return sheet_image.extract_sheet_text(
+            path.parent,
+            skey,
+            crop=call.get("crop"),
+            q=str(call.get("q") or ""),
+            max_lines=int(call.get("max_lines") or sheet_image.MAX_TEXT_LINES),
+            split_columns=bool(call.get("split_columns")),
+        )
+    if fn == "search_sheet_text":
+        return sheet_image.search_sheet_text(path.parent, skey, str(call.get("q") or ""), int(call.get("limit") or 200))
+    if fn == "find_tags":
+        return sheet_image.find_tags(
+            path.parent,
+            skey,
+            list(call.get("marks") or []),
+            max_line_words=int(call.get("max_line_words") or 3),
+            linework=bool(call.get("linework", True)),
+        )
+    if fn in ("door_swings_swings", "door_swings_doors"):
+        return []
+    scene = cad_scene.load_cad_scene(path.parent, skey)
+    v_words, cad_lines, _blks, w, h = sheet_image.cad_scene_words_and_lines(scene)
+    if fn == "ocr_page_text":
+        return "\n".join(str(ln.get("text") or "") for ln in cad_lines)
+    if fn == "ocr_spans":
+        box_norm = [float(v) for v in (call.get("box_norm") or (0.0, 0.0, 1.0, 1.0))]
+        bx0, by0, bx1, by1 = box_norm[0], box_norm[1], box_norm[2], box_norm[3]
+        spans = []
+        for wd in v_words:
+            cx, cy = (wd[0] + wd[2]) / 2.0 / max(1.0, w), (wd[1] + wd[3]) / 2.0 / max(1.0, h)
+            if bx0 <= cx <= bx1 and by0 <= cy <= by1:
+                spans.append({
+                    "text": str(wd[4]),
+                    "x0": round(float(wd[0]) * 2.0, 2),
+                    "y0": round(float(wd[1]) * 2.0, 2),
+                    "x1": round(float(wd[2]) * 2.0, 2),
+                    "y1": round(float(wd[3]) * 2.0, 2),
+                })
+        return spans
+    if fn == "native_words":
+        return [{"text": str(wd[4]), "bbox": _norm_box(wd[0], wd[1], wd[2], wd[3], w, h)} for wd in v_words]
+    if fn == "sheet_words":
+        return ([list(wd) for wd in v_words], w, h)
+    if fn == "line_texts":
+        return [
+            ({"bbox": [ln["bbox"][0] * w, ln["bbox"][1] * h, ln["bbox"][2] * w, ln["bbox"][3] * h]}, ln["text"])
+            for ln in cad_lines
+        ]
+    raise LookupError(fn)
+
+
 def _run_page_text_call(path: Path, page_no: int, call: dict):
     import free_reading
 
     fn = str(call.pop("fn"))
+    if Path(path).suffix.lower() == ".cad":
+        return _run_cad_page_text_call(Path(path), page_no, fn, call)
     if fn == "ocr_page_text":
         words, _w, _h = _stored_or_live_ocr_words(path, page_no)
         if words:
@@ -4801,13 +5002,16 @@ def query_page_locally(path: Path, page_no: int, reader: str, body: dict) -> dic
         rings = [r for r in (body.get("rooms") or []) if isinstance(r, list) and len(r) >= 3]
         if not rings:
             return {"codes": []}
-        words = free_reading.native_words(path, page_no)
-        owords, ow, oh = _stored_or_live_ocr_words(path, page_no)
-        for item in owords:
-            txt = str(item.get("text") or "").strip()
-            bb = item.get("bbox") or []
-            if txt and len(bb) == 4:
-                words.append({"text": txt, "bbox": _norm_box(bb[0], bb[1], bb[2], bb[3], ow, oh)})
+        if path.suffix.lower() == ".cad":
+            words = _run_cad_page_text_call(path, page_no, "native_words", {})
+        else:
+            words = free_reading.native_words(path, page_no)
+            owords, ow, oh = _stored_or_live_ocr_words(path, page_no)
+            for item in owords:
+                txt = str(item.get("text") or "").strip()
+                bb = item.get("bbox") or []
+                if txt and len(bb) == 4:
+                    words.append({"text": txt, "bbox": _norm_box(bb[0], bb[1], bb[2], bb[3], ow, oh)})
         codes: list[list] = []
         for wd in words:
             tok = str(wd.get("text") or "").strip(".,;:()[] ").upper()

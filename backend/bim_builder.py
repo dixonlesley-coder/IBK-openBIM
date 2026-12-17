@@ -72,8 +72,18 @@ _WALL_TRADE_RE = re.compile(
     r"\b(?:wall|walls|partition|partitions|framing|drywall|gypsum|masonry|brick|cmu|dinding|bata|partisi)\b",
     re.I,
 )
-_DOOR_RE = re.compile(r"\b(?:door|doors|pintu|entry|egress|gate)\b", re.I)
-_WINDOW_RE = re.compile(r"\b(?:window|windows|jendela|glazing|storefront|curtain\s*wall|louv(?:er|re))\b", re.I)
+_DOOR_RE = re.compile(r"(?<![a-z])(?:door|doors|pintu|entry|egress|gate)(?![a-z])", re.I)
+_WINDOW_RE = re.compile(
+    r"(?<![a-z])(?:win|window|windows|jendela|glazing|glaz|boven|storefront|curtain\s*wall|louv(?:er|re))(?![a-z])",
+    re.I,
+)
+_BOVEN_RE = re.compile(r"(?<![a-z])(?:bv|boven|high\s*win|transom)(?![a-z0-9])", re.I)
+_NON_WALL_LAYER_RE = re.compile(
+    r"(?:^|[-_\s])(?:GRID|GRIDS|BORDER|TITLE|FRAME|TB|DIM|DIMS|DIMENSION|"
+    r"ANNO|NOTE|NOTES|FURN|FURNITURE|SANITARY|FIXTURE|DOOR|PINTU|WIN(?:DOW)?|"
+    r"JENDELA|GLAZ\w*|CURTAIN|OPENING|HATCH)(?:$|[-_\s0-9])",
+    re.I,
+)
 _SLAB_ARCH_RE = re.compile(
     r"\b(?:floor|flooring|room|tile|carpet|lvt|vct|terrazzo|wood|vinyl|finish|lantai|ruang|slab)\b",
     re.I,
@@ -96,7 +106,11 @@ _ARCH_SHEET_RE = re.compile(
     re.I,
 )
 _NON_PLAN_SHEET_RE = re.compile(
-    r"\b(?:SECTION|POTONGAN|ELEVATION|TAMPAK|DETAIL|SCHEDULE|DAFTAR|LEGEND|COVER|NOTES|INDEX)\b",
+    r"\b(?:SECTIONS?|POTONGAN|ELEVATIONS?|TAMPAK|DETAILS?|SCHEDULES?|DAFTAR|LEGENDS?|COVERS?|NOTES|INDEX)\b",
+    re.I,
+)
+_FLOOR_PLAN_EXPLICIT_RE = re.compile(
+    r"\b(?:FLOOR\s+PLAN|DENAH\s+(?:LANTAI|LT|PONDASI|BALOK|KOLOM|ATAP|ROOF))\b",
     re.I,
 )
 _DOOR_TAG_WORD_RE = re.compile(r"^(?:D|DR|P|PJ)\s*[-.]?\s*\d{1,3}[A-Z]?$", re.I)
@@ -128,7 +142,16 @@ def _sheet_size_px(project_id: str, sheet_id: str, mechx: Mapping[str, Any] | No
     if got is not None and got[0] > 0 and got[1] > 0:
         return float(got[0]), float(got[1])
     pdf_path, page_1 = _sheet_pdf_path_and_page(project_id, sheet_id)
-    if pdf_path.is_file():
+    if pdf_path.is_file() and pdf_path.suffix.lower() == ".cad":
+        try:
+            import cad_scene
+            sc = cad_scene.load_cad_scene(pdf_path.parent, sheet_id)
+            vp = sc.get("viewport") or {}
+            if float(vp.get("logical_w") or 0) > 0 and float(vp.get("logical_h") or 0) > 0:
+                return float(vp["logical_w"]), float(vp["logical_h"])
+        except Exception:  # noqa: BLE001
+            pass
+    elif pdf_path.is_file():
         try:
             with pdfdoc.open_pdf(pdf_path) as doc:
                 if 1 <= page_1 <= len(doc):
@@ -149,17 +172,34 @@ def _sheet_size_px(project_id: str, sheet_id: str, mechx: Mapping[str, Any] | No
 def _cad_meta_for_sheet(project_id: str, sheet_id: str) -> dict[str, Any] | None:
     pdf_path, page_1 = _sheet_pdf_path_and_page(project_id, sheet_id)
     meta_path = pdf_path.with_name(f"{pdf_path.stem}.cad_meta.json")
-    if not meta_path.is_file():
-        return None
-    try:
-        raw = json.loads(meta_path.read_text(encoding="utf-8"))
-        sheets = raw.get("sheets") if isinstance(raw, Mapping) else None
-        if isinstance(sheets, list) and 0 <= page_1 - 1 < len(sheets):
-            entry = sheets[page_1 - 1]
-            return dict(entry) if isinstance(entry, Mapping) else None
-    except (OSError, ValueError):
-        pass
-    return None
+    entry: dict[str, Any] = {}
+    if meta_path.is_file():
+        try:
+            raw = json.loads(meta_path.read_text(encoding="utf-8"))
+            sheets = raw.get("sheets") if isinstance(raw, Mapping) else None
+            if isinstance(sheets, list) and 0 <= page_1 - 1 < len(sheets) and isinstance(sheets[page_1 - 1], Mapping):
+                entry = dict(sheets[page_1 - 1])
+        except (OSError, ValueError):
+            pass
+    if pdf_path.suffix.lower() == ".cad" and pdf_path.is_file():
+        try:
+            import cad_scene
+            sc = cad_scene.load_cad_scene(pdf_path.parent, sheet_id)
+            vp = sc.get("viewport") or {}
+            units = sc.get("units") or {}
+            if vp.get("units_per_px"):
+                entry.setdefault("units_per_px", float(vp["units_per_px"]))
+            if units.get("code"):
+                entry.setdefault("insunits", str(units["code"]))
+            if sc.get("sheet_no"):
+                entry.setdefault("sheet_no", str(sc["sheet_no"]))
+            if sc.get("sheet_title"):
+                entry.setdefault("sheet_title", str(sc["sheet_title"]))
+            if sc.get("layout"):
+                entry.setdefault("layout", str(sc["layout"]))
+        except Exception:  # noqa: BLE001
+            pass
+    return entry or None
 
 
 def _resolve_sheet_alignment(
@@ -252,6 +292,15 @@ def _px_to_world_m(alignment: Mapping[str, Any], x_px: float, y_px: float) -> tu
     return round(dx, 4), round(dy, 4)
 
 
+def _is_generic_sheet_title(title: str, sheet_no: str) -> bool:
+    t = str(title or "").strip()
+    if not t:
+        return True
+    if sheet_no and t.upper() == str(sheet_no).strip().upper():
+        return True
+    return bool(re.fullmatch(r"(?:[A-Z]{1,3}[-.]?\d{1,3}[A-Z]?|Sheet\s*\d+)", t, re.I))
+
+
 def _discover_project_sheets(
     project_id: str,
     ann: Mapping[str, Any],
@@ -259,21 +308,52 @@ def _discover_project_sheets(
     mechx: Mapping[str, Any] | None,
     sheet_ids: Sequence[str] | None,
 ) -> list[dict[str, Any]]:
-    """Collect metadata ``[{sheet_id, sheet_no, title}]`` for all candidate sheets in the project."""
+    """Collect metadata ``[{sheet_id, sheet_no, title, layout}]`` for all active candidate sheets in the project."""
     by_key: dict[tuple[str, int], dict[str, Any]] = {}
+    rec = store.get_project(project_id) or {}
+    sf_list = [sf for sf in (rec.get("source_files") or []) if isinstance(sf, Mapping) and sf.get("name")]
+    superseded_names = {Path(str(sf["name"])).name for sf in sf_list if sf.get("superseded_by")}
+    attachment_names = {Path(str(sf["name"])).name for sf in sf_list if sf.get("kind") == "attachment"}
+    active_sf_names = {
+        Path(str(sf["name"])).name
+        for sf in sf_list
+        if not sf.get("superseded_by") and sf.get("kind") != "attachment"
+    }
+    src_dir = store.PROJECTS_DIR / project_id / "source"
+    has_src_files_on_disk = src_dir.is_dir() and (any(src_dir.glob("*.pdf")) or any(src_dir.glob("*.cad")))
 
-    def _add(sid: str, sheet_no: str = "", title: str = "") -> None:
+    def _is_active_sheet_file(sid: str) -> bool:
         if not sid:
+            return False
+        fname = Path(page_tools.parse_key(sid)[0]).name
+        if fname in superseded_names or fname in attachment_names:
+            return False
+        if sf_list and fname not in active_sf_names:
+            return False
+        if has_src_files_on_disk and not (src_dir / fname).is_file():
+            return False
+        return True
+
+    def _add(sid: str, sheet_no: str = "", title: str = "", layout: str = "") -> None:
+        if not _is_active_sheet_file(sid):
             return
         k = page_tools.parse_key(sid)
+        sno_clean = str(sheet_no or "").strip()
+        ttl_clean = str(title or "").strip()
+        lay_clean = str(layout or "").strip()
         cur = by_key.get(k)
         if cur is None:
-            by_key[k] = {"sheet_id": sid, "sheet_no": sheet_no, "title": title}
+            by_key[k] = {"sheet_id": sid, "sheet_no": sno_clean, "title": ttl_clean, "layout": lay_clean}
         else:
-            if sheet_no and not cur["sheet_no"]:
-                cur["sheet_no"] = sheet_no
-            if title and not cur["title"]:
-                cur["title"] = title
+            if sno_clean and not cur["sheet_no"]:
+                cur["sheet_no"] = sno_clean
+            if lay_clean and not cur["layout"]:
+                cur["layout"] = lay_clean
+            if ttl_clean:
+                if not cur["title"]:
+                    cur["title"] = ttl_clean
+                elif _is_generic_sheet_title(cur["title"], cur["sheet_no"]) and not _is_generic_sheet_title(ttl_clean, cur["sheet_no"] or sno_clean):
+                    cur["title"] = ttl_clean
 
     try:
         import plan_index
@@ -301,10 +381,9 @@ def _discover_project_sheets(
             if isinstance(s, Mapping) and s.get("id"):
                 _add(str(s["id"]), "", str(s.get("name") or ""))
 
-    src_dir = store.PROJECTS_DIR / project_id / "source"
     if src_dir.is_dir():
         for pdf in sorted(src_dir.glob("*.pdf")):
-            if pdf.name.startswith("ifc_storey_"):
+            if pdf.name.startswith("ifc_storey_") or not _is_active_sheet_file(pdf.name):
                 continue
             try:
                 with pdfdoc.open_pdf(pdf) as doc:
@@ -316,14 +395,31 @@ def _discover_project_sheets(
             else:
                 for p in range(1, n_pages + 1):
                     _add(page_tools.sheet_key(pdf.name, p))
+        for cad_f in sorted(src_dir.glob("*.cad")):
+            if not _is_active_sheet_file(cad_f.name):
+                continue
+            try:
+                import cad_scene
+                manifest = cad_scene.read_cad_manifest(src_dir, cad_f.name)
+                for row in manifest.get("sheets") or []:
+                    sid = str(row.get("sheet_id") or "")
+                    if sid:
+                        _add(
+                            sid,
+                            str(row.get("sheet_no") or ""),
+                            str(row.get("sheet_title") or ""),
+                            str(row.get("layout") or ""),
+                        )
+            except Exception:  # noqa: BLE001
+                _add(cad_f.name)
 
     if sheet_ids:
         wanted = {page_tools.parse_key(str(s)) for s in sheet_ids if str(s).strip()}
         out = [v for k, v in by_key.items() if k in wanted]
         for s in sheet_ids:
             k = page_tools.parse_key(str(s))
-            if k not in by_key:
-                out.append({"sheet_id": str(s), "sheet_no": "", "title": ""})
+            if k not in by_key and _is_active_sheet_file(str(s)):
+                out.append({"sheet_id": str(s), "sheet_no": "", "title": "", "layout": ""})
         return out
 
     return list(by_key.values())
@@ -351,24 +447,175 @@ def _parse_thickness_m(text: str, default: float = 0.15) -> float:
     return default
 
 
-def _parse_opening_dims(text: str, kind: str) -> tuple[float, float, float]:
-    """Parse ``(width_m, height_m, sill_m)`` from condition/shape label if specified."""
+def _convert_dim_val_m(
+    val: float,
+    raw_num_str: str,
+    unit_tok: str,
+    *,
+    default_unit: str = "mm",
+    is_sill: bool = False,
+    key_hint: str = "",
+) -> float:
+    u = str(unit_tok or "").strip().lower()
+    if u in ('"', "”", "″", "in", "inch", "inches"):
+        return val * 0.0254
+    if u in ("'", "’", "′", "ft", "feet"):
+        return val * 0.3048
+    if u == "mm":
+        return val / 1000.0
+    if u == "cm":
+        return val / 100.0
+    if u == "m":
+        return val
+
+    kh = str(key_hint or "").upper()
+    if kh.endswith("_IN") or "INCH" in kh:
+        return val * 0.0254
+    if kh.endswith("_FT") or "FEET" in kh:
+        return val * 0.3048
+    if kh.endswith("_CM"):
+        return val / 100.0
+    if kh.endswith("_MM"):
+        return val / 1000.0
+    if kh.endswith("_M"):
+        return val
+
+    du = str(default_unit or "mm").strip().lower()
+    if du in ("in", "inch", "inches"):
+        if val >= 300.0:
+            return val / 1000.0
+        if is_sill:
+            return val * 0.0254 if val > 4.0 else val
+        return val * 0.0254 if val >= 10.0 else val
+    if du in ("ft", "feet"):
+        if val >= 300.0:
+            return val / 1000.0
+        return val * 0.3048 if val >= 1.0 else val
+    if du == "cm":
+        if val >= 800.0:
+            return val / 1000.0
+        if is_sill:
+            return val / 100.0 if val > 4.0 else val
+        return val / 100.0 if val >= 15.0 else val
+    if du == "m":
+        if val >= 100.0:
+            return val / 1000.0
+        return val
+
+    # Default mm
+    if is_sill:
+        return val / 1000.0 if val > 10.0 else val
+    if "." in raw_num_str and val <= 8.0:
+        return val
+    return val / 1000.0 if val >= 100.0 else val
+
+
+def _parse_dim_token_m(
+    raw_str: str,
+    *,
+    default_unit: str = "mm",
+    is_sill: bool = False,
+    key_hint: str = "",
+) -> float | None:
+    s = str(raw_str or "").strip()
+    if not s:
+        return None
+    m_ft_in = re.search(r"(\d+(?:\.\d+)?)\s*['’′]\s*-?\s*(\d+(?:\.\d+)?)?\s*([\"”″])?", s)
+    if m_ft_in:
+        ft = float(m_ft_in.group(1))
+        inch = float(m_ft_in.group(2) or 0.0)
+        return ft * 0.3048 + inch * 0.0254
+    m_num = re.search(r'(\d+(?:[.,]\d+)?)\s*(\"|”|″|in(?:ch(?:es)?)?|ft|feet|cm|mm|m|\'|’|′)?', s, re.I)
+    if not m_num:
+        return None
+    raw_num = m_num.group(1)
+    sv = float(raw_num.replace(",", "."))
+    su = m_num.group(2) or ""
+    return _convert_dim_val_m(sv, raw_num, su, default_unit=default_unit, is_sill=is_sill, key_hint=key_hint)
+
+
+def _parse_opening_dims(
+    text: str,
+    kind: str,
+    *,
+    attribs: Mapping[str, Any] | None = None,
+    bw_m: float = 0.0,
+    bh_m: float = 0.0,
+    units_code: str = "mm",
+) -> tuple[float, float, float]:
+    """Parse ``(width_m, height_m, sill_m)`` from block name, labels, ATTRIBs, or block bbox."""
     default_w = 0.9 if kind == "door" else 1.2
     default_h = 2.1 if kind == "door" else 1.2
     default_sill = 0.0 if kind == "door" else 0.9
-    m_mm = re.search(r"(\d{3,4})\s*[x×]\s*(\d{3,4})\s*(?:mm)?", text, re.I)
-    if m_mm:
-        w = float(m_mm.group(1)) / 1000.0
-        h = float(m_mm.group(2)) / 1000.0
-        if 0.3 <= w <= 6.0 and 0.3 <= h <= 4.0:
-            return round(w, 3), round(h, 3), default_sill
-    m_m = re.search(r"(\d\.\d{1,2})\s*[x×]\s*(\d\.\d{1,2})\s*m?\b", text, re.I)
-    if m_m:
-        w = float(m_m.group(1))
-        h = float(m_m.group(2))
-        if 0.3 <= w <= 6.0 and 0.3 <= h <= 4.0:
-            return round(w, 3), round(h, 3), default_sill
-    return default_w, default_h, default_sill
+    du = str(units_code or "mm").strip().lower()
+
+    attr_map = {str(k).strip().upper(): v for k, v in (attribs or {}).items()}
+    blob = f"{text} " + " ".join(f"{k}={v}" for k, v in attr_map.items())
+
+    sill_m: float | None = None
+    for skey in ("SILL", "SILL_MM", "SILL_IN", "SILL_CM", "SILL_M", "SILL_H", "SILL_HEIGHT"):
+        if skey in attr_map and attr_map[skey] not in (None, ""):
+            sv = _parse_dim_token_m(str(attr_map[skey]), default_unit=du, is_sill=True, key_hint=skey)
+            if sv is not None and 0.0 <= sv <= 4.0:
+                sill_m = round(sv, 4)
+                break
+    if sill_m is None:
+        m_sill_txt = re.search(
+            r'\bSILL\s*[:=\-]?\s*(\d+(?:[.,]\d+)?\s*(?:\"|\u2033|in|cm|mm|m|\'|ft)?|\d+\s*[\'’′]\s*-?\s*\d*\s*[\"”″]?)',
+            blob,
+            re.I,
+        )
+        if m_sill_txt:
+            sv = _parse_dim_token_m(m_sill_txt.group(1), default_unit=du, is_sill=True)
+            if sv is not None and 0.0 <= sv <= 4.0:
+                sill_m = round(sv, 4)
+    if sill_m is None:
+        sill_m = 1.8 if _BOVEN_RE.search(blob) else default_sill
+
+    w_attr: float | None = None
+    h_attr: float | None = None
+    for wkey in ("WIDTH", "WIDTH_MM", "WIDTH_IN", "WIDTH_CM", "W"):
+        if wkey in attr_map and attr_map[wkey] not in (None, ""):
+            wv = _parse_dim_token_m(str(attr_map[wkey]), default_unit=du, is_sill=False, key_hint=wkey)
+            if wv is not None and 0.3 <= wv <= 8.0:
+                w_attr = round(wv, 4)
+                break
+    for hkey in ("HEIGHT", "HEIGHT_MM", "HEIGHT_IN", "HEIGHT_CM", "H"):
+        if hkey in attr_map and attr_map[hkey] not in (None, ""):
+            hv = _parse_dim_token_m(str(attr_map[hkey]), default_unit=du, is_sill=False, key_hint=hkey)
+            if hv is not None and 0.2 <= hv <= 4.5:
+                h_attr = round(hv, 4)
+                break
+
+    if w_attr is not None and h_attr is not None:
+        return w_attr, h_attr, sill_m
+
+    m_pair = re.search(
+        r'(\d+(?:\.\d+)?)\s*(\"|”|″|in|ft|cm|mm|m|\')?\s*[x×]\s*(\d+(?:\.\d+)?)\s*(\"|”|″|in|ft|cm|mm|m|\')?',
+        blob,
+        re.I,
+    )
+    if m_pair:
+        u1 = m_pair.group(2) or m_pair.group(4) or ""
+        u2 = m_pair.group(4) or m_pair.group(2) or ""
+        w = _convert_dim_val_m(float(m_pair.group(1)), m_pair.group(1), u1, default_unit=du)
+        h = _convert_dim_val_m(float(m_pair.group(3)), m_pair.group(3), u2, default_unit=du)
+        if 0.3 <= w <= 8.0 and 0.2 <= h <= 4.5:
+            return round(w_attr if w_attr is not None else w, 4), round(h_attr if h_attr is not None else h, 4), sill_m
+
+    if w_attr is None:
+        m_single = re.search(r'(?:^|[-_\s])(\d{2,4})\s*(\"|”|″|in|ft|cm|mm|m|\')?(?=$|[-_\s])', str(text or ""), re.I)
+        if m_single:
+            su = m_single.group(2) or ""
+            cand_w = _convert_dim_val_m(float(m_single.group(1)), m_single.group(1), su, default_unit=du)
+            if 0.4 <= cand_w <= 8.0:
+                w_attr = round(cand_w, 4)
+    if w_attr is None:
+        span_max = max(float(bw_m or 0.0), float(bh_m or 0.0))
+        if 0.45 <= span_max <= 6.0:
+            w_attr = round(span_max, 4)
+
+    return w_attr or default_w, h_attr or default_h, sill_m
 
 
 def _seg_distance_and_overlap(
@@ -407,14 +654,17 @@ def _is_duplicate_wall(
     floor_index: int,
     tol_m: float = 0.30,
 ) -> bool:
+    la = math.hypot(cand[2] - cand[0], cand[3] - cand[1])
     for w in existing:
         if int(w.get("floor_index") or 0) != floor_index:
             continue
-        perp, ov_frac = _seg_distance_and_overlap(
-            cand, (float(w["x1_m"]), float(w["y1_m"]), float(w["x2_m"]), float(w["y2_m"]))
-        )
+        wx1, wy1, wx2, wy2 = float(w["x1_m"]), float(w["y1_m"]), float(w["x2_m"]), float(w["y2_m"])
+        lb = math.hypot(wx2 - wx1, wy2 - wy1)
+        perp, ov_frac = _seg_distance_and_overlap(cand, (wx1, wy1, wx2, wy2))
         if perp <= tol_m and ov_frac >= 0.55:
-            return True
+            ov_on_cand = ov_frac * min(la, lb) / max(1e-6, la)
+            if la <= lb * 1.35 or ov_on_cand >= 0.55:
+                return True
     return False
 
 
@@ -436,6 +686,382 @@ def _point_to_segment(
 # ── Architectural Extraction ────────────────────────────────────────────────
 
 
+def _extract_native_cad_walls(
+    src_dir: Path,
+    sheet_id: str,
+    alignment: Mapping[str, Any],
+    floor_index: int,
+    floor_height_m: float,
+    existing_walls: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Extract walls (native WALL primitives + double-line wall pairs) and door/window openings from a `.cad` scene."""
+    import cad_scene
+    import sheet_image
+
+    try:
+        scene = cad_scene.load_cad_scene(src_dir, sheet_id)
+    except Exception:  # noqa: BLE001
+        return [], []
+
+    frame = scene.get("frame") or scene.get("extents") or {}
+    try:
+        fx0, fy0 = float(frame["minX"]), float(frame["minY"])
+        fw = max(1e-9, float(frame["maxX"]) - fx0)
+        fh = max(1e-9, float(frame["maxY"]) - fy0)
+    except (KeyError, TypeError, ValueError):
+        return [], []
+
+    vp = scene.get("viewport") or {}
+    w_px = max(1.0, float(vp.get("logical_w") or 2400.0))
+    h_px = max(1.0, float(vp.get("logical_h") or 1695.0))
+    units_obj = scene.get("units") or {}
+    m_per_u = float(units_obj.get("meters_per_unit") or 0.001)
+    units_code = str(units_obj.get("code") or "mm").strip().lower()
+    safe_sid = _safe_id(sheet_id)
+    layer_map = {str(l["name"]): l for l in (scene.get("layers") or []) if isinstance(l, Mapping) and l.get("name")}
+    blocks = scene.get("blocks") or {}
+
+    def to_world(wx: float, wy: float) -> tuple[float, float]:
+        px_x = (float(wx) - fx0) / fw * w_px
+        px_y = (1.0 - (float(wy) - fy0) / fh) * h_px
+        return _px_to_world_m(alignment, px_x, px_y)
+
+    walls: list[dict[str, Any]] = []
+    openings: list[dict[str, Any]] = []
+    wall_layer_segs: list[tuple[float, float, float, float]] = []
+    general_segs: list[tuple[float, float, float, float]] = []
+    rect_walls: list[tuple[float, float, float, float, float]] = []
+
+    def _walk(ent: Mapping[str, Any], *, depth: int = 0, parent_layer: str | None = None) -> None:
+        lay_name = str(ent.get("layer") or "0")
+        if lay_name == "0" and parent_layer:
+            lay_name = parent_layer
+        lay = layer_map.get(lay_name)
+        if lay is not None and (not lay.get("on", True) or lay.get("frozen", False)):
+            return
+        is_wall_layer = bool(lay_name and _WALL_LAYER_RE.search(lay_name))
+        is_non_wall_layer = bool(lay_name and _NON_WALL_LAYER_RE.search(lay_name))
+        et = ent.get("type")
+
+        if et == "WALL":
+            pts = ent.get("pts") or []
+            thick_m = max(0.05, min(1.0, float(ent.get("thickness") or (0.15 / m_per_u)) * m_per_u))
+            h_m = max(0.3, min(20.0, float(ent["height"]) * m_per_u)) if ent.get("height") else floor_height_m
+            w_type = str(ent.get("wall_type") or "Masonry")
+            raw_ops = ent.get("openings") or []
+            cum_m = 0.0
+            for si in range(len(pts) - 1):
+                wx1, wy1 = to_world(pts[si][0], pts[si][1])
+                wx2, wy2 = to_world(pts[si + 1][0], pts[si + 1][1])
+                seg_len = math.hypot(wx2 - wx1, wy2 - wy1)
+                if seg_len < 0.15:
+                    cum_m += seg_len
+                    continue
+                if not _is_duplicate_wall((wx1, wy1, wx2, wy2), [*existing_walls, *walls], floor_index):
+                    wall_ops = []
+                    for op in raw_ops:
+                        if not isinstance(op, Mapping):
+                            continue
+                        off_m = float(op.get("offset") or 0.0) * m_per_u
+                        op_seg = op.get("seg_index")
+                        if op_seg is not None and int(op_seg) != si:
+                            continue
+                        if op_seg is None and not (cum_m <= off_m <= cum_m + seg_len):
+                            continue
+                        local_off = off_m if op_seg is not None else (off_m - cum_m)
+                        okind = "window" if str(op.get("kind") or "").lower() == "window" else "door"
+                        ow = max(0.3, min(seg_len - 0.1, float(op.get("width") or (0.9 / m_per_u)) * m_per_u))
+                        oh = max(0.3, min(h_m - 0.05, float(op.get("height") or ((2.1 if okind == "door" else 1.2) / m_per_u)) * m_per_u))
+                        osill = max(0.0, float(op.get("sill") or ((0.0 if okind == "door" else 0.9) / m_per_u)) * m_per_u)
+                        wall_ops.append(bim_model.normalize_opening({
+                            "kind": okind,
+                            "offset_m": round(max(0.05, min(local_off, seg_len - ow - 0.05)), 4),
+                            "width_m": round(ow, 4),
+                            "height_m": round(oh, 4),
+                            "sill_m": round(osill, 4),
+                            "tag": str(op.get("tag") or ("W" if okind == "window" else "D")),
+                            "source": "cad_native",
+                        }))
+                    walls.append(bim_model.normalize_element({
+                        "id": f"cad_wall_{safe_sid}_{len(walls) + 1}",
+                        "kind": "wall",
+                        "discipline": "architectural",
+                        "name": str(ent.get("name") or f"CAD Wall {len(walls) + 1}"),
+                        "tag": str(ent.get("tag") or "W"),
+                        "floor_index": floor_index,
+                        "x1_m": wx1,
+                        "y1_m": wy1,
+                        "x2_m": wx2,
+                        "y2_m": wy2,
+                        "thickness_m": thick_m,
+                        "height_m": h_m,
+                        "z_offset_m": 0.0,
+                        "material": w_type,
+                        "openings": wall_ops,
+                        "source": "cad_native",
+                        "source_sheet": sheet_id,
+                        "manual_edit": False,
+                        "reviewed": False,
+                    }))
+                cum_m += seg_len
+        elif et == "LINE":
+            if is_non_wall_layer:
+                return
+            wx1, wy1 = to_world(ent["x1"], ent["y1"])
+            wx2, wy2 = to_world(ent["x2"], ent["y2"])
+            if math.hypot(wx2 - wx1, wy2 - wy1) >= 0.60:
+                (wall_layer_segs if is_wall_layer else general_segs).append((wx1, wy1, wx2, wy2))
+        elif et == "LWPOLYLINE":
+            if is_non_wall_layer:
+                return
+            pts = ent.get("pts") or []
+            closed = bool(ent.get("closed"))
+            has_bulge = any(len(p) >= 3 and abs(float(p[2] or 0.0)) > 1e-6 for p in pts)
+            if has_bulge:
+                sampled_cad = cad_scene._sample_lwpoly_pts(pts, closed)
+                wpts = [to_world(px, py) for px, py in sampled_cad]
+                min_seg = 0.15 if is_wall_layer else 0.60
+                for a, b in zip(wpts, wpts[1:]):
+                    if math.hypot(b[0] - a[0], b[1] - a[1]) >= min_seg:
+                        (wall_layer_segs if is_wall_layer else general_segs).append((a[0], a[1], b[0], b[1]))
+                return
+            wpts = [to_world(p[0], p[1]) for p in pts if len(p) >= 2]
+            if closed and len(wpts) == 4 and (is_wall_layer or depth == 0):
+                raw_xs = [float(p[0]) for p in pts if len(p) >= 2]
+                raw_ys = [float(p[1]) for p in pts if len(p) >= 2]
+                if raw_xs and raw_ys and (max(raw_xs) - min(raw_xs)) >= 0.85 * fw and (max(raw_ys) - min(raw_ys)) >= 0.85 * fh:
+                    return
+                xs = [p[0] for p in wpts]
+                ys = [p[1] for p in wpts]
+                dx, dy = max(xs) - min(xs), max(ys) - min(ys)
+                short_s, long_s = min(dx, dy), max(dx, dy)
+                if 0.06 <= short_s <= 0.45 and long_s >= 0.60:
+                    if dx >= dy:
+                        ym = 0.5 * (min(ys) + max(ys))
+                        rect_walls.append((min(xs), ym, max(xs), ym, short_s))
+                    else:
+                        xm = 0.5 * (min(xs) + max(xs))
+                        rect_walls.append((xm, min(ys), xm, max(ys), short_s))
+                    return
+            seq = [*wpts, wpts[0]] if (closed and len(wpts) >= 3) else wpts
+            for a, b in zip(seq, seq[1:]):
+                if math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.60:
+                    (wall_layer_segs if is_wall_layer else general_segs).append((a[0], a[1], b[0], b[1]))
+        elif et == "ARC":
+            if not is_wall_layer or is_non_wall_layer:
+                return
+            cx_a = float(ent.get("cx") or 0.0)
+            cy_a = float(ent.get("cy") or 0.0)
+            r_a = abs(float(ent.get("r") or 0.0))
+            sa_a = float(ent.get("startAngle") or 0.0)
+            ea_a = float(ent.get("endAngle") or 0.0)
+            if r_a * m_per_u >= 0.25:
+                arc_pts = cad_scene._sample_arc_pts(cx_a, cy_a, r_a, sa_a, ea_a, steps=24)
+                w_arc = [to_world(px, py) for px, py in arc_pts]
+                for a, b in zip(w_arc, w_arc[1:]):
+                    if math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.15:
+                        wall_layer_segs.append((a[0], a[1], b[0], b[1]))
+        elif et == "INSERT":
+            bname = str(ent.get("block") or "")
+            attribs = ent.get("attribs") if isinstance(ent.get("attribs"), Mapping) else {}
+            is_door_blk = bool(_DOOR_RE.search(bname) or (_DOOR_RE.search(lay_name) and not _WINDOW_RE.search(bname)))
+            is_win_blk = bool(_WINDOW_RE.search(bname) or (_WINDOW_RE.search(lay_name) and not _DOOR_RE.search(bname))) and not is_door_blk
+            blk = blocks.get(bname)
+            if is_door_blk or is_win_blk:
+                okind = "window" if is_win_blk else "door"
+                wx, wy = to_world(ent.get("x") or 0.0, ent.get("y") or 0.0)
+                bw_m, bh_m = 0.0, 0.0
+                if isinstance(blk, Mapping) and blk.get("entities"):
+                    try:
+                        geom_ents = [
+                            ce for ce in (blk.get("entities") or [])
+                            if isinstance(ce, Mapping) and ce.get("type") not in ("ATTDEF", "TEXT", "MTEXT")
+                        ]
+                        if geom_ents:
+                            clean_blocks = {
+                                **blocks,
+                                bname: {**blk, "entities": geom_ents},
+                            }
+                            bb = cad_scene._entity_bbox_local(dict(ent), clean_blocks)
+                            if bb is not None:
+                                bw_m = abs(bb[2] - bb[0]) * m_per_u
+                                bh_m = abs(bb[3] - bb[1]) * m_per_u
+                    except Exception:  # noqa: BLE001
+                        pass
+                ow, oh, osill = _parse_opening_dims(
+                    bname, okind, attribs=attribs, bw_m=bw_m, bh_m=bh_m, units_code=units_code
+                )
+                op_tag = str(attribs.get("TAG") or attribs.get("MARK") or bname or ("W" if okind == "window" else "D")).strip()[:24].upper()
+                openings.append({
+                    "kind": okind,
+                    "x_m": wx,
+                    "y_m": wy,
+                    "width_m": ow,
+                    "height_m": oh,
+                    "sill_m": osill,
+                    "tag": op_tag,
+                    "floor_index": floor_index,
+                    "source_sheet": sheet_id,
+                    "from_insert": True,
+                })
+                return
+            if depth < 5 and not is_non_wall_layer and isinstance(blk, Mapping):
+                base = blk.get("base") or [0.0, 0.0]
+                ox, oy = float(base[0]), float(base[1])
+                sx, sy = float(ent.get("sx") or 1.0), float(ent.get("sy") or 1.0)
+                rot = math.radians(float(ent.get("rotation") or 0.0))
+                ca, sa = math.cos(rot), math.sin(rot)
+                m_a, m_b = ca * sx, sa * sx
+                m_c, m_d = -sa * sy, ca * sy
+                m_tx = float(ent.get("x") or 0.0) - (m_a * ox + m_c * oy)
+                m_ty = float(ent.get("y") or 0.0) - (m_b * ox + m_d * oy)
+                mat = (m_a, m_b, m_c, m_d, m_tx, m_ty)
+                for ce in blk.get("entities") or []:
+                    if isinstance(ce, Mapping):
+                        _walk(cad_scene._transform_entity(dict(ce), mat), depth=depth + 1, parent_layer=lay_name)
+
+    for ent in scene.get("entities") or []:
+        if isinstance(ent, Mapping):
+            _walk(ent)
+
+    rect_walls.sort(key=lambda r: -math.hypot(r[2] - r[0], r[3] - r[1]))
+    for x1, y1, x2, y2, thick in rect_walls:
+        if _is_duplicate_wall((x1, y1, x2, y2), [*existing_walls, *walls], floor_index):
+            continue
+        walls.append(bim_model.normalize_element({
+            "id": f"vec_wall_{safe_sid}_{len(walls) + 1}",
+            "kind": "wall",
+            "discipline": "architectural",
+            "name": f"Wall {len(walls) + 1}",
+            "tag": "W",
+            "floor_index": floor_index,
+            "x1_m": x1,
+            "y1_m": y1,
+            "x2_m": x2,
+            "y2_m": y2,
+            "thickness_m": thick,
+            "height_m": floor_height_m,
+            "z_offset_m": 0.0,
+            "material": "Masonry",
+            "openings": [],
+            "source": "cad_vector",
+            "source_sheet": sheet_id,
+            "manual_edit": False,
+            "reviewed": False,
+        }))
+
+    pool = wall_layer_segs if wall_layer_segs else general_segs[:600]
+    used: set[int] = set()
+    for i in range(len(pool)):
+        if i in used:
+            continue
+        a = pool[i]
+        best_j = -1
+        best_perp = 1e9
+        for j in range(i + 1, len(pool)):
+            if j in used:
+                continue
+            perp, ov = _seg_distance_and_overlap(a, pool[j])
+            if 0.07 <= perp <= 0.42 and ov >= 0.70 and perp < best_perp:
+                best_perp = perp
+                best_j = j
+        if best_j >= 0:
+            used.add(i)
+            used.add(best_j)
+            b = pool[best_j]
+            ax1, ay1, ax2, ay2 = a
+            adx, ady = ax2 - ax1, ay2 - ay1
+            la = math.hypot(adx, ady)
+            ux, uy = adx / la, ady / la
+            bx1, by1, bx2, by2 = b
+            if (bx2 - bx1) * ux + (by2 - by1) * uy < 0:
+                bx1, by1, bx2, by2 = bx2, by2, bx1, by1
+            cx1, cy1 = 0.5 * (ax1 + bx1), 0.5 * (ay1 + by1)
+            cx2, cy2 = 0.5 * (ax2 + bx2), 0.5 * (ay2 + by2)
+            if math.hypot(cx2 - cx1, cy2 - cy1) >= 0.15 and not _is_duplicate_wall(
+                (cx1, cy1, cx2, cy2), [*existing_walls, *walls], floor_index
+            ):
+                walls.append(bim_model.normalize_element({
+                    "id": f"vec_wall_{safe_sid}_{len(walls) + 1}",
+                    "kind": "wall",
+                    "discipline": "architectural",
+                    "name": f"Wall {len(walls) + 1}",
+                    "tag": "W",
+                    "floor_index": floor_index,
+                    "x1_m": cx1,
+                    "y1_m": cy1,
+                    "x2_m": cx2,
+                    "y2_m": cy2,
+                    "thickness_m": best_perp,
+                    "height_m": floor_height_m,
+                    "z_offset_m": 0.0,
+                    "material": "Masonry",
+                    "openings": [],
+                    "source": "cad_vector",
+                    "source_sheet": sheet_id,
+                    "manual_edit": False,
+                    "reviewed": False,
+                }))
+
+    if wall_layer_segs:
+        for i, seg in enumerate(wall_layer_segs):
+            if i in used:
+                continue
+            x1, y1, x2, y2 = seg
+            if not _is_duplicate_wall(seg, [*existing_walls, *walls], floor_index):
+                walls.append(bim_model.normalize_element({
+                    "id": f"vec_wall_{safe_sid}_{len(walls) + 1}",
+                    "kind": "wall",
+                    "discipline": "architectural",
+                    "name": f"Wall {len(walls) + 1}",
+                    "tag": "W",
+                    "floor_index": floor_index,
+                    "x1_m": x1,
+                    "y1_m": y1,
+                    "x2_m": x2,
+                    "y2_m": y2,
+                    "thickness_m": 0.15,
+                    "height_m": floor_height_m,
+                    "z_offset_m": 0.0,
+                    "material": "Masonry",
+                    "openings": [],
+                    "source": "cad_vector",
+                    "source_sheet": sheet_id,
+                    "manual_edit": False,
+                    "reviewed": False,
+                }))
+
+    if walls or existing_walls:
+        words, _l, _b, _w, _h = sheet_image.cad_scene_words_and_lines(scene)
+        for w in words:
+            txt = str(w[4] or "").strip()
+            if not txt:
+                continue
+            okind: str | None = None
+            if _DOOR_TAG_WORD_RE.match(txt):
+                okind = "door"
+            elif _WINDOW_TAG_WORD_RE.match(txt):
+                okind = "window"
+            if okind is None:
+                continue
+            cx_px = float(w[0] + w[2])
+            cy_px = float(w[1] + w[3])
+            wx, wy = _px_to_world_m(alignment, cx_px, cy_px)
+            openings.append({
+                "kind": okind,
+                "x_m": wx,
+                "y_m": wy,
+                "width_m": 0.9 if okind == "door" else 1.2,
+                "height_m": 2.1 if okind == "door" else 1.2,
+                "sill_m": 0.0 if okind == "door" else 0.9,
+                "tag": txt.upper(),
+                "floor_index": floor_index,
+                "source_sheet": sheet_id,
+            })
+
+    return walls, openings
+
+
 def _extract_cad_pdf_vector_walls(
     project_id: str,
     sheet_id: str,
@@ -448,6 +1074,8 @@ def _extract_cad_pdf_vector_walls(
     pdf_path, page_1 = _sheet_pdf_path_and_page(project_id, sheet_id)
     if not pdf_path.is_file():
         return [], []
+    if pdf_path.suffix.lower() == ".cad":
+        return _extract_native_cad_walls(pdf_path.parent, sheet_id, alignment, floor_index, floor_height_m, existing_walls)
 
     walls: list[dict[str, Any]] = []
     openings: list[dict[str, Any]] = []
@@ -960,13 +1588,21 @@ def _build_architectural_elements(
         pass
 
     # 3. CAD / PDF Vector Wall Lines on architectural plan sheets lacking walls
+    def _is_non_plan(sh_row: Mapping[str, Any]) -> bool:
+        ttl = str(sh_row.get("title") or "")
+        lay = str(sh_row.get("layout") or "")
+        sid_s = str(sh_row.get("sheet_id") or "")
+        blob = f"{ttl} {lay} {sid_s}".strip()
+        return bool(_NON_PLAN_SHEET_RE.search(blob) and not _FLOOR_PLAN_EXPLICIT_RE.search(f"{ttl} {lay}"))
+
     sheets_with_walls = {page_tools.parse_key(str(w.get("source_sheet") or "")) for w in walls if w.get("source_sheet")}
     for sh in target_sheets:
         sid = str(sh["sheet_id"])
         sno = str(sh.get("sheet_no") or "")
         stitle = str(sh.get("title") or "")
-        combined = f"{sno} {stitle} {sid}"
-        if _NON_PLAN_SHEET_RE.search(stitle):
+        slayout = str(sh.get("layout") or "")
+        combined = f"{sno} {stitle} {slayout} {sid}"
+        if _is_non_plan(sh):
             continue
         if page_tools.parse_key(sid) in sheets_with_walls:
             continue
@@ -982,6 +1618,8 @@ def _build_architectural_elements(
         candidate_openings.extend(vec_ops)
 
     # 4. Snap candidate door & window openings onto nearest wall on the same floor
+    # Prioritize explicit INSERT/native openings over generic text-tag guesses
+    candidate_openings.sort(key=lambda o: (0 if o.get("from_insert") else 1, -float(o.get("width_m") or 0.0)))
     for oi, op in enumerate(candidate_openings):
         fl_idx = int(op["floor_index"])
         cx, cy = float(op["x_m"]), float(op["y_m"])
@@ -994,18 +1632,22 @@ def _build_architectural_elements(
                 continue
             dist, along, wlen = _point_to_segment(cx, cy, w["x1_m"], w["y1_m"], w["x2_m"], w["y2_m"])
             snap_tol = max(1.0, float(w.get("thickness_m") or 0.15) * 4.0)
-            if dist <= snap_tol and dist < best_dist and wlen >= float(op["width_m"]) + 0.10:
+            if dist <= snap_tol and dist < best_dist and wlen >= float(op["width_m"]) - 0.05:
                 best_dist = dist
                 best_wall = w
                 best_along = along
                 best_len = wlen
         if best_wall is None:
             continue
-        ow = min(float(op["width_m"]), max(0.3, best_len - 0.10))
+        ow = min(float(op["width_m"]), max(0.3, best_len - 0.04))
         oh = min(float(op["height_m"]), max(0.3, float(best_wall["height_m"]) - float(op["sill_m"]) - 0.05))
-        offset_m = round(max(0.05, min(best_along - ow * 0.5, best_len - ow - 0.05)), 4)
-        # Deduplicate close openings on the same wall
-        if any(abs(float(ex["offset_m"]) - offset_m) < 0.45 for ex in best_wall["openings"]):
+        offset_m = round(max(0.02, min(best_along - ow * 0.5, best_len - ow - 0.02)), 4)
+        new_mid = offset_m + ow * 0.5
+        # Deduplicate overlapping/close openings on the same wall
+        if any(
+            abs((float(ex["offset_m"]) + float(ex["width_m"]) * 0.5) - new_mid) < max(0.45, 0.45 * (float(ex["width_m"]) + ow))
+            for ex in best_wall["openings"]
+        ):
             continue
         best_wall["openings"].append(bim_model.normalize_opening({
             "id": f"op_{_safe_id(best_wall['id'])}_{len(best_wall['openings']) + 1}",
@@ -1279,7 +1921,10 @@ def _build_structural_elements(
     if unplaced_members:
         plan_sheets = [
             sh for sh in target_sheets
-            if not _NON_PLAN_SHEET_RE.search(str(sh.get("title") or ""))
+            if not (
+                _NON_PLAN_SHEET_RE.search(f"{sh.get('title') or ''} {sh.get('layout') or ''} {sh.get('sheet_id') or ''}")
+                and not _FLOOR_PLAN_EXPLICIT_RE.search(f"{sh.get('title') or ''} {sh.get('layout') or ''}")
+            )
         ] or list(target_sheets)
         # Prefer structural plan sheets when present
         struct_sheets = [
@@ -1300,7 +1945,13 @@ def _build_structural_elements(
             if not pdf_path.is_file():
                 continue
             try:
-                words = pdfdoc.page_words(pdf_path, page=page_1) or []
+                if pdf_path.suffix.lower() == ".cad":
+                    import cad_scene
+                    import sheet_image
+                    sc = cad_scene.load_cad_scene(pdf_path.parent, sid)
+                    words, _l, _b, _w, _h = sheet_image.cad_scene_words_and_lines(sc)
+                else:
+                    words = pdfdoc.page_words(pdf_path, page=page_1) or []
             except Exception:  # noqa: BLE001
                 continue
             if not words:
@@ -1696,7 +2347,7 @@ def _build_mep_discipline(
         title = f"{sh.get('sheet_no', '')} {sh.get('title', '')} {sid}"
         ran_any = False
 
-        if pdf_path.is_file():
+        if pdf_path.is_file() and pdf_path.suffix.lower() != ".cad":
             try:
                 plan_bridge.propose_runs_from_linear_networks(project_id, sid, replace=True, persist=True)
                 ran_any = True
@@ -1763,6 +2414,180 @@ def _build_mep_discipline(
     }
 
 
+def _covering_summary_entry(cov: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "covering_id": str(cov.get("id") or ""),
+        "material_code": str(cov.get("material_code") or cov.get("code") or ""),
+        "material_name": str(cov.get("material_name") or cov.get("name") or ""),
+        "category": str(cov.get("category") or ""),
+        "subtype": str(cov.get("subtype") or ""),
+        "room": str(cov.get("room") or ""),
+        "face": str(cov.get("face") or ""),
+        "z_from_m": float(cov.get("z_from_m") or 0.0),
+        "z_to_m": float(cov.get("z_to_m") or 0.0),
+        "area_m2": float(cov.get("area_m2") or 0.0),
+        "length_m": float(cov.get("length_m") or 0.0),
+        "thickness_mm": float(cov.get("thickness_mm") or 0.0),
+        "volume_m3": float(cov.get("volume_m3") or 0.0),
+        "color_hex": str(cov.get("color_hex") or ""),
+        "source_sheet": str(cov.get("source_sheet") or ""),
+    }
+
+
+def _attach_room_finishes_and_coverings(
+    project_id: str,
+    bim: dict[str, Any],
+    computed: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Merge computed coverings and attach room finish metadata onto walls, slabs, and rooms."""
+    coverings = [dict(c) for c in (computed.get("bim_coverings") or []) if isinstance(c, Mapping)]
+    elements = [dict(el) for el in (bim.get("elements") or []) if isinstance(el, Mapping)]
+
+    walls = [el for el in elements if el.get("kind") == "wall"]
+    arch_slabs = [
+        el for el in elements if el.get("kind") == "slab" and el.get("discipline") == "architectural"
+    ]
+
+    wall_finishes_map: dict[str, list[dict[str, Any]]] = {}
+    wall_rooms_map: dict[str, list[str]] = {}
+    slab_finishes_map: dict[str, list[dict[str, Any]]] = {}
+
+    for cov in coverings:
+        fl_idx = int(_num(cov.get("floor_index"), 0))
+        sub = str(cov.get("subtype") or "").lower()
+        room_name = str(cov.get("room") or "").strip()
+
+        if sub in ("wall_band", "skirting") and cov.get("start_m") and cov.get("end_m"):
+            s_pt = cov["start_m"]
+            e_pt = cov["end_m"]
+            sx, sy = float(s_pt[0]), float(s_pt[1])
+            ex, ey = float(e_pt[0]), float(e_pt[1])
+            mx, my = 0.5 * (sx + ex), 0.5 * (sy + ey)
+            cdx, cdy = ex - sx, ey - sy
+            clen = math.hypot(cdx, cdy)
+            if clen > 1e-4:
+                cux, cuy = cdx / clen, cdy / clen
+                best_wall: dict[str, Any] | None = None
+                best_dist = 1e9
+                for w in walls:
+                    if int(_num(w.get("floor_index"), 0)) != fl_idx:
+                        continue
+                    wx1, wy1 = float(w.get("x1_m") or 0.0), float(w.get("y1_m") or 0.0)
+                    wx2, wy2 = float(w.get("x2_m") or 0.0), float(w.get("y2_m") or 0.0)
+                    wlen = math.hypot(wx2 - wx1, wy2 - wy1)
+                    if wlen < 1e-4:
+                        continue
+                    wux, wuy = (wx2 - wx1) / wlen, (wy2 - wy1) / wlen
+                    if abs(cux * wux + cuy * wuy) < 0.88:
+                        continue
+                    dist, _along, _wl = _point_to_segment(mx, my, wx1, wy1, wx2, wy2)
+                    tol = max(0.35, float(w.get("thickness_m") or 0.15) * 1.8)
+                    if dist <= tol and dist < best_dist:
+                        best_dist = dist
+                        best_wall = w
+                if best_wall is not None:
+                    wid = str(best_wall["id"])
+                    cov["wall_id"] = wid
+                    wall_finishes_map.setdefault(wid, []).append(_covering_summary_entry(cov))
+                    if room_name:
+                        rlist = wall_rooms_map.setdefault(wid, [])
+                        if room_name not in rlist:
+                            rlist.append(room_name)
+
+        elif cov.get("polygon_m"):
+            cpts = cov["polygon_m"]
+            if len(cpts) >= 3:
+                cx = sum(float(p[0]) for p in cpts) / len(cpts)
+                cy = sum(float(p[1]) for p in cpts) / len(cpts)
+                for sb in arch_slabs:
+                    if int(_num(sb.get("floor_index"), 0)) != fl_idx:
+                        continue
+                    spoly = sb.get("polygon_m") or []
+                    if len(spoly) < 3:
+                        continue
+                    sxs = [float(p[0]) for p in spoly]
+                    sys_ = [float(p[1]) for p in spoly]
+                    if min(sxs) - 0.2 <= cx <= max(sxs) + 0.2 and min(sys_) - 0.2 <= cy <= max(sys_) + 0.2:
+                        sid_b = str(sb["id"])
+                        cov.setdefault("host_id", sid_b)
+                        slab_finishes_map.setdefault(sid_b, []).append(_covering_summary_entry(cov))
+                        break
+
+    # Build enriched rooms metadata list for bim["rooms"]
+    covs_by_room: dict[str, list[dict[str, Any]]] = {}
+    for cov in coverings:
+        r_key = str(cov.get("room") or "").strip().lower()
+        if r_key:
+            covs_by_room.setdefault(r_key, []).append(_covering_summary_entry(cov))
+
+    matched_by_rid = {
+        str(m.get("room_id") or ""): m
+        for m in (computed.get("matched_rooms") or [])
+        if isinstance(m, Mapping) and m.get("room_id")
+    }
+    rooms_out: list[dict[str, Any]] = []
+    for rm in computed.get("rooms") or []:
+        if not isinstance(rm, Mapping):
+            continue
+        rname = str(rm.get("name") or "")
+        rid = str(rm.get("id") or "")
+        poly = rm.get("polygon_m") or []
+        cx = sum(float(p[0]) for p in poly) / len(poly) if poly else 0.0
+        cy = sum(float(p[1]) for p in poly) / len(poly) if poly else 0.0
+        rm_entry: dict[str, Any] = {
+            "id": rid,
+            "name": rname,
+            "floor_index": int(_num(rm.get("floor_index"), 0)),
+            "floor_name": str(rm.get("floor_name") or ""),
+            "source_sheet": str(rm.get("source_sheet") or ""),
+            "area_m2": float(rm.get("area_m2") or 0.0),
+            "perimeter_m": float(rm.get("perimeter_m") or 0.0),
+            "x_m": round(cx, 4),
+            "y_m": round(cy, 4),
+            "polygon_m": poly,
+            "finishes": list(covs_by_room.get(rname.lower(), [])),
+        }
+        if rid in matched_by_rid:
+            m_info = matched_by_rid[rid]
+            for k in ("assignment_id", "room_match", "floor_code", "ceiling_code", "skirting_code", "waterproofing_code"):
+                if m_info.get(k):
+                    rm_entry[k] = m_info[k]
+        rooms_out.append(rm_entry)
+
+    # First merge covering elements (preserving manual_edit / reviewed protections)
+    merged_bim = bim_model.merge_elements(
+        project_id,
+        coverings,
+        replace_disciplines=["architectural"],
+        replace_sources=["detail_finishes"],
+    )
+
+    # Attach room finish metadata onto architectural walls/slabs and persist bim["rooms"]
+    updated_elements: list[dict[str, Any]] = []
+    changed_meta = bool(rooms_out)
+    for el in merged_bim.get("elements") or []:
+        el_copy = dict(el)
+        eid = str(el_copy.get("id") or "")
+        if el_copy.get("kind") == "wall" and eid in wall_finishes_map:
+            el_copy["room_finishes"] = wall_finishes_map[eid]
+            rlist = wall_rooms_map.get(eid) or []
+            if len(rlist) == 1:
+                el_copy["room"] = rlist[0]
+            changed_meta = True
+        elif el_copy.get("kind") == "slab" and eid in slab_finishes_map:
+            el_copy["room_finishes"] = slab_finishes_map[eid]
+            changed_meta = True
+        updated_elements.append(el_copy)
+
+    if changed_meta:
+        merged_bim = bim_model.save_bim(
+            project_id,
+            {"elements": updated_elements, "rooms": rooms_out},
+            preserve_alignment_fields=True,
+        )
+    return merged_bim
+
+
 # ── Main Entry Point ────────────────────────────────────────────────────────
 
 
@@ -1780,8 +2605,10 @@ def build_3d_bim(
        when ``bim_levels`` is installed.
     2. Synthesizes aligned world-meter 3D Architectural and Structural elements
        without ever overwriting ``manual_edit=True`` or ``reviewed=True`` elements.
-    3. Runs MEP extraction/seeding and solver when ``"mep"`` is requested.
-    4. Syncs ``PROJECTS_DIR/<id>/ifc/obstacles.json`` (preserving external Arch IFC
+    3. Attaches detail-finish coverings & room finish metadata when ``detail_finishes.json``
+       has materials/assignments.
+    4. Runs MEP extraction/seeding and solver when ``"mep"`` is requested.
+    5. Syncs ``PROJECTS_DIR/<id>/ifc/obstacles.json`` (preserving external Arch IFC
        obstacles) and runs 3D clash detection.
     """
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
@@ -1855,6 +2682,21 @@ def build_3d_bim(
     else:
         bim = bim_model.load_bim(project_id)
 
+    # Attach detail-finish coverings and room finish metadata onto architectural model
+    if "architectural" in disc_set:
+        try:
+            import detail_finishes
+
+            finishes_doc = detail_finishes.load_detail_finishes(project_id)
+            if finishes_doc.get("materials") or finishes_doc.get("assignments"):
+                computed = detail_finishes.compute_finish_takeoffs_and_coverings(
+                    project_id, finishes_doc, bim_model=bim
+                )
+                if computed.get("bim_coverings") or computed.get("rooms"):
+                    bim = _attach_room_finishes_and_coverings(project_id, bim, computed)
+        except Exception:  # noqa: BLE001
+            log.warning("bim_builder: detail_finishes integration skipped for %s", project_id, exc_info=True)
+
     # 3. MEP pipeline
     solve_res = None
     if "mep" in disc_set:
@@ -1895,6 +2737,7 @@ def build_3d_bim(
     els = bim.get("elements") or []
     arch_walls = [e for e in els if e.get("kind") == "wall"]
     arch_slabs = [e for e in els if e.get("kind") == "slab" and e.get("discipline") == "architectural"]
+    arch_coverings = [e for e in els if e.get("type") == "covering" or e.get("kind") == "covering"]
     arch_openings = sum(len(w.get("openings") or []) for w in arch_walls)
     str_cols = [e for e in els if e.get("kind") == "column"]
     str_beams = [e for e in els if e.get("kind") == "beam"]
@@ -1913,7 +2756,8 @@ def build_3d_bim(
                 "walls": len(arch_walls),
                 "openings": arch_openings,
                 "slabs": len(arch_slabs),
-                "total": len(arch_walls) + len(arch_slabs),
+                "coverings": len(arch_coverings),
+                "total": len(arch_walls) + len(arch_slabs) + len(arch_coverings),
             },
             "structural": {
                 "columns": len(str_cols),

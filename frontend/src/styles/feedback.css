@@ -2,10 +2,11 @@
    Tokens only: tone colours from --c-*, type from --fs-*, spacing from --sp-*. */
 
 .ot-toaster {
-  position: fixed; left: 50%; bottom: calc(var(--status-h) + var(--sp-3)); transform: translateX(-50%);
-  z-index: 1200; display: flex; flex-direction: column; gap: var(--sp-2); pointer-events: none;
-  width: min(560px, calc(100vw - 32px));
+  position: fixed; left: var(--cv-toast-left, 50%); bottom: calc(var(--status-h) + var(--sp-3)); transform: translateX(-50%);
+  z-index: 1050; display: flex; flex-direction: column; gap: var(--sp-2); pointer-events: none;
+  width: min(var(--cv-toast-max-w, 560px), calc(100vw - 32px));
 }
+body[data-cad-dock="1"] .ot-toaster { bottom: var(--cv-toast-bottom, 152px); }
 .ot-toaster-stack { display: flex; flex-direction: column; gap: var(--sp-2); }
 .ot-toast {
   --tone: var(--cobalt);

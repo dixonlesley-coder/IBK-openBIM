@@ -162,8 +162,14 @@ def _prewarm(project_id: str, project_dir: Path, files: list[dict]) -> None:
     keys = []
     for f in files:
         try:
-            with pdfdoc.open_pdf(project_dir / "source" / f["name"]) as doc:
-                keys += [sheet_key(f["name"], n) for n in range(1, doc.page_count + 1)]
+            if f["name"].lower().endswith(".cad"):
+                import cad_scene
+                m = cad_scene.read_cad_manifest(project_dir / "source", f["name"])
+                n_pages = int(m.get("pages") or len(m.get("sheets") or []))
+                keys += [sheet_key(f["name"], n) for n in range(1, n_pages + 1)]
+            else:
+                with pdfdoc.open_pdf(project_dir / "source" / f["name"]) as doc:
+                    keys += [sheet_key(f["name"], n) for n in range(1, doc.page_count + 1)]
         except Exception:   # noqa: BLE001 — a prewarm only saves time; the step that needs it reads it then
             log.warning("plan index: %s prewarm of %s failed", project_id, f["name"], exc_info=True)
     try:
@@ -639,9 +645,14 @@ def _build(project_id: str, project_dir: Path | None = None) -> dict:
                 continue
             entry = st["files"].setdefault(f["sha256"], {"name": f["name"]})
             try:
-                import pdfdoc
-                with pdfdoc.open_pdf(project_dir / "source" / f["name"]) as pdf:
-                    entry["pages"] = pdf.page_count
+                if f["name"].lower().endswith(".cad"):
+                    import cad_scene
+                    m = cad_scene.read_cad_manifest(project_dir / "source", f["name"])
+                    entry["pages"] = int(m.get("pages") or len(m.get("sheets") or []))
+                else:
+                    import pdfdoc
+                    with pdfdoc.open_pdf(project_dir / "source" / f["name"]) as pdf:
+                        entry["pages"] = pdf.page_count
             except Exception:  # the page reader records the actual failure below
                 entry.pop("pages", None)
             entry["pages_read"] = len(_pages_for(project_dir, f["sha256"]) or [])
@@ -1067,13 +1078,18 @@ _PAGE_COUNTS: dict = {}     # (path, sha) -> page count of a file not read yet (
 
 
 def _page_count(path: Path, sha: str) -> int:
-    """A PDF's page count, opened once per file version; 0 when it cannot be opened (the reader then names the error)."""
+    """A drawing's page count, opened once per file version; 0 when it cannot be opened (the reader then names the error)."""
     key = (str(path), sha)
     if key not in _PAGE_COUNTS:
         try:
-            import pdfdoc
-            with pdfdoc.open_pdf(path) as pdf:
-                _PAGE_COUNTS[key] = int(pdf.page_count)
+            if path.suffix.lower() == ".cad":
+                import cad_scene
+                m = cad_scene.read_cad_manifest(path.parent, path.name)
+                _PAGE_COUNTS[key] = int(m.get("pages") or len(m.get("sheets") or []))
+            else:
+                import pdfdoc
+                with pdfdoc.open_pdf(path) as pdf:
+                    _PAGE_COUNTS[key] = int(pdf.page_count)
         except Exception:   # noqa: BLE001 - unknown stays unknown (pages_total_known false)
             return 0
         if len(_PAGE_COUNTS) > 4096:
@@ -1082,17 +1098,16 @@ def _page_count(path: Path, sha: str) -> int:
 
 
 def _uploaded_pages(project_dir: Path, record: dict, plan_pages: dict) -> dict:
-    """The pages of every PDF document the person uploaded (drawings and spec books; not attachments), counted from
-    the upload manifest or the PDF itself, whether or not the reader has reached the file. The overview shows this as
-    the set's size, beside how many are read (live 2026-11-06: "DOCUMENTS 44 pages" with 56 pages in 7 files uploaded,
-    the files still queued for reading left out). pages_drawings is the part the plan reader reads."""
+    """The pages of every drawing/spec document uploaded (PDF and native .cad; not attachments), counted from
+    the upload manifest or the file itself, whether or not the reader has reached the file."""
     total = drawings = files = 0
     known = True
     for entry in record.get("source_files") or []:
         if not isinstance(entry, dict):
             continue
         name = Path(str(entry.get("name") or "")).name
-        if entry.get("kind") == "attachment" or not name.lower().endswith(".pdf"):
+        low = name.lower()
+        if entry.get("kind") == "attachment" or not (low.endswith(".pdf") or low.endswith(".cad")):
             continue
         if not (project_dir / "source" / name).exists():
             continue
@@ -1190,13 +1205,36 @@ def summary(project_id: str, *, sheets: bool = True) -> dict:
                           **({"superseded_by": f["superseded_by"]} if f.get("superseded_by") else {})})
         if pages is None:
             if sheets and free_mode and n:
-                # no reading without the Plan Indexer: each page is listed by its file name and page number, with the
-                # scale the estimator set on the canvas (roofing trade check 2026-11-21: a hand-set 1/8" sheet read
-                # "Scale not read" in Documents)
                 stem = Path(f["name"]).stem
-                # The free open-source readers (os_reading.py, owner decision 2026-11-24) read each page's title-block
-                # number and printed scale note, as the open-source app does; the summary only shows what they have
-                # read already and starts them in the background otherwise. Titles stay the Plan Indexer's.
+                if f["name"].lower().endswith(".cad"):
+                    try:
+                        import cad_scene
+                        m = cad_scene.read_cad_manifest(project_dir / "source", f["name"])
+                        m_rows = {int(r.get("page") or idx + 1): r for idx, r in enumerate(m.get("sheets") or [])}
+                    except Exception:  # noqa: BLE001
+                        m_rows = {}
+                    for page in range(1, n + 1):
+                        key = sheet_key(f["name"], page)
+                        row = m_rows.get(page) or {}
+                        upp = float(row.get("units_per_px") or 0.0)
+                        u_dict = row.get("units") if isinstance(row.get("units"), dict) else {}
+                        cad_scale = (
+                            {"label": str(u_dict.get("scale_hint") or f"CAD ({u_dict.get('code') or 'mm'})"),
+                             "upp": upp, "set_by": "cad", "source": "cad_scene"}
+                            if upp > 0 and (u_dict.get("verified") or u_dict.get("scale_hint"))
+                            else None
+                        )
+                        out_sheets.append({
+                            "sheet_id": key, "file": f["name"], "page": page,
+                            "sheet_no": str(row.get("sheet_no") or ""),
+                            "title": str(row.get("sheet_title") or f"{stem} p.{page}"),
+                            "named_from_file": not row.get("sheet_title"),
+                            "scale": hand_scales.get(key) or cad_scale,
+                            "has_text": True, "shx_labels": 0,
+                            "read_by": "cad_scene",
+                            **({"superseded_by": f["superseded_by"]} if f.get("superseded_by") else {}),
+                        })
+                    continue
                 import os_reading
                 free = {p["page"]: p for p in (os_reading.peek_file_pages(project_id, f["name"], f["sha256"]) or [])}
                 if not free:

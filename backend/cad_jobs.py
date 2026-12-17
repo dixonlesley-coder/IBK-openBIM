@@ -32,7 +32,7 @@ _STAGE_LABELS = {
     "reading_cad": "Parsing CAD entities & layers…",
     "detecting_sheets": "Detecting drawing sheets…",
     "rendering_sheets": "Rendering vector sheets & thumbnails…",
-    "saving": "Saving PDF sheets to project…",
+    "saving": "Saving CAD sheets to project…",
     "done": "Sheets ready",
     "failed": "Conversion failed",
     "cancelled": "Conversion cancelled",
@@ -230,77 +230,185 @@ def _run_job(
             with _LOCK:
                 handle.proc = proc
 
-        try:
-            pdf_bytes, report = main._cad_to_pdf(
-                src_dxf,
-                progress_file=progress_file,
-                preview_dir=preview_dir,
-                cancel_event=handle.cancel_event,
-                on_progress=_on_progress,
-                proc_hook=_set_proc,
-            )
-            _check_cancel()
-            if report.get("split_mode") == "model_single":
-                v_frames = main._vision_detect_dwg_frames(pdf_bytes, report)
-                _check_cancel()
-                if v_frames:
-                    _update(
-                        handle,
-                        stage="detecting_sheets",
-                        stage_label="Re-splitting detected Model Space sheets…",
-                        pct=42,
-                    )
-                    pdf_bytes, report = main._cad_to_pdf(
-                        src_dxf,
-                        explicit_frames=v_frames,
-                        progress_file=progress_file,
-                        preview_dir=preview_dir,
-                        cancel_event=handle.cancel_event,
-                        on_progress=_on_progress,
-                        proc_hook=_set_proc,
-                    )
-        finally:
-            _set_proc(None)
-
-        _check_cancel()
-        _update(
-            handle,
-            state="running",
-            stage="saving",
-            stage_label=_STAGE_LABELS["saving"],
-            pct=97,
-        )
-        cad_meta = report.pop("_cad_meta", None)
         safe = main._plain_upload_name(filename) or Path(filename).name
         stem = safe[: -len(ext)] if ext else safe
-        name = f"{stem}.pdf"
-        staged_pdf = work_dir / name
-        staged_pdf.write_bytes(pdf_bytes)
-        sheets_meta = report.get("sheets") or []
-        entry: dict = {
-            "name": name,
-            "bytes": len(pdf_bytes),
-            "sha256": hashlib.sha256(pdf_bytes).hexdigest(),
-            "kind": "plan",
-            "orig_sha256": orig_sha,
-            "converted_from": ext.lstrip("."),
-            "pages": len(sheets_meta),
-            "cad": {
-                "layouts": [str(sh.get("layout", "")) for sh in sheets_meta],
-                "sheet_nos": [str(sh.get("sheet_no", "")) for sh in sheets_meta],
-                "sheet_titles": [str(sh.get("sheet_title", "")) for sh in sheets_meta],
-                "split_mode": report.get("split_mode") or "paper_space",
-                "text_lines": sum(int(sh.get("text_lines") or 0) for sh in sheets_meta),
-                "pictures_not_drawn": sum(int(sh.get("pictures") or 0) for sh in sheets_meta),
-            },
-            "_staged": str(staged_pdf),
-        }
-        if isinstance(cad_meta, dict):
-            entry["_cad_meta"] = json.dumps(cad_meta, ensure_ascii=False).encode("utf-8")
-        if is_dwg:
+        cad_mode = main._cad_mode()
+
+        if cad_mode == "pdf":
+            try:
+                pdf_bytes, report = main._cad_to_pdf(
+                    src_dxf,
+                    progress_file=progress_file,
+                    preview_dir=preview_dir,
+                    cancel_event=handle.cancel_event,
+                    on_progress=_on_progress,
+                    proc_hook=_set_proc,
+                )
+                _check_cancel()
+                if report.get("split_mode") == "model_single":
+                    v_frames = main._vision_detect_dwg_frames(pdf_bytes, report)
+                    _check_cancel()
+                    if v_frames:
+                        _update(
+                            handle,
+                            stage="detecting_sheets",
+                            stage_label="Re-splitting detected Model Space sheets…",
+                            pct=42,
+                        )
+                        pdf_bytes, report = main._cad_to_pdf(
+                            src_dxf,
+                            explicit_frames=v_frames,
+                            progress_file=progress_file,
+                            preview_dir=preview_dir,
+                            cancel_event=handle.cancel_event,
+                            on_progress=_on_progress,
+                            proc_hook=_set_proc,
+                        )
+            finally:
+                _set_proc(None)
+
+            _check_cancel()
+            _update(
+                handle,
+                state="running",
+                stage="saving",
+                stage_label="Saving PDF sheets to project…",
+                pct=97,
+            )
+            cad_meta = report.pop("_cad_meta", None)
+            name = f"{stem}.pdf"
+            staged_pdf = work_dir / name
+            staged_pdf.write_bytes(pdf_bytes)
+            sheets_meta = report.get("sheets") or []
+            entry: dict = {
+                "name": name,
+                "bytes": len(pdf_bytes),
+                "sha256": hashlib.sha256(pdf_bytes).hexdigest(),
+                "kind": "plan",
+                "orig_sha256": orig_sha,
+                "converted_from": ext.lstrip("."),
+                "pages": len(sheets_meta),
+                "cad": {
+                    "layouts": [str(sh.get("layout", "")) for sh in sheets_meta],
+                    "sheet_nos": [str(sh.get("sheet_no", "")) for sh in sheets_meta],
+                    "sheet_titles": [str(sh.get("sheet_title", "")) for sh in sheets_meta],
+                    "split_mode": report.get("split_mode") or "paper_space",
+                    "text_lines": sum(int(sh.get("text_lines") or 0) for sh in sheets_meta),
+                    "pictures_not_drawn": sum(int(sh.get("pictures") or 0) for sh in sheets_meta),
+                },
+                "_staged": str(staged_pdf),
+            }
+            if isinstance(cad_meta, dict):
+                entry["_cad_meta"] = json.dumps(cad_meta, ensure_ascii=False).encode("utf-8")
+            if is_dwg:
+                originals = work_dir / ".originals"
+                originals.mkdir(exist_ok=True)
+                original = originals / f"{orig_sha}.dwg"
+                original.write_bytes(data)
+                entry["original"] = {
+                    "name": safe,
+                    "path": f".originals/{original.name}",
+                    "bytes": len(data),
+                    "sha256": orig_sha,
+                }
+                entry["cad"]["dwg"] = dwg_report
+        else:
+            # Native ibk-cad-scene/1 pipeline (zero PDF creation)
+            try:
+                manifest, report = main._cad_to_scene(
+                    src_dxf,
+                    bundle_dir=work_dir,
+                    stem=stem,
+                    orig_name=safe,
+                    orig_sha256=orig_sha,
+                    converted_from=ext.lstrip("."),
+                    progress_file=progress_file,
+                    preview_dir=preview_dir,
+                    cancel_event=handle.cancel_event,
+                    on_progress=_on_progress,
+                    proc_hook=_set_proc,
+                )
+                _check_cancel()
+                if report.get("split_mode") == "model_single":
+                    v_frames = main._vision_detect_cad_frames(work_dir, manifest, report)
+                    _check_cancel()
+                    if v_frames:
+                        _update(
+                            handle,
+                            stage="detecting_sheets",
+                            stage_label="Re-splitting detected Model Space sheets…",
+                            pct=42,
+                        )
+                        shutil.rmtree(work_dir / f"{stem}.cad.sheets", ignore_errors=True)
+                        (work_dir / f"{stem}.cad").unlink(missing_ok=True)
+                        manifest, report = main._cad_to_scene(
+                            src_dxf,
+                            bundle_dir=work_dir,
+                            stem=stem,
+                            orig_name=safe,
+                            orig_sha256=orig_sha,
+                            converted_from=ext.lstrip("."),
+                            explicit_frames=v_frames,
+                            progress_file=progress_file,
+                            preview_dir=preview_dir,
+                            cancel_event=handle.cancel_event,
+                            on_progress=_on_progress,
+                            proc_hook=_set_proc,
+                        )
+            finally:
+                _set_proc(None)
+
+            _check_cancel()
+            _update(
+                handle,
+                state="running",
+                stage="saving",
+                stage_label=_STAGE_LABELS["saving"],
+                pct=97,
+            )
+            import cad_scene
+            import sheet_image
+            cad_meta = report.pop("_cad_meta", None)
+            name = f"{stem}.cad"
+            staged_manifest = work_dir / name
+            manifest_bytes = staged_manifest.read_bytes()
+            sheets_meta = report.get("sheets") or []
+            text_lines = 0
+            unit_codes: list[str] = []
+            for sh_row in manifest.get("sheets") or []:
+                try:
+                    sc = cad_scene.load_cad_scene(work_dir, str(sh_row["sheet_id"]))
+                    text_lines += len(sheet_image.cad_scene_words_and_lines(sc)[1])
+                    unit_codes.append(str((sc.get("units") or {}).get("code") or "mm"))
+                except Exception:  # noqa: BLE001
+                    unit_codes.append("mm")
+
+            entry = {
+                "name": name,
+                "bytes": len(manifest_bytes),
+                "sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+                "kind": "plan",
+                "format": "cad",
+                "orig_sha256": orig_sha,
+                "converted_from": ext.lstrip("."),
+                "pages": len(sheets_meta),
+                "cad": {
+                    "layouts": [str(sh.get("layout", "")) for sh in sheets_meta],
+                    "sheet_nos": [str(sh.get("sheet_no", "")) for sh in sheets_meta],
+                    "sheet_titles": [str(sh.get("sheet_title", "")) for sh in sheets_meta],
+                    "split_mode": report.get("split_mode") or "paper_space",
+                    "entity_count": sum(int(sh.get("entity_count") or 0) for sh in sheets_meta),
+                    "text_lines": text_lines,
+                    "pictures_not_drawn": 0,
+                    "units": unit_codes,
+                },
+                "_staged": str(staged_manifest),
+            }
+            if isinstance(cad_meta, dict):
+                entry["_cad_meta"] = json.dumps(cad_meta, ensure_ascii=False).encode("utf-8")
             originals = work_dir / ".originals"
             originals.mkdir(exist_ok=True)
-            original = originals / f"{orig_sha}.dwg"
+            original = originals / f"{orig_sha}{ext}"
             original.write_bytes(data)
             entry["original"] = {
                 "name": safe,
@@ -308,13 +416,16 @@ def _run_job(
                 "bytes": len(data),
                 "sha256": orig_sha,
             }
-            entry["cad"]["dwg"] = dwg_report
+            if is_dwg and dwg_report is not None:
+                entry["cad"]["dwg"] = dwg_report
 
         staged = [entry]
         tok = metering.CALLER.set(handle.caller_user) if handle.caller_user is not None else None
         try:
             doc_type = main._sort_staged(staged, document_type, [])
-            saved, added, base_len = main._commit_upload(project_id, staged, doc_type, {orig_sha}, credit=work_dir)
+            saved, added, base_len = main._commit_upload(
+                project_id, staged, doc_type, {orig_sha}, credit=work_dir, schedule_finishes=False
+            )
             revised = main._revision_report(project_id, saved, base_len)
         finally:
             if tok is not None:
@@ -324,6 +435,18 @@ def _run_job(
         if saved:
             main._queue_upload_specs(project_id, saved)
         plan_index.schedule(project_id)
+        if added > 0 and any(
+            isinstance(r, dict)
+            and r.get("kind") == "plan"
+            and r.get("document_role") != "specification"
+            and Path(str(r.get("name") or "")).suffix.lower() in (".cad", ".pdf")
+            for r in saved[base_len:]
+        ):
+            try:
+                import detail_finishes
+                detail_finishes.schedule_auto_detail_finishes(project_id)
+            except Exception:  # noqa: BLE001
+                log.debug("cad job %s: skipped scheduling detail finishes for %s", job_id, project_id, exc_info=True)
 
         done_count = max(int(handle.status.get("sheets_done") or 0), len(sheets_meta))
         total_count = max(int(handle.status.get("sheets_total") or 0), len(sheets_meta))
@@ -524,6 +647,34 @@ def _render_job_preview_width(pdf_path: Path, out_path: Path, width: int) -> boo
         return False
 
 
+def _render_cad_preview_width(project_id: str, job_id: str, page: int, out_path: Path, width: int) -> bool:
+    """Re-render a native ``.cad`` scene preview up to 4096px from either work dir or committed source dir."""
+    try:
+        import cad_scene
+    except ImportError:
+        return False
+    candidates: list[tuple[Path, str]] = []
+    job = get_job(project_id, job_id)
+    if job and isinstance(job.get("result"), dict):
+        fname = str(job["result"].get("filename") or "")
+        if fname.lower().endswith(".cad"):
+            candidates.append((store.PROJECTS_DIR / project_id / "source", fname))
+    work_dir = _jobs_root(project_id) / job_id / "work"
+    if work_dir.is_dir():
+        for cf in sorted(work_dir.glob("*.cad")):
+            candidates.append((work_dir, cf.name))
+    for sdir, cname in candidates:
+        try:
+            sid = f"{cname}#{int(page)}" if int(page) > 1 else cname
+            scene = cad_scene.load_cad_scene(sdir, sid)
+            webp_bytes = cad_scene.render_cad_scene_image(scene, width=width, dark=False, fmt="WEBP")
+            cad_scene._atomic_write_bytes(out_path, webp_bytes)
+            return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
 def preview_path(project_id: str, job_id: str, page: int, width: int | None = None) -> Path | None:
     if not store.is_safe_id(project_id) or not _JOB_ID_RE.fullmatch(job_id or "") or page < 1:
         return None
@@ -536,6 +687,8 @@ def preview_path(project_id: str, job_id: str, page: int, width: int | None = No
             return hi
         single_pdf = pdir / f"sheet_{int(page):03d}.pdf"
         if single_pdf.is_file() and _render_job_preview_width(single_pdf, hi, req_w):
+            return hi
+        if _render_cad_preview_width(project_id, job_id, int(page), hi, req_w):
             return hi
     return base if base.is_file() else None
 

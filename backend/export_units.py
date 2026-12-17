@@ -32,8 +32,11 @@ MEASURE_FIELDS = {
 }
 
 
-def system(model=None, ann=None, settings=None) -> str:
-    """"metric" or "imperial": the estimate's units, else the canvas's, else (a canvas that never chose) the company's (default metric)."""
+def system(model=None, ann=None, settings=None, *, units: str | None = None) -> str:
+    """"metric" or "imperial": explicit query override, else the estimate's units, else the canvas's, else company's."""
+    explicit = str(units or "").strip().lower()
+    if explicit in ("metric", "imperial"):
+        return explicit
     if str(getattr(model, "units_system", "") or "").lower() == "metric":
         return "metric"
     chosen = (ann or {}).get("units") if isinstance(ann, dict) else None
@@ -134,12 +137,15 @@ def length_text(feet: float, units="imperial", d: int = 2) -> str:
     return f"{feet:,.{d}f}".rstrip("0").rstrip(".") + "'"
 
 
-def project_system(project_id, model=None, settings=None) -> str:
-    """system() for a stored project: its estimate, its canvas's own choice, then the company's."""
+def project_system(project_id, model=None, settings=None, *, units: str | None = None) -> str:
+    """system() for a stored project: explicit override, estimate, canvas, then company."""
+    explicit = str(units or "").strip().lower()
+    if explicit in ("metric", "imperial"):
+        return explicit
     ann = None
     try:
         import main
         ann = main._read_annotations(project_id)
     except Exception:  # noqa: BLE001 - no canvas yet: the estimate and the company decide
         ann = None
-    return system(model, ann, settings)
+    return system(model, ann, settings, units=units)
