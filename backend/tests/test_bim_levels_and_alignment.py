@@ -704,3 +704,81 @@ def test_apply_after_index_skips_sample_and_hooks_into_plan_index_build(tmp_path
     assert "project_set.pdf#2" in bim_disk["sheet_alignments"]
     assert bim_disk["sheet_alignments"]["project_set.pdf#2"]["method"] == "grid_vector"
     assert len(bim_disk["grids"]) == 6
+
+
+def test_non_storey_markers_generic_datums_indonesian_floors_and_uniform_ground_floor_remap(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "PROJECTS_DIR", tmp_path)
+    pid = store.create_project("School Levels", "", "", "")["id"]
+    pdir = store.PROJECTS_DIR / pid
+
+    assert bim_levels.canonical_floor_name("DENAH KOLOM LT. UG") == "Upper Ground"
+    assert bim_levels.canonical_floor_name("DENAH BALOK LT. MEP") == "MEP Floor"
+    assert bim_levels.canonical_floor_name("K1 550x550 LANTAI - M") == "MEP Floor"
+    assert bim_levels.canonical_floor_name("DENAH KOLOM LT. LG") == "Semi Basement"
+
+    doc = fitz.open()
+    for _ in range(5):
+        doc.new_page(width=1190, height=842)
+    pdf_path = pdir / "source" / "school.pdf"
+    doc.save(pdf_path)
+    sha = _sha256(pdf_path)
+    store.update_project(pid, source_files=[{"name": "school.pdf", "sha256": sha}])
+
+    # Section with real storeys + noisy SFL/FFL/ELV/BORDES/TANGGA/BALOK markers
+    _write_vision_cache(
+        pdir,
+        sha,
+        1,
+        {
+            "sheet": "school.pdf",
+            "sheet_no": "STR-01-30",
+            "sheet_title": "POTONGAN A-A",
+            "sheet_kind": "section",
+            "level_markers": [
+                {"label": "LANTAI LG", "elevation_m": -3.9},
+                {"label": "SFL -0.050", "elevation_m": -0.05},
+                {"label": "FFL ±0.000", "elevation_m": 0.0},
+                {"label": "LANTAI 1", "elevation_m": 0.0},
+                {"label": "BORDES SL+1.950", "elevation_m": 1.95},
+                {"label": "TANGGA SL+3.950", "elevation_m": 3.95},
+                {"label": "LANTAI 2", "elevation_m": 4.0},
+                {"label": "ELV +4.050", "elevation_m": 4.05},
+                {"label": "BALOK 350x700", "elevation_m": 3.3},
+                {"label": "SLAB t=12cm", "elevation_m": 3.88},
+                {"label": "LANTAI MEP", "elevation_m": 8.0},
+                {"label": "ATAP", "elevation_m": 11.15},
+            ],
+        },
+    )
+    _write_vision_cache(pdir, sha, 2, {"sheet": "school.pdf#2", "sheet_no": "STR-01-10", "sheet_title": "DENAH KOLOM LT. LG", "sheet_kind": "plan"})
+    _write_vision_cache(pdir, sha, 3, {"sheet": "school.pdf#3", "sheet_no": "STR-01-11", "sheet_title": "DENAH KOLOM LT. 1", "sheet_kind": "plan"})
+    _write_vision_cache(pdir, sha, 4, {"sheet": "school.pdf#4", "sheet_no": "STR-01-12", "sheet_title": "DENAH KOLOM LT. 2", "sheet_kind": "plan"})
+    _write_vision_cache(pdir, sha, 5, {"sheet": "school.pdf#5", "sheet_no": "STR-01-13", "sheet_title": "DENAH BALOK LT. MEP", "sheet_kind": "plan"})
+
+    # Seed legacy uniform all-"Ground Floor" sheet_levels without _bim_auto_sheet_levels
+    ann_dir = pdir / "takeoff_canvas"
+    ann_dir.mkdir(parents=True, exist_ok=True)
+    (ann_dir / "annotations.json").write_text(
+        json.dumps({
+            "sheet_levels": {
+                "school.pdf#2": "Ground Floor",
+                "school.pdf#3": "Ground Floor",
+                "school.pdf#4": "Ground Floor",
+                "school.pdf#5": "Ground Floor",
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    out = bim_levels.extract_project_levels(pid)
+    names = [lv["name"] for lv in out["levels"]]
+    assert names == ["Semi Basement", "Level 1", "Level 2", "MEP Floor", "Roof"], names
+    heights = {lv["name"]: lv["height_m"] for lv in out["levels"]}
+    assert heights["Semi Basement"] == pytest.approx(3.9, abs=0.1)
+    assert heights["Level 1"] == pytest.approx(4.0, abs=0.1)
+    assert heights["Level 2"] == pytest.approx(4.0, abs=0.1)
+    assert heights["MEP Floor"] == pytest.approx(3.15, abs=0.1)
+    # Uniform default "Ground Floor" must NOT lock sheets onto Ground Floor
+    assert out["sheet_levels"]["school.pdf#2"] == "Semi Basement"
+    assert out["sheet_levels"]["school.pdf#4"] == "Level 2"
+    assert out["sheet_levels"]["school.pdf#5"] == "MEP Floor"

@@ -699,8 +699,8 @@ def _cad_sheet_meta(project_id: str, sheet_id: str) -> dict | None:
         import store
         from canvas_export import _parse_key
         fname, page_no = _parse_key(sheet_id)
-        meta_path = store.PROJECTS_DIR / project_id / "source" / f"{Path(fname).stem}.cad_meta.json"
-        if not meta_path.is_file():
+        meta_path = store.cad_meta_path(project_id, fname)
+        if meta_path is None or not meta_path.is_file():
             return None
         payload = json.loads(meta_path.read_text(encoding="utf-8"))
         sheets = payload.get("sheets") or []
@@ -708,6 +708,20 @@ def _cad_sheet_meta(project_id: str, sheet_id: str) -> dict | None:
             return sheets[page_no]
     except Exception:  # noqa: BLE001
         return None
+    return None
+
+
+_CAD_UNIT_MISMATCH_FACTORS = (25.4, 10.0, 100.0, 1000.0, 1.0 / 25.4, 1.0 / 10.0, 1.0 / 100.0, 1.0 / 1000.0)
+
+
+def _unit_mismatch_factor(cad_upp: float, ref_upp: float, tol: float = 0.06) -> float | None:
+    """Return the unit-conversion factor if ``cad_upp / ref_upp`` matches a known CAD unit mismatch (e.g. 25.4x in-vs-mm)."""
+    if cad_upp <= 0 or ref_upp <= 0:
+        return None
+    ratio = cad_upp / ref_upp
+    for factor in _CAD_UNIT_MISMATCH_FACTORS:
+        if abs(ratio - factor) / factor <= tol:
+            return factor
     return None
 
 
@@ -734,7 +748,7 @@ def _decide_with_cad_meta(
             if vd.get("decision") == "apply" and isinstance(vd.get("units_per_px"), (int, float)) and vd["units_per_px"] > 0:
                 v_upp = float(vd["units_per_px"])
                 rel_diff = abs(v_upp - cad_upp) / max(1e-9, cad_upp)
-                if rel_diff <= 0.08 or conf == "high":
+                if rel_diff <= 0.08:
                     lbl = cad_lbl or vd.get("label") or "CAD 1:1"
                     where = vd.get("where") or cad_meta.get("layout") or "CAD + AI Vision"
                     return {
@@ -745,14 +759,59 @@ def _decide_with_cad_meta(
                         "as_noted": False,
                         "signals": ["CAD geometry", "AI Vision"],
                         "single_source": False,
-                        "agree": f"CAD geometry matches Vision ({lbl})" if rel_diff <= 0.08 else "",
+                        "agree": f"CAD geometry matches Vision ({lbl})",
                         "choices": [{"label": lbl, "title": str(where)}],
                         "ai_vision": True,
                         "cad_geometry": True,
                         "where": str(where),
                         "why": f"Exact CAD geometry calibrated at {lbl} and verified with AI Vision",
                     }
+                factor = _unit_mismatch_factor(cad_upp, v_upp)
+                if factor is not None:
+                    fixed_upp = cad_upp / factor
+                    lbl = str(vd.get("label") or cad_lbl or "CAD 1:1")
+                    where = vd.get("where") or cad_meta.get("layout") or "CAD + AI Vision"
+                    return {
+                        "decision": "apply",
+                        "label": lbl,
+                        "units_per_px": fixed_upp,
+                        "title": vd.get("title") or cad_meta.get("sheet_title") or "",
+                        "as_noted": False,
+                        "signals": ["CAD geometry (unit-corrected)", "AI Vision"],
+                        "single_source": False,
+                        "agree": f"CAD geometry corrected by {factor:g}x to match AI Vision ({lbl})",
+                        "choices": [{"label": lbl, "title": str(where)}],
+                        "ai_vision": True,
+                        "cad_geometry": True,
+                        "where": str(where),
+                        "why": f"CAD geometry unit-corrected ({factor:g}x) to match AI Vision ({lbl})",
+                    }
                 return vd
+
+    if lines:
+        local_d = decide_from(lines, segs, W, H, None)
+        if local_d.get("decision") == "apply" and isinstance(local_d.get("units_per_px"), (int, float)) and local_d["units_per_px"] > 0:
+            l_upp = float(local_d["units_per_px"])
+            factor = _unit_mismatch_factor(cad_upp, l_upp)
+            if factor is not None:
+                fixed_upp = cad_upp / factor
+                lbl = str(local_d.get("label") or cad_lbl or "CAD 1:1")
+                layout_name = str(cad_meta.get("layout") or "CAD")
+                return {
+                    "decision": "apply",
+                    "label": lbl,
+                    "units_per_px": fixed_upp,
+                    "title": local_d.get("title") or str(cad_meta.get("sheet_title") or ""),
+                    "as_noted": False,
+                    "signals": ["CAD geometry (unit-corrected)", "printed note"],
+                    "single_source": False,
+                    "agree": f"CAD geometry corrected by {factor:g}x to match printed scale ({lbl})",
+                    "choices": [{"label": lbl, "title": layout_name}],
+                    "ai_vision": False,
+                    "cad_geometry": True,
+                    "where": f"CAD {cad_meta.get('split_mode') or 'geometry'} (unit-corrected)",
+                    "why": f"CAD geometry unit-corrected ({factor:g}x) to match printed scale {lbl}",
+                }
 
     if conf == "high":
         lbl = cad_lbl or "CAD 1:1"

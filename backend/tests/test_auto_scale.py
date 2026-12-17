@@ -303,3 +303,53 @@ def test_a_canvas_that_saves_before_loading_the_boxed_views_does_not_drop_them(w
     gone = {**doc, "sheets": [{**s, "calibration_regions": []} for s in doc["sheets"]], "base_rev": doc.get("rev", 0)}
     assert client.put("/api/projects/p1/canvas/annotations", json=gone).status_code == 200
     assert not _entry(root, "plan.pdf#2").get("calibration_regions")
+
+
+def test_cad_meta_25_4x_insunits_inch_mismatch_is_corrected_by_vision_metric_scale():
+    import scale_labels
+    cad_meta = {
+        "layout": "STR-01-12",
+        "sheet_title": "DENAH KOLOM LT. 2",
+        "insunits": "in",
+        "split_mode": "paper_space",
+        "units_per_px": 2.2048611,
+        "cad_scale_label": "1:3810",
+        "confidence": "high",
+    }
+    v_upp = scale_labels.label_upp("1:150")
+    vision_data = {
+        "source": "ai_vision",
+        "scale": "1:150",
+        "where": "title block (SKALA 1:150)",
+        "is_not_to_scale": False,
+        "views": [],
+    }
+    d = auto_scale._decide_with_cad_meta(cad_meta, vision_data, [], None, W, H)
+    assert d is not None and d["decision"] == "apply"
+    assert d["label"] == "1:150"
+    assert d["units_per_px"] == pytest.approx(v_upp, rel=0.01)
+
+
+def test_cad_meta_normal_imperial_scale_still_agrees_with_vision():
+    import scale_labels
+    upp_14 = scale_labels.label_upp(S14)
+    cad_meta = {
+        "layout": "A101",
+        "sheet_title": "FIRST FLOOR PLAN",
+        "insunits": "in",
+        "split_mode": "paper_space",
+        "units_per_px": upp_14,
+        "cad_scale_label": S14,
+        "confidence": "high",
+    }
+    vision_data = {
+        "source": "ai_vision",
+        "scale": S14,
+        "where": "view title",
+        "is_not_to_scale": False,
+        "views": [],
+    }
+    d = auto_scale._decide_with_cad_meta(cad_meta, vision_data, [], None, W, H)
+    assert d is not None and d["decision"] == "apply"
+    assert d["label"] == S14
+    assert d["units_per_px"] == pytest.approx(upp_14, rel=1e-4)

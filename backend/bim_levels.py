@@ -90,12 +90,14 @@ _FOUNDATION_TITLE_RE = re.compile(
 )
 
 _FLOOR_PATTERNS: tuple[tuple[re.Pattern[str], Any], ...] = (
-    (re.compile(r"\b(?:SEMI[-\s]*BASEMENT|LOWER\s+GROUND|L\.?G\.?F?)\b", re.I), lambda m: "Semi Basement"),
+    (re.compile(r"\b(?:SEMI[-\s]*BASEMENT|LOWER\s+GROUND|(?:LANTAI|LT\.?)\s*[-]?\s*L\.?G\.?F?|L\.?G\.?F?)\b", re.I), lambda m: "Semi Basement"),
     (re.compile(r"\b(?:SUB[-\s]*BASEMENT|LANTAI\s+BASEMENT|LT\.?\s*BASEMENT|BASEMENT)\s*[-#]?\s*(\d+)\b", re.I), lambda m: f"Basement {int(m.group(1))}"),
     (re.compile(r"\b(?:LANTAI\s+BASEMENT|LT\.?\s*BASEMENT|BASEMENT)\b", re.I), lambda m: "Basement 1"),
     (re.compile(r"(?<![A-Z0-9])B\s*[-]?\s*(\d)(?![0-9A-Z])", re.I), lambda m: f"Basement {int(m.group(1))}"),
+    (re.compile(r"\b(?:UPPER\s+GROUND|(?:LANTAI|LT\.?)\s*[-]?\s*U\.?G\.?)\b", re.I), lambda m: "Upper Ground"),
     (re.compile(r"\b(?:GROUND\s*FLOOR|LANTAI\s+DASAR|LT\.?\s*DASAR|G\.?F\.?|GROUND)\b", re.I), lambda m: "Ground Floor"),
     (re.compile(r"\b(?:LANTAI\s+MEZZANINE|LT\.?\s*MEZZANINE|MEZZANINE|MEZZ\.?)\b", re.I), lambda m: "Mezzanine"),
+    (re.compile(r"\b(?:(?:LANTAI|LT\.?)\s*[-]?\s*(?:MEP|M)\b|MEP\s+(?:FLOOR|LEVEL))\b", re.I), lambda m: "MEP Floor"),
     (re.compile(r"\b(?:LANTAI\s+ATAP|LT\.?\s*ATAP|DAK\s*ATAP|ROOF\s*DECK|ROOF\s*TOP|TOP\s+OF\s+ROOF|ROOF|ATAP|DAK)\b", re.I), lambda m: "Roof"),
     (re.compile(r"\bPODIUM\s*[-#]?\s*(\d+)\b", re.I), lambda m: f"Podium {int(m.group(1))}"),
     (re.compile(r"\bPODIUM\b", re.I), lambda m: "Podium"),
@@ -108,6 +110,31 @@ _FLOOR_PATTERNS: tuple[tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"\bFIFTH\s+FLOOR\b", re.I), lambda m: "Level 5"),
     (re.compile(r"(?<![A-Z0-9])L\s*[-.]?\s*(\d{1,2})(?![0-9A-Z])"), lambda m: f"Level {int(m.group(1))}"),
 )
+
+_NON_STOREY_MARKER_RE = re.compile(
+    r"\b(?:BORDES|TANGGA|STAIR|STAIRS|LANDING|TOILET|WC|RAMP|BIDANG\s+PERSAMAAN|"
+    r"BALOK|SLAB\s*t\s*=|PELAT\s*t\s*=|DAK\s+BETON\s*t\s*=|KANOPI|CANOPY|"
+    r"PARAPET|HANDRAIL|SILL|HEAD|OVERHANG)\b",
+    re.I,
+)
+_NON_STOREY_SHEET_RE = re.compile(
+    r"\b(?:DENAH\s+TANGGA|DETAIL\s+TANGGA|STAIR\s+(?:PLAN|DETAIL)|"
+    r"DETAIL\s+LEVEL\s+TOILET|DETAIL\s+PILE\s*CAP|DETAIL\s+PENULANGAN)\b",
+    re.I,
+)
+_GENERIC_LEVEL_LABEL_RE = re.compile(
+    r"^(?:(?:ELV|EL|ELEV|ELEVASI|S\.?F\.?L\.?|F\.?F\.?L\.?|S\.?S\.?L\.?|T\.?O\.?S\.?|T\.?O\.?C\.?|SL|PEIL)\.?"
+    r"(?:\s*[:=]?\s*[±+\-]?\s*\d*(?:[.,]\d+)?\s*(?:mm|cm|m)?)?|"
+    r"[±+\-]?\s*\d+(?:[.,]\d+)?\s*(?:mm|cm|m)?|LEVEL|FLOOR)$",
+    re.I,
+)
+
+
+def _is_generic_level_label(name: str) -> bool:
+    s = re.sub(r"\s+", " ", str(name or "").strip())
+    if not s:
+        return True
+    return bool(_GENERIC_LEVEL_LABEL_RE.match(s))
 
 _FT_IN_ELEV_RE = re.compile(
     r"(?:(?:EL\.?|ELEV\.?|FFL|SFL|TOC|TOS|SSL|T\.O\.S\.?|F\.F\.L\.?)\s*[:=]?\s*)?"
@@ -189,6 +216,8 @@ def _floor_order_key(name: str) -> tuple[int, float, str]:
         return (10, float(-n), low)
     if "ground floor" in low or "dasar" in low:
         return (20, 0.0, low)
+    if "upper ground" in low:
+        return (22, 0.25, low)
     if "mezzanine" in low:
         return (25, 0.5, low)
     if "podium" in low:
@@ -197,6 +226,8 @@ def _floor_order_key(name: str) -> tuple[int, float, str]:
     m_l = re.search(r"level\s*(\d+)", low)
     if m_l:
         return (30, float(m_l.group(1)), low)
+    if "mep floor" in low:
+        return (80, 0.0, low)
     if _is_roof_name(low):
         return (90, 0.0, low)
     return (50, 0.0, low)
@@ -438,6 +469,10 @@ def _load_cad_meta_for_sheet(project_dir: Path, fname: str, page_1based: int) ->
     meta: dict[str, Any] = {}
     try:
         meta_path = project_dir / "source" / f"{Path(fname).stem}.cad_meta.json"
+        if not meta_path.is_file():
+            alt = project_dir / "source" / "_unreferenced" / f"{Path(fname).stem}.cad_meta.json"
+            if alt.is_file():
+                meta_path = alt
         if meta_path.is_file():
             payload = json.loads(meta_path.read_text(encoding="utf-8"))
             sheets = payload.get("sheets") or []
@@ -891,8 +926,11 @@ def _merge_level_candidate(
     height_m: float | None = None,
 ) -> None:
     """Merge one candidate floor level into ``levels`` obeying strict authority priority."""
+    raw_name = str(name or "").strip()
+    if not manual_edit and raw_name and _NON_STOREY_MARKER_RE.search(raw_name):
+        return
     prio = _SOURCE_PRIORITY.get(source, 9)
-    canon = canonical_floor_name(name) or str(name or "").strip()
+    canon = canonical_floor_name(raw_name) or ("" if _is_generic_level_label(raw_name) else raw_name)
     if not canon and elevation_m is None:
         return
 
@@ -903,18 +941,19 @@ def _merge_level_candidate(
             if lv["name"].lower() == canon.lower():
                 match = lv
                 break
-    # 2. Elevation proximity match (within 0.15 m -> same floor, e.g. FFL ±0.00 vs SFL -0.05 or GF vs Level 1 at 0.00)
+    # 2. Elevation proximity match (within 0.18 m -> same floor, e.g. FFL ±0.00 vs SFL -0.05 or GF vs Level 1 at 0.00)
     if match is None and elevation_m is not None:
         for lv in levels:
             if lv.get("elevation_m") is None:
                 continue
-            if abs(float(lv["elevation_m"]) - float(elevation_m)) <= 0.15:
-                # Merge if one is unnamed, or aliases (Ground Floor <-> Level 1 at 0.0), or same level family
-                lv_name = lv["name"]
+            lv_name = lv["name"]
+            tol_m = 0.18 if (_is_generic_level_label(canon) or _is_generic_level_label(lv_name)) else 0.15
+            if abs(float(lv["elevation_m"]) - float(elevation_m)) <= tol_m:
+                # Merge if one is unnamed/generic datum, or aliases (Ground Floor <-> Level 1 at 0.0), or same level family
                 aliases = {canon.lower(), lv_name.lower()}
                 if (
-                    not canon
-                    or not lv_name
+                    _is_generic_level_label(canon)
+                    or _is_generic_level_label(lv_name)
                     or aliases == {"ground floor", "level 1"}
                     or canon.lower() == lv_name.lower()
                 ):
@@ -937,7 +976,11 @@ def _merge_level_candidate(
     if manual_edit:
         match["manual_edit"] = True
     # Name upgrade: prefer specific canonical name over empty/generic
-    if canon and (not match["name"] or (prio < cur_prio and match["name"] != canon) or (match["name"] == "Level 1" and canon == "Ground Floor" and abs(float(match.get("elevation_m") or 0.0)) <= 0.05)):
+    if canon and not _is_generic_level_label(canon) and (
+        _is_generic_level_label(match["name"])
+        or (prio < cur_prio and match["name"] != canon)
+        or (match["name"] == "Level 1" and canon == "Ground Floor" and abs(float(match.get("elevation_m") or 0.0)) <= 0.05)
+    ):
         match["name"] = canon
     # Elevation upgrade: strict authority priority (lower prio wins; fill if missing)
     if elevation_m is not None:
@@ -1445,6 +1488,8 @@ def extract_project_levels(project_id: str, *, force: bool = False) -> dict[str,
             continue
         vis = sh.get("vision")
         title = sh.get("title") or ""
+        if _NON_STOREY_SHEET_RE.search(title):
+            continue
         cad_layout = str((sh.get("cad_meta") or {}).get("layout") or "")
         vis_floor = str(vis.get("floor_name") or "").strip() if isinstance(vis, Mapping) else ""
         vis_elev = vis.get("elevation_m") if isinstance(vis, Mapping) else None
@@ -1454,10 +1499,13 @@ def extract_project_levels(project_id: str, *, force: bool = False) -> dict[str,
         if isinstance(vis, Mapping) and vis.get("level_markers"):
             markers = _normalize_marker_set_units([dict(m) for m in vis["level_markers"] if isinstance(m, Mapping)])
             for mk in markers:
+                mk_lbl = str(mk.get("label") or "").strip()
+                if mk_lbl and _NON_STOREY_MARKER_RE.search(mk_lbl):
+                    continue
                 mk_elev = mk.get("elevation_m")
                 _merge_level_candidate(
                     candidates,
-                    name=str(mk.get("label") or vis_floor or canonical_floor_name(title)),
+                    name=mk_lbl or vis_floor or canonical_floor_name(title),
                     elevation_m=mk_elev,
                     ceiling_height_m=mk.get("ceiling_height_m") or vis_ceil,
                     source="plan_elevation" if mk_elev is not None else "plan_title",
@@ -1590,6 +1638,14 @@ def _map_sheets_to_levels(
     sheet_floors: dict[str, int] = {}
     sheet_levels_names: dict[str, str] = {}
 
+    # A uniform all-"Ground Floor" sheet_levels map without _bim_auto_sheet_levels is a legacy default,
+    # not a manual per-sheet override by the user.
+    uniform_default_sl = (
+        not prev_auto_sl
+        and len(existing_sl) >= 3
+        and set(existing_sl.values()) == {"Ground Floor"}
+    )
+
     for sh in sheets:
         if sh.get("sheet_kind") != "plan":
             continue
@@ -1599,7 +1655,7 @@ def _map_sheets_to_levels(
         title = f"{sh.get('title') or ''} {cad.get('layout') or ''}".strip()
 
         manual_sl = ""
-        if not force and sid in existing_sl and prev_auto_sl.get(sid) != existing_sl[sid]:
+        if not force and not uniform_default_sl and sid in existing_sl and prev_auto_sl.get(sid) != existing_sl[sid]:
             manual_sl = existing_sl[sid]
 
         if manual_sl:

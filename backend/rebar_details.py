@@ -46,6 +46,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "cover_slab_mm": 25.0,
     "beam_support_ratio": 0.5,
     "column_confine_ratio": 0.3333,
+    "column_splice_per_story": True,
+    "beam_anchorage_d": 40.0,
+    "beam_default_span_m": 5.0,
 }
 
 # ASTM A615 / Imperial bar #3..#11 nominal metric diameters (mm)
@@ -78,16 +81,23 @@ def _num(val: Any, default: float = 0.0) -> float:
         return default
 
 
-def normalize_settings(raw: Mapping[str, Any] | None) -> dict[str, float]:
-    out = dict(DEFAULT_SETTINGS)
+def normalize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    out: dict[str, Any] = dict(DEFAULT_SETTINGS)
     if not isinstance(raw, Mapping):
         return out
     for k, default_v in DEFAULT_SETTINGS.items():
         if k in raw:
-            v = _num(raw.get(k), default_v)
-            if k in ("stock_length_m", "lap_d") and v <= 0:
+            if isinstance(default_v, bool):
+                rv = raw.get(k)
+                if isinstance(rv, str):
+                    out[k] = rv.strip().lower() not in ("0", "false", "no", "off", "")
+                else:
+                    out[k] = bool(rv)
                 continue
-            if k == "waste_pct" and v < 0:
+            v = _num(raw.get(k), float(default_v))
+            if k in ("stock_length_m", "lap_d", "beam_default_span_m") and v <= 0:
+                continue
+            if k in ("waste_pct", "beam_anchorage_d") and v < 0:
                 v = 0.0
             if k in ("beam_support_ratio", "column_confine_ratio"):
                 v = max(0.0, min(1.0, v))
@@ -235,8 +245,18 @@ def _add_bar_weight(
     dia_mm: float,
     grade: str,
     net_kg: float,
-    lap_hook_kg: float,
+    lap_hook_kg: float = 0.0,
+    *,
+    lap_splice_kg: float | None = None,
+    hook_anchorage_kg: float | None = None,
 ) -> None:
+    if lap_splice_kg is None and hook_anchorage_kg is None:
+        lap_s = float(lap_hook_kg or 0.0)
+        hook_a = 0.0
+    else:
+        lap_s = float(lap_splice_kg or 0.0)
+        hook_a = float(hook_anchorage_kg or 0.0)
+        lap_hook_kg = lap_s + hook_a
     if dia_mm <= 0 or (net_kg <= 0 and lap_hook_kg <= 0):
         return
     clean_g = "D" if str(grade).upper() in ("D", "T", "Y") else ("M" if str(grade).upper() == "M" else ("Ø" if str(grade).upper() in ("Ø", "P", "R", "") else str(grade)))
@@ -247,9 +267,13 @@ def _add_bar_weight(
         "grade": clean_g,
         "unit_weight_kg_per_m": round(bar_unit_weight_kg_per_m(dia_mm), 4),
         "net_kg_per_unit": 0.0,
+        "lap_splice_kg_per_unit": 0.0,
+        "hook_anchorage_kg_per_unit": 0.0,
         "lap_hook_kg_per_unit": 0.0,
     })
     entry["net_kg_per_unit"] = round(entry["net_kg_per_unit"] + net_kg, 5)
+    entry["lap_splice_kg_per_unit"] = round(entry["lap_splice_kg_per_unit"] + lap_s, 5)
+    entry["hook_anchorage_kg_per_unit"] = round(entry["hook_anchorage_kg_per_unit"] + hook_a, 5)
     entry["lap_hook_kg_per_unit"] = round(entry["lap_hook_kg_per_unit"] + lap_hook_kg, 5)
 
 
@@ -263,10 +287,13 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
     len_mm = max(0.0, _num(member.get("length_mm"), b_mm if mtype == "footing" else 0.0))
     thick_mm = max(0.0, _num(member.get("thickness_mm"), 120.0 if mtype == "slab" else h_mm))
 
-    lap_d = st["lap_d"]
-    stock_m = st["stock_length_m"]
-    waste_pct = st["waste_pct"]
-    hook_d = st["hook_d"]
+    lap_d = float(st["lap_d"])
+    stock_m = float(st["stock_length_m"])
+    waste_pct = float(st["waste_pct"])
+    hook_d = float(st["hook_d"])
+    col_splice_per_story = bool(st.get("column_splice_per_story", True))
+    beam_anchorage_d = float(st.get("beam_anchorage_d", 40.0))
+    beam_default_span_m = max(1.0, float(st.get("beam_default_span_m", 5.0)))
 
     by_dia: dict[str, dict[str, Any]] = {}
     concrete_m3 = 0.0
@@ -280,13 +307,15 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         bw_m, bd_m = b_mm / 1000.0, h_mm / 1000.0
         concrete_m3 = bw_m * bd_m
         formwork_m2 = 2.0 * (bw_m + bd_m)
+        col_height_m = max(0.5, _num(member.get("height_m"), 3.5))
+        eff_splice_len_m = min(stock_m, col_height_m) if col_splice_per_story else stock_m
 
         for spec in parse_bar_spec(member.get("main_bars") or ""):
             if spec["kind"] == "count":
                 w = bar_unit_weight_kg_per_m(spec["dia_mm"])
                 net_kg = spec["count"] * 1.0 * w
-                lap_frac = (lap_d * spec["dia_mm"] / 1000.0) / stock_m
-                _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], net_kg, net_kg * lap_frac)
+                lap_frac = (lap_d * spec["dia_mm"] / 1000.0) / max(0.5, eff_splice_len_m)
+                _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], net_kg, lap_splice_kg=net_kg * lap_frac, hook_anchorage_kg=0.0)
 
         stir_text = str(member.get("stirrups_end") or member.get("stirrups") or "").strip()
         stir_mid = str(member.get("stirrups_mid") or "").strip()
@@ -319,7 +348,8 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
                 sp_item["dia_mm"],
                 sp_item["grade"],
                 bars_per_m * net_len_m * w,
-                bars_per_m * hook_len_m * w,
+                lap_splice_kg=0.0,
+                hook_anchorage_kg=bars_per_m * hook_len_m * w,
             )
 
     elif mtype in ("beam", "tie_beam"):
@@ -329,6 +359,9 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         concrete_m3 = bw_m * bd_m
         sides_only = bool(member.get("formwork_sides_only")) if "formwork_sides_only" in member else (mtype == "tie_beam")
         formwork_m2 = (2.0 * bd_m) if sides_only else (bw_m + 2.0 * bd_m)
+        span_m = _num(member.get("measured_avg_span_m"), 0.0)
+        if span_m < 0.8:
+            span_m = beam_default_span_m
 
         r_sup = st["beam_support_ratio"]
         r_mid = 1.0 - r_sup
@@ -349,7 +382,34 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
                         w = bar_unit_weight_kg_per_m(spec["dia_mm"])
                         net_kg = spec["count"] * ratio * w
                         lap_frac = (lap_d * spec["dia_mm"] / 1000.0) / stock_m
-                        _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], net_kg, net_kg * lap_frac)
+                        _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], net_kg, lap_splice_kg=net_kg * lap_frac, hook_anchorage_kg=0.0)
+
+            # Extra support / mid-span bar development & end-anchorage extensions (e.g. 40d per cutoff/support end)
+            if beam_anchorage_d > 0:
+                def _total_by_dia(spec_s: Any) -> dict[tuple[float, str], int]:
+                    acc: dict[tuple[float, str], int] = {}
+                    for sp_i in parse_bar_spec(spec_s or ""):
+                        if sp_i["kind"] == "count":
+                            k = (float(sp_i["dia_mm"]), str(sp_i["grade"]))
+                            acc[k] = acc.get(k, 0) + int(sp_i["count"])
+                    return acc
+
+                top_s_map = _total_by_dia(member.get("top_support"))
+                top_m_map = _total_by_dia(member.get("top_mid"))
+                bot_s_map = _total_by_dia(member.get("bot_support"))
+                bot_m_map = _total_by_dia(member.get("bot_mid"))
+                for (dia_mm, grade), sup_cnt in top_s_map.items():
+                    extra_top = max(0, sup_cnt - top_m_map.get((dia_mm, grade), 0))
+                    if extra_top > 0:
+                        w = bar_unit_weight_kg_per_m(dia_mm)
+                        anch_len_per_m = (beam_anchorage_d * dia_mm / 1000.0) / span_m
+                        _add_bar_weight(by_dia, dia_mm, grade, 0.0, lap_splice_kg=0.0, hook_anchorage_kg=extra_top * anch_len_per_m * w)
+                for (dia_mm, grade), mid_cnt in bot_m_map.items():
+                    extra_bot = max(0, mid_cnt - bot_s_map.get((dia_mm, grade), 0))
+                    if extra_bot > 0:
+                        w = bar_unit_weight_kg_per_m(dia_mm)
+                        anch_len_per_m = (beam_anchorage_d * dia_mm / 1000.0) / span_m
+                        _add_bar_weight(by_dia, dia_mm, grade, 0.0, lap_splice_kg=0.0, hook_anchorage_kg=extra_bot * anch_len_per_m * w)
         else:
             # Simple beam/sloof entry using single main_bars spec
             for spec in parse_bar_spec(member.get("main_bars") or ""):
@@ -357,7 +417,7 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
                     w = bar_unit_weight_kg_per_m(spec["dia_mm"])
                     net_kg = spec["count"] * 1.0 * w
                     lap_frac = (lap_d * spec["dia_mm"] / 1000.0) / stock_m
-                    _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], net_kg, net_kg * lap_frac)
+                    _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], net_kg, lap_splice_kg=net_kg * lap_frac, hook_anchorage_kg=0.0)
 
         stir_text = str(member.get("stirrups_end") or member.get("stirrups") or "").strip()
         stir_mid = str(member.get("stirrups_mid") or "").strip()
@@ -382,7 +442,8 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
                 sp_item["dia_mm"],
                 sp_item["grade"],
                 bars_per_m * net_len_m * w,
-                bars_per_m * hook_len_m * w,
+                lap_splice_kg=0.0,
+                hook_anchorage_kg=bars_per_m * hook_len_m * w,
             )
 
     elif mtype == "footing":
@@ -412,15 +473,20 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
                 w = bar_unit_weight_kg_per_m(spec["dia_mm"])
                 if spec["kind"] == "count":
                     n_bars = spec["count"] * n_layers
-                    one_len_m = bar_len_mm / 1000.0
-                    one_hook_m = (2.0 * hook_vert_mm / 1000.0) if allow_hook else 0.0
-                    _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], n_bars * one_len_m * w, n_bars * one_hook_m * w)
                 else:
                     sp = max(50.0, _num(spec.get("spacing_mm"), 150.0))
                     n_bars = (math.ceil(span_along_mm / sp) + 1) * n_layers
-                    one_len_m = bar_len_mm / 1000.0
-                    one_hook_m = (2.0 * hook_vert_mm / 1000.0) if allow_hook else 0.0
-                    _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], n_bars * one_len_m * w, n_bars * one_hook_m * w)
+                one_len_m = bar_len_mm / 1000.0
+                one_hook_m = (2.0 * hook_vert_mm / 1000.0) if allow_hook else 0.0
+                one_lap_m = (lap_d * spec["dia_mm"] / 1000.0) * math.floor(one_len_m / stock_m) if one_len_m > stock_m else 0.0
+                _add_bar_weight(
+                    by_dia,
+                    spec["dia_mm"],
+                    spec["grade"],
+                    n_bars * one_len_m * w,
+                    lap_splice_kg=n_bars * one_lap_m * w,
+                    hook_anchorage_kg=n_bars * one_hook_m * w,
+                )
 
         # Optional side / perimeter ties on deep pile caps
         for spec in parse_bar_spec(member.get("stirrups_end") or member.get("stirrups") or member.get("side_bars") or ""):
@@ -430,7 +496,14 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
                 w = bar_unit_weight_kg_per_m(spec["dia_mm"])
                 perim_m = 2.0 * (eff_b_mm + eff_l_mm) / 1000.0
                 hook_m = (2.0 * max(hook_d * spec["dia_mm"], 75.0)) / 1000.0
-                _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], n_ties * perim_m * w, n_ties * hook_m * w)
+                _add_bar_weight(
+                    by_dia,
+                    spec["dia_mm"],
+                    spec["grade"],
+                    n_ties * perim_m * w,
+                    lap_splice_kg=0.0,
+                    hook_anchorage_kg=n_ties * hook_m * w,
+                )
 
         extra["footprint_m2"] = round(b_m * l_m, 4)
 
@@ -465,7 +538,7 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
             # Standard mesh sheet weight per m² = 2 directions * (1000 / spacing) * w_bar
             net_per_m2 = n_sheets * 2.0 * (1000.0 / sp) * w
             # Typical 150-200mm mesh overlap splice = ~10%
-            _add_bar_weight(by_dia, parsed_bx[0]["dia_mm"], "M", net_per_m2, net_per_m2 * 0.10)
+            _add_bar_weight(by_dia, parsed_bx[0]["dia_mm"], "M", net_per_m2, lap_splice_kg=net_per_m2 * 0.10, hook_anchorage_kg=0.0)
 
         if not mesh_done:
             for spec_str in layer_specs:
@@ -474,9 +547,11 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
                     w = bar_unit_weight_kg_per_m(spec["dia_mm"])
                     net_kg = (1000.0 / sp) * w
                     lap_frac = (lap_d * spec["dia_mm"] / 1000.0) / stock_m
-                    _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], net_kg, net_kg * lap_frac)
+                    _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], net_kg, lap_splice_kg=net_kg * lap_frac, hook_anchorage_kg=0.0)
 
     net_kg = round(sum(v["net_kg_per_unit"] for v in by_dia.values()), 4)
+    lap_splice_kg = round(sum(v["lap_splice_kg_per_unit"] for v in by_dia.values()), 4)
+    hook_anchorage_kg = round(sum(v["hook_anchorage_kg_per_unit"] for v in by_dia.values()), 4)
     lap_hook_kg = round(sum(v["lap_hook_kg_per_unit"] for v in by_dia.values()), 4)
     waste_kg = round((net_kg + lap_hook_kg) * (waste_pct / 100.0), 4)
     rebar_unit_kg = round((net_kg + lap_hook_kg) * (1.0 + waste_pct / 100.0), 3)
@@ -497,6 +572,9 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         "concrete_unit_m3": round(concrete_m3, 4),
         "formwork_unit_m2": round(formwork_m2, 4),
         "net_kg_per_unit": net_kg,
+        "lap_splice_kg_per_unit": lap_splice_kg,
+        "hook_anchorage_kg_per_unit": hook_anchorage_kg,
+        "overlap_kg_per_unit": lap_hook_kg,
         "lap_hook_kg_per_unit": lap_hook_kg,
         "waste_kg_per_unit": waste_kg,
         "rebar_unit_kg": rebar_unit_kg,
@@ -535,9 +613,28 @@ def normalize_member(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
     height_m = max(0.1, _num(raw.get("height_m"), 3.5 if mtype == "column" else 0.0)) if mtype == "column" else 0.0
 
     default_grade = "K-300 / fc' 25 MPa"
+    plan_tag = str(raw.get("plan_tag") or "").strip().upper() or code
+    floor_tag = str(raw.get("floor_tag") or "").strip().upper()
+    plan_lengths = raw.get("plan_lengths_m") if isinstance(raw.get("plan_lengths_m"), Mapping) else {}
+    clean_plan_lengths = {
+        str(k).strip(): round(max(0.0, _num(v, 0.0)), 4)
+        for k, v in plan_lengths.items()
+        if str(k).strip() and _num(v, 0.0) > 0
+    }
+    plan_areas = raw.get("plan_areas_m2") if isinstance(raw.get("plan_areas_m2"), Mapping) else {}
+    clean_plan_areas = {
+        str(k).strip(): round(max(0.0, _num(v, 0.0)), 4)
+        for k, v in plan_areas.items()
+        if str(k).strip() and _num(v, 0.0) > 0
+    }
+    raw_fb = raw.get("floor_breakdown") if isinstance(raw.get("floor_breakdown"), list) else []
+    clean_fb = [dict(x) for x in raw_fb if isinstance(x, Mapping)]
+
     out = {
         "id": mid,
         "code": code,
+        "plan_tag": plan_tag,
+        "floor_tag": floor_tag,
         "type": mtype,
         "name": name or _default_member_name(mtype, code, b_mm, h_mm, len_mm, thick_mm),
         "concrete_grade": str(raw.get("concrete_grade") or default_grade).strip(),
@@ -568,6 +665,15 @@ def normalize_member(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
         "quantity_override": qty_ovr_val,
         "ai_count": ai_cnt_val,
         "area_counts": clean_area_counts,
+        "measured_count": max(0, int(_num(raw.get("measured_count"), 0))),
+        "measured_length_m": round(max(0.0, _num(raw.get("measured_length_m"), 0.0)), 4),
+        "measured_area_m2": round(max(0.0, _num(raw.get("measured_area_m2"), 0.0)), 4),
+        "measured_span_count": max(0, int(_num(raw.get("measured_span_count"), 0))),
+        "measured_avg_span_m": round(max(0.0, _num(raw.get("measured_avg_span_m"), 0.0)), 3),
+        "measurement_method": str(raw.get("measurement_method") or "").strip(),
+        "plan_lengths_m": clean_plan_lengths,
+        "plan_areas_m2": clean_plan_areas,
+        "floor_breakdown": clean_fb,
         "manual_edit": bool(raw.get("manual_edit")),
         "notes": str(raw.get("notes") or "").strip(),
     }
@@ -779,6 +885,11 @@ def resolve_project_rebar(
     total_concrete = 0.0
     total_formwork = 0.0
     total_rebar = 0.0
+    total_net_rebar = 0.0
+    total_lap_splice = 0.0
+    total_hook_anchorage = 0.0
+    total_overlap = 0.0
+    total_waste = 0.0
 
     for idx, mem in enumerate(raw["members"]):
         metrics = compute_member_metrics(mem, settings)
@@ -815,12 +926,48 @@ def resolve_project_rebar(
                     sl["rooms"].add(cs["room"])
             measured_qty = sum(sl["qty"] for sl in by_area.values())
 
-        # Fallback to explicit override or AI tag counts when canvas shapes don't provide quantity
+        # Fallback to explicit override, geometric plan measurement, or AI tag counts when canvas shapes don't provide quantity
         if measured_qty <= 0:
             if mem.get("quantity_override") is not None and mem["quantity_override"] > 0:
                 qty_source = "override"
                 measured_qty = float(mem["quantity_override"])
                 by_area = {"General / Unassigned": {"area": "General / Unassigned", "qty": measured_qty, "sheets": set(), "rooms": set()}}
+                if linked_cid:
+                    covered_condition_ids.add(linked_cid)
+                covered_tags.add(mem["code"])
+            elif (
+                (mem["type"] in ("column", "beam", "tie_beam") and float(mem.get("measured_length_m") or 0.0) > 0)
+                or (mem["type"] == "slab" and float(mem.get("measured_area_m2") or 0.0) > 0)
+                or (mem["type"] == "footing" and int(mem.get("measured_count") or 0) > 0)
+            ):
+                qty_source = "plan_measured"
+                fb_rows = mem.get("floor_breakdown") or []
+                for fb in fb_rows:
+                    if not isinstance(fb, Mapping):
+                        continue
+                    area_nm = str(fb.get("floor_name") or "General / Unassigned")
+                    if mem["type"] in ("column", "beam", "tie_beam"):
+                        q_val = float(fb.get("length_m") or 0.0)
+                    elif mem["type"] == "slab":
+                        q_val = float(fb.get("area_m2") or 0.0)
+                    else:
+                        q_val = float(fb.get("count") or 0.0)
+                    if q_val <= 0:
+                        continue
+                    sl = by_area.setdefault(area_nm, {"area": area_nm, "qty": 0.0, "sheets": set(), "rooms": set()})
+                    sl["qty"] += q_val
+                    sh_lbl = str(fb.get("sheet_no") or fb.get("sheet_id") or "").strip()
+                    if sh_lbl:
+                        sl["sheets"].add(sh_lbl)
+                measured_qty = sum(sl["qty"] for sl in by_area.values())
+                if measured_qty <= 0:
+                    if mem["type"] in ("column", "beam", "tie_beam"):
+                        measured_qty = float(mem.get("measured_length_m") or 0.0)
+                    elif mem["type"] == "slab":
+                        measured_qty = float(mem.get("measured_area_m2") or 0.0)
+                    else:
+                        measured_qty = float(mem.get("measured_count") or 0.0)
+                    by_area = {"General / Unassigned": {"area": "General / Unassigned", "qty": measured_qty, "sheets": set(), "rooms": set()}}
                 if linked_cid:
                     covered_condition_ids.add(linked_cid)
                 covered_tags.add(mem["code"])
@@ -851,9 +998,19 @@ def resolve_project_rebar(
         mem_conc = round(measured_qty * metrics["concrete_unit_m3"], 3)
         mem_form = round(measured_qty * metrics["formwork_unit_m2"], 3)
         mem_rebar = round(measured_qty * metrics["rebar_unit_kg"], 2)
+        mem_net = round(measured_qty * metrics["net_kg_per_unit"], 2)
+        mem_lap = round(measured_qty * metrics["lap_splice_kg_per_unit"], 2)
+        mem_hook = round(measured_qty * metrics["hook_anchorage_kg_per_unit"], 2)
+        mem_overlap = round(measured_qty * metrics["overlap_kg_per_unit"], 2)
+        mem_waste = round(measured_qty * metrics["waste_kg_per_unit"], 2)
         total_concrete += mem_conc
         total_formwork += mem_form
         total_rebar += mem_rebar
+        total_net_rebar += mem_net
+        total_lap_splice += mem_lap
+        total_hook_anchorage += mem_hook
+        total_overlap += mem_overlap
+        total_waste += mem_waste
 
         for bd in metrics["bars_by_diameter"]:
             dkey = bd["label"]
@@ -863,8 +1020,12 @@ def resolve_project_rebar(
                 "grade": bd["grade"],
                 "unit_weight_kg_per_m": bd["unit_weight_kg_per_m"],
                 "total_kg": 0.0,
+                "net_kg": 0.0,
+                "overlap_kg": 0.0,
             })
             agg["total_kg"] = round(agg["total_kg"] + measured_qty * bd["total_kg_per_unit"], 2)
+            agg["net_kg"] = round(agg["net_kg"] + measured_qty * bd["net_kg_per_unit"], 2)
+            agg["overlap_kg"] = round(agg["overlap_kg"] + measured_qty * bd["lap_hook_kg_per_unit"], 2)
 
         resolved_members.append({
             **mem,
@@ -876,6 +1037,11 @@ def resolve_project_rebar(
             "area_breakdown": area_breakdown,
             "total_concrete_m3": mem_conc,
             "total_formwork_m2": mem_form,
+            "total_net_rebar_kg": mem_net,
+            "total_lap_splice_kg": mem_lap,
+            "total_hook_anchorage_kg": mem_hook,
+            "total_overlap_kg": mem_overlap,
+            "total_waste_kg": mem_waste,
             "total_rebar_kg": mem_rebar,
         })
 
@@ -902,6 +1068,11 @@ def resolve_project_rebar(
             "member_count": len(resolved_members),
             "concrete_m3": round(total_concrete, 2),
             "formwork_m2": round(total_formwork, 2),
+            "net_rebar_kg": round(total_net_rebar, 2),
+            "lap_splice_kg": round(total_lap_splice, 2),
+            "hook_anchorage_kg": round(total_hook_anchorage, 2),
+            "overlap_kg": round(total_overlap, 2),
+            "waste_kg": round(total_waste, 2),
             "rebar_kg": round(total_rebar, 2),
             "rebar_ton": round(total_rebar / 1000.0, 3),
             "by_diameter": diameter_summary,
@@ -964,6 +1135,20 @@ _STRUCTURAL_HINT_RE = re.compile(
     re.I,
 )
 
+_REBAR_SCHEDULE_DETAIL_RE = re.compile(
+    r"\b(?:DETAIL\s+(?:PENULANGAN|PEMBESIAN|KOLOM|BALOK|PELAT|PLAT|PILE\s*CAP|PONDASI|FOOTING|SLOOF|TIE\s*BEAM|STRUKTUR)|"
+    r"(?:COLUMN|BEAM|SLAB|FOOTING|PILE\s*CAP|REBAR|REINFORCEMENT|BAR\s*BENDING)\s*(?:SCHEDULE|DETAIL|DETAILS|TABLE)|"
+    r"PENULANGAN|PEMBESIAN|DAFTAR\s+(?:TULANGAN|KOLOM|BALOK|PONDASI|PELAT)|TABEL\s+(?:KOLOM|BALOK|TULANGAN))\b",
+    re.I,
+)
+_EXCLUDE_DETAIL_RE = re.compile(
+    r"\b(?:TANGGA|STAIR|STAIRS|KANOPI|CANOPY|GROUND\s*WATER\s*TANK|GWT|SEPTIC|STP|"
+    r"CATATAN|GENERAL\s+NOTES|COVER|DAFTAR\s+GAMBAR|SHEET\s+LIST|SITE\s+PLAN|"
+    r"POTONGAN|SECTION|TAMPAK|ELEVATION|TOILET|RAMP|PARAPET|PAGAR|FENCE)\b",
+    re.I,
+)
+_PURE_PLAN_RE = re.compile(r"\b(?:DENAH|FLOOR\s+PLAN|FRAMING\s+PLAN|COLUMN\s+PLAN|BEAM\s+PLAN|SLAB\s+PLAN|LAYOUT\s+PLAN)\b", re.I)
+
 
 def _sheet_pdf_page(project_id: str, sheet_id: str) -> tuple[Path, int]:
     from canvas_export import _parse_key
@@ -971,67 +1156,687 @@ def _sheet_pdf_page(project_id: str, sheet_id: str) -> tuple[Path, int]:
     return store.PROJECTS_DIR / project_id / "source" / Path(fname).name, p0 + 1
 
 
+def _load_vision_cache_by_sheet(project_id: str) -> dict[str, dict[str, Any]]:
+    """Load all cached plan_index v2/v3 vision JSONs for ``project_id``, keyed by sheet_id."""
+    out: dict[str, dict[str, Any]] = {}
+    cache_dir = store.PROJECTS_DIR / project_id / "index" / "plan_index_vision_cache"
+    if cache_dir.is_dir():
+        # Read v2 first, then v3 so v3 wins
+        files = sorted(cache_dir.glob("*.json"), key=lambda p: (1 if ".v3." in p.name else 0, p.name))
+        for fp in files:
+            try:
+                data = json.loads(fp.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("sheet"):
+                    out[str(data["sheet"])] = data
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def _normalize_floor_tag(raw: str) -> tuple[str, str]:
+    """Normalize a floor qualifier like 'LANTAI - LG' or 'LANTAI - 2' into (short_tag, display_label)."""
+    s = re.sub(r"\s+", " ", str(raw or "").strip()).upper()
+    if not s:
+        return "", ""
+    if re.search(r"\b(?:LG|L\.?G\.?|LOWER\s+GROUND|SEMI\s*BASEMENT)\b", s):
+        return "LG", "Lantai LG"
+    if re.search(r"\b(?:UG|U\.?G\.?|UPPER\s+GROUND)\b", s):
+        return "UG", "Lantai UG"
+    if re.search(r"\b(?:GF|G\.?F\.?|GROUND\s*FLOOR|DASAR)\b", s):
+        return "GF", "Ground Floor"
+    if re.search(r"\b(?:MEP|M)\b", s) and not re.search(r"\bMEZZ", s):
+        return "M", "Lantai M / MEP"
+    if re.search(r"\bMEZZ", s):
+        return "MEZZ", "Mezzanine"
+    if re.search(r"\b(?:ATAP|ROOF|DAK)\b", s):
+        return "R", "Roof"
+    m_b = re.search(r"\b(?:BASEMENT|B)\s*[-]?\s*(\d+)\b", s)
+    if m_b:
+        return f"B{int(m_b.group(1))}", f"Basement {int(m_b.group(1))}"
+    m_n = re.search(r"\b(?:LANTAI|LT\.?|LEVEL|LVL\.?|L)\s*[-]?\s*(\d{1,2})\b", s)
+    if m_n:
+        n = int(m_n.group(1))
+        return str(n), f"Lantai {n}"
+    m_d = re.fullmatch(r"(\d{1,2})", s)
+    if m_d:
+        n = int(m_d.group(1))
+        return str(n), f"Lantai {n}"
+    return "", ""
+
+
+def _parse_dims_mm(text: str) -> tuple[float, float] | None:
+    m = re.search(r"(\d{2,4})\s*[xX×]\s*(\d{2,4})", str(text or ""))
+    if not m:
+        return None
+    a, b = float(m.group(1)), float(m.group(2))
+    # Convert cm (e.g. 40x60) to mm if both are small
+    if a <= 90 and b <= 120:
+        a *= 10.0
+        b *= 10.0
+    return a, b
+
+
+def _clean_bar_cell(val: Any) -> str:
+    s = re.sub(r"\s+", " ", str(val or "").strip())
+    if not s or s in ("-", "—", "none", "None", "N/A"):
+        return ""
+    # Normalize "24 D 25" -> "24D25", "D13 - 100" -> "D13-100"
+    s = re.sub(r"(\d+)\s+(D|Ø|P|T|R|Y)\s*(\d+)", r"\1\2\3", s, flags=re.I)
+    s = re.sub(r"(D|Ø|P|T|R|Y|M)\s*(\d+)\s*[-@]\s*(\d+)", r"\1\2-\3", s, flags=re.I)
+    return s
+
+
+def _estimate_column_legs(main_bars: str) -> tuple[int, int]:
+    specs = parse_bar_spec(main_bars)
+    total = sum(int(s.get("count") or 0) for s in specs if s.get("kind") == "count")
+    if total >= 20:
+        return 5, 5
+    if total >= 12:
+        return 4, 4
+    if total >= 8:
+        return 3, 3
+    return 2, 2
+
+
+def _pick_heavier_bar_spec(a: str, b: str) -> str:
+    """Return the heavier bar spec between two zone columns (e.g. left vs right support)."""
+    if not a:
+        return b
+    if not b:
+        return a
+    def _score(s: str) -> float:
+        tot = 0.0
+        for sp in parse_bar_spec(s):
+            w = bar_unit_weight_kg_per_m(sp["dia_mm"])
+            if sp["kind"] == "count":
+                tot += sp["count"] * w
+            elif sp["kind"] == "spaced":
+                tot += (1000.0 / max(25.0, sp.get("spacing_mm") or 150.0)) * w
+        return tot
+    return a if _score(a) >= _score(b) else b
+
+
+def _parse_indexed_structural_tables(sheet_id: str, cache_entry: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """Deterministically parse structural column/beam/tie-beam/slab/footing tables from plan_index vision cache."""
+    if not isinstance(cache_entry, Mapping):
+        return []
+    tables = cache_entry.get("tables") or []
+    if not isinstance(tables, list) or not tables:
+        return []
+
+    extracted: list[dict[str, Any]] = []
+    for tbl in tables:
+        if not isinstance(tbl, Mapping):
+            continue
+        kind = str(tbl.get("kind") or "").lower()
+        title = str(tbl.get("title") or "").strip()
+        headers = [str(h or "").strip() for h in (tbl.get("headers") or [])]
+        rows = [r for r in (tbl.get("rows") or []) if isinstance(r, list)]
+        if not rows:
+            continue
+        hdr_blob = " ".join([title] + headers).upper()
+        if kind != "structural" and not _STRUCTURAL_HINT_RE.search(hdr_blob):
+            continue
+        bbox = tbl.get("bbox") if isinstance(tbl.get("bbox"), list) and len(tbl["bbox"]) == 4 else None
+
+        # ── Case A: Column schedule table (e.g. UKURAN KOLOM / TYPE KOLOM / BAWAH TENGAH ATAS) ──
+        if re.search(r"\b(?:KOLOM|COLUMN)\b", hdr_blob):
+            cur_col: dict[str, Any] | None = None
+
+            def _flush_col() -> None:
+                if cur_col and cur_col.get("code") and (cur_col.get("main_bars") or cur_col.get("stirrups_end")):
+                    lx, ly = _estimate_column_legs(cur_col.get("main_bars") or "")
+                    cur_col.setdefault("legs_x", lx)
+                    cur_col.setdefault("legs_y", ly)
+                    extracted.append(normalize_member(cur_col, len(extracted)))
+
+            for row in rows:
+                cells = [str(c or "").strip() for c in row]
+                c0 = cells[0] if cells else ""
+                c0_up = c0.upper()
+                vals = [_clean_bar_cell(c) for c in cells[1:]]
+                non_empty_vals = [v for v in vals if v]
+
+                # Sub-header row identifying a column type: "K1 550 X 550 LANTAI - LG" or "K2 350 x 350"
+                m_col = re.match(
+                    r"^(?:TYPE\s*(?:KOLOM|COLUMN)\s*[:=]?\s*)?([A-Z]{1,3}\d+[A-Z0-9\-]*)\b(.*)$",
+                    c0_up,
+                )
+                is_prop_row = bool(re.search(r"\b(?:TULANGAN|MAIN|LONGITUDINAL|SENGKANG|BEGEL|STIRRUP|TIES|SELIMUT|COVER|DIMENSI|UKURAN|MUTU|BETON)\b", c0_up))
+                if m_col and not is_prop_row and not non_empty_vals:
+                    _flush_col()
+                    base_code = m_col.group(1).strip().upper()
+                    rest = m_col.group(2) or ""
+                    dims = _parse_dims_mm(rest) or _parse_dims_mm(hdr_blob) or (400.0, 400.0)
+                    fl_tag, fl_lbl = _normalize_floor_tag(rest)
+                    full_code = f"{base_code}-{fl_tag}" if fl_tag else base_code
+                    disp_name = (
+                        f"Column {base_code} ({fl_lbl}, {int(dims[0])}x{int(dims[1])} mm)"
+                        if fl_lbl
+                        else f"Column {base_code} ({int(dims[0])}x{int(dims[1])} mm)"
+                    )
+                    cur_col = {
+                        "code": full_code,
+                        "plan_tag": base_code,
+                        "floor_tag": fl_tag,
+                        "type": "column",
+                        "name": disp_name,
+                        "width_mm": dims[0],
+                        "depth_mm": dims[1],
+                        "source_sheet": sheet_id,
+                        "source_bbox": bbox,
+                    }
+                    continue
+
+                if cur_col is None:
+                    continue
+
+                if re.search(r"\b(?:TULANGAN|MAIN|LONGITUDINAL)\b", c0_up) and non_empty_vals:
+                    best_main = non_empty_vals[0]
+                    for v in non_empty_vals[1:]:
+                        best_main = _pick_heavier_bar_spec(best_main, v)
+                    cur_col["main_bars"] = best_main
+                elif re.search(r"\b(?:SENGKANG|BEGEL|STIRRUP|TIES|LINKS)\b", c0_up) and non_empty_vals:
+                    # Columns: BAWAH (end), TENGAH (mid), ATAS (end)
+                    end_s = _pick_heavier_bar_spec(vals[0] if len(vals) > 0 else "", vals[2] if len(vals) > 2 else "")
+                    mid_s = vals[1] if len(vals) > 1 and vals[1] else end_s
+                    cur_col["stirrups_end"] = end_s or non_empty_vals[0]
+                    cur_col["stirrups_mid"] = mid_s or cur_col["stirrups_end"]
+                elif re.search(r"\b(?:SELIMUT|COVER)\b", c0_up) and non_empty_vals:
+                    m_cov = re.search(r"(\d+(?:\.\d+)?)", non_empty_vals[0])
+                    if m_cov:
+                        cur_col["cover_mm"] = float(m_cov.group(1))
+            _flush_col()
+            continue
+
+        # ── Case B: Beam / Tie-Beam schedule table (e.g. UKURAN BALOK 350 x 700, TYPE BALOK: BU1-1, BU2-1...) ──
+        if re.search(r"\b(?:BALOK|BEAM|SLOOF|TIE\s*BEAM|TUMPUAN|LAPANGAN)\b", hdr_blob):
+            dims = _parse_dims_mm(headers[0] if headers else "") or _parse_dims_mm(title)
+            codes: list[str] = []
+            # Check title for a code if not in a TYPE BALOK row
+            m_title_code = re.search(r"TYPE\s+BALOK\s*[:=]?\s*(.+)$", title, re.I)
+            if m_title_code:
+                codes = [c.strip().upper() for c in re.split(r"[,;/&]+", m_title_code.group(1)) if c.strip()]
+
+            # Identify support/mid column indices from headers
+            sup_cols: list[int] = []
+            mid_cols: list[int] = []
+            for h_idx, h_txt in enumerate(headers[1:], start=1):
+                hu = h_txt.upper()
+                if re.search(r"\b(?:TUMPUAN|SUP|END|KIRI|KANAN|LEFT|RIGHT)\b", hu):
+                    sup_cols.append(h_idx)
+                elif re.search(r"\b(?:LAPANGAN|MID|CENTER|TENGAH)\b", hu):
+                    mid_cols.append(h_idx)
+            if not sup_cols and len(headers) >= 4:
+                sup_cols = [1, 3]
+            if not mid_cols and len(headers) >= 3:
+                mid_cols = [2]
+
+            top_sup = top_mid = bot_sup = bot_mid = side_bars = stir_end = stir_mid = ""
+            cover_mm: float | None = None
+
+            for row in rows:
+                cells = [str(c or "").strip() for c in row]
+                c0 = cells[0] if cells else ""
+                c0_up = c0.upper()
+                if re.search(r"\bTYPE\s*(?:BALOK|BEAM|SLOOF|TIE\s*BEAM)\b", c0_up):
+                    raw_codes = re.sub(r"^.*?\bTYPE\s*(?:BALOK|BEAM|SLOOF|TIE\s*BEAM)\s*[:=]?\s*", "", c0_up)
+                    parsed_codes = [
+                        re.sub(r"[^A-Z0-9\-/]", "", tok).strip("-/")
+                        for tok in re.split(r"[,;&]+", raw_codes)
+                        if tok.strip()
+                    ]
+                    parsed_codes = [c for c in parsed_codes if c and any(ch.isdigit() for ch in c)]
+                    if parsed_codes:
+                        codes = parsed_codes
+                    if not dims:
+                        dims = _parse_dims_mm(c0)
+                    continue
+
+                def _col_best(idxs: list[int]) -> str:
+                    best = ""
+                    for ci in idxs:
+                        if ci < len(cells):
+                            best = _pick_heavier_bar_spec(best, _clean_bar_cell(cells[ci]))
+                    return best
+
+                any_val = next((_clean_bar_cell(c) for c in cells[1:] if _clean_bar_cell(c)), "")
+                if re.search(r"\b(?:ATAS|TOP)\b", c0_up):
+                    top_sup = _col_best(sup_cols) or any_val
+                    top_mid = _col_best(mid_cols) or top_sup
+                elif re.search(r"\b(?:BAWAH|BOT|BOTTOM)\b", c0_up):
+                    bot_sup = _col_best(sup_cols) or any_val
+                    bot_mid = _col_best(mid_cols) or bot_sup
+                elif re.search(r"\b(?:SENGKANG|BEGEL|STIRRUP|TIES)\b", c0_up):
+                    stir_end = _col_best(sup_cols) or any_val
+                    stir_mid = _col_best(mid_cols) or stir_end
+                elif re.search(r"\b(?:PINGGANG|SIDE|SKIN|WAIST|WEB)\b", c0_up):
+                    side_bars = _col_best(sup_cols + mid_cols) or any_val
+                elif re.search(r"\b(?:SELIMUT|COVER)\b", c0_up) and any_val:
+                    m_cov = re.search(r"(\d+(?:\.\d+)?)", any_val)
+                    if m_cov:
+                        cover_mm = float(m_cov.group(1))
+
+            b_mm, h_mm = dims or (300.0, 500.0)
+            for code in codes:
+                mtype = "tie_beam" if re.match(r"^(?:TB|SLF|SLOOF|GB)\d*", code) else "beam"
+                extracted.append(normalize_member({
+                    "code": code,
+                    "plan_tag": code,
+                    "type": mtype,
+                    "width_mm": b_mm,
+                    "depth_mm": h_mm,
+                    "cover_mm": cover_mm,
+                    "top_support": top_sup,
+                    "top_mid": top_mid,
+                    "bot_support": bot_sup,
+                    "bot_mid": bot_mid,
+                    "side_bars": side_bars,
+                    "stirrups_end": stir_end,
+                    "stirrups_mid": stir_mid,
+                    "source_sheet": sheet_id,
+                    "source_bbox": bbox,
+                }, len(extracted)))
+            continue
+
+    return extracted
+
+
+def _parse_graphical_detail_sheet_text(
+    project_id: str,
+    sheet_id: str,
+    cache_entry: Mapping[str, Any] | None,
+    existing_codes: set[str],
+) -> list[dict[str, Any]]:
+    """Deterministic fallback parser for graphical detail views (DETAIL PC2/PC3, DETAIL S1/S2/S3) when Vision is unavailable."""
+    import pdfdoc
+
+    views = (cache_entry.get("scale_views") or []) if isinstance(cache_entry, Mapping) else []
+    if not views:
+        return []
+    pdf_path, p_1based = _sheet_pdf_page(project_id, sheet_id)
+    if not pdf_path.is_file():
+        return []
+    try:
+        with pdfdoc.open_pdf(pdf_path) as doc:
+            if p_1based < 1 or p_1based > len(doc):
+                return []
+            pg = doc[p_1based - 1]
+            pw = max(1.0, float(pg.rect.width))
+            ph = max(1.0, float(pg.rect.height))
+        words = pdfdoc.page_words(pdf_path, page=p_1based) or []
+    except Exception:  # noqa: BLE001
+        return []
+
+    norm_words: list[tuple[float, float, str]] = []
+    for w in words:
+        if len(w) < 5:
+            continue
+        txt = str(w[4]).strip()
+        if not txt:
+            continue
+        cx = ((float(w[0]) + float(w[2])) * 0.5) / pw
+        cy = ((float(w[1]) + float(w[3])) * 0.5) / ph
+        norm_words.append((cx, cy, txt))
+
+    out: list[dict[str, Any]] = []
+    seen_local: set[str] = set()
+    for vw in views:
+        if not isinstance(vw, Mapping):
+            continue
+        vtitle = str(vw.get("title") or "").strip().upper()
+        bbox = vw.get("bbox")
+        if not isinstance(bbox, list) or len(bbox) != 4:
+            continue
+
+        # Match slab details ("DETAIL S1", "DETAIL S2", "DETAIL PL1") or pile cap/footing details ("DETAIL PC2", "DETAIL F1")
+        m_slab = re.search(r"\bDETAIL\s+(S\d+|PL\d+)\b", vtitle)
+        m_ftg = re.search(r"\bDETAIL\s+(PC\d+|FP\d+|FT\d+|F\d+)\b", vtitle)
+        if not m_slab and not m_ftg:
+            continue
+
+        code = (m_slab.group(1) if m_slab else m_ftg.group(1)).upper()
+        if code in existing_codes or code in seen_local:
+            continue
+
+        x0, y0, x1, y1 = [float(v) for v in bbox]
+        pad = 0.03
+        v_txt = " ".join(t for cx, cy, t in norm_words if (x0 - pad) <= cx <= (x1 + pad) and (y0 - pad) <= cy <= (y1 + pad))
+        v_up = v_txt.upper()
+
+        if m_slab:
+            # Extract slab thickness (e.g. t=120mm, t=12cm, 120, 130, 150)
+            thick_mm = 120.0
+            m_t = re.search(r"\b(?:T|H|TEBAL)\s*[:=]?\s*(\d{2,3})\s*(MM|CM)?\b", v_up)
+            if m_t:
+                tv = float(m_t.group(1))
+                unit = (m_t.group(2) or "").upper()
+                thick_mm = tv * 10.0 if (unit == "CM" or tv <= 40) else tv
+            # Extract rebar or wiremesh callout inside view
+            bar_matches = re.findall(r"(?:M\s*\d{1,2}(?:\s*[-@]\s*\d{2,3})?|[DØP]\s*\d{1,2}\s*[-@]\s*\d{2,3})", v_up)
+            bot_spec = _clean_bar_cell(bar_matches[0]) if bar_matches else "D10-150"
+            is_double = bool(re.search(r"\b(?:2\s*LAPIS|DOUBLE|T\s*[&/+]\s*B|TOP|ATAS)\b", v_up)) or len(bar_matches) >= 2
+            top_spec = _clean_bar_cell(bar_matches[1]) if len(bar_matches) >= 2 else (bot_spec if is_double else "")
+            seen_local.add(code)
+            out.append(normalize_member({
+                "code": code,
+                "plan_tag": code,
+                "type": "slab",
+                "thickness_mm": thick_mm,
+                "bot_x": bot_spec,
+                "bot_y": bot_spec,
+                "top_x": top_spec,
+                "top_y": top_spec,
+                "source_sheet": sheet_id,
+                "source_bbox": bbox,
+                "notes": "Extracted from graphical detail view text",
+            }, len(out)))
+        elif m_ftg:
+            # Extract pile cap / footing dimensions & mat bars
+            dims_3 = re.search(r"(\d{3,4})\s*[xX×]\s*(\d{3,4})\s*[xX×]\s*(\d{3,4})", v_up)
+            dims_2 = _parse_dims_mm(v_up)
+            if dims_3:
+                b_mm, l_mm, h_mm = float(dims_3.group(1)), float(dims_3.group(2)), float(dims_3.group(3))
+            elif dims_2:
+                b_mm, l_mm = dims_2
+                h_mm = 700.0
+            else:
+                # Look for standalone mm dimensions (e.g. 1200, 2400, 800) inside the view
+                nums = sorted({int(n) for n in re.findall(r"\b(\d{3,4})\b", v_up) if 400 <= int(n) <= 5000})
+                if len(nums) >= 3:
+                    h_mm, b_mm, l_mm = float(nums[0]), float(nums[-2]), float(nums[-1])
+                elif len(nums) == 2:
+                    h_mm, b_mm, l_mm = float(nums[0]), float(nums[1]), float(nums[1])
+                else:
+                    b_mm, l_mm, h_mm = 1500.0, 1500.0, 700.0
+            bar_matches = re.findall(r"[DØP]\s*\d{1,2}\s*[-@]\s*\d{2,3}", v_up)
+            bot_spec = _clean_bar_cell(bar_matches[0]) if bar_matches else "D16-150"
+            top_spec = _clean_bar_cell(bar_matches[1]) if len(bar_matches) >= 2 else bot_spec
+            seen_local.add(code)
+            out.append(normalize_member({
+                "code": code,
+                "plan_tag": code,
+                "type": "footing",
+                "width_mm": b_mm,
+                "length_mm": l_mm,
+                "depth_mm": h_mm,
+                "bot_x": bot_spec,
+                "bot_y": bot_spec,
+                "top_x": top_spec,
+                "top_y": top_spec,
+                "source_sheet": sheet_id,
+                "source_bbox": bbox,
+                "notes": "Extracted from graphical detail view text",
+            }, len(out)))
+    return out
+
+
+def _expand_vision_member_rows(rows: list[Any], sheet_id: str, start_idx: int) -> list[dict[str, Any]]:
+    """Normalize AI Vision rows, splitting comma-grouped beam codes and preserving multi-floor column variants."""
+    out: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, Mapping) or not (row.get("code") or row.get("tag")):
+            continue
+        raw_code = str(row.get("code") or row.get("tag") or "").strip()
+        # Split comma/slash-grouped codes like "BU1-1, BU2-1, BU3-1, BU4-1"
+        if "," in raw_code or ";" in raw_code:
+            parts = [p.strip().upper() for p in re.split(r"[,;]+", raw_code) if p.strip()]
+            for p in parts:
+                out.append(normalize_member({**row, "code": p, "plan_tag": p, "source_sheet": sheet_id}, start_idx + len(out)))
+            continue
+        # Handle floor-qualified column code like "K1 LANTAI LG" or "K1 (Lantai 2)"
+        fl_tag, fl_lbl = _normalize_floor_tag(f"{raw_code} {row.get('floor_tag') or ''} {row.get('name') or ''}")
+        base_m = re.match(r"^([A-Z]{1,3}\d+[A-Z0-9\-]*)", raw_code.upper())
+        if fl_tag and base_m and normalize_member_type(row.get("type"), raw_code, str(row.get("name") or "")) == "column":
+            base_code = base_m.group(1)
+            full_code = base_code if base_code.endswith(f"-{fl_tag}") else f"{base_code}-{fl_tag}"
+            plan_tag = re.sub(rf"-{re.escape(fl_tag)}$", "", full_code)
+            out.append(normalize_member({
+                **row,
+                "code": full_code,
+                "plan_tag": plan_tag or base_code,
+                "floor_tag": fl_tag,
+                "source_sheet": sheet_id,
+            }, start_idx + len(out)))
+            continue
+        out.append(normalize_member({**row, "source_sheet": sheet_id}, start_idx + len(out)))
+    return out
+
+
+def _title_from_cad_layout(layout: str) -> str:
+    """Synthesize a readable structural plan title from short CAD layout names (PC, TB, K.UG, B.2, P.1, etc.)."""
+    lay = re.sub(r"\s+", "", str(layout or "").strip().upper())
+    if not lay:
+        return ""
+    if lay == "PC":
+        return "DENAH PILE CAP"
+    if lay == "TB":
+        return "DENAH TIE BEAM"
+    if lay == "TP":
+        return "DENAH TITIK PONDASI"
+    if lay == "PD":
+        return "DENAH KOLOM PEDESTAL"
+    m = re.fullmatch(r"([KBP])\.([A-Z0-9]+)", lay)
+    if m:
+        kind_map = {"K": "DENAH KOLOM", "B": "DENAH BALOK", "P": "DENAH PELAT"}
+        fl_map = {"MZ": "MEZZANINE", "RT": "ATAP", "RF": "ATAP", "ROOF": "ATAP"}
+        fl = fl_map.get(m.group(2), m.group(2))
+        return f"{kind_map[m.group(1)]} LT. {fl}"
+    return ""
+
+
+def _collect_all_sheets(project_id: str, summary: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Return all active sheets from plan_index.summary, falling back to bim_levels._collect_project_sheets."""
+    raw_sheets = [
+        dict(s)
+        for s in (summary.get("sheets") or [])
+        if isinstance(s, Mapping) and not s.get("superseded_by")
+    ]
+    if raw_sheets:
+        for s in raw_sheets:
+            if not s.get("sheet_id") and s.get("key"):
+                s["sheet_id"] = str(s["key"])
+        return raw_sheets
+    try:
+        import bim_levels
+        collected = bim_levels._collect_project_sheets(project_id)
+        out: list[dict[str, Any]] = []
+        for sh in collected or []:
+            if not isinstance(sh, Mapping):
+                continue
+            sid = str(sh.get("sheet_id") or "")
+            if not sid:
+                continue
+            vis = sh.get("vision") if isinstance(sh.get("vision"), Mapping) else {}
+            cad = sh.get("cad_meta") if isinstance(sh.get("cad_meta"), Mapping) else {}
+            layout = str(cad.get("layout") or "").strip()
+            title = str(sh.get("title") or vis.get("sheet_title") or cad.get("sheet_title") or "").strip()
+            if not title and layout:
+                title = _title_from_cad_layout(layout)
+            out.append({
+                "sheet_id": sid,
+                "sheet_no": str(sh.get("sheet_no") or vis.get("sheet_no") or cad.get("sheet_no") or "").strip(),
+                "title": title,
+                "layout": layout,
+                "sheet_kind": str(sh.get("sheet_kind") or vis.get("sheet_kind") or "").strip().lower(),
+            })
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+_REBAR_TABLE_TITLE_RE = re.compile(
+    r"\b(?:UKURAN\s+(?:KOLOM|BALOK)|TYPE\s+(?:KOLOM|BALOK)|PENULANGAN|PEMBESIAN|TULANGAN|"
+    r"COLUMN\s+SCHEDULE|BEAM\s+SCHEDULE|REBAR\s+SCHEDULE|SLAB\s+SCHEDULE|FOOTING\s+SCHEDULE|PILE\s*CAP)\b",
+    re.I,
+)
+
+
+def _select_detail_schedule_sheets(
+    all_sheets: list[Mapping[str, Any]],
+    summary: Mapping[str, Any],
+    vision_cache: Mapping[str, dict[str, Any]],
+) -> list[str]:
+    """Select ONLY structural rebar schedule & detail sheets (never all 50+ plans/sections)."""
+    scored: list[tuple[int, str]] = []
+    seen: set[str] = set()
+
+    def _add(sid: str, prio: int) -> None:
+        if sid and sid not in seen:
+            seen.add(sid)
+            scored.append((prio, sid))
+
+    # 1. Highest priority: detail/schedule sheets that ALREADY have structural rebar tables in plan_index_vision_cache
+    for sid, vc in vision_cache.items():
+        v_title = str(vc.get("sheet_title") or "")
+        v_kind = str(vc.get("sheet_kind") or "").lower()
+        tbls = vc.get("tables") or []
+        has_rebar_tbl = any(
+            isinstance(t, Mapping)
+            and (
+                _REBAR_TABLE_TITLE_RE.search(str(t.get("title") or ""))
+                or (
+                    str(t.get("kind") or "").lower() == "structural"
+                    and v_kind in ("schedule", "detail")
+                    and not _PURE_PLAN_RE.search(v_title)
+                    and not _EXCLUDE_DETAIL_RE.search(v_title)
+                )
+            )
+            for t in tbls
+        )
+        if has_rebar_tbl:
+            _add(sid, 0)
+    for tbl in summary.get("schedules") or []:
+        if isinstance(tbl, Mapping) and tbl.get("sheet"):
+            if _REBAR_TABLE_TITLE_RE.search(str(tbl.get("title") or "")):
+                _add(str(tbl["sheet"]), 0)
+
+    # 2. Detail / schedule sheets whose title or views specifically describe RC member rebar details
+    for sh in all_sheets:
+        sid = str(sh.get("sheet_id") or "")
+        if not sid or sid in seen:
+            continue
+        vc = vision_cache.get(sid) or {}
+        title = str(sh.get("title") or vc.get("sheet_title") or "")
+        kind = str(vc.get("sheet_kind") or sh.get("sheet_kind") or "").lower()
+        if _EXCLUDE_DETAIL_RE.search(title) or _PURE_PLAN_RE.search(title):
+            continue
+        if _REBAR_SCHEDULE_DETAIL_RE.search(title):
+            _add(sid, 1)
+            continue
+        if kind in ("schedule", "detail") and _STRUCTURAL_HINT_RE.search(title):
+            _add(sid, 2)
+
+    # 3. Fallback if project has no recognized detail/schedule titles at all
+    if not scored:
+        for sh in all_sheets:
+            sid = str(sh.get("sheet_id") or "")
+            sno = str(sh.get("sheet_no") or "").strip().upper()
+            title = str(sh.get("title") or "")
+            if _EXCLUDE_DETAIL_RE.search(title) or _PURE_PLAN_RE.search(title):
+                continue
+            if sno.startswith(("S", "ST")) or _STRUCTURAL_HINT_RE.search(title):
+                _add(sid, 3)
+        if not scored:
+            for sh in all_sheets[:8]:
+                _add(str(sh.get("sheet_id") or ""), 4)
+
+    scored.sort(key=lambda x: x[0])
+    return [sid for _, sid in scored]
+
+
 def extract_rebar_details(
     project_id: str,
     sheet_ids: list[str] | None = None,
+    *,
+    auto_measure: bool | None = None,
 ) -> dict[str, Any]:
-    """Run AI Vision (+ lossless CAD grounding hints) on structural sheets and merge extracted rebar members."""
+    """Extract structural rebar members from indexed schedules + AI Vision (per-sheet isolated), then auto-measure plans."""
     import ai_features
     import local_plan_indexer
     import pdfdoc
     import plan_index
 
     summary = plan_index.summary(project_id, sheets=True) or {}
-    all_sheets = [s for s in (summary.get("sheets") or []) if isinstance(s, Mapping) and not s.get("superseded_by")]
+    all_sheets = _collect_all_sheets(project_id, summary)
+    vision_cache = _load_vision_cache_by_sheet(project_id)
 
-    targets: list[str] = []
     if sheet_ids:
         targets = [str(s).strip() for s in sheet_ids if str(s).strip()]
     else:
-        for sh in all_sheets:
-            sid = str(sh.get("sheet_id") or "")
-            sno = str(sh.get("sheet_no") or "").strip().upper()
-            title = str(sh.get("title") or "")
-            if sno.startswith(("S", "ST")) or _STRUCTURAL_HINT_RE.search(title):
-                targets.append(sid)
-        if not targets:
-            # Check structural schedules
-            for tbl in summary.get("schedules") or []:
-                if isinstance(tbl, Mapping) and tbl.get("sheet"):
-                    if "structural" in str(tbl.get("kind") or "").lower() or _STRUCTURAL_HINT_RE.search(str(tbl.get("title") or "")):
-                        targets.append(str(tbl["sheet"]))
-        if not targets:
-            targets = [str(sh.get("sheet_id") or "") for sh in all_sheets[:8] if sh.get("sheet_id")]
+        targets = _select_detail_schedule_sheets(all_sheets, summary, vision_cache)
 
     targets = list(dict.fromkeys(targets))
     extracted: list[dict[str, Any]] = []
     scanned_sheets: list[str] = []
+    indexed_table_sheets: list[str] = []
+    vision_sheets: list[str] = []
+    errors: list[dict[str, str]] = []
 
     for sid in targets:
+        vc = vision_cache.get(sid)
+        sheet_extracted: list[dict[str, Any]] = []
+
+        # Step A: Instant deterministic extraction from already-indexed structural tables
+        if vc:
+            tbl_members = _parse_indexed_structural_tables(sid, vc)
+            if tbl_members:
+                sheet_extracted.extend(tbl_members)
+                indexed_table_sheets.append(sid)
+
+        # Check if sheet still needs Vision (either no tabular members found, or has graphical DETAIL views like S1/PC2)
+        existing_local_codes = {m["code"] for m in sheet_extracted}
+        has_missing_graphical_detail = False
+        if vc and isinstance(vc.get("scale_views"), list):
+            for vw in vc["scale_views"]:
+                vt = str((vw or {}).get("title") or "").upper() if isinstance(vw, Mapping) else ""
+                m_det = re.search(r"\bDETAIL\s+(S\d+|PL\d+|PC\d+|FP\d+|FT\d+|F\d+)\b", vt)
+                if m_det and m_det.group(1) not in existing_local_codes:
+                    has_missing_graphical_detail = True
+                    break
+
+        needs_vision = (not sheet_extracted) or has_missing_graphical_detail
         pdf_path, p_1based = _sheet_pdf_page(project_id, sid)
-        if not pdf_path.is_file():
-            continue
-        with pdfdoc.open_pdf(pdf_path) as doc:
-            if p_1based < 1 or p_1based > len(doc):
-                continue
-            pg = doc[p_1based - 1]
-            long_edge = max(1.0, float(pg.rect.width), float(pg.rect.height))
-            render_scale = min(2.0, max(0.8, 1800.0 / long_edge))
-        png = pdfdoc.render_png(pdf_path, page=p_1based, scale=render_scale)
-        cad_hints = local_plan_indexer._load_cad_grounding_hints(pdf_path, p_1based)
-        ans = ai_features.vision_json(
-            "rebar_detail",
-            png,
-            "image/png",
-            _REBAR_EXTRACT_PROMPT + cad_hints,
-            max_tokens=6144,
-        )
-        scanned_sheets.append(sid)
-        rows = ans.get("members") if isinstance(ans, dict) else (ans if isinstance(ans, list) else [])
-        for row in rows or []:
-            if isinstance(row, Mapping) and (row.get("code") or row.get("tag")):
-                nm = normalize_member({**row, "source_sheet": sid}, len(extracted))
-                extracted.append(nm)
+
+        if needs_vision and pdf_path.is_file():
+            try:
+                with pdfdoc.open_pdf(pdf_path) as doc:
+                    if 1 <= p_1based <= len(doc):
+                        pg = doc[p_1based - 1]
+                        long_edge = max(1.0, float(pg.rect.width), float(pg.rect.height))
+                        render_scale = min(2.0, max(0.8, 1800.0 / long_edge))
+                        png = pdfdoc.render_png(pdf_path, page=p_1based, scale=render_scale)
+                        cad_hints = local_plan_indexer._load_cad_grounding_hints(pdf_path, p_1based)
+                        ans = ai_features.vision_json(
+                            "rebar_detail",
+                            png,
+                            "image/png",
+                            _REBAR_EXTRACT_PROMPT + cad_hints,
+                            max_tokens=6144,
+                        )
+                        vision_sheets.append(sid)
+                        rows = ans.get("members") if isinstance(ans, dict) else (ans if isinstance(ans, list) else [])
+                        vis_members = _expand_vision_member_rows(rows, sid, len(extracted) + len(sheet_extracted))
+                        # Merge Vision members without clobbering richer indexed-table members
+                        seen_sh = {m["code"] for m in sheet_extracted}
+                        for vm in vis_members:
+                            if vm["code"] not in seen_sh:
+                                sheet_extracted.append(vm)
+                                seen_sh.add(vm["code"])
+            except Exception as exc:  # noqa: BLE001 - isolate per-sheet Vision errors
+                log.warning("rebar_details: vision extraction failed on %s: %s", sid, exc)
+                errors.append({"sheet_id": sid, "error": str(exc)})
+
+        # Step C: Deterministic graphical detail fallback (e.g. DETAIL PC2/PC3, DETAIL S1/S2/S3) if still missing
+        if vc:
+            seen_sh = {m["code"] for m in sheet_extracted}
+            fallback_det = _parse_graphical_detail_sheet_text(project_id, sid, vc, seen_sh)
+            if fallback_det:
+                sheet_extracted.extend(fallback_det)
+
+        if sheet_extracted or sid in vision_sheets or pdf_path.is_file():
+            scanned_sheets.append(sid)
+        extracted.extend(sheet_extracted)
 
     with project_write_lock(project_id):
         cur = load_raw(project_id)
@@ -1045,7 +1850,7 @@ def extract_rebar_details(
                 by_code[code] = item
                 added += 1
             elif not old.get("manual_edit"):
-                # Preserve user links, overrides & AI counts across re-scans
+                # Preserve user links, overrides & measurements across re-scans
                 merged = {
                     **item,
                     "id": old["id"],
@@ -1053,25 +1858,251 @@ def extract_rebar_details(
                     "quantity_override": old.get("quantity_override"),
                     "ai_count": old.get("ai_count"),
                     "area_counts": old.get("area_counts") or {},
+                    "measured_count": old.get("measured_count") or 0,
+                    "measured_length_m": old.get("measured_length_m") or 0.0,
+                    "measured_area_m2": old.get("measured_area_m2") or 0.0,
+                    "measured_span_count": old.get("measured_span_count") or 0,
+                    "measured_avg_span_m": old.get("measured_avg_span_m") or 0.0,
+                    "measurement_method": old.get("measurement_method") or "",
+                    "plan_lengths_m": old.get("plan_lengths_m") or {},
+                    "plan_areas_m2": old.get("plan_areas_m2") or {},
+                    "floor_breakdown": old.get("floor_breakdown") or [],
                 }
                 by_code[code] = merged
                 updated += 1
         save_raw(project_id, cur["settings"], list(by_code.values()))
 
-    resolved = resolve_project_rebar(project_id)
+    should_measure = (sheet_ids is None) if auto_measure is None else bool(auto_measure)
+    measure_meta: dict[str, Any] = {}
+    if should_measure and (added > 0 or updated > 0 or extracted):
+        try:
+            measured_res = auto_count_plan_tags(project_id)
+            measure_meta = measured_res.get("measurement") or {}
+            resolved = {k: v for k, v in measured_res.items() if k != "measurement"}
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rebar_details: auto-measure after extract failed: %s", exc, exc_info=True)
+            resolved = resolve_project_rebar(project_id)
+    else:
+        resolved = resolve_project_rebar(project_id)
+
     return {
         **resolved,
         "scan": {
             "sheets_scanned": scanned_sheets,
+            "indexed_table_sheets": indexed_table_sheets,
+            "vision_sheets": vision_sheets,
             "extracted_count": len(extracted),
             "added": added,
             "updated": updated,
+            "auto_measured": should_measure,
+            "errors": errors,
+            **({"measurement": measure_meta} if measure_meta else {}),
         },
     }
 
 
+# ── Automatic Geometric Plan Measurement (Counts, Meters, m², Floor Heights) ─
+
+_PLAN_COL_RE = re.compile(r"\b(?:KOLOM|COLUMN)\b", re.I)
+_PLAN_BEAM_RE = re.compile(r"\b(?:BALOK|PEMBALOKAN|BEAM|FRAMING)\b", re.I)
+_PLAN_TIE_BEAM_RE = re.compile(r"\b(?:TIE\s*BEAM|SLOOF|GROUND\s*BEAM|PONDASI|FOUNDATION)\b", re.I)
+_PLAN_FOOTING_RE = re.compile(r"\b(?:PILE\s*CAP|PONDASI|FOOTING|FOOTPLAT|FOUNDATION)\b", re.I)
+_PLAN_SLAB_RE = re.compile(r"\b(?:PELAT|PLAT|SLAB)\b", re.I)
+_PLAN_SKIP_RE = re.compile(
+    r"\b(?:DETAIL|SCHEDULE|DAFTAR|TABEL|POTONGAN|SECTION|TAMPAK|ELEVATION|"
+    r"TANGGA|STAIR|COVER|CATATAN|NOTES|SITE\s+PLAN|KANOPI|CANOPY)\b",
+    re.I,
+)
+
+
+def _sheet_matches_member_type(mtype: str, title: str, has_dedicated: Mapping[str, bool]) -> bool:
+    t = str(title or "")
+    if mtype == "column":
+        return bool(_PLAN_COL_RE.search(t)) if has_dedicated.get("column") else True
+    if mtype == "tie_beam":
+        return bool(_PLAN_TIE_BEAM_RE.search(t)) if has_dedicated.get("tie_beam") else True
+    if mtype == "beam":
+        if has_dedicated.get("beam"):
+            return bool(_PLAN_BEAM_RE.search(t)) and not (bool(_PLAN_TIE_BEAM_RE.search(t)) and not re.search(r"\bBALOK\b", t, re.I))
+        return True
+    if mtype == "footing":
+        return bool(_PLAN_FOOTING_RE.search(t)) if has_dedicated.get("footing") else True
+    if mtype == "slab":
+        return bool(_PLAN_SLAB_RE.search(t)) if has_dedicated.get("slab") else True
+    return True
+
+
+def _floor_tag_matches(floor_tag: str, sheet_title: str, floor_name: str, *, has_lg_plan: bool = True) -> bool:
+    if not floor_tag:
+        return True
+    ft = floor_tag.strip().upper()
+    s_tag, _ = _normalize_floor_tag(sheet_title)
+    f_tag, _ = _normalize_floor_tag(floor_name)
+    cand_tags = {t for t in (s_tag, f_tag) if t}
+    if ft in cand_tags:
+        return True
+    if ft == "LG" and not has_lg_plan and "UG" in cand_tags:
+        return True
+    if ft == "1" and ("GF" in cand_tags or (has_lg_plan and "UG" in cand_tags)):
+        return True
+    if ft == "GF" and "1" in cand_tags:
+        return True
+    if ft in ("M", "MEP") and ("M" in cand_tags or "MEP" in cand_tags or "MEZZ" in cand_tags):
+        return True
+    return False
+
+
+def _effective_sheet_upp(
+    ann_sheet: Mapping[str, Any] | None,
+    scale_read: Mapping[str, Any] | None,
+) -> float | None:
+    """Return effective feet-per-px for a sheet, correcting any 25.4x auto_cad INSUNITS=in bug."""
+    ann_upp = float(ann_sheet.get("units_per_px") or 0.0) if isinstance(ann_sheet, Mapping) else 0.0
+    sr_upp = float(scale_read.get("units_per_px") or 0.0) if isinstance(scale_read, Mapping) else 0.0
+    if sr_upp <= 0 and isinstance(scale_read, Mapping) and scale_read.get("scale"):
+        try:
+            import scale_labels
+            sr_upp = float(scale_labels.label_upp(str(scale_read["scale"])) or 0.0)
+        except Exception:  # noqa: BLE001
+            sr_upp = 0.0
+    if ann_upp > 0:
+        origin = ann_sheet.get("scale_origin") if isinstance(ann_sheet, Mapping) and isinstance(ann_sheet.get("scale_origin"), Mapping) else {}
+        via = str(origin.get("via") or "")
+        where = str((origin.get("auto_read") or {}).get("where") or "") if isinstance(origin.get("auto_read"), Mapping) else ""
+        if via in ("auto_cad", "auto_cad_vision") and sr_upp > 0:
+            ratio = ann_upp / sr_upp
+            if abs(ratio - 25.4) / 25.4 <= 0.06:
+                return ann_upp / 25.4
+        if ann_upp > 1.0 and (via in ("auto_cad", "auto_cad_vision") or "(in)" in where.lower()):
+            corrected = ann_upp / 25.4
+            if 0.01 <= corrected <= 0.35:
+                return corrected
+        return ann_upp
+    return sr_upp if sr_upp > 0 else None
+
+
+def _extract_border_grids_from_tokens(
+    norm_tokens: list[tuple[float, float, float, float, str]],
+) -> tuple[list[float], list[float]]:
+    """Detect aligned single-letter vertical grid bubbles (A..N) and numeric horizontal grid bubbles (1..12) from page words."""
+    letter_pts = [(cx, cy) for cx, cy, _w, _h, txt in norm_tokens if re.fullmatch(r"[A-N]", txt)]
+    num_pts = [(cx, cy) for cx, cy, _w, _h, txt in norm_tokens if re.fullmatch(r"[1-9]|1[0-2]", txt)]
+
+    def _best_row_cluster(pts: list[tuple[float, float]], axis: int) -> list[float]:
+        # axis=0 -> cluster by y (pts[i][1]), return sorted x's; axis=1 -> cluster by x (pts[i][0]), return sorted y's
+        if len(pts) < 3:
+            return []
+        best: list[float] = []
+        for _i, p in enumerate(pts):
+            ref = p[1] if axis == 0 else p[0]
+            grp = [q[0] if axis == 0 else q[1] for q in pts if abs((q[1] if axis == 0 else q[0]) - ref) <= 0.015]
+            uniq = sorted(set(round(v, 3) for v in grp))
+            # Merge points within 0.02 along the grid axis
+            merged: list[float] = []
+            for v in uniq:
+                if not merged or v - merged[-1] >= 0.025:
+                    merged.append(v)
+            if len(merged) > len(best):
+                best = merged
+        return best if len(best) >= 3 else []
+
+    return _best_row_cluster(letter_pts, 0), _best_row_cluster(num_pts, 1)
+
+
+def _measure_beam_span_on_grids(
+    cx: float,
+    cy: float,
+    w_norm: float,
+    h_norm: float,
+    v_grids: list[float],
+    h_grids: list[float],
+    m_per_nx: float,
+    m_per_ny: float,
+) -> tuple[float, tuple[Any, ...]] | None:
+    """Snap a beam tag (cx, cy) to its structural grid bay segment and return (span_m, dedup_key)."""
+    if len(v_grids) < 2 and len(h_grids) < 2:
+        return None
+
+    def _enclosing(vals: list[float], pos: float) -> tuple[int, float, float] | None:
+        for i in range(len(vals) - 1):
+            if vals[i] - 0.015 <= pos <= vals[i + 1] + 0.015:
+                return i, vals[i], vals[i + 1]
+        return None
+
+    # Distance to nearest horizontal grid line (beam runs horizontally between v_grids)
+    # vs nearest vertical grid line (beam runs vertically between h_grids)
+    best_h_dist = min((abs(cy - y) for y in h_grids), default=9.0)
+    best_h_idx = min(range(len(h_grids)), key=lambda i: abs(cy - h_grids[i])) if h_grids else -1
+    best_v_dist = min((abs(cx - x) for x in v_grids), default=9.0)
+    best_v_idx = min(range(len(v_grids)), key=lambda i: abs(cx - v_grids[i])) if v_grids else -1
+
+    enc_x = _enclosing(v_grids, cx)
+    enc_y = _enclosing(h_grids, cy)
+    on_grid_tol = 0.028
+
+    # Primary beam sitting along a horizontal grid line
+    if enc_x is not None and best_h_dist <= on_grid_tol and best_h_dist <= best_v_dist:
+        span_m = (enc_x[2] - enc_x[1]) * m_per_nx
+        if 0.6 <= span_m <= 22.0:
+            return span_m, ("H", best_h_idx, enc_x[0])
+    # Primary beam sitting along a vertical grid line
+    if enc_y is not None and best_v_dist <= on_grid_tol and best_v_dist < best_h_dist:
+        span_m = (enc_y[2] - enc_y[1]) * m_per_ny
+        if 0.6 <= span_m <= 22.0:
+            return span_m, ("V", best_v_idx, enc_y[0])
+
+    # Interior / secondary beam inside a grid bay: use text bbox orientation (vertical text -> vertical span)
+    if enc_x is not None and enc_y is not None:
+        span_x = (enc_x[2] - enc_x[1]) * m_per_nx
+        span_y = (enc_y[2] - enc_y[1]) * m_per_ny
+        is_vertical_text = h_norm > w_norm * 1.15
+        if is_vertical_text and 0.6 <= span_y <= 22.0:
+            return span_y, ("IV", enc_x[0], enc_y[0], round(cx, 2))
+        if not is_vertical_text and 0.6 <= span_x <= 22.0:
+            return span_x, ("IH", enc_x[0], enc_y[0], round(cy, 2))
+        if 0.6 <= span_x <= 22.0:
+            return span_x, ("IH", enc_x[0], enc_y[0], round(cy, 2))
+        if 0.6 <= span_y <= 22.0:
+            return span_y, ("IV", enc_x[0], enc_y[0], round(cx, 2))
+
+    # Fallback to whichever enclosing interval exists
+    if enc_x is not None:
+        span_m = (enc_x[2] - enc_x[1]) * m_per_nx
+        if 0.6 <= span_m <= 22.0:
+            return span_m, ("FX", enc_x[0], round(cy, 2))
+    if enc_y is not None:
+        span_m = (enc_y[2] - enc_y[1]) * m_per_ny
+        if 0.6 <= span_m <= 22.0:
+            return span_m, ("FY", enc_y[0], round(cx, 2))
+    return None
+
+
+def _measure_slab_bay_on_grids(
+    cx: float,
+    cy: float,
+    v_grids: list[float],
+    h_grids: list[float],
+    m_per_nx: float,
+    m_per_ny: float,
+) -> tuple[float, tuple[int, int]] | None:
+    """Find the structural grid bay enclosing slab tag (cx, cy) and return (area_m2, (ix, iy))."""
+    if len(v_grids) < 2 or len(h_grids) < 2:
+        return None
+    ix = next((i for i in range(len(v_grids) - 1) if v_grids[i] - 0.005 <= cx <= v_grids[i + 1] + 0.005), None)
+    iy = next((j for j in range(len(h_grids) - 1) if h_grids[j] - 0.005 <= cy <= h_grids[j + 1] + 0.005), None)
+    if ix is None or iy is None:
+        return None
+    w_m = (v_grids[ix + 1] - v_grids[ix]) * m_per_nx
+    h_m = (h_grids[iy + 1] - h_grids[iy]) * m_per_ny
+    area_m2 = w_m * h_m
+    if 1.0 <= area_m2 <= 300.0:
+        return area_m2, (ix, iy)
+    return None
+
+
 def auto_count_plan_tags(project_id: str, sheet_ids: list[str] | None = None) -> dict[str, Any]:
-    """Count occurrences of existing rebar codes (K1, PC1, B1, ...) on structural framing/foundation plans."""
+    """Automatically count columns/footings and measure beam meters & slab m² on structural plans using BIM levels & grids."""
+    import bim_levels
     import boq_export
     import main as _main
     import pdfdoc
@@ -1079,64 +2110,416 @@ def auto_count_plan_tags(project_id: str, sheet_ids: list[str] | None = None) ->
 
     with project_write_lock(project_id):
         cur = load_raw(project_id)
-    members = list(cur["members"])
+    members = [dict(m) for m in cur["members"]]
     if not members:
         return resolve_project_rebar(project_id)
+
+    # Ensure clean BIM levels & grid alignments exist (refresh if missing or old noisy levels)
+    with project_write_lock(project_id):
+        bim_doc = bim_levels._read_bim_unlocked(project_id)
+    levels = list(bim_doc.get("levels") or [])
+    alignments = dict(bim_doc.get("sheet_alignments") or {})
+    if not levels or len(levels) > 14 or (
+        len(levels) >= 4
+        and sorted(float(lv.get("height_m") or 3.5) for lv in levels)[len(levels) // 2] < 1.8
+    ):
+        try:
+            lv_res = bim_levels.extract_project_levels(project_id, force=False)
+            levels = list(lv_res.get("levels") or levels)
+            with project_write_lock(project_id):
+                bim_doc = bim_levels._read_bim_unlocked(project_id)
+            alignments = dict(bim_doc.get("sheet_alignments") or alignments)
+        except Exception:  # noqa: BLE001
+            pass
+    if not alignments:
+        try:
+            al_res = bim_levels.align_project_sheets(project_id)
+            alignments = dict(al_res.get("sheet_alignments") or alignments)
+        except Exception:  # noqa: BLE001
+            pass
+
+    height_by_floor_lower: dict[str, float] = {}
+    for lv in levels:
+        nm = str(lv.get("name") or "").strip().lower()
+        hm = float(lv.get("height_m") or 0.0)
+        if nm and 1.5 <= hm <= 12.0:
+            height_by_floor_lower[nm] = hm
 
     with project_write_lock(project_id), _main._ANN_LOCK:
         ann = _main._read_annotations(project_id)
     s_levels = ann.get("sheet_levels") if isinstance(ann.get("sheet_levels"), dict) else {}
+    ann_sheets_by_id = {
+        str(s.get("sheet_id")): s
+        for s in (ann.get("sheets") or [])
+        if isinstance(s, Mapping) and s.get("sheet_id")
+    }
+
+    scale_reads_map: dict[str, dict[str, Any]] = {}
+    sr_path = store.PROJECTS_DIR / project_id / "index" / "scale_reads.json"
+    if sr_path.is_file():
+        try:
+            sr_data = json.loads(sr_path.read_text(encoding="utf-8"))
+            if isinstance(sr_data, dict):
+                scale_reads_map = {str(k): v for k, v in sr_data.items() if isinstance(v, dict)}
+        except (OSError, ValueError):
+            pass
 
     summary = plan_index.summary(project_id, sheets=True) or {}
-    all_sheets = [s for s in (summary.get("sheets") or []) if isinstance(s, Mapping) and not s.get("superseded_by")]
+    all_sheets = _collect_all_sheets(project_id, summary)
     if sheet_ids:
         wanted = set(str(s) for s in sheet_ids)
         targets = [s for s in all_sheets if s.get("sheet_id") in wanted]
     else:
         targets = [
             s for s in all_sheets
-            if re.search(r"\b(?:PLAN|DENAH|LAYOUT|PONDASI|FOUNDATION|FRAMING|KOLOM|BALOK|SLAB)\b", str(s.get("title") or ""), re.I)
-            and not re.search(r"\b(?:DETAIL|SCHEDULE|DAFTAR)\b", str(s.get("title") or ""), re.I)
+            if re.search(r"\b(?:PLAN|DENAH|LAYOUT|PONDASI|FOUNDATION|FRAMING|KOLOM|BALOK|SLAB|PELAT|TIE\s*BEAM|SLOOF)\b", str(s.get("title") or ""), re.I)
+            and not _PLAN_SKIP_RE.search(str(s.get("title") or ""))
         ] or all_sheets
 
-    code_patterns = {
-        m["code"]: re.compile(r"(?<![A-Za-z0-9])" + re.escape(m["code"]) + r"(?![A-Za-z0-9])", re.I)
+    has_dedicated = {
+        "column": any(_PLAN_COL_RE.search(str(s.get("title") or "")) for s in targets),
+        "beam": any(_PLAN_BEAM_RE.search(str(s.get("title") or "")) for s in targets),
+        "tie_beam": any(_PLAN_TIE_BEAM_RE.search(str(s.get("title") or "")) for s in targets),
+        "footing": any(_PLAN_FOOTING_RE.search(str(s.get("title") or "")) for s in targets),
+        "slab": any(_PLAN_SLAB_RE.search(str(s.get("title") or "")) for s in targets),
+    }
+
+    # Pre-check which plan_tags have floor-specific variants (e.g. K1-LG, K1-1, K1-2, K1-M)
+    floor_variants_by_tag: dict[str, set[str]] = {}
+    for m in members:
+        pt = str(m.get("plan_tag") or m["code"]).upper()
+        ft = str(m.get("floor_tag") or "").upper()
+        if ft:
+            floor_variants_by_tag.setdefault(pt, set()).add(ft)
+
+    tag_patterns = {
+        m["code"]: re.compile(r"(?<![A-Za-z0-9\-])" + re.escape(str(m.get("plan_tag") or m["code"])) + r"(?![A-Za-z0-9\-])", re.I)
         for m in members
     }
-    counts_by_code: dict[str, dict[str, float]] = {m["code"]: {} for m in members}
+
+    # Per-member accumulators
+    acc_counts: dict[str, dict[str, float]] = {m["code"]: {} for m in members}
+    acc_lengths: dict[str, dict[str, float]] = {m["code"]: {} for m in members}
+    acc_areas: dict[str, dict[str, float]] = {m["code"]: {} for m in members}
+    acc_spans: dict[str, int] = {m["code"]: 0 for m in members}
+    acc_breakdown: dict[str, list[dict[str, Any]]] = {m["code"]: [] for m in members}
+    acc_method: dict[str, str] = {m["code"]: "" for m in members}
+
+    beam_default_span = float(cur["settings"].get("beam_default_span_m") or 5.0)
+    plan_sheets_measured = 0
+    vision_cache = _load_vision_cache_by_sheet(project_id)
+
+    # Check if any column plan sheet explicitly targets LG (otherwise K1-LG maps to K.UG)
+    has_lg_plan = any(
+        _PLAN_COL_RE.search(str(s.get("title") or ""))
+        and _normalize_floor_tag(str(s.get("title") or ""))[0] == "LG"
+        for s in targets
+    )
+
+    # Build a shared template grid from vision-indexed plan sheets for unindexed sibling plans
+    template_v_grids: list[float] = []
+    template_h_grids: list[float] = []
+    for _vsid, vc in vision_cache.items():
+        if str(vc.get("sheet_kind") or "").lower() != "plan":
+            continue
+        gb = vc.get("grid_bubbles") or []
+        vs = sorted(set(
+            round((float(g["pos_norm"]) / 100.0 if float(g["pos_norm"]) > 1.0 else float(g["pos_norm"])), 4)
+            for g in gb
+            if isinstance(g, Mapping) and str(g.get("axis") or "").lower() == "v" and g.get("pos_norm") is not None
+        ))
+        hs = sorted(set(
+            round((float(g["pos_norm"]) / 100.0 if float(g["pos_norm"]) > 1.0 else float(g["pos_norm"])), 4)
+            for g in gb
+            if isinstance(g, Mapping) and str(g.get("axis") or "").lower() == "h" and g.get("pos_norm") is not None
+        ))
+        if len(vs) > len(template_v_grids):
+            template_v_grids = [x for x in vs if 0.01 <= x <= 0.95]
+        if len(hs) > len(template_h_grids):
+            template_h_grids = [y for y in hs if 0.01 <= y <= 0.95]
 
     for sh in targets:
         sid = str(sh.get("sheet_id") or "")
+        sno = str(sh.get("sheet_no") or "").strip()
         stitle = str(sh.get("title") or "")
-        area_name = (
-            boq_export.normalize_area_name(str(s_levels.get(sid) or ""))
-            or boq_export.extract_floor_from_title(stitle)
-            or "General / Unassigned"
+        al = alignments.get(sid) if isinstance(alignments.get(sid), Mapping) else {}
+
+        # Resolve floor name & real story height
+        al_floor = str(al.get("floor_name") or "").strip()
+        title_floor = bim_levels.canonical_floor_name(stitle) or boq_export.extract_floor_from_title(stitle)
+        ann_floor = boq_export.normalize_area_name(str(s_levels.get(sid) or ""))
+        floor_name = title_floor or al_floor or ann_floor or "General / Unassigned"
+        story_height_m = (
+            height_by_floor_lower.get(floor_name.lower())
+            or height_by_floor_lower.get(al_floor.lower())
+            or None
         )
+
         pdf_path, p_1based = _sheet_pdf_page(project_id, sid)
         if not pdf_path.is_file():
             continue
-        words = []
         try:
+            with pdfdoc.open_pdf(pdf_path) as doc:
+                if p_1based < 1 or p_1based > len(doc):
+                    continue
+                pg = doc[p_1based - 1]
+                pw = max(1.0, float(pg.rect.width))
+                ph = max(1.0, float(pg.rect.height))
             words = pdfdoc.page_words(pdf_path, page=p_1based) or []
         except Exception:  # noqa: BLE001
-            words = []
-        joined = " ".join(str(w[4]) for w in words if len(w) >= 5 and str(w[4]).strip())
-        if joined:
-            for code, rx in code_patterns.items():
-                hits = len(rx.findall(joined))
-                if hits > 0:
-                    counts_by_code[code][area_name] = counts_by_code[code].get(area_name, 0.0) + float(hits)
+            continue
+        if not words:
+            continue
+        plan_sheets_measured += 1
 
+        # Sheet calibration -> meters per normalized page unit
+        upp = _effective_sheet_upp(ann_sheets_by_id.get(sid), scale_reads_map.get(sid))
+        m_per_nx = (upp * 0.3048 * pw * 2.0) if (upp and upp > 0) else 0.0
+        m_per_ny = (upp * 0.3048 * ph * 2.0) if (upp and upp > 0) else 0.0
+
+        # Extract normalized words first (needed for border grid detection too)
+        raw_tokens: list[tuple[float, float, float, float, str]] = []
+        for w in words:
+            if len(w) < 5:
+                continue
+            txt = str(w[4]).strip()
+            if not txt:
+                continue
+            x0, y0, x1, y1 = float(w[0]) / pw, float(w[1]) / ph, float(w[2]) / pw, float(w[3]) / ph
+            cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+            raw_tokens.append((cx, cy, abs(x1 - x0), abs(y1 - y0), txt))
+
+        # Extract sorted structural grid coordinates (normalized 0..1):
+        # 1) sheet_alignment.grids  2) vision_cache.grid_bubbles  3) page border bubble words  4) shared template grids
+        v_grids: list[float] = []
+        h_grids: list[float] = []
+        al_grids = al.get("grids") if isinstance(al.get("grids"), Mapping) else {}
+        for g in (al_grids.get("v") or al_grids.get("vertical") or []):
+            pos = float(g.get("pos_norm")) if isinstance(g, Mapping) and g.get("pos_norm") is not None else (float(g) if isinstance(g, (int, float)) else None)
+            if pos is not None and 0.01 <= pos <= 0.95:
+                v_grids.append(pos)
+        for g in (al_grids.get("h") or al_grids.get("horizontal") or []):
+            pos = float(g.get("pos_norm")) if isinstance(g, Mapping) and g.get("pos_norm") is not None else (float(g) if isinstance(g, (int, float)) else None)
+            if pos is not None and 0.01 <= pos <= 0.95:
+                h_grids.append(pos)
+        if len(v_grids) < 2 or len(h_grids) < 2:
+            vc_sh = vision_cache.get(sid) or {}
+            for g in (vc_sh.get("grid_bubbles") or []):
+                if not isinstance(g, Mapping) or g.get("pos_norm") is None:
+                    continue
+                pos = float(g["pos_norm"])
+                if pos > 1.0:
+                    pos /= 100.0
+                if not (0.01 <= pos <= 0.95):
+                    continue
+                ax = str(g.get("axis") or "").lower()
+                if ax == "v" and len(v_grids) < 20:
+                    v_grids.append(pos)
+                elif ax == "h" and len(h_grids) < 20:
+                    h_grids.append(pos)
+        if len(v_grids) < 2 or len(h_grids) < 2:
+            bv, bh = _extract_border_grids_from_tokens(raw_tokens)
+            if len(v_grids) < 2 and len(bv) >= 2:
+                v_grids = bv
+            if len(h_grids) < 2 and len(bh) >= 2:
+                h_grids = bh
+        if len(v_grids) < 2 and len(template_v_grids) >= 2:
+            v_grids = list(template_v_grids)
+        if len(h_grids) < 2 and len(template_h_grids) >= 2:
+            h_grids = list(template_h_grids)
+        v_grids = sorted(set(round(x, 4) for x in v_grids))
+        h_grids = sorted(set(round(y, 4) for y in h_grids))
+        has_calibrated_grids = bool(m_per_nx > 0 and m_per_ny > 0 and (len(v_grids) >= 2 or len(h_grids) >= 2))
+
+        # Median grid bay length & area as clean fallbacks for edge tags
+        bay_xs = [(v_grids[i + 1] - v_grids[i]) * m_per_nx for i in range(len(v_grids) - 1) if 0.6 <= (v_grids[i + 1] - v_grids[i]) * m_per_nx <= 22.0]
+        bay_ys = [(h_grids[i + 1] - h_grids[i]) * m_per_ny for i in range(len(h_grids) - 1) if 0.6 <= (h_grids[i + 1] - h_grids[i]) * m_per_ny <= 22.0]
+        all_bays = sorted(bay_xs + bay_ys)
+        med_bay_m = all_bays[len(all_bays) // 2] if all_bays else beam_default_span
+        med_area_m2 = (bay_xs[len(bay_xs) // 2] * bay_ys[len(bay_ys) // 2]) if (bay_xs and bay_ys) else 25.0
+
+        # Filter words outside title block (right margin x > 0.85 on wide landscape sheets with grids)
+        x_max_plan = 0.85 if has_calibrated_grids else 1.0
+        norm_tokens = [tok for tok in raw_tokens if tok[0] <= x_max_plan]
+
+        for m in members:
+            code = m["code"]
+            mtype = m["type"]
+            if not _sheet_matches_member_type(mtype, stitle, has_dedicated):
+                continue
+            ft = str(m.get("floor_tag") or "").upper()
+            pt = str(m.get("plan_tag") or code).upper()
+            if ft and not _floor_tag_matches(ft, stitle, floor_name, has_lg_plan=has_lg_plan):
+                continue
+            # If this is a generic member (no floor_tag) but floor-specific variants exist for this floor, skip to avoid double-counting
+            if not ft and pt in floor_variants_by_tag:
+                if any(_floor_tag_matches(vft, stitle, floor_name, has_lg_plan=has_lg_plan) for vft in floor_variants_by_tag[pt]):
+                    continue
+
+            rx = tag_patterns[code]
+            hits: list[tuple[float, float, float, float]] = []
+            for cx, cy, wn, hn, txt in norm_tokens:
+                if rx.search(txt):
+                    hits.append((cx, cy, wn, hn))
+            if not hits:
+                continue
+
+            if mtype == "column":
+                # Spatial deduplication (1.2% of page width)
+                unique_pts: list[tuple[float, float]] = []
+                for cx, cy, _wn, _hn in hits:
+                    if not any(math.hypot(cx - ux, cy - uy) < 0.012 for ux, uy in unique_pts):
+                        unique_pts.append((cx, cy))
+                cnt = len(unique_pts)
+                if cnt <= 0:
+                    continue
+                eff_h = float(story_height_m or m.get("height_m") or 3.5)
+                len_m = round(cnt * eff_h, 3)
+                acc_counts[code][floor_name] = acc_counts[code].get(floor_name, 0.0) + float(cnt)
+                acc_lengths[code][sid] = round(acc_lengths[code].get(sid, 0.0) + len_m, 3)
+                acc_breakdown[code].append({
+                    "sheet_id": sid,
+                    "sheet_no": sno,
+                    "floor_name": floor_name,
+                    "count": cnt,
+                    "height_m": round(eff_h, 3),
+                    "length_m": len_m,
+                })
+                acc_method[code] = "bim_levels_and_tags" if story_height_m else "plan_tag_count"
+
+            elif mtype == "footing":
+                unique_pts = []
+                for cx, cy, _wn, _hn in hits:
+                    if not any(math.hypot(cx - ux, cy - uy) < 0.015 for ux, uy in unique_pts):
+                        unique_pts.append((cx, cy))
+                cnt = len(unique_pts)
+                if cnt <= 0:
+                    continue
+                acc_counts[code][floor_name] = acc_counts[code].get(floor_name, 0.0) + float(cnt)
+                acc_breakdown[code].append({
+                    "sheet_id": sid,
+                    "sheet_no": sno,
+                    "floor_name": floor_name,
+                    "count": cnt,
+                })
+                acc_method[code] = "plan_tag_count"
+
+            elif mtype in ("beam", "tie_beam"):
+                seen_segs: set[tuple[Any, ...]] = set()
+                sheet_len = 0.0
+                sheet_spans = 0
+                used_grid = False
+                for cx, cy, wn, hn in hits:
+                    if has_calibrated_grids:
+                        res = _measure_beam_span_on_grids(cx, cy, wn, hn, v_grids, h_grids, m_per_nx, m_per_ny)
+                        if res is not None:
+                            span_m, seg_key = res
+                            if seg_key in seen_segs:
+                                continue
+                            seen_segs.add(seg_key)
+                            sheet_len += span_m
+                            sheet_spans += 1
+                            used_grid = True
+                            continue
+                    # Fallback when outside grids or uncalibrated
+                    pt_key = ("PT", round(cx, 2), round(cy, 2))
+                    if pt_key in seen_segs:
+                        continue
+                    seen_segs.add(pt_key)
+                    sheet_len += med_bay_m
+                    sheet_spans += 1
+                if sheet_spans > 0:
+                    sheet_len = round(sheet_len, 2)
+                    acc_counts[code][floor_name] = acc_counts[code].get(floor_name, 0.0) + float(sheet_spans)
+                    acc_lengths[code][sid] = round(acc_lengths[code].get(sid, 0.0) + sheet_len, 2)
+                    acc_spans[code] += sheet_spans
+                    acc_breakdown[code].append({
+                        "sheet_id": sid,
+                        "sheet_no": sno,
+                        "floor_name": floor_name,
+                        "count": sheet_spans,
+                        "length_m": sheet_len,
+                    })
+                    acc_method[code] = "grid_geometry" if used_grid else (acc_method[code] or "plan_bay_estimate")
+
+            elif mtype == "slab":
+                seen_bays: set[tuple[Any, ...]] = set()
+                sheet_area = 0.0
+                sheet_bays = 0
+                used_grid = False
+                for cx, cy, _wn, _hn in hits:
+                    if has_calibrated_grids:
+                        res = _measure_slab_bay_on_grids(cx, cy, v_grids, h_grids, m_per_nx, m_per_ny)
+                        if res is not None:
+                            area_m2, bay_key = res
+                            if bay_key in seen_bays:
+                                continue
+                            seen_bays.add(bay_key)
+                            sheet_area += area_m2
+                            sheet_bays += 1
+                            used_grid = True
+                            continue
+                    pt_key = ("PT", round(cx, 2), round(cy, 2))
+                    if pt_key in seen_bays:
+                        continue
+                    seen_bays.add(pt_key)
+                    sheet_area += med_area_m2
+                    sheet_bays += 1
+                if sheet_bays > 0:
+                    sheet_area = round(sheet_area, 2)
+                    acc_counts[code][floor_name] = acc_counts[code].get(floor_name, 0.0) + float(sheet_bays)
+                    acc_areas[code][sid] = round(acc_areas[code].get(sid, 0.0) + sheet_area, 2)
+                    acc_breakdown[code].append({
+                        "sheet_id": sid,
+                        "sheet_no": sno,
+                        "floor_name": floor_name,
+                        "count": sheet_bays,
+                        "area_m2": sheet_area,
+                    })
+                    acc_method[code] = "grid_geometry" if used_grid else (acc_method[code] or "plan_bay_estimate")
+
+    measured_members = 0
     for m in members:
-        cmap = counts_by_code.get(m["code"]) or {}
-        if cmap:
-            m["area_counts"] = {k: round(v, 2) for k, v in cmap.items()}
-            m["ai_count"] = round(sum(cmap.values()), 2)
+        code = m["code"]
+        cmap = acc_counts.get(code) or {}
+        if not cmap:
+            continue
+        measured_members += 1
+        total_cnt = int(round(sum(cmap.values())))
+        m["area_counts"] = {k: round(v, 2) for k, v in cmap.items()}
+        m["ai_count"] = float(total_cnt)
+        m["measured_count"] = total_cnt
+        m["floor_breakdown"] = acc_breakdown.get(code) or []
+        m["measurement_method"] = acc_method.get(code) or "plan_tag_count"
+        if m["type"] == "column":
+            tot_len = round(sum((acc_lengths.get(code) or {}).values()), 3)
+            m["measured_length_m"] = tot_len
+            m["plan_lengths_m"] = acc_lengths.get(code) or {}
+            if total_cnt > 0 and tot_len > 0 and not m.get("manual_edit"):
+                m["height_m"] = round(tot_len / total_cnt, 3)
+        elif m["type"] in ("beam", "tie_beam"):
+            tot_len = round(sum((acc_lengths.get(code) or {}).values()), 2)
+            tot_sp = int(acc_spans.get(code) or total_cnt)
+            m["measured_length_m"] = tot_len
+            m["measured_span_count"] = tot_sp
+            m["measured_avg_span_m"] = round(tot_len / tot_sp, 3) if tot_sp > 0 else 0.0
+            m["plan_lengths_m"] = acc_lengths.get(code) or {}
+        elif m["type"] == "slab":
+            tot_area = round(sum((acc_areas.get(code) or {}).values()), 2)
+            m["measured_area_m2"] = tot_area
+            m["plan_areas_m2"] = acc_areas.get(code) or {}
 
     with project_write_lock(project_id):
         save_raw(project_id, cur["settings"], members)
-    return resolve_project_rebar(project_id)
+    resolved = resolve_project_rebar(project_id)
+    return {
+        **resolved,
+        "measurement": {
+            "plan_sheets_measured": plan_sheets_measured,
+            "measured_members": measured_members,
+            "levels_detected": len(levels),
+        },
+    }
 
 
 def sync_to_canvas(project_id: str) -> dict[str, Any]:

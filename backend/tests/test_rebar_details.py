@@ -62,14 +62,21 @@ def test_parse_and_compute_all_five_rc_member_types():
     assert m_k1["concrete_unit_m3"] == pytest.approx(0.16, rel=1e-4)
     assert m_k1["formwork_unit_m2"] == pytest.approx(1.6, rel=1e-4)
 
-    # Check exact 12D16 net + 40d/12m lap weight + waste
+    # Check exact 12D16 net + story-level starter/dowel splice (default column_splice_per_story=True)
+    # AND stock-bar 40d/12m lap weight (when column_splice_per_story=False)
     d16_uw = rebar_details.bar_unit_weight_kg_per_m(16)
     assert d16_uw == pytest.approx(math.pi * 7850 / 4e6 * 256, rel=1e-6)
     expected_d16_net = 12 * d16_uw
-    expected_d16_lap = expected_d16_net * ((40 * 0.016) / 12.0)
+    expected_d16_story_lap = expected_d16_net * ((40 * 0.016) / 3.5)
     d16_row = next(b for b in m_k1["bars_by_diameter"] if b["dia_mm"] == 16.0)
     assert d16_row["net_kg_per_unit"] == pytest.approx(expected_d16_net, rel=1e-3)
-    assert d16_row["lap_hook_kg_per_unit"] == pytest.approx(expected_d16_lap, rel=1e-3)
+    assert d16_row["lap_splice_kg_per_unit"] == pytest.approx(expected_d16_story_lap, rel=1e-3)
+    assert m_k1["overlap_kg_per_unit"] == pytest.approx(m_k1["lap_splice_kg_per_unit"] + m_k1["hook_anchorage_kg_per_unit"], abs=1e-3)
+
+    m_k1_stock = rebar_details.compute_member_metrics(k1, {"column_splice_per_story": False})
+    expected_d16_stock_lap = expected_d16_net * ((40 * 0.016) / 12.0)
+    d16_stock_row = next(b for b in m_k1_stock["bars_by_diameter"] if b["dia_mm"] == 16.0)
+    assert d16_stock_row["lap_hook_kg_per_unit"] == pytest.approx(expected_d16_stock_lap, rel=1e-3)
     assert m_k1["waste_kg_per_unit"] == pytest.approx((m_k1["net_kg_per_unit"] + m_k1["lap_hook_kg_per_unit"]) * 0.05, abs=0.01)
     assert m_k1["rebar_unit_kg"] == pytest.approx((m_k1["net_kg_per_unit"] + m_k1["lap_hook_kg_per_unit"]) * 1.05, abs=0.01)
     assert m_k1["rebar_ratio_kg_per_m3"] > 120.0
@@ -355,3 +362,217 @@ def test_rebar_api_requires_auth(rebar_env):
     pid = store.create_project("Auth Rebar", "", "", "")["id"]
     c = TestClient(main.app)
     assert c.get(f"/api/projects/{pid}/rebar-details").status_code == 401
+
+
+def test_automatic_structural_set_scan_parses_indexed_tables_measures_grids_and_overlaps(rebar_env, monkeypatch):
+    """End-to-end test: Scan Structural Set (sheet_ids=None) extracts multi-floor columns & comma-grouped beams
+    from plan_index_vision_cache, skips pure plan sheets for Vision, measures real column meters, beam span meters,
+    and slab m² on calibrated grids, and computes explicit lap/anchorage overlaps."""
+    import bim_levels
+    import scale_labels
+
+    pid = store.create_project("Auto Structural School", "", "", "")["id"]
+    pdir = rebar_env / pid
+    src_dir = pdir / "source"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = pdir / "index" / "plan_index_vision_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # 4-page PDF:
+    # p1: STR-01-35 Detail Schedule (columns K1-LG, K1-2, TB1)
+    # p2: STR-01-36 Detail Schedule (grouped beams BU1-1, BU2-1 + graphical DETAIL S1)
+    # p3: STR-01-12 DENAH KOLOM LT. 2 (2 x K1 columns)
+    # p4: STR-01-20 DENAH BALOK & PELAT LT. 2 (BU1-1 along grid H0 between V0..V1, S1 inside bay (V0..V1, H0..H1))
+    pdf_path = src_dir / "struct_set.pdf"
+    cv = rl_canvas.Canvas(str(pdf_path), pagesize=(1000, 800))
+    cv.drawString(50, 750, "DETAIL PENULANGAN KOLOM & BALOK")
+    cv.showPage()
+    cv.drawString(50, 750, "DETAIL PENULANGAN BALOK & PELAT")
+    cv.drawString(520, 350, "DETAIL S1 t=120mm D10-150 2 LAPIS")
+    cv.showPage()
+    # Column plan LT. 2: 2 K1 columns well separated
+    cv.drawString(200, 500, "K1")
+    cv.drawString(500, 500, "K1")
+    cv.showPage()
+    # Beam & Slab plan LT. 2:
+    # V grids at x=0.20, 0.50 (dx=0.30); H grids at y=0.25, 0.55 (dy=0.30)
+    # Note reportlab y=0 is bottom, pdf y=0 is top: pdf_y = 800 - rl_y
+    # Put BU1-1 on H0 (pdf_y = 0.25*800 = 200 -> rl_y = 600) at x = 0.35*1000 = 350
+    cv.drawString(340, 600, "BU1-1")
+    # Put S1 in center of bay (x = 0.35*1000 = 350, pdf_y = 0.40*800 = 320 -> rl_y = 480)
+    cv.drawString(345, 480, "S1")
+    cv.showPage()
+    cv.save()
+
+    # Write cached vision index tables for p1 (STR-01-35) and p2 (STR-01-36)
+    (cache_dir / "abc_p1.v3.json").write_text(
+        json.dumps({
+            "version": 3,
+            "sheet": "struct_set.pdf",
+            "sheet_no": "STR-01-35",
+            "sheet_title": "DETAIL PENULANGAN KOLOM, BALOK & PELAT",
+            "sheet_kind": "schedule",
+            "tables": [
+                {
+                    "title": "UKURAN KOLOM - DESKRIPSI",
+                    "kind": "structural",
+                    "headers": ["TYPE KOLOM", "BAWAH", "TENGAH", "ATAS"],
+                    "rows": [
+                        ["K1 550 X 550 LANTAI - LG", "", "", ""],
+                        ["Tulangan", "24 D 25", "24 D 25", "24 D 25"],
+                        ["Sengkang", "D13 - 100", "D13 - 150", "D13 - 100"],
+                        ["Selimut Beton", "40mm", "40mm", "40mm"],
+                        ["K1 550 X 550 LANTAI - 2", "", "", ""],
+                        ["Tulangan", "16 D 25", "16 D 25", "16 D 25"],
+                        ["Sengkang", "D10 - 100", "D10 - 150", "D10 - 100"],
+                        ["Selimut Beton", "40mm", "40mm", "40mm"],
+                    ],
+                },
+                {
+                    "title": "UKURAN BALOK - TYPE BALOK TB1",
+                    "kind": "structural",
+                    "headers": ["350 x 700", "TUMPUAN KIRI", "LAPANGAN", "TUMPUAN KANAN"],
+                    "rows": [
+                        ["TYPE BALOK TB1", "", "", ""],
+                        ["Tulangan Utama Atas", "8 D22", "5 D22", "8 D22"],
+                        ["Tulangan Utama Bawah", "5 D22", "8 D22", "5 D22"],
+                        ["Sengkang", "D10 - 100", "D10 - 125", "D10 - 100"],
+                        ["Tulangan Pinggang", "2 D13", "2 D13", "2 D13"],
+                    ],
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+    (cache_dir / "abc_p2.v3.json").write_text(
+        json.dumps({
+            "version": 3,
+            "sheet": "struct_set.pdf#2",
+            "sheet_no": "STR-01-36",
+            "sheet_title": "DETAIL PENULANGAN KOLOM, BALOK & PELAT",
+            "sheet_kind": "detail",
+            "scale_views": [
+                {"title": "DETAIL S1", "scale": "NTS", "is_plan": False, "bbox": [0.45, 0.45, 0.75, 0.70]},
+            ],
+            "tables": [
+                {
+                    "title": "UKURAN BALOK 350 x 700",
+                    "kind": "structural",
+                    "headers": ["350 x 700", "TUMPUAN KIRI", "LAPANGAN", "TUMPUAN KANAN"],
+                    "rows": [
+                        ["TYPE BALOK: BU1-1, BU2-1", "", "", ""],
+                        ["Tulangan Utama Atas", "8 D22", "5 D22", "8 D22"],
+                        ["Tulangan Utama Bawah", "5 D22", "8 D22", "5 D22"],
+                        ["Sengkang", "D10 - 100", "D10 - 125", "D10 - 100"],
+                        ["Tulangan Pinggang", "2 D13", "2 D13", "2 D13"],
+                    ],
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        plan_index,
+        "summary",
+        lambda _pid, **_kw: {
+            "sheets": [
+                {"sheet_id": "struct_set.pdf", "sheet_no": "STR-01-35", "title": "DETAIL PENULANGAN KOLOM, BALOK & PELAT"},
+                {"sheet_id": "struct_set.pdf#2", "sheet_no": "STR-01-36", "title": "DETAIL PENULANGAN KOLOM, BALOK & PELAT"},
+                {"sheet_id": "struct_set.pdf#3", "sheet_no": "STR-01-12", "title": "DENAH KOLOM LT. 2"},
+                {"sheet_id": "struct_set.pdf#4", "sheet_no": "STR-01-20", "title": "DENAH BALOK & PELAT LT. 2"},
+            ],
+            "schedules": [],
+        },
+    )
+
+    # Seed BIM model with 4.0m story height for Level 2 + calibrated grids on p4
+    # Choose upp so m_per_nx = 20.0m -> dx=0.30 => 6.0m span; m_per_ny = 16.0m -> dy=0.30 => 4.8m => 28.8 m² slab!
+    # m_per_nx = upp * 0.3048 * 1000 * 2.0 => upp = 20.0 / (0.3048 * 2000)
+    upp_test = 20.0 / (0.3048 * 2000.0)
+    (pdir / "bim_model.json").write_text(
+        json.dumps({
+            "schema": "ibk.bim_model.v1",
+            "project_id": pid,
+            "rev": 1,
+            "levels": [
+                {"index": 0, "name": "Semi Basement", "elevation_m": -3.9, "height_m": 3.9, "source": "section_marker"},
+                {"index": 1, "name": "Level 2", "elevation_m": 4.0, "height_m": 4.0, "source": "section_marker"},
+            ],
+            "ground_index": 1,
+            "grids": [],
+            "sheet_alignments": {
+                "struct_set.pdf#3": {"floor_index": 1, "floor_name": "Level 2", "grids": {"v": [], "h": []}},
+                "struct_set.pdf#4": {
+                    "floor_index": 1,
+                    "floor_name": "Level 2",
+                    "grids": {
+                        "v": [{"label": "A", "pos_norm": 0.20}, {"label": "B", "pos_norm": 0.50}],
+                        "h": [{"label": "1", "pos_norm": 0.25}, {"label": "2", "pos_norm": 0.55}],
+                    },
+                },
+            },
+            "elements": [],
+        }),
+        encoding="utf-8",
+    )
+    ann_dir = pdir / "takeoff_canvas"
+    ann_dir.mkdir(parents=True, exist_ok=True)
+    # Seed 25.4x buggy auto_cad scale on p4 + true scale in scale_reads.json to verify auto-correction too!
+    (ann_dir / "annotations.json").write_text(
+        json.dumps({
+            "sheets": [
+                {"sheet_id": "struct_set.pdf#4", "units_per_px": upp_test * 25.4, "scale_origin": {"via": "auto_cad_vision"}},
+            ],
+            "shapes": [],
+            "conditions": [],
+        }),
+        encoding="utf-8",
+    )
+    (pdir / "index" / "scale_reads.json").write_text(
+        json.dumps({"struct_set.pdf#4": {"units_per_px": upp_test, "source": "ai_vision"}}),
+        encoding="utf-8",
+    )
+
+    # Simulate Vision raising an error to prove offline indexed-table + graphical-detail fallback works cleanly!
+    vision_calls = []
+    def failing_vision(*args, **kwargs):
+        vision_calls.append(args)
+        raise RuntimeError("AI Vision unavailable in offline test")
+    monkeypatch.setattr(ai_features, "vision_json", failing_vision)
+
+    res = rebar_details.extract_rebar_details(pid, sheet_ids=None)
+    by_code = {m["code"]: m for m in res["members"]}
+
+    # 1. Extracted only detail/schedule sheets (NOT p3/p4 plans!)
+    assert set(res["scan"]["sheets_scanned"]) == {"struct_set.pdf", "struct_set.pdf#2"}
+    assert res["scan"]["auto_measured"] is True
+
+    # 2. Multi-floor column variants + split comma-grouped beams + tie beam + graphical slab S1
+    assert {"K1-LG", "K1-2", "TB1", "BU1-1", "BU2-1", "S1"}.issubset(set(by_code.keys()))
+    assert by_code["TB1"]["type"] == "tie_beam"
+    assert by_code["BU1-1"]["type"] == "beam"
+    assert by_code["BU2-1"]["type"] == "beam"
+    assert by_code["S1"]["type"] == "slab"
+
+    # 3. K1-2 counted 2 columns ONLY on LT. 2 x 4.0m story height = 8.0m (K1-LG stayed 0 on LT. 2!)
+    assert by_code["K1-2"]["measured_count"] == 2
+    assert by_code["K1-2"]["measured_qty"] == pytest.approx(8.0, abs=0.05)
+    assert by_code["K1-LG"]["measured_qty"] == 0.0
+
+    # 4. BU1-1 measured exact 6.0m grid span (after 25.4x scale guard!)
+    assert by_code["BU1-1"]["measured_span_count"] == 1
+    assert by_code["BU1-1"]["measured_qty"] == pytest.approx(6.0, abs=0.1)
+
+    # 5. S1 measured exact 6.0m x 4.8m = 28.8 m² bay area
+    assert by_code["S1"]["measured_count"] == 1
+    assert by_code["S1"]["measured_qty"] == pytest.approx(28.8, abs=0.5)
+
+    # 6. Explicit overlap & hook kg calculated and rolled up in totals
+    assert res["totals"]["net_rebar_kg"] > 0
+    assert res["totals"]["overlap_kg"] > 0
+    assert res["totals"]["waste_kg"] > 0
+    assert res["totals"]["rebar_kg"] == pytest.approx(
+        res["totals"]["net_rebar_kg"] + res["totals"]["overlap_kg"] + res["totals"]["waste_kg"],
+        rel=0.01,
+    )

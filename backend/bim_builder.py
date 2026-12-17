@@ -171,7 +171,7 @@ def _sheet_size_px(project_id: str, sheet_id: str, mechx: Mapping[str, Any] | No
 
 def _cad_meta_for_sheet(project_id: str, sheet_id: str) -> dict[str, Any] | None:
     pdf_path, page_1 = _sheet_pdf_path_and_page(project_id, sheet_id)
-    meta_path = pdf_path.with_name(f"{pdf_path.stem}.cad_meta.json")
+    meta_path = store.cad_meta_path(project_id, pdf_path.name) or pdf_path.with_name(f"{pdf_path.stem}.cad_meta.json")
     entry: dict[str, Any] = {}
     if meta_path.is_file():
         try:

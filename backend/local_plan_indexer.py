@@ -2825,11 +2825,15 @@ def read_vision_cache(project_dir: Path, sha: str, page_1based: int, skey: str =
 
 
 def _load_cad_meta_sheets(pdf_path: Path) -> list[dict[str, Any]]:
-    """Return the per-sheet metadata list from sibling <stem>.cad_meta.json if present."""
+    """Return the per-sheet metadata list from sibling <stem>.cad_meta.json (with _unreferenced fallback)."""
     try:
         meta_path = pdf_path.with_name(f"{pdf_path.stem}.cad_meta.json")
         if not meta_path.is_file():
-            return []
+            alt = pdf_path.parent / "_unreferenced" / f"{pdf_path.stem}.cad_meta.json"
+            if alt.is_file():
+                meta_path = alt
+            else:
+                return []
         payload = json.loads(meta_path.read_text(encoding="utf-8"))
         sheets = payload.get("sheets") or []
         return sheets if isinstance(sheets, list) else []

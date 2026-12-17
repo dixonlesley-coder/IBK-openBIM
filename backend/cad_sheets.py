@@ -1400,6 +1400,27 @@ def compute_sheet_cad_meta(
             cad_scale_ratio = (viewport_ratio * meters_per_unit) / paper_m_per_unit
             cad_scale_label = _snap_metric_scale_label(cad_scale_ratio)
             confidence = "high" if insunits_code != 0 else "medium"
+            # Guard against AutoCAD mm drawings saved with default $INSUNITS=1 (inches),
+            # which inflate Paper Space scale ratios by 25.4x (e.g. 1:150 -> 1:3810).
+            if insunits_code == 1 and cad_scale_ratio and cad_scale_ratio > 400.0:
+                corrected_ratio = cad_scale_ratio / 25.4
+                corrected_lbl = _snap_metric_scale_label(corrected_ratio, allow_arbitrary=False)
+                if corrected_lbl:
+                    has_metric_text = any(
+                        re.search(r"(?:SKALA|SCALE)\s*[:=]?\s*1\s*:\s*\d+", str(t.get("text") or ""), re.I)
+                        for t in (texts or [])
+                    )
+                    dim_vals = [float(dm["actual"]) for dm in dims if float(dm.get("actual") or 0) > 0]
+                    has_imperial_dim = any(("'" in str(dm.get("text") or "") or '"' in str(dm.get("text") or "")) for dm in dims)
+                    has_mm_dims = bool(dim_vals and not has_imperial_dim and median(dim_vals) >= 400.0)
+                    if plot_paper_units == 1 or has_metric_text or has_mm_dims:
+                        meters_per_unit = 0.001
+                        inferred_unit = "mm (from in)"
+                        meters_per_pdf_pt = (viewport_ratio * meters_per_unit) / pdf_k
+                        units_per_px = (meters_per_pdf_pt * FEET_PER_METER) / PX_PER_PT
+                        cad_scale_ratio = corrected_ratio
+                        cad_scale_label = corrected_lbl
+                        confidence = "medium"
         elif layout.name == "Model":
             meters_per_pdf_pt = meters_per_unit / pdf_k
             units_per_px = (meters_per_pdf_pt * FEET_PER_METER) / PX_PER_PT

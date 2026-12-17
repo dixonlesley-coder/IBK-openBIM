@@ -177,13 +177,29 @@ export default function RebarSchedulePanel({
       applyPayload(res);
       const scan = res?.scan || {};
       const sheetCount = Array.isArray(scan.sheets_scanned) ? scan.sheets_scanned.length : 0;
-      setNotice(
-        tx("AI Vision scanned {{sheets}} sheet(s): {{added}} added, {{updated}} updated.", {
-          sheets: sheetCount,
-          added: scan.added || 0,
-          updated: scan.updated || 0,
-        })
-      );
+      const meas = scan.measurement || {};
+      if (scan.auto_measured) {
+        setNotice(
+          tx(
+            "Scanned {{sheets}} schedule/detail sheet(s): {{added}} added, {{updated}} updated; auto-measured {{measured}} member(s) across {{plans}} plan(s) incl. overlaps.",
+            {
+              sheets: sheetCount,
+              added: scan.added || 0,
+              updated: scan.updated || 0,
+              measured: meas.measured_members || 0,
+              plans: meas.plan_sheets_measured || 0,
+            }
+          )
+        );
+      } else {
+        setNotice(
+          tx("Scanned {{sheets}} sheet(s): {{added}} added, {{updated}} updated.", {
+            sheets: sheetCount,
+            added: scan.added || 0,
+            updated: scan.updated || 0,
+          })
+        );
+      }
     } catch (e) {
       setError(e?.message || tx("AI Vision rebar extraction failed."));
     } finally {
@@ -270,6 +286,11 @@ export default function RebarSchedulePanel({
   const updateSetting = (key, rawVal) => {
     const val = rawVal === "" ? "" : Number(rawVal);
     setSettings((prev) => ({ ...(prev || {}), [key]: Number.isFinite(val) ? val : 0 }));
+    setDirty(true);
+  };
+
+  const updateBoolSetting = (key, checked) => {
+    setSettings((prev) => ({ ...(prev || {}), [key]: Boolean(checked) }));
     setDirty(true);
   };
 
@@ -427,6 +448,23 @@ export default function RebarSchedulePanel({
               onChange={(e) => updateSetting("cover_footing_mm", e.target.value)}
             />
           </label>
+          <label>
+            <span>{tx("Beam Anchorage (×d)")}</span>
+            <input
+              type="number"
+              step="1"
+              value={settings.beam_anchorage_d ?? 40}
+              onChange={(e) => updateSetting("beam_anchorage_d", e.target.value)}
+            />
+          </label>
+          <label className="rb-check-label">
+            <input
+              type="checkbox"
+              checked={settings.column_splice_per_story !== false}
+              onChange={(e) => updateBoolSetting("column_splice_per_story", e.target.checked)}
+            />
+            <span>{tx("Column splice every floor")}</span>
+          </label>
         </div>
       )}
 
@@ -460,7 +498,18 @@ export default function RebarSchedulePanel({
           <small>{tx("Formwork")}</small>
           <strong>{Number(totals.formwork_m2 || 0).toFixed(2)} m²</strong>
         </div>
-        <div className="rb-kpi">
+        <div className="rb-kpi" title={tx("Lap splices ({{lap}} kg) + Hooks & anchorage ({{hook}} kg)", { lap: Number(totals.lap_splice_kg || 0).toFixed(1), hook: Number(totals.hook_anchorage_kg || 0).toFixed(1) })}>
+          <small>{tx("Overlaps & Hooks")}</small>
+          <strong>{Number(totals.overlap_kg || 0).toFixed(1)} kg</strong>
+        </div>
+        <div
+          className="rb-kpi"
+          title={tx("Net {{net}} kg + Overlaps/Hooks {{ov}} kg + Waste {{w}} kg", {
+            net: Number(totals.net_rebar_kg || 0).toFixed(1),
+            ov: Number(totals.overlap_kg || 0).toFixed(1),
+            w: Number(totals.waste_kg || 0).toFixed(1),
+          })}
+        >
           <small>{tx("Total Rebar")}</small>
           <strong>
             {tx("{{kg}} kg ({{ton}} t)", {
@@ -539,19 +588,29 @@ export default function RebarSchedulePanel({
                   >
                     <Icon name={isOpen ? "chevronDown" : "chevronRight"} size={14} />
                     <span className="rb-code-badge">{m.code}</span>
+                    {m.floor_tag && <span className="rb-type-pill">{m.floor_tag}</span>}
                     <span className="rb-type-pill">{typeLabel(m.type)}</span>
                     <span className="rb-card-name">{m.name || m.spec_summary || m.code}</span>
                   </button>
                   <div className="rb-card-metrics">
                     {hasSavedFactor ? (
                       <>
-                        <span className="rb-factor-badge" title={tx("Unit steel factor incl. laps, 135° hooks & cutting waste")}>
+                        <span className="rb-factor-badge" title={tx("Unit steel factor incl. laps, hooks, anchorage & cutting waste")}>
                           {basisFactorText(m)}
                         </span>
                         <span className="rb-submetric">{Number(metrics.rebar_ratio_kg_per_m3 || 0).toFixed(0)} kg/m³</span>
-                        <span className="rb-qty-badge">
-                          {Number(m.measured_qty || 0).toFixed(2)} {metrics.basis_unit || "m"} →{" "}
-                          <strong>{Number(m.total_rebar_kg || 0).toFixed(1)} kg</strong>
+                        <span
+                          className="rb-qty-badge"
+                          title={tx("Overlaps & hooks: {{ov}} kg", { ov: Number(m.total_overlap_kg || 0).toFixed(1) })}
+                        >
+                          {m.type === "column" && m.measured_count > 0
+                            ? `${m.measured_count} × ${Number(m.height_m || 3.5).toFixed(2)}m = ${Number(m.measured_qty || 0).toFixed(1)} m`
+                            : (m.type === "beam" || m.type === "tie_beam") && m.measured_span_count > 0
+                              ? `${m.measured_span_count} ${tx("spans")} = ${Number(m.measured_qty || 0).toFixed(1)} m`
+                              : m.type === "slab" && m.measured_count > 0
+                                ? `${m.measured_count} ${tx("bays")} = ${Number(m.measured_qty || 0).toFixed(1)} m²`
+                                : `${Number(m.measured_qty || 0).toFixed(2)} ${metrics.basis_unit || "m"}`}{" "}
+                          → <strong>{Number(m.total_rebar_kg || 0).toFixed(1)} kg</strong>
                         </span>
                       </>
                     ) : (

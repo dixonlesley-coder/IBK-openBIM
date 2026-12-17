@@ -22,6 +22,7 @@ class RebarSaveBody(BaseModel):
 
 class RebarSheetBody(BaseModel):
     sheet_ids: list[str] | None = None
+    auto_measure: bool | None = None
 
 
 def _require_project(project_id: str) -> None:
@@ -46,7 +47,11 @@ def put_rebar_details(project_id: str, body: RebarSaveBody, _: None = Depends(re
 @router.post("/api/projects/{project_id}/rebar-details/extract")
 def extract_rebar(project_id: str, body: RebarSheetBody | None = None, _: None = Depends(require_auth)) -> dict[str, Any]:
     _require_project(project_id)
-    return rebar_details.extract_rebar_details(project_id, sheet_ids=(body.sheet_ids if body else None))
+    return rebar_details.extract_rebar_details(
+        project_id,
+        sheet_ids=(body.sheet_ids if body else None),
+        auto_measure=(body.auto_measure if body else None),
+    )
 
 
 @router.post("/api/projects/{project_id}/rebar-details/auto-count")

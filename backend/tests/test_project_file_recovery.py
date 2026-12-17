@@ -291,3 +291,23 @@ def test_an_upload_orphan_older_than_an_hour_is_set_aside_never_deleted(client, 
     assert (source / "_unreferenced" / "orphan.pdf").read_bytes() == b"%PDF-2"
     assert (source / "kept.pdf").exists() and (source / "fresh.pdf").exists() and (source / ".chunks" / "keep").exists()
     assert store.sweep_unreferenced_sources() == []
+
+
+def test_cad_meta_sidecar_is_never_quarantined_and_fallback_finds_previously_swept(client, tmp_path):
+    import time
+    pid = _make(client)
+    source = tmp_path / pid / "source"
+    (source / "struct.pdf").write_bytes(b"%PDF-1")
+    (source / "struct.cad_meta.json").write_text('{"sheets": [{"sheet_no": "S1"}]}', encoding="utf-8")
+    (source / "legacy.pdf").write_bytes(b"%PDF-2")
+    (source / "_unreferenced").mkdir(exist_ok=True)
+    (source / "_unreferenced" / "legacy.cad_meta.json").write_text('{"sheets": [{"sheet_no": "S2"}]}', encoding="utf-8")
+    store.update_project(pid, source_files=[{"name": "struct.pdf", "kind": "plan"}, {"name": "legacy.pdf", "kind": "plan"}])
+    old = time.time() - 7200
+    for name in ("struct.pdf", "struct.cad_meta.json", "legacy.pdf"):
+        os.utime(source / name, (old, old))
+    moved = store.sweep_unreferenced_sources()
+    assert moved == []
+    assert (source / "struct.cad_meta.json").is_file()
+    assert store.cad_meta_path(pid, "struct.pdf") == source / "struct.cad_meta.json"
+    assert store.cad_meta_path(pid, "legacy.pdf") == source / "_unreferenced" / "legacy.cad_meta.json"

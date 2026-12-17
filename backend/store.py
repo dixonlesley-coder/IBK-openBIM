@@ -548,6 +548,27 @@ def _strings_in(value: Any):
             yield from _strings_in(item)
 
 
+def cad_meta_path(project_id: str, filename: str) -> Path | None:
+    """Return sibling ``<stem>.cad_meta.json`` in ``source/``, falling back to ``source/_unreferenced/``."""
+    stem = Path(str(filename or "")).stem
+    if not stem:
+        return None
+    src = PROJECTS_DIR / project_id / "source"
+    for candidate in (src / f"{stem}.cad_meta.json", src / UNREFERENCED_DIR / f"{stem}.cad_meta.json"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _is_referenced_sidecar(filename: str, named_stems: set[str]) -> bool:
+    for suffix in (".cad_meta.json", ".cad_texts.json", ".cad"):
+        if filename.endswith(suffix):
+            stem = filename[: -len(suffix)]
+            if stem in named_stems:
+                return True
+    return False
+
+
 def sweep_unreferenced_sources(min_age_s: float = 3600.0) -> list[tuple[str, str]]:
     """At start: a file in a project's ``source/`` folder that no source record names, and that is older than ``min_age_s``, is
     what an upload left when the app died between copying the file in and saving the record (wasted disk, never listed). It is
@@ -571,9 +592,11 @@ def sweep_unreferenced_sources(min_age_s: float = 3600.0) -> list[tuple[str, str
             continue
         named = set(_strings_in(record.get("source_files") or []))
         named |= {Path(n).name for n in named}
+        named_stems = {Path(n).stem for n in named if n}
         for entry in source.iterdir():
             try:
                 if (entry.name.startswith(".") or entry.name == UNREFERENCED_DIR or entry.name in named
+                        or _is_referenced_sidecar(entry.name, named_stems)
                         or not entry.is_file() or entry.is_symlink() or entry.stat().st_mtime > cutoff):
                     continue
                 aside = source / UNREFERENCED_DIR
