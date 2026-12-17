@@ -13,7 +13,7 @@ const canvasHref = (projectId, sheetId) =>
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 4;
 
-export default function SheetPreviewModal({ open, projectId, sheets = [], currentIndex = 0, onIndexChange, onClose }) {
+export default function SheetPreviewModal({ open, projectId, sheets = [], currentIndex = 0, onIndexChange, onDelete = null, onClose }) {
   const total = sheets.length;
   const idx = total ? Math.max(0, Math.min(total - 1, currentIndex)) : 0;
   const sheet = total ? sheets[idx] : null;
@@ -269,6 +269,19 @@ export default function SheetPreviewModal({ open, projectId, sheets = [], curren
                   <Icon name="chevronRight" size={14} />
                 </button>
               </div>
+            )}
+            {onDelete && sheet && (
+              <button
+                type="button"
+                className="ot-btn ot-btn-sm ot-btn-ghost ds-delete"
+                data-testid="sheet-preview-delete-btn"
+                title={tx("Delete this sheet")}
+                aria-label={tx("Delete {{code}}", { code: sheetCode })}
+                onClick={() => onDelete(sheet)}
+              >
+                <Icon name="trash" size={14} />
+                {tx("Delete")}
+              </button>
             )}
             {sheet.sheet_id && (
               <Link

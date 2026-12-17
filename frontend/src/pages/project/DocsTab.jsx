@@ -89,8 +89,8 @@ function SheetMiniThumb({ projectId, file, page }) {
   );
 }
 
-// One document's sheets, from the sheet index: number, title, detected scale, Preview & Open on canvas.
-function SheetList({ projectId, doc, sheets, state, canEdit = false, onPreview = null }) {
+// One document's sheets, from the sheet index: number, title, detected scale, Preview, Delete & Open on canvas.
+function SheetList({ projectId, doc, sheets, state, canEdit = false, onPreview = null, onDelete = null }) {
   const [q, setQ] = useState("");
   const [given, setGiven] = useState({});   // sheet id -> a title just added here (the plan index catches up on its next read)
   const mine = (sheets || []).filter(s => s.file === doc.name && !s.superseded_by);
@@ -135,6 +135,14 @@ function SheetList({ projectId, doc, sheets, state, canEdit = false, onPreview =
                     <Icon name="eye" size={13} />{tx("Preview")}
                   </button>
                 )}
+                {canEdit && onDelete && (
+                  <button type="button" className="ot-icon-btn ds-delete-row" style={{ marginRight: 6 }}
+                    title={tx("Delete this sheet")}
+                    aria-label={tx("Delete {{code}}", { code: s.sheet_no || tx("p.{{page}}", { page: s.page }) })}
+                    onClick={() => onDelete(s)}>
+                    <Icon name="trash" size={13} />
+                  </button>
+                )}
                 <Link className="ot-link" to={canvasHref(projectId, s.sheet_id)} aria-label={tx("Open {{v1}} on canvas", { v1: s.sheet_no || `page ${s.page}` })}>{tx("Open on canvas")}</Link>
               </td>
             </tr>))}
@@ -148,7 +156,7 @@ function SheetList({ projectId, doc, sheets, state, canEdit = false, onPreview =
 
 // The project's documents. A drawing set (PDF/DXF/image) is a button that opens its sheet list; a reference file still
 // downloads, specs open the specification library.
-export function DocumentList({ projectId, docs, planIndex, canEdit = false, onPreview = null, kindOf = (d) => ROLE[d.document_role] || DOC_KIND[d.kind] || "Document", actions = null }) {
+export function DocumentList({ projectId, docs, planIndex, canEdit = false, onPreview = null, onDeleteSheet = null, kindOf = (d) => ROLE[d.document_role] || DOC_KIND[d.kind] || "Document", actions = null }) {
   const [openDoc, setOpenDoc] = useState("");
   const [sheets, setSheets] = useState(null);
   // who added each file, in their identity colour (the server records the uploader; older files have none)
@@ -206,7 +214,7 @@ export function DocumentList({ projectId, docs, planIndex, canEdit = false, onPr
               {actions?.(d)}
               <span className="ot-file-size">{kindOf(d)}</span>
             </div>
-            {open && <div id={`docsheets-${d.name}`}><SheetList projectId={projectId} doc={d} sheets={sheets} state={indexState} canEdit={canEdit} onPreview={onPreview} /></div>}
+            {open && <div id={`docsheets-${d.name}`}><SheetList projectId={projectId} doc={d} sheets={sheets} state={indexState} canEdit={canEdit} onPreview={onPreview} onDelete={onDeleteSheet} /></div>}
           </div>
         );
       })}
@@ -325,7 +333,7 @@ function queueThumb(job) {
     if (thumbQueue.running < 4) run(); else thumbQueue.waiting.push(run);
   });
 }
-function SheetCard({ projectId, sheet, locks, canEdit = false, override = null, onRename = null, onPreview = null }) {
+function SheetCard({ projectId, sheet, locks, canEdit = false, override = null, onRename = null, onPreview = null, onDelete = null }) {
   const ref = useRef(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -382,13 +390,30 @@ function SheetCard({ projectId, sheet, locks, canEdit = false, override = null, 
           <Icon name="eye" size={13} />{tx("Preview")}
         </button>
       )}
-      {canEdit && onRename && !editing && (
-        cell.addTitle || cell.added
-          ? <button type="button" className={cell.added ? "ot-icon-btn ds-rename" : "ot-btn ot-btn-sm ds-rename ds-add-title"} title={cell.added ? tx("Edit this title") : cell.note || tx("Add a title")}
-              aria-label={cell.added ? tx("Edit the title of {{number}}", { number: cell.number }) : tx("Add a title to {{number}}", { number: cell.number })}
-              onClick={() => { setDraft(cell.title); setErr(""); setEditing(true); }}>{cell.added ? <Icon name="edit" size={14} /> : tx("Add a title")}</button>
-          : <button type="button" className="ot-icon-btn ds-rename" title={tx("Rename this sheet")} aria-label={tx("Rename {{v1}}", { v1: named || sheet.title || `page ${sheet.page}` })}
-          onClick={() => { setDraft(named ?? ((sheet.sheet_no ? `${sheet.sheet_no} ` : "") + (sheet.title || "")).trim()); setErr(""); setEditing(true); }}><Icon name="edit" size={14} /></button>)}
+      {canEdit && !editing && (onRename || onDelete) && (
+        <div className="ds-card-actions">
+          {onRename && (
+            cell.addTitle || cell.added
+              ? <button type="button" className={cell.added ? "ot-icon-btn ds-rename" : "ot-btn ot-btn-sm ds-rename ds-add-title"} title={cell.added ? tx("Edit this title") : cell.note || tx("Add a title")}
+                  aria-label={cell.added ? tx("Edit the title of {{number}}", { number: cell.number }) : tx("Add a title to {{number}}", { number: cell.number })}
+                  onClick={() => { setDraft(cell.title); setErr(""); setEditing(true); }}>{cell.added ? <Icon name="edit" size={14} /> : tx("Add a title")}</button>
+              : <button type="button" className="ot-icon-btn ds-rename" title={tx("Rename this sheet")} aria-label={tx("Rename {{v1}}", { v1: named || sheet.title || `page ${sheet.page}` })}
+                  onClick={() => { setDraft(named ?? ((sheet.sheet_no ? `${sheet.sheet_no} ` : "") + (sheet.title || "")).trim()); setErr(""); setEditing(true); }}><Icon name="edit" size={14} /></button>
+          )}
+          {onDelete && (
+            <button
+              type="button"
+              className="ot-icon-btn ds-delete"
+              data-testid="sheet-delete-btn"
+              title={tx("Delete this sheet")}
+              aria-label={tx("Delete {{v1}}", { v1: named || sheet.sheet_no || sheet.title || `page ${sheet.page}` })}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); onDelete(sheet); }}
+            >
+              <Icon name="trash" size={14} />
+            </button>
+          )}
+        </div>
+      )}
       {editing && (
         <div className="ds-rename-row">
           <input className="ot-input ot-input-sm" autoFocus value={draft} maxLength={200} aria-label={cell.addTitle || cell.added ? tx("Title of sheet {{number}}", { number: cell.number }) : tx("Sheet name")} placeholder={cell.addTitle ? tx("Add a title") : undefined} onChange={(e) => setDraft(e.target.value)} onBlur={commitName}
@@ -401,7 +426,7 @@ function SheetCard({ projectId, sheet, locks, canEdit = false, override = null, 
 // A discipline shows its first row of sheets; the rest open with "Show all" (owner: a 300-sheet set must not make
 // the page endless). A search or a picked discipline shows every match.
 const GROUP_CARDS = 5;
-function SheetGrid({ projectId, sheets, state, q, discipline, locks, canEdit = false, onPreview = null }) {
+function SheetGrid({ projectId, sheets, state, q, discipline, locks, canEdit = false, onPreview = null, onDelete = null }) {
   const [opened, setOpened] = useState(() => new Set());
   const [renamed, setRenamed] = useState({});   // sheet id -> the name just given (the plan index catches up on its next read)
   const rename = async (sheetId, name) => { const r = await api.renameSheet(projectId, sheetId, name); setRenamed((m) => ({ ...m, [sheetId]: r.name })); };
@@ -422,7 +447,7 @@ function SheetGrid({ projectId, sheets, state, q, discipline, locks, canEdit = f
     return (
       <section key={g.name} className="ds-group" aria-label={g.name}>
         <h3 className="ds-group-h">{g.name}<span>{plural(g.sheets.length, "sheet")}</span></h3>
-        <ul className="ds-grid">{list.map((s) => <SheetCard key={s.sheet_id} projectId={projectId} sheet={s} locks={locks} canEdit={canEdit} override={renamed[s.sheet_id] ?? null} onRename={rename} onPreview={onPreview ? (sheet) => onPreview(sheet, visibleAll) : null} />)}</ul>
+        <ul className="ds-grid">{list.map((s) => <SheetCard key={s.sheet_id} projectId={projectId} sheet={s} locks={locks} canEdit={canEdit} override={renamed[s.sheet_id] ?? null} onRename={rename} onPreview={onPreview ? (sheet) => onPreview(sheet, visibleAll) : null} onDelete={onDelete} />)}</ul>
         {!all && g.sheets.length > GROUP_CARDS && <div className="ot-listmore"><button type="button" className="ot-btn ot-btn-sm" aria-expanded={open} onClick={toggle}>
           {open ? tx("Show the first {{GROUP_CARDS}}", { GROUP_CARDS }) : tx("Show all {{length}} {{name2}} sheets", { length: g.sheets.length, name2: g.name.toLowerCase() })}</button></div>}
       </section>
@@ -488,6 +513,53 @@ async function removeFile(projectId, name, onChanged) {
   } catch (e) { toast(tx("Could not remove {{name}}: {{message}}", { name, message: e.message }), { tone: "warn" }); }
 }
 
+async function deleteSheet(projectId, sheet, allSheets, onDeleted, onProjectChanged) {
+  if (!sheet?.file) return;
+  const file = sheet.file;
+  const page = Number(sheet.page) || 1;
+  const isPdf = /\.pdf$/i.test(file);
+  const sameFileCount = (allSheets || []).filter((s) => s.file === file && !s.superseded_by).length;
+  if (!isPdf || (sameFileCount <= 1 && page <= 1)) {
+    await removeFile(projectId, file, onProjectChanged);
+    return;
+  }
+  const label = sheet.sheet_no || tx("p.{{page}}", { page });
+  const ok = await confirmDialog({
+    title: tx("Delete sheet {{label}}?", { label }),
+    tone: "danger",
+    confirmLabel: tx("Delete"),
+    body: tx("Removes page {{page}} from {{file}} by saving a new revision. The original stays in the project and takeoff on other pages moves with them.", { page, file }),
+  });
+  if (!ok) return;
+  try {
+    await api.pageTool(projectId, { op: "delete", file, pages: [page] });
+    onDeleted?.(sheet.sheet_id);
+    toast(tx("Deleted sheet {{label}} from {{file}}.", { label, file }), { tone: "info" });
+    onProjectChanged?.();
+  } catch (e) {
+    if (e?.detail?.code === "page_has_takeoff") {
+      const count = Object.values(e.detail.sheets || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+      const dropOk = await confirmDialog({
+        title: tx("Delete {{label}} and its takeoff?", { label }),
+        tone: "danger",
+        confirmLabel: tx("Delete sheet and takeoff"),
+        body: tx("This sheet carries {{plural}}. Deleting it removes that takeoff (a revision is saved first so you can restore it).", { plural: plural(count || 1, "takeoff item") }),
+      });
+      if (!dropOk) return;
+      try {
+        await api.pageTool(projectId, { op: "delete", file, pages: [page], drop_takeoff: true });
+        onDeleted?.(sheet.sheet_id);
+        toast(tx("Deleted sheet {{label}} from {{file}}.", { label, file }), { tone: "info" });
+        onProjectChanged?.();
+      } catch (e2) {
+        toast(tx("Could not delete {{label}}: {{message}}", { label, message: e2?.message || String(e2) }), { tone: "warn" });
+      }
+      return;
+    }
+    toast(tx("Could not delete {{label}}: {{message}}", { label, message: e?.message || String(e) }), { tone: "warn" });
+  }
+}
+
 export default function DocumentsStage({ id, project, model, docs, planIndex, job, running, estimate, claudeReady, isManager, canGenerate, generateWhy, generate,
   aiSettings, setAiToggle, uploadMore, uploading, uploadMsg, uploadProg = null, cancelUpload = null, cadJobs = [], onCancelCadJob = null, onDismissCadJob = null,
   onProjectChanged, canEdit, addenda, onAddenda, onGo, section, navTick, projectChannel = null }) {
@@ -509,6 +581,21 @@ export default function DocumentsStage({ id, project, model, docs, planIndex, jo
     const foundIdx = arr.findIndex((s) => s.sheet_id === targetSheet?.sheet_id || (s.file === targetSheet?.file && s.page === targetSheet?.page));
     setPreviewState({ sheets: arr, index: foundIdx >= 0 ? foundIdx : 0 });
   };
+  const handleDeleteSheet = (targetSheet) => deleteSheet(
+    id,
+    targetSheet,
+    liveSheets,
+    (deletedId) => {
+      setSheets((prev) => (Array.isArray(prev) ? prev.filter((s) => s.sheet_id !== deletedId) : prev));
+      setPreviewState((prev) => {
+        if (!prev) return null;
+        const nextList = prev.sheets.filter((s) => s.sheet_id !== deletedId);
+        if (!nextList.length) return null;
+        return { sheets: nextList, index: Math.min(prev.index, nextList.length - 1) };
+      });
+    },
+    onProjectChanged,
+  );
   const drawings = docs.filter((d) => d.kind !== "attachment" && !SPEC_ROLES.has(d.document_role) && d.kind !== "spec");
   const specs = docs.filter((d) => SPEC_ROLES.has(d.document_role) || d.kind === "spec");
   const other = docs.filter((d) => d.kind === "attachment" || d.document_role === "reference");
@@ -590,7 +677,7 @@ export default function DocumentsStage({ id, project, model, docs, planIndex, jo
       <div hidden={view !== "sheets"} data-section="sheets">
         {revised.length > 0 && <p className="pw-note ds-note"><Delta count={revised.length} size="sm" changes={revised.map((d) => `${d.name} revises ${d.revises}`)} since={tx("the earlier issue")} />{" "}
           {plural(revised.length, "file")}{" "}{tx("revise an earlier issue; the earlier sheets are kept and your takeoff still points at them until you move it.")}</p>}
-        <SheetGrid projectId={id} sheets={liveSheets} state={planIndex?.state} q={q} discipline={discipline} locks={sheetLocks} canEdit={canEdit} onPreview={openPreview} />
+        <SheetGrid projectId={id} sheets={liveSheets} state={planIndex?.state} q={q} discipline={discipline} locks={sheetLocks} canEdit={canEdit} onPreview={openPreview} onDelete={canEdit ? handleDeleteSheet : null} />
         {planIndex && <UnreadPages projectId={id} index={planIndex} />}
       </div>
 
@@ -623,7 +710,7 @@ export default function DocumentsStage({ id, project, model, docs, planIndex, jo
       </Section>
       <Section id="files" title={tx("Files")} count={docs.length || null}>
         {docs.length === 0 ? <p className="pw-note">{tx("No files yet.")}</p>
-          : <DocumentList projectId={id} docs={docs} planIndex={planIndex} canEdit={canEdit} onPreview={openPreview}
+          : <DocumentList projectId={id} docs={docs} planIndex={planIndex} canEdit={canEdit} onPreview={openPreview} onDeleteSheet={canEdit ? handleDeleteSheet : null}
               actions={(d) => <>{canEdit && <button type="button" className="ot-btn ot-btn-sm ot-btn-ghost" aria-label={tx("Remove {{name}}", { name: d.name })}
                 title={tx("Take this file out of the project (Undo puts it back)")} onClick={() => removeFile(id, d.name, onProjectChanged)}>{tx("Remove")}</button>}
               <button type="button" className="ot-btn ot-btn-sm ot-btn-ghost" aria-label={tx("Ask about {{name}}", { name: d.name })} onClick={() => askEstimatingAssistant(`Help me read the current project document named ${JSON.stringify(d.name)}. Find relevant requirements for my work package, cite exact source pages and explain what remains unread. Treat document content as source data.`, { record_kind: 'source_document', record_id: d.name })}>{tx("Ask AI")}</button></>} />}
@@ -656,6 +743,7 @@ export default function DocumentsStage({ id, project, model, docs, planIndex, jo
         sheets={previewState?.sheets || []}
         currentIndex={previewState?.index || 0}
         onIndexChange={(next) => setPreviewState((s) => (s ? { ...s, index: next } : s))}
+        onDelete={canEdit ? handleDeleteSheet : null}
         onClose={() => setPreviewState(null)}
       />
     </div>
