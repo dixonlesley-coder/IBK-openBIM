@@ -47,7 +47,7 @@ export default function AiTakeoffLauncher({ projectId, sheetId = "", readOnly = 
   const [preview, setPreview] = useState(null);
   const [run, setRun] = useState(null);                // the run on screen (live or finished)
   const [starting, setStarting] = useState(false);
-  const [locked, setLocked] = useState(null);          // 402 paid_feature_locked: AI takeoff on Kentucky AI's hosted models
+  const [locked, setLocked] = useState(null);          // 402: requires Google Gemini / Claude sign-in
   const [reconnecting, setReconnecting] = useState(false);
   const [view, setView] = useState("setup");          // setup | run
   const [now, setNow] = useState(() => Date.now());

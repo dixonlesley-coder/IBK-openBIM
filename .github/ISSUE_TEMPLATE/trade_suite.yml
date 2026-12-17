@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        A trade suite is what one trade adds on top of the core tools: a short method, the condition tags it uses, and a tool that turns what was traced into what gets ordered. [Suites shipped and proposed](https://github.com/Kentucky-ai/opentakeoff/labels/trade-suite).
+        A trade suite is what one trade adds on top of the core tools: a short method, the condition tags it uses, and a tool that turns what was traced into what gets ordered. [Suites shipped and proposed](https://github.com/dixonlesley-coder/IBK-openBIM/labels/trade-suite).
 
         You do not need to write code to fill this in. If you bid the trade, your answers are the part nobody else can supply. Leave out anything private: no client names, prices or plan sheets you cannot share.
   - type: input
@@ -71,4 +71,4 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Planning to build it?** Read [CLA.md](https://github.com/Kentucky-ai/opentakeoff/blob/main/CLA.md) and post its agreement text yourself, or link your earlier agreement comment. Proposing or discussing a suite does not require signing.
+        **Planning to build it?** Read [CONTRIBUTING.md](https://github.com/dixonlesley-coder/IBK-openBIM/blob/main/CONTRIBUTING.md) before opening a pull request.

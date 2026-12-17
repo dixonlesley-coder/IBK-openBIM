@@ -79,8 +79,8 @@ def project_context(project_id: str, *, max_sheets: int = 2000) -> dict:
             coverage["failed"].append({"file":source["name"],"reason":"cad_content_not_rendered"})
         try:
             indexed = plan_index.pages_for(project, source["sha256"])
-        except Exception as e:   # noqa: BLE001 - kentucky_ai.PaidFeatureLocked: no Plan Indexer, no read text
-            if type(e).__name__ != "PaidFeatureLocked":
+        except Exception as e:   # noqa: BLE001
+            if type(e).__name__ not in {"AiSignInRequired", "PaidFeatureLocked"}:
                 raise
             coverage["complete"] = False
             coverage["not_searched"].append({"file": source["name"], "reason": "plan_indexer_locked"})
@@ -117,8 +117,8 @@ def project_context(project_id: str, *, max_sheets: int = 2000) -> dict:
             contexts.append({"key":key,"current":True,"items":page.get("items",[])})
     try:
         graph = plan_index.graph(project)
-    except Exception as e:   # noqa: BLE001 - kentucky_ai.PaidFeatureLocked: no Plan Indexer, no sheet graph
-        if type(e).__name__ != "PaidFeatureLocked":
+    except Exception as e:   # noqa: BLE001
+        if type(e).__name__ not in {"AiSignInRequired", "PaidFeatureLocked"}:
             raise
         graph = None
         coverage["failed"].append({"reason": "plan_indexer_locked"})

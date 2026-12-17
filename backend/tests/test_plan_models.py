@@ -1,7 +1,6 @@
-"""Windows and Walls (plan_models.py, project_record/model_suites.py): the company's Kentucky AI window & storefront
-detector and wall detector, called through the platform (POST /api/ka/v1/models/<slug>/predict, a fake platform here),
-their answers read into one shape, kept per sheet, counted, and linked to the window schedule and the wall types where
-the Plan Indexer has the set (a fictional indexed graph and record here). Free accounts get no model call and no panel."""
+"""Windows and Walls (plan_models.py, project_record/model_suites.py): AI vision window & storefront detector
+and wall detector via ai_features.vision_json, their answers read into one shape, kept per sheet, counted, and linked
+to the window schedule and wall types where indexed. Signed out returns off/signed_out."""
 from __future__ import annotations
 
 import json
@@ -11,6 +10,7 @@ import sys
 import httpx
 import pytest
 
+import ai_features
 import plan_models
 from project_record import model_suites
 
@@ -152,41 +152,20 @@ def test_without_the_plan_indexer_walls_are_lf_per_kind_with_no_types(tmp_path):
     assert s["totals"]["lf"] == 127.0 and not any(q["kind"] == "untyped" for q in s["questions"])
 
 
-# ── the routes, against a fake platform ─────────────────────────────────────────────────────────────────────────────
-class FakeKA:
-    """The platform client's surface plan_models uses (backend/kentucky_ai.py)."""
-    class PaidFeatureLocked(Exception):
-        def __init__(self, feature="hosted_models", message="", **kw):
-            super().__init__(message)
-            self.feature = feature
+# ── the routes, against mocked ai_features.vision_json ─────────────────────────────────────────────────────────────────
+def _vision(monkeypatch, answer=None, *, ready=True):
+    calls = []
+    monkeypatch.setattr(ai_features, "vision_available", lambda: ready)
 
-        def detail(self, return_to=""):
-            return {"code": "paid_feature_locked", "feature": self.feature}
+    def fake(feature, png, mime, prompt, **kw):
+        calls.append((feature, mime, len(png)))
+        if callable(answer):
+            return answer(feature, png, prompt)
+        return answer
 
-    def __init__(self, answer=None, tools=None, signed_in=True, can_add=True, locked=False):
-        self.calls, self.answer, self.signed_in, self.can_add, self.locked = [], answer, signed_in, can_add, locked
-        self.tools = tools if tools is not None else [{"slug": "window-detector", "in_my_models": True},
-                                                      {"slug": "wall-detector", "in_my_models": True}]
-
-    def signed_in_now(self):
-        return self.signed_in
-
-    def _profile(self):
-        return {"owner_name": "Dana Owner"}
-
-    def can_add_paid(self):
-        return self.can_add
-
-    def add_url(self, feature):
-        return "https://ka.invalid/ka/models/"
-
-    def call(self, feature, method, path, *, json_body=None, content=None, headers=None, timeout=120.0):
-        self.calls.append((feature, method, path, json_body))
-        if self.locked:
-            raise self.PaidFeatureLocked(feature, "Sign in to Kentucky AI")
-        if path == "/v1/tools":
-            return httpx.Response(200, json={"tools": self.tools})
-        return self.answer(path, json_body)
+    monkeypatch.setattr(ai_features, "vision_json", fake)
+    plan_models.forget_status()
+    return calls
 
 
 @pytest.fixture
@@ -207,7 +186,7 @@ def client(tmp_path, monkeypatch):
     page = doc.new_page(width=1224, height=792)
     page.draw_rect((100, 100, 1100, 700), width=4)
     doc.save(pdir / "source" / "plan.pdf")
-    monkeypatch.setattr(model_suites, "indexed_graph", lambda project_dir: None)   # no Plan Indexer unless a test says so
+    monkeypatch.setattr(model_suites, "indexed_graph", lambda project_dir: None)
     plan_models.forget_status()
     yield TestClient(main.app)
     plan_models.forget_status()
@@ -219,30 +198,22 @@ def _scale(client):
     assert r.status_code == 200, r.text
 
 
-def _ka(monkeypatch, ka):
-    monkeypatch.setitem(sys.modules, "kentucky_ai", ka)
-    plan_models.forget_status()
-    return ka
+def _window_answer(*a):
+    z = 20 / PPF
+    return {"outputs": {"boxes": [[200 * z, 300 * z, 227 * z, 306 * z, 0.92, 0],
+                                  [500 * z, 300 * z, 608 * z, 307 * z, 0.66, 1]],
+                        "model": {"version": "w8-e08-v1"}}}
 
 
-def _window_answer(path, body):
-    z = 20 / PPF          # render px per point at 20 px/ft
-    return httpx.Response(200, json={"outputs": {"boxes": [[200 * z, 300 * z, 227 * z, 306 * z, 0.92, 0],
-                                                           [500 * z, 300 * z, 608 * z, 307 * z, 0.66, 1]],
-                                                 "model": {"version": "w8-e08-v1"}}, "charged_credits": 1.0})
-
-
-def test_finding_windows_calls_the_platform_once_keeps_the_read_and_the_panel_reads_it_free(client, monkeypatch):
-    ka = _ka(monkeypatch, FakeKA(answer=_window_answer))
+def test_finding_windows_calls_vision_once_keeps_the_read_and_the_panel_reads_it_free(client, monkeypatch):
+    calls = _vision(monkeypatch, _window_answer)
     _scale(client)
     r = client.post("/api/projects/proj1/plan-models/windows/run", params={"sheet": "plan.pdf"})
     assert r.status_code == 200, r.text
-    assert r.json() == {"status": "ok", "sheet_id": "plan.pdf", "found": 2, "model": "window-detector", "charged_credits": 1.0}
-    predicts = [c for c in ka.calls if c[2].endswith("/predict")]
-    assert len(predicts) == 1 and predicts[0][:3] == ("hosted_models", "POST", "/v1/models/window-detector/predict")
-    assert predicts[0][3]["inputs"]["px_per_ft"] == 20.0 and predicts[0][3]["inputs"]["image_png_b64"]
+    assert r.json() == {"status": "ok", "sheet_id": "plan.pdf", "found": 2, "model": "window-detector"}
+    assert len(calls) == 1 and calls[0][0] == "windows" and calls[0][1] == "image/png"
     s = client.get("/api/projects/proj1/plan-models/windows").json()
-    assert len([c for c in ka.calls if c[2].endswith("/predict")]) == 1          # reading the panel is no model call
+    assert len(calls) == 1
     assert s["model"]["available"] and s["linking"] == "no_index"
     w = s["windows"]
     assert [x["kind"] for x in w] == ["window", "storefront"] and [x["score"] for x in w] == [0.92, 0.66]
@@ -250,14 +221,13 @@ def test_finding_windows_calls_the_platform_once_keeps_the_read_and_the_panel_re
     assert w[0]["width_ft"] == pytest.approx(3.0) and w[1]["width_ft"] == pytest.approx(12.0)
 
 
-def test_finding_walls_sends_the_wall_models_scale_and_sums_feet(client, monkeypatch):
+def test_finding_walls_reads_centrelines_and_sums_feet(client, monkeypatch):
     z = 24 / PPF
 
-    def answer(path, body):
-        assert path == "/v1/models/wall-detector/predict" and body["inputs"]["px_per_ft"] == 24.0
-        return httpx.Response(200, json={"walls": [{"points": [[100 * z, 100 * z], [1000 * z, 100 * z]], "score": 0.9, "class": "exterior", "thickness_px": 12},
-                                                   {"points": [[100 * z, 400 * z], [370 * z, 400 * z]], "score": 0.8, "subtype": "interior"}]})
-    _ka(monkeypatch, FakeKA(answer=answer))
+    def answer(*a):
+        return {"walls": [{"points": [[100 * z, 100 * z], [1000 * z, 100 * z]], "score": 0.9, "class": "exterior", "thickness_px": 12},
+                          {"points": [[100 * z, 400 * z], [370 * z, 400 * z]], "score": 0.8, "subtype": "interior"}]}
+    _vision(monkeypatch, answer)
     _scale(client)
     assert client.post("/api/projects/proj1/plan-models/walls/run", params={"sheet": "plan.pdf"}).json()["found"] == 2
     s = client.get("/api/projects/proj1/plan-models/walls").json()
@@ -265,17 +235,13 @@ def test_finding_walls_sends_the_wall_models_scale_and_sums_feet(client, monkeyp
     assert s["totals"]["lf"] == 130.0 and s["totals"]["by_kind"] == {"exterior": 100.0, "interior": 30.0}
 
 
-
 def test_a_sheet_too_large_at_the_models_scale_is_read_downscaled_not_refused(client, monkeypatch):
-    """review 2026-12-03: 1/16" and 1/32" sheets passed MAX_PIXELS at the wall model's 24 px/ft and got a 422 with no walls.
-    The render is capped instead; the model is told the px/ft it really gets and feet stay right."""
-    z = 12 / PPF                                                # half the model's 24 px/ft
+    z = 12 / PPF
     monkeypatch.setattr(plan_models, "MAX_PIXELS", int(1224 * z * 792 * z) + 1)
 
-    def answer(path, body):
-        assert body["inputs"]["px_per_ft"] == pytest.approx(12.0, abs=0.01)
-        return httpx.Response(200, json={"walls": [{"points": [[100 * z, 100 * z], [1000 * z, 100 * z]], "score": 0.9, "class": "exterior", "thickness_px": 6}]})
-    _ka(monkeypatch, FakeKA(answer=answer))
+    def answer(*a):
+        return {"walls": [{"points": [[100 * z, 100 * z], [1000 * z, 100 * z]], "score": 0.9, "class": "exterior", "thickness_px": 6}]}
+    _vision(monkeypatch, answer)
     _scale(client)
     r = client.post("/api/projects/proj1/plan-models/walls/run", params={"sheet": "plan.pdf"})
     assert r.status_code == 200, r.text
@@ -283,52 +249,44 @@ def test_a_sheet_too_large_at_the_models_scale_is_read_downscaled_not_refused(cl
     s = client.get("/api/projects/proj1/plan-models/walls").json()
     assert s["walls"][0]["length_ft"] == pytest.approx(100.0, abs=0.1) and s["walls"][0]["thickness_in"] == pytest.approx(6.0, abs=0.1)
 
-def test_no_scale_not_added_signed_out_and_locked_say_so_and_never_call_the_model(client, monkeypatch):
-    ka = _ka(monkeypatch, FakeKA(answer=_window_answer))
+
+def test_no_scale_and_signed_out_say_so_and_never_call_vision(client, monkeypatch):
+    calls = _vision(monkeypatch, _window_answer, ready=True)
     r = client.post("/api/projects/proj1/plan-models/windows/run", params={"sheet": "plan.pdf"})
     assert r.json()["status"] == "no_scale"
     _scale(client)
-    ka = _ka(monkeypatch, FakeKA(answer=_window_answer, tools=[]))
-    r = client.post("/api/projects/proj1/plan-models/windows/run", params={"sheet": "plan.pdf"}).json()
-    assert r["status"] == "not_added" and "Add it in My models" in r["message"] and r["add_url"]
-    ka = _ka(monkeypatch, FakeKA(answer=_window_answer, tools=[], can_add=False))
-    assert "Ask Dana Owner" in client.post("/api/projects/proj1/plan-models/windows/run", params={"sheet": "plan.pdf"}).json()["message"]
-    ka = _ka(monkeypatch, FakeKA(answer=_window_answer, signed_in=False))
+    calls = _vision(monkeypatch, _window_answer, ready=False)
     assert client.post("/api/projects/proj1/plan-models/windows/run", params={"sheet": "plan.pdf"}).json()["status"] == "off"
     s = client.get("/api/projects/proj1/plan-models/windows").json()
-    assert s["model"] == {"available": False, "reason": "signed_out", "model": "window-detector",
-                          "message": "The window detector runs on your company's Kentucky AI models; sign in to use it."}
+    assert s["model"]["available"] is False and s["model"]["reason"] == "signed_out"
     assert s["windows"] == [] and s["questions"] == []
-    assert not any(c[2].endswith("/predict") for c in ka.calls)
+    assert not calls
 
 
-def test_a_platform_refusal_or_a_bad_answer_is_an_error_never_an_empty_read(client, monkeypatch):
+def test_a_vision_error_or_bad_answer_is_an_error_never_an_empty_read(client, monkeypatch):
     _scale(client)
-    for answer, code in ((lambda p, b: httpx.Response(200, json={"boxes": [[1, 2, 3]]}), 502),
-                         (lambda p, b: httpx.Response(404), 409),
-                         (lambda p, b: httpx.Response(500), 502)):
-        _ka(monkeypatch, FakeKA(answer=answer))
-        r = client.post("/api/projects/proj1/plan-models/windows/run", params={"sheet": "plan.pdf"})
-        assert r.status_code == code, r.text
+    _vision(monkeypatch, {"boxes": [[1, 2, 3]]})
+    assert client.post("/api/projects/proj1/plan-models/windows/run", params={"sheet": "plan.pdf"}).status_code == 502
+
+    def boom(*a):
+        raise ai_features.AiFeatureError("vision failed", status=502)
+    _vision(monkeypatch, boom)
+    assert client.post("/api/projects/proj1/plan-models/windows/run", params={"sheet": "plan.pdf"}).status_code == 502
     assert client.get("/api/projects/proj1/plan-models/windows").json()["windows"] == []
 
-    class Locked(FakeKA):
-        def call(self, feature, method, path, **kw):
-            if path.endswith("/predict"):
-                raise self.PaidFeatureLocked(feature, "Your company's spending limit stops this call.")
-            return super().call(feature, method, path, **kw)
-    _ka(monkeypatch, Locked())
+    def locked(*a):
+        raise ai_features.AiSignInRequired("Sign in required")
+    _vision(monkeypatch, locked)
     r = client.post("/api/projects/proj1/plan-models/windows/run", params={"sheet": "plan.pdf"})
-    assert r.status_code == 402 and r.json()["detail"]["code"] == "paid_feature_locked"
+    assert r.status_code == 402 and r.json()["detail"]["code"] == "ai_sign_in_required"
 
 
 def test_answers_and_unknown_kinds(client, monkeypatch):
-    _ka(monkeypatch, FakeKA(answer=_window_answer))
+    _vision(monkeypatch, _window_answer)
     assert client.get("/api/projects/proj1/plan-models/doors").status_code == 404
     r = client.post("/api/projects/proj1/plan-models/windows/answer", json={"question": "window:plan.pdf:0", "answer": "Not a window, leave out"}).json()
     assert r == {"ok": True, "answers": {"window:plan.pdf:0": "Not a window, leave out"}}
     assert client.get("/api/projects/proj1/plan-models/windows/answers").json() == {"answers": {"window:plan.pdf:0": "Not a window, leave out"}}
-    # the Doors suite keeps its answers, row checks and notes in the same place (lib/os/doorSuite.ts question ids)
     client.post("/api/projects/proj1/plan-models/doors/answer", json={"question": "check:101", "answer": "Needs a look"})
     client.post("/api/projects/proj1/plan-models/doors/answer", json={"question": "note:101", "answer": "x" * 450})
     got = client.get("/api/projects/proj1/plan-models/doors/answers").json()["answers"]
@@ -339,7 +297,7 @@ def test_answers_and_unknown_kinds(client, monkeypatch):
 
 
 def test_with_the_plan_indexer_the_route_links_found_windows_to_the_schedule(client, monkeypatch):
-    _ka(monkeypatch, FakeKA(answer=_window_answer))
+    _vision(monkeypatch, _window_answer)
     _scale(client)
     graph = {"tables": _graph()["tables"], "tags": [{"sheet": "plan.pdf", "text": "A", "bbox": [220 / 1224, 0.39, 226 / 1224, 0.40]}]}
     monkeypatch.setattr(model_suites, "indexed_graph", lambda project_dir: graph)
@@ -393,16 +351,13 @@ def test_floors_take_the_floor_finish_of_the_room_tagged_inside_them(tmp_path):
 
 
 def test_no_floors_model_is_offered_and_nothing_calls_one(client, monkeypatch):
-    """Owner 2026-12-01: there is no floors model yet. The routes refuse floors, nothing calls a floor model; the area
-    reader and model_suites.floors stay ready for one (the tests above)."""
-    ka = _ka(monkeypatch, FakeKA(answer=lambda p, b: httpx.Response(200, json={"floors": []}),
-                                 tools=[{"slug": "floor-detector", "in_my_models": True}]))
+    calls = _vision(monkeypatch, {"floors": []})
     _scale(client)
     assert client.post("/api/projects/proj1/plan-models/floors/run", params={"sheet": "plan.pdf"}).status_code == 404
     assert client.get("/api/projects/proj1/plan-models/floors").status_code == 404
     assert client.get("/api/projects/proj1/plan-models/floors/answers").status_code == 404
     assert "floors" not in plan_models.MODELS and "floors" in plan_models.NOT_OFFERED
-    assert not any("floor" in c[2] for c in ka.calls)
+    assert not calls
 
 
 # ── the Doors suite, free: the open-source readers on this computer ─────────────────────────────────────────────────
@@ -449,22 +404,20 @@ def test_the_wall_models_own_answer_reads_its_outline_conf_subtype_and_lengths()
 
 
 def test_walls_from_the_real_answer_keep_the_models_length_and_outline_and_drop_an_envelope_thickness(client, monkeypatch):
-    z = 24 / PPF                         # the image the model saw: render px at 24 px/ft
+    z = 24 / PPF
 
-    def answer(path, body):
-        L = [[100 * z, 300 * z], [1000 * z, 300 * z], [1000 * z, 304.5 * z], [100 * z, 304.5 * z]]          # a straight run
+    def answer(*a):
+        L = [[100 * z, 300 * z], [1000 * z, 300 * z], [1000 * z, 304.5 * z], [100 * z, 304.5 * z]]
         corner = [[100 * z, 400 * z], [370 * z, 400 * z], [370 * z, 580 * z], [365 * z, 580 * z], [365 * z, 405 * z], [100 * z, 405 * z]]
-        return httpx.Response(200, json={"walls": [_real_wall(L, "exterior", 0.95, 100.0, 562.8), _real_wall(corner, "interior", 0.42, 50.0, 4.9)],
-                                          "columns": [], "summary": {"wall_count": 2}, "model": {"version": "r11-v1"}})
-    _ka(monkeypatch, FakeKA(answer=answer))
+        return {"walls": [_real_wall(L, "exterior", 0.95, 100.0, 562.8), _real_wall(corner, "interior", 0.42, 50.0, 4.9)],
+                "columns": [], "summary": {"wall_count": 2}, "model": {"version": "r11-v1"}}
+    _vision(monkeypatch, answer)
     _scale(client)
     assert client.post("/api/projects/proj1/plan-models/walls/run", params={"sheet": "plan.pdf"}).json()["found"] == 2
     w = client.get("/api/projects/proj1/plan-models/walls").json()
     a, b = w["walls"]
-    # measured along the wall's own centreline network (review 2026-12-01: the model's length_ft undercounts a connected
-    # run); the model's figure kept beside it
-    assert a["length_ft"] == pytest.approx(100.0, rel=0.01) and a["thickness_in"] is None   # 562.8 in is an envelope, not a wall
-    assert b["length_ft"] == pytest.approx((270 + 180) / PPF, rel=0.03) and b["thickness_in"] == 4.9   # along the corner
+    assert a["length_ft"] == pytest.approx(100.0, rel=0.01) and a["thickness_in"] is None
+    assert b["length_ft"] == pytest.approx((270 + 180) / PPF, rel=0.03) and b["thickness_in"] == 4.9
     assert len(a["outline"]) == 4 and a["outline"][0] == pytest.approx([100 / 1224, 300 / 792], abs=1e-5)
     assert b["low"] and w["totals"]["lf"] == pytest.approx(a["length_ft"] + b["length_ft"], abs=0.11)
 
@@ -479,16 +432,16 @@ def test_a_wall_type_tag_inside_a_walls_outline_names_it(tmp_path):
 
 # ── a wall's takeoff line: its skeleton, made the model's length ───────────────────────────────────────────────────
 def test_an_l_shaped_wall_is_drawn_along_its_corner_and_carries_the_models_length():
-    F, t = 24.0, 12.0                                            # 24 px/ft, a 6" wall
+    F, t = 24.0, 12.0
     L = [[0, 0], [60 * F, 0], [60 * F, 30 * F], [60 * F - t, 30 * F], [60 * F - t, t], [0, t]]
     line = plan_models.centreline(L)
-    assert len(line) == 3                                        # it turns the corner
+    assert len(line) == 3
     corner = line[1]
-    assert corner[0] == pytest.approx(60 * F - t / 2, abs=t) and corner[1] == pytest.approx(t / 2, abs=t)   # within the wall
-    assert plan_models.polyline_length(line) / F == pytest.approx(90, rel=0.02)      # a straight line would say ~67 ft
+    assert corner[0] == pytest.approx(60 * F - t / 2, abs=t) and corner[1] == pytest.approx(t / 2, abs=t)
+    assert plan_models.polyline_length(line) / F == pytest.approx(90, rel=0.02)
     made, ok = plan_models.match_length(line, 90 * F, t)
     assert ok and plan_models.polyline_length(made) / F == pytest.approx(90, abs=0.01)
-    far, ok = plan_models.match_length(line, 140 * F, t)         # the model says something the outline cannot be
+    far, ok = plan_models.match_length(line, 140 * F, t)
     assert not ok and far == line
 
 
@@ -497,53 +450,44 @@ def test_the_wall_run_route_draws_the_l_and_flags_a_length_it_cannot_match(clien
     t = 4.5 * z
     corner = [[100 * z, 400 * z], [640 * z, 400 * z], [640 * z, 670 * z], [640 * z - t, 670 * z], [640 * z - t, 400 * z + t], [100 * z, 400 * z + t]]
 
-    def answer(path, body):
-        return httpx.Response(200, json={"walls": [_real_wall(corner, "interior", 0.9, 90.0, 6.0), _real_wall(corner, "interior", 0.9, 160.0, 6.0)]})
-    _ka(monkeypatch, FakeKA(answer=answer))
+    def answer(*a):
+        return {"walls": [_real_wall(corner, "interior", 0.9, 90.0, 6.0), _real_wall(corner, "interior", 0.9, 160.0, 6.0)]}
+    _vision(monkeypatch, answer)
     _scale(client)
     client.post("/api/projects/proj1/plan-models/walls/run", params={"sheet": "plan.pdf"})
     a, b = client.get("/api/projects/proj1/plan-models/walls").json()["walls"]
-    # the L is one run around its corner, measured along it whatever the model's own length says (90 or 160): no "drawn
-    # line shorter or longer than the model's" warning any more (review 2026-12-01: it fired on almost every wall)
     for x in (a, b):
         assert len(x["points"]) == 3 and x["length_ft"] == pytest.approx(90.0, rel=0.03) and "length_matched" not in x
     assert a["model_length_ft"] == 90.0 and b["model_length_ft"] == 160.0
 
 
 def test_a_wall_that_turns_a_corner_is_measured_along_the_wall_not_by_its_longest_side(client, monkeypatch):
-    """Live 2026-12-01 (the clinic set, the real wall model): a U-shaped exterior wall about 164 ft along read 92.33 ft,
-    its longest straight side, and the takeoff carried the shortfall. A bent wall's length is measured along it."""
     z = 24 / PPF
     t = 4.5 * z
     corner = [[100 * z, 400 * z], [640 * z, 400 * z], [640 * z, 670 * z], [640 * z - t, 670 * z], [640 * z - t, 400 * z + t], [100 * z, 400 * z + t]]
 
-    def answer(path, body):           # 60 ft + 30 ft along the wall; the model says 60 ft (its long side)
-        return httpx.Response(200, json={"walls": [_real_wall(corner, "exterior", 0.9, 60.0, 6.0)]})
-    _ka(monkeypatch, FakeKA(answer=answer))
+    def answer(*a):
+        return {"walls": [_real_wall(corner, "exterior", 0.9, 60.0, 6.0)]}
+    _vision(monkeypatch, answer)
     _scale(client)
     client.post("/api/projects/proj1/plan-models/walls/run", params={"sheet": "plan.pdf"})
     (w,) = client.get("/api/projects/proj1/plan-models/walls").json()["walls"]
     assert w["length_ft"] == pytest.approx(90.0, rel=0.03) and len(w["points"]) == 3
 
 
-
 def test_a_connected_run_of_walls_is_measured_whole_and_keeps_its_faces():
-    """review 2026-12-01, a clinic plan (A1.0): a T or a row of offices kept ONE skeleton path (~280 ft of wall drawn as a
-    119 ft line). Every branch is kept; a wall ring around a room gives its outer and inner faces."""
-    T = [[0, 0], [600, 0], [600, 12], [306, 12], [306, 300], [294, 300], [294, 12], [0, 12]]      # 24 px/ft, a 6" T
+    T = [[0, 0], [600, 0], [600, 12], [306, 12], [306, 300], [294, 300], [294, 12], [0, 12]]
     br, L = plan_models.wall_network(T)
     assert len(br) == 3 and L / 24 == pytest.approx((600 + 294) / 24, rel=0.03)
     ring = [[0, 0], [240, 0], [240, 240], [0, 240]]
     hole = [[12, 12], [228, 12], [228, 228], [12, 228]]
     br, L = plan_models.wall_network(ring, [hole])
-    assert L / 24 == pytest.approx(4 * 228 / 24, rel=0.04)                 # around the room on the wall's centre
+    assert L / 24 == pytest.approx(4 * 228 / 24, rel=0.04)
     faces = plan_models.wall_faces(ring, [hole])
     assert len(faces) == 2 and sum(plan_models.polyline_length(f) for f in faces) / 24 == pytest.approx((960 + 864) / 24)
 
 
 def test_a_walls_read_change_never_makes_saved_window_reads_stale(tmp_path):
-    """Walls moved to cache version 2 (their network and faces); saved window reads stay version 1 and still read
-    (one shared number made every saved window read stale, and reading a sheet again is billed)."""
     import json as _json
     p = plan_models.cache_path(tmp_path, "windows")
     p.parent.mkdir(parents=True)
@@ -551,10 +495,9 @@ def test_a_walls_read_change_never_makes_saved_window_reads_stale(tmp_path):
     assert plan_models.cached(tmp_path, "windows") == {"a.pdf": {"windows": []}}
     w = plan_models.cache_path(tmp_path, "walls")
     w.write_text(_json.dumps({"version": 1, "sheets": {"a.pdf": {"walls": []}}}))
-    assert plan_models.cached(tmp_path, "walls") == {}          # an old walls read has no network: read again
+    assert plan_models.cached(tmp_path, "walls") == {}
 
 
-# ── existing walls only where the sheet says so (review 2026-12-03, a multifamily A101C: 352 LF "existing" on a new building) ──
 def test_an_existing_or_demo_legend_is_read_from_the_sheet_text_and_a_general_note_is_not_one():
     for text in ("LEGEND\nEXISTING WALL TO REMAIN", "EXISTING PARTITION", "WALL TO BE REMOVED", "DEMOLITION PLAN",
                  "DEMO KEYNOTES", "(E) WALL", "existing\nconstruction"):
@@ -564,24 +507,23 @@ def test_an_existing_or_demo_legend_is_read_from_the_sheet_text_and_a_general_no
 
 
 def _poche_answer(z):
-    def answer(path, body):
-        return httpx.Response(200, json={"walls": [
+    def answer(*a):
+        return {"walls": [
             {"points": [[100 * z, 100 * z], [1000 * z, 100 * z]], "score": 0.9, "class": "exterior"},
-            {"points": [[100 * z, 400 * z], [370 * z, 400 * z]], "score": 0.8, "subtype": "existing_poche"}]})
+            {"points": [[100 * z, 400 * z], [370 * z, 400 * z]], "score": 0.8, "subtype": "existing_poche"}]}
     return answer
 
 
 def test_a_poched_wall_is_interior_unless_the_sheet_has_an_existing_or_demo_legend(client, monkeypatch, tmp_path):
     import pdf_fixtures as fitz
     import store
-    _ka(monkeypatch, FakeKA(answer=_poche_answer(24 / PPF)))
+    _vision(monkeypatch, _poche_answer(24 / PPF))
     _scale(client)
     r = client.post("/api/projects/proj1/plan-models/walls/run", params={"sheet": "plan.pdf"}).json()
     assert r["found"] == 2 and r["existing_as_interior"] == 1 and "no existing/demolition legend" in r["existing_note"]
     s = client.get("/api/projects/proj1/plan-models/walls").json()
     assert [w["kind"] for w in s["walls"]] == ["exterior", "interior"]
     assert s["totals"]["existing_lf"] == 0 and s["totals"]["by_kind"] == {"exterior": 100.0, "interior": 30.0}
-    # the same plan with a demolition legend: the model's "existing" stands
     doc = fitz.Document()
     page = doc.new_page(width=1224, height=792)
     page.draw_rect((100, 100, 1100, 700), width=4)

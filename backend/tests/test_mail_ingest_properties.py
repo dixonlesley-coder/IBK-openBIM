@@ -114,7 +114,6 @@ def test_any_interleaving_reads_files_and_bills_a_message_once(ws, example, ops)
     import shutil
     import time
     import inbox
-    import kentucky_ai
     import store
     from mail_ingest import pipeline
     from mailboxes import sync
@@ -137,11 +136,12 @@ def test_any_interleaving_reads_files_and_bills_a_message_once(ws, example, ops)
         elif op == "route":
             inbox.read_and_route(mid)
         elif op == "crash":
-            if pipeline._claim(mid):        # a worker took it and died: its lease runs out
+            if pipeline._claim(mid):
                 with inbox.connection() as conn:
                     conn.execute("UPDATE ingest SET lease_until=? WHERE message_id=?", (time.time() - 1, mid))
     pipeline.resume()
-    reads = [e for e in kentucky_ai.usage_events() if e["feature"] == "mail_ingestion"]
+    with pipeline._conn() as conn:
+        reads = conn.execute("SELECT message_id FROM ingest WHERE billed=1").fetchall()
     started = [p for p in store.list_projects() if (p.get("from_inbox") or {}).get("message_id") == mid]
     assert len(reads) == 1
     assert pipeline.status(mid)["state"] in ("filed", "asked")

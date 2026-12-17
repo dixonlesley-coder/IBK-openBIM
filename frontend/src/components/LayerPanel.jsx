@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff (see THIRD-PARTY-NOTICES.md).
 // Layer panel (OpenTakeoff #85 phase 2, ported in phase 5) — the docked right-rail surface for a sheet's PDF layer
 // table (Optional Content Groups): every layer the drawing STATES, with its classified role (lib/layers.js), and a
 // per-layer Auto / Wall / Off control feeding One-Click's mask (role short-circuit) — "ignore demolition and

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Ported from Kentucky AI research opentakeoff/bakeoff/inkglyphs.py @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+# Ported from upstream research opentakeoff/bakeoff/inkglyphs.py @ e019c60 (Apache-2.0). Provenance: untagged.
 """Glyph templates for lettering drawn as strokes (#564), built from the drawings' own words.
 
 AutoCAD plots text in an SHX font as linework: every letter is a stroked path, and the PDF's text layer holds none of

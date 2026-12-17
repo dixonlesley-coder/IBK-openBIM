@@ -21,17 +21,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import mep_api
 import store
-from mep_engine.geometry.building import BuildingLevels, Floor
-from mep_engine.geometry.clash import detect_clashes
-from mep_engine.units import Length
-from mep_ifc import (
-    build_storey_meshes,
-    export_mep_ifc,
-    generate_floor_cut_pdfs,
-    import_arch_ifc,
-    import_mep_ifc,
-    load_obstacles,
-)
 from project_lock import project_write_lock
 
 router = APIRouter(tags=["mep-ifc"])
@@ -131,6 +120,8 @@ async def ifc_import_arch(
             existing_mechx = mep_api._default_mechx(project_id, mep_api._annotations(project_id))
             next_rev = 1
 
+        from mep_ifc import build_storey_meshes, generate_floor_cut_pdfs, import_arch_ifc
+
         try:
             arch_res = import_arch_ifc(
                 raw_ifc,
@@ -203,6 +194,8 @@ async def ifc_import_mep(
             existing_mechx = mep_api._default_mechx(project_id, mep_api._annotations(project_id))
             next_rev = 1
 
+        from mep_ifc import import_mep_ifc
+
         try:
             imp_res = import_mep_ifc(
                 raw_ifc,
@@ -249,6 +242,8 @@ def ifc_export(
     project_id: str,
     user: dict = Depends(mep_api._read_user),
 ) -> Response:
+    from mep_ifc import export_mep_ifc
+
     rec = mep_api._load_or_init(project_id)
     eff = mep_api.effective_mechx(project_id, rec["mechx"], mep_api._annotations(project_id))
     doc = mep_api._validate_mechx(eff)
@@ -278,6 +273,10 @@ def ifc_storeys(
     project_id: str,
     user: dict = Depends(mep_api._read_user),
 ) -> dict[str, Any]:
+    from mep_engine.geometry.building import BuildingLevels, Floor
+    from mep_engine.units import Length
+    from mep_ifc import load_obstacles
+
     rec = mep_api._load_or_init(project_id)
     mechx = rec["mechx"]
     proj = mechx.get("project") or {}
@@ -344,6 +343,9 @@ def mep_clashes(
     body: ClashBody | None = None,
     user: dict = Depends(mep_api._read_user),
 ) -> dict[str, Any]:
+    from mep_engine.geometry.clash import detect_clashes
+    from mep_ifc import load_obstacles
+
     body = body or ClashBody()
     rec = mep_api._load_or_init(project_id)
     doc = mep_api._document(project_id, rec)

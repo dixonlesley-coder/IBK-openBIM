@@ -236,7 +236,7 @@ def test_the_plan_indexers_scale_read_answers_the_takeoff_without_reading_the_sh
     record = {"source_files": [{"name": "set.pdf", "sha256": "a" * 64}]}
     monkeypatch.setattr(store, "get_project", lambda pid: record)
     got = {"label": '1/8" = 1\'-0"', "upp": 0.0556, "verified": True}
-    plan_indexer_client.store_result("p1", tmp_path / "p1", {"schema": "kentucky.indexer.result.v1", "drawings": {
+    plan_indexer_client.store_result("p1", tmp_path / "p1", {"schema": "opentakeoff.indexer.result.v1", "drawings": {
         "scale_reads": {"reads": {f"{'a' * 64}:26": got, f"{'a' * 64}:2": None}}}})   # 0-based pages
     assert main._plan_scale_offer("p1", "set.pdf#27") == {**got, "sheet_id": "set.pdf#27"}
     assert scale_reads.lookup("p1", "set.pdf#3") == (True, None)              # read: the sheet states none

@@ -22,7 +22,7 @@ take in.
 
 The master-plan corpus contains copies of public OpenTakeoff code. Windows that
 are first-party or Apache-2.0 OpenTakeoff code (everything up to
-``apache-2.0-final``, plus later commits by Kentucky AI identities) are on an
+``apache-2.0-final``, plus later commits by first-party identities) are on an
 allowlist: a file whose matching windows are all allowlisted is reported as
 first-party OpenTakeoff and passes. Every other matching window still counts
 toward the failure threshold.

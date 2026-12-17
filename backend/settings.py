@@ -74,7 +74,7 @@ DEFAULTS: dict[str, Any] = {
     # sets one. Stamped at mint, never re-applied to an existing condition.
     "default_waste_pct": 0.0,
     "currency": "",                # blank inherits the price source on new projects
-    "units_system": "imperial",   # measured display only; geometry stays in feet
+    "units_system": "metric",     # measured display only; geometry stays in feet
     # The trades the company bids (trade_catalog.py ids, or typed trades). Empty = not picked yet: company setup asks, and
     # until then a new project gets General only. Never Flooring by default (owner 2026-10-31: "we shouldn't show them
     # anything they didn't select"); a company that saved ["flooring"] stays a flooring company.

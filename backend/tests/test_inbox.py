@@ -95,78 +95,18 @@ def test_there_is_no_company_inbox_collector():
     assert not hasattr(inbox, "sync_once") and not hasattr(inbox, "address")
 
 
-def test_each_message_read_by_job_mail_ingestion_is_one_billable_event(client, monkeypatch):
-    """Priced per message read: a triaged message counts once; reading it again, or mail never read, does not."""
-    import kentucky_ai
+def test_each_message_triage_runs_once_when_cached(client, monkeypatch):
     mid = _store(dict(WAITING[0]))
-    _store({**WAITING[0], "provider_id": "never-read-0001"})
-    monkeypatch.setattr(inbox, "_ask", lambda content, kind="triage", instructions="", project_id="": {
-        "category": "rfi_answer", "summary": "s", "action": "a", "resolution": "", "answers_rfi": False})
-    assert inbox.triage(mid)["category"] == "rfi_answer"
-    with inbox.connection() as conn:
-        conn.execute("UPDATE messages SET triage_json=NULL WHERE id=?", (mid,))
-    inbox.triage(mid)                                            # read again: still one event
-    events = [e for e in kentucky_ai.usage_events() if e["feature"] == "mail_ingestion"]
-    assert [(e["event"], e["key"]) for e in events] == [("message_read", mid)]
-    assert events[0]["message_id"] and events[0]["attachments"] == len(inbox.get_message(mid)["files"])
-
-
-def test_message_reads_are_sent_to_the_platform_once_and_a_refused_one_waits(client, monkeypatch):
-    """POST /v1/mail-ingestion/messages, batched: a billed message is marked sent and never sent again; one refused
-    for money (no card, spending limit) stays unsent for a later flush; a whole-call refusal keeps everything."""
-    import httpx
-    import kentucky_ai
-    for i, mid in enumerate(("m-ok", "m-card")):
-        kentucky_ai.record_usage("mail_ingestion", "message_read", mid, message_id=f"<{mid}@fictional.test>",
-                                 attachments=i)
-    sent = []
-
-    def platform(feature, method, path, json_body=None, **k):
-        sent.append((method, path, json_body))
-        req = httpx.Request(method, "https://ka.example.test/api/ka" + path)
-        return httpx.Response(200, json={"object": "list", "data": [
-            {"object": "mail_ingestion.message", "duplicate": False, "charge_usd": "0.050000"},
-            {"error": {"code": "payment_required", "message": "add a card"}}], "billed": 1, "refused": 1}, request=req)
-    monkeypatch.setattr(kentucky_ai, "call", platform)
-    got = kentucky_ai.flush_usage()
-    assert got == {"pending": 1, "sent": 1, "refused": 1}
-    assert sent == [("POST", "/v1/mail-ingestion/messages", {"messages": [
-        {"message_id": "<m-ok@fictional.test>", "attachments": 0}, {"message_id": "<m-card@fictional.test>",
-                                                                     "attachments": 1}]})]
-    by = {e["key"]: e for e in kentucky_ai.usage_events()}
-    assert by["m-ok"]["sent"] and by["m-ok"]["charge_usd"] == "0.050000"
-    assert not by["m-card"]["sent"] and by["m-card"]["refused"] == "payment_required"
-    assert kentucky_ai.flush_usage()["sent"] == 0 and len(sent) == 1      # the refused one waits; the billed one is done
-    monkeypatch.setattr(kentucky_ai, "USAGE_RETRY_S", 0)
-    monkeypatch.setattr(kentucky_ai, "call", lambda *a, **k: httpx.Response(
-        403, json={"error": {"code": "not_added", "message": "add the extension"}},
-        request=httpx.Request("POST", "https://ka.example.test/api/ka/v1/mail-ingestion/messages")))
-    assert kentucky_ai.flush_usage() == {"pending": 1, "sent": 0, "refused": 0, "error": "not_added"}
-
-
-def test_a_malformed_message_is_set_aside_and_the_rest_are_billed(client, monkeypatch):
-    """A whole-batch 400 names messages[i]: that one is set aside (logged), the others still go, so one bad event never
-    blocks every later flush. An over-long Message-ID is replaced by a stable hash before it is ever sent."""
-    import httpx
-    import kentucky_ai
-    kentucky_ai.record_usage("mail_ingestion", "message_read", "m-long", message_id="<" + "x" * 2000 + ">")
-    kentucky_ai.record_usage("mail_ingestion", "message_read", "m-bad", message_id="<bad@fictional.test>")
-    kentucky_ai.record_usage("mail_ingestion", "message_read", "m-good", message_id="<good@fictional.test>")
-    assert len([e for e in kentucky_ai.usage_events() if e["key"] == "m-long"][0]["message_id"]) <= 998
     calls = []
 
-    def platform(feature, method, path, json_body=None, **k):
-        calls.append([m["message_id"] for m in json_body["messages"]])
-        req = httpx.Request(method, "https://ka.example.test/api/ka" + path)
-        if "<bad@fictional.test>" in calls[-1]:
-            i = calls[-1].index("<bad@fictional.test>")
-            return httpx.Response(400, json={"error": {"code": "invalid", "message": f"messages[{i}].message_id"}},
-                                  request=req)
-        return httpx.Response(200, json={"data": [{"charge_usd": "0.05"} for _ in calls[-1]]}, request=req)
-    monkeypatch.setattr(kentucky_ai, "call", platform)
-    assert kentucky_ai.flush_usage() == {"pending": 0, "sent": 2, "refused": 0}
-    by = {e["key"]: e for e in kentucky_ai.usage_events()}
-    assert by["m-bad"].get("quarantined") and by["m-good"]["charge_usd"] == "0.05"
+    def fake_ask(content, kind="triage", instructions="", project_id=""):
+        calls.append(mid)
+        return {"category": "rfi_answer", "summary": "s", "action": "a", "resolution": "", "answers_rfi": False}
+
+    monkeypatch.setattr(inbox, "_ask", fake_ask)
+    assert inbox.triage(mid)["category"] == "rfi_answer"
+    assert inbox.triage(mid)["category"] == "rfi_answer"
+    assert calls == [mid]
 
 
 def test_the_list_says_how_many_there_are_when_it_shows_only_the_newest(client):

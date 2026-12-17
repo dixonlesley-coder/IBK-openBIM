@@ -24,6 +24,7 @@ import AccountChip from "./AccountChip.jsx";
 import FirstRunAccount from "./FirstRunAccount.jsx";
 import NotificationBell from "./NotificationBell.jsx";
 import LanguageMenu from "./LanguageMenu.jsx";
+import AppUpdateButton from "./AppUpdateButton.jsx";
 import Login from "../pages/Login.jsx";
 import { useAuth } from "../auth.jsx";
 import { getShellSlot, subscribeShellSlot } from "../lib/shellSlot.js";
@@ -40,7 +41,6 @@ import { companyToAdopt, sidebarPerson } from "../lib/sidebarIdentity.js";
 import { getFocusMode, onFocusModeChange } from "../lib/focusMode.js";
 import { onTourPref, tourHidden } from "../lib/tourPref.js";
 import { platformShortcut } from "../lib/canvasFeedback.js";
-import { useMarketplaceOpen } from "../lib/marketplace.js";
 import { tx } from "../i18n/index.js";
 
 // Guided tour. Steps with a `target` spotlight a real element (data-tour attrs; a list = the first one on screen);
@@ -53,8 +53,8 @@ import { tx } from "../i18n/index.js";
 const DEMO = "/projects/demo-tour";
 export const TOUR_STEPS = [
   { path: "/", target: null, title: tx("Welcome to OpenTakeoff"), body: tx("A quick walk from a plan set to a priced bid. A couple of minutes; skip anytime with Esc.") },
-  { path: "/", target: null, title: tx("What makes an automated takeoff great"), body: tx("Four Kentucky AI pieces do the work. The Plan Indexer reads every sheet first. Drawing models find what is drawn on the sheet for your trade. Your labels (what you keep, fix or dismiss) make the result yours. The Assistant, an AI language model, answers questions about the set and works the takeoff with you. Skip any of them and the AI takeoff has less to go on. The next cards show where each one lives.") },
-  { path: "/", target: '[data-tour="nav-marketplace"]', title: tx("The Marketplace: turn the AI on"), body: tx("Open Marketplace, pick the Plan Indexer, a drawing model or a language model, and turn it on for your company. The company owner adds a card and sets a monthly spend limit; you pay only for what runs. Without them OpenTakeoff still measures and prices by hand.") },
+  { path: "/", target: null, title: tx("What makes an automated takeoff great"), body: tx("Four pieces do the work. The local Plan Indexer reads every sheet first. Drawing models find what is drawn on the sheet for your trade. Your labels (what you keep, fix or dismiss) make the result yours. The Assistant, powered by Gemini or Claude on Google Cloud, answers questions about the set and works the takeoff with you. Skip any of them and the AI takeoff has less to go on. The next cards show where each one lives.") },
+  { path: "/", target: null, title: tx("Google account & AI: turn Gemini & Claude on"), body: tx("Open Settings › Account & AI, sign in with Google, and choose a Google Cloud project to run Gemini and Claude on Vertex AI. The local Plan Indexer and drawing tools work right on your computer. Without Google sign-in, OpenTakeoff still measures and prices by hand.") },
   { path: "/", target: '[data-tour="new-project"]', title: tx("Start a project"), body: tx("New project names the job, sets the bid due date and takes the plan set — drop the PDFs or a .zip.") },
   { path: "/", target: '[data-tour="projects"]', title: tx("Your projects"), body: tx("Every job is a file here: search it, sort by the most recent, open it, or archive it. Bids shows the pipeline by due date and result.") },
   { path: "/projects/new", target: '[data-tour="np-bid-date"]', title: tx("Set the bid due date"), body: tx("The due date drives the bid pipeline and the due-soon flags. Then drop the plans below and create the project.") },
@@ -69,14 +69,14 @@ export const TOUR_STEPS = [
   { path: DEMO + "/canvas", target: '[data-tour="canvas-measure"]', title: tx("Measure: Area · Linear · Count"), body: tx("Area (A) traces areas for SF, Linear (L) runs lines for LF (base, pipe, wire, trim), Count (C) drops EA (fixtures, devices, doors). Each of the sample's conditions is drawn with the tool for its measure.") },
   { path: DEMO + "/canvas", target: '[data-tour="canvas-conditions"]', title: tx("Conditions"), body: tx("Every takeoff belongs to a condition, and each condition belongs to its trade. The sample's conditions are your own, from your library: each with its trade, its measure and what it is priced with. Click a condition to arm it, then measure.") },
   { path: DEMO + "/canvas", target: '[data-tour="cond-materials"]', title: tx("Supporting materials"), body: tx("A condition's supporting materials are grouped by category: choose one per group, and capture color, size and shape in the spec.") },
-  { path: DEMO + "/canvas", target: '[data-tour="ai-takeoff"]', title: tx("Run an AI takeoff"), body: tx("AI takeoff: choose a trade and the sheets, check the scope it read from the schedules, legends and specs, and run it. What a drawing model finds opens under Schedules, beside the plan. Turn more models on in the Marketplace.") },
+  { path: DEMO + "/canvas", target: '[data-tour="ai-takeoff"]', title: tx("Run an AI takeoff"), body: tx("AI takeoff: choose a trade and the sheets, check the scope it read from the schedules, legends and specs, and run it. What a drawing model finds opens under Schedules, beside the plan.") },
   { path: DEMO + "/canvas", target: "[data-suggestions]", title: tx("Labels: keep, fix or dismiss"), body: tx("What the AI finds arrives here as Suggested: dashed on the plan and not in your quantities until you keep it. Click one to check it, fix it if needed, then Keep (↵) or Dismiss (⌫). Those labels are what make the numbers yours. The sample has none: its takeoff is already yours.") },
   { path: DEMO + "/canvas", target: '[data-tour="send-to-scope"]', title: tx("Saved to the estimate"), body: tx("There's nothing to press: what you draw and keep saves to the estimate a few seconds after you stop. This line says when it landed, and asks only the question it can't answer for you.") },
   { path: DEMO + "/canvas", target: ['[data-tour="canvas-export"]', "[data-bar-end]"], title: tx("Export the takeoff"), body: tx("Export a marked-set PDF, an Excel or CSV quantity workbook, or a JSON report: the same numbers, for the GC or your team. Export is in the ⋯ menu at the right end of the top bar.") },
   // ── back on the project: price, settle the questions, send ─────────────────────────
   { path: DEMO + "#estimate", target: '[data-tour="estimate-price"]', title: tx("Price it"), body: tx("What you measured lands here as estimate lines, by trade. Price them from your company's library, review each line and set the markups. Prices never change the takeoff's quantities.") },
   { path: DEMO + "#questions", target: '[data-tour="questions-list"]', title: tx("Questions"), body: tx("Calls the documents leave open land here, each with its sources and what the estimate carries meanwhile: answer one, or send it to the GC as an RFI. The sample has none open; a real plan set's appear as its plans are read.") },
-  { path: DEMO + "#questions", target: '[data-tour="assistant"]', title: tx("Ask the Assistant"), body: tx("The Assistant is an AI language model that has read the indexed set. Ask what a sheet or schedule says, where a tag is, or what is missing from the scope, and it answers with the sheets it used. Choose its model in Settings › Account & AI from the language models your company turned on.") },
+  { path: DEMO + "#questions", target: '[data-tour="assistant"]', title: tx("Ask the Assistant"), body: tx("The Assistant uses Gemini or Claude on Google Cloud Vertex AI and has read the indexed set. Ask what a sheet or schedule says, where a tag is, or what is missing from the scope, and it answers with the sheets it used. Choose its model in Settings › Account & AI.") },
   { path: DEMO + "#proposal", target: '[data-tour="proposal-views"]', title: tx("Send the proposal"), body: tx("Compose what the GC reads, check it is ready, send it, then track the result. That's the full loop: plans → takeoff → a priced bid.") },
 ];
 
@@ -192,12 +192,12 @@ function UserMenu({ person, roleText, isAdmin, onClose, onSignOut, anchorRef, co
           <span className="ot-user-name" style={{ display: "block" }}>{person.name}</span>
           <span className="ot-user-role">{roleText}</span>
           {person.account && <span className="ot-user-ka" data-state={person.state}><span className="ot-ka-dot" aria-hidden="true" />
-            {person.state === "offline" ? tx("Kentucky AI · offline") : person.company ? tx("Kentucky AI · {{company}}", { company: person.company }) : tx("Signed in to Kentucky AI")}</span>}
+            {person.state === "offline" ? tx("Google Cloud · offline") : person.company ? tx("Google Cloud · {{company}}", { company: person.company }) : tx("Signed in with Google")}</span>}
         </span>
       </div>
       <div className="ot-menu-sep" />
       <button type="button" role="menuitem" data-menu-item className="ot-menu-item" onClick={() => go("/settings#account")}><Icon name="user" size={17} />{tx("My settings")}</button>
-      {person.account && <button type="button" role="menuitem" data-menu-item className="ot-menu-item" onClick={() => go("/settings#account-ai")}><Icon name="sparkle" size={17} />{tx("Kentucky AI account")}</button>}
+      {person.account && <button type="button" role="menuitem" data-menu-item className="ot-menu-item" onClick={() => go("/settings#account-ai")}><Icon name="sparkle" size={17} />{tx("Google account & AI")}</button>}
       {isAdmin && <button type="button" role="menuitem" data-menu-item className="ot-menu-item" onClick={() => go("/settings#company")}><Icon name="building" size={17} />{tx("Company settings")}</button>}
       <button type="button" role="menuitem" data-menu-item className="ot-menu-item" onClick={() => go("/library")}><Icon name="library" size={17} />{tx("Library")}</button>
       <div className="ot-menu-sep" />
@@ -224,20 +224,17 @@ function UserMenu({ person, roleText, isAdmin, onClose, onSignOut, anchorRef, co
 export default function Shell() {
   const loc = useLocation();
   const nav = useNavigate();
-  const marketOpen = useMarketplaceOpen();   // Marketplace nav hidden until it opens (lib/marketplace.js)
   const [appearance] = useAppearance();
   const savedCompanyName = useCompanyName();   // the workspace's company setting (lib/companyName.js) — never a hard-coded name
   const prod = useProduct();
   const companyLogo = useCompanyLogo();
   const { user, signedIn, isManager, isOwner, logout, mode: authMode } = useAuth();
   const isAdmin = isManager;   // the tenant admin seat is the precon_manager role (backend _require_tenant_admin)
-  // One company, one person (lib/sidebarIdentity.js): signed in to Kentucky AI, a workspace still on a default name
-  // ("Pat's Space", none yet) takes the account's company — saved once, so bids and the title bar carry it too — and the
-  // person row is the account's person and company role, with the signed-in dot; the separate account card goes.
+  // One company, one person (lib/sidebarIdentity.js): when signed in with Google/Claude, a workspace still on a default
+  // name ("Pat's Space", none yet) takes the account's company — saved once — and the person row shows the account.
   const account = useAccount();
   const person = sidebarPerson(user, account);
-  // Free use needs no account (founder 2026-11-30), so the nudge to create one is a row on the Finish setup list, not a
-  // wall: shown while this app is signed out of Kentucky AI and the welcome card has been answered.
+  // Free use needs no account: the nudge to sign in with Google or Claude is a row on Finish setup, not a wall.
   const accountSigned = account.state === "signed_in" || account.state === "offline";
   const accountStep = !!(account.loaded && account.available && !accountSigned && !account.first_run);
   const welcomeOpen = !!(account.loaded && account.available && !accountSigned && (account.required || account.first_run));
@@ -471,7 +468,7 @@ export default function Shell() {
   const currentName = projectKey && projectName.id === projectKey ? projectName.name : "";
   const routeLabel = (path.startsWith("/projects/") && path !== "/projects/new" && currentName) ? currentName : path === "/" ? tx("Projects") : path === "/projects/new" ? tx("New project") : onCanvas ? tx("Takeoff")
     : path.startsWith("/projects/") ? tx("Project") : path === "/owner" ? tx("Company overview") : path === "/dashboard" ? tx("Team")
-    : path === "/settings" ? tx("Settings") : path === "/guide" ? tx("User guide") : path === "/about" ? tx("About") : path.startsWith("/library") ? tx("Library") : path.startsWith("/marketplace") ? tx("Marketplace")
+    : path === "/settings" ? tx("Settings") : path === "/guide" ? tx("User guide") : path === "/about" ? tx("About") : path.startsWith("/library") ? tx("Library")
     : path.startsWith("/inbox") ? tx("Inbox") : path.startsWith("/bids") ? tx("Bids") : path.startsWith("/setup") ? tx("Company setup") : "";
 
   useEffect(() => {
@@ -481,15 +478,11 @@ export default function Shell() {
 
   // the look controls — on the canvas route they portal into the canvas's panel row
   // (same nodes, same handlers); elsewhere the theme lives in the account menu
-  const updateChip = updateReady && (
-    <button type="button" className="ot-update-chip" onClick={() => window.location.reload()} title={tx("A newer version is live — reload to pick it up")}>
-      <Icon name="sparkle" size={14} />{" "}{tx("New version — refresh")}
-    </button>
-  );
+  const updateChip = <AppUpdateButton signedIn={!!signedIn} bundleStale={updateReady} />;
   const lookControls = (<>
+    {updateChip}
     <LanguageMenu />
     <NotificationBell />
-    {updateChip}
   </>);
 
   const roleText = person.account && person.kaRole ? companyRole(person.kaRole) : ROLE_LABEL[user?.role] || tx("Member");
@@ -543,7 +536,6 @@ export default function Shell() {
             <NavItem to="/" icon="folder" label={tx("Projects")} about={tx("every project's takeoff and estimate")} active={onProjects} rail={rail} />
             <NavItem to="/inbox" icon="inbox" label={tx("Inbox")} about={tx("bid invites, addenda and RFI replies")} active={path.startsWith("/inbox")} rail={rail} badge={inboxUnread} />
             <NavItem to="/library" icon="library" label={tx("Library")} about={tx("your prices, assemblies, conditions and templates")} active={path.startsWith("/library")} rail={rail} />
-            {marketOpen && <NavItem to="/marketplace" icon="product" tour="nav-marketplace" label={tx("Marketplace")} about={tx("Kentucky AI extensions and models")} active={path.startsWith("/marketplace")} rail={rail} />}
           </NavGroup>
 
           {((isAdmin && setupLeft.length > 0) || accountStep) && (() => {
@@ -554,8 +546,8 @@ export default function Shell() {
                 label={rail ? tx("Finish setup: {{length}} left", { length: left }) : left === 1 ? tx("1 step left") : tx("{{n}} steps left", { n: left })} />
               {setupListOpen && !rail && (
                 <ul className="ot-setup-list" aria-label={tx("Setup still to do")} style={{ padding: "0 var(--sp-2) var(--sp-2)" }}>
-                  {accountStep && <li key="account"><button type="button" data-testid="setup-account" onClick={() => { setSetupListOpen(false); startSignIn("create").catch((e) => toast.error(e.message)); }}>
-                    <Icon name="plus" size={14} />{tx("Create your free Kentucky AI account")}</button></li>}
+                  {accountStep && <li key="account"><button type="button" data-testid="setup-account" onClick={() => { setSetupListOpen(false); nav("/settings#account-ai"); }}>
+                    <Icon name="plus" size={14} />{tx("Sign in with Google for Gemini & Claude")}</button></li>}
                   {isAdmin && setupLeft.map((id) => <li key={id}><button type="button" onClick={() => { setSetupListOpen(false); setSetupStart(id); setSetupDraft(null); setSetupMode("full"); setSetupOpen(true); }}>
                     <Icon name="plus" size={14} />{STEP_NEED[id] || id}</button></li>)}
                 </ul>
@@ -594,12 +586,11 @@ export default function Shell() {
         </div>
 
         <div className="ot-side-foot">
-          {/* signed out of Kentucky AI (or refused): the "Sign in with Kentucky AI" entry; signed in, the person row is the account */}
           {signedIn && !person.account && <AccountChip rail={rail} />}
           {signedIn ? (<>
             <button type="button" ref={userBtnRef} className="ot-user-btn" data-user-menu-button aria-haspopup="menu" aria-expanded={menuOpen}
               data-account={person.account ? person.state : undefined}
-              onClick={() => setMenuOpen((o) => !o)} title={rail ? `${person.name} · ${roleText}` : person.account && person.company ? tx("Kentucky AI · {{company}}", { company: person.company }) : undefined}
+              onClick={() => setMenuOpen((o) => !o)} title={rail ? `${person.name} · ${roleText}` : person.account && person.company ? tx("Google Cloud · {{company}}", { company: person.company }) : undefined}
               aria-label={tx("Account menu — {{name}}", { name: person.name })}>
               <span className="ot-avatar-wrap">
                 <span className="ot-avatar" aria-hidden="true" style={myColor ? { background: myColor, color: "#fff" } : undefined}>{initials(person.name)}</span>
@@ -622,10 +613,8 @@ export default function Shell() {
       <main className="ot-main" id="ot-main" tabIndex={-1}>
         {/* focus mode hides the topbar, but a live deploy must still surface —
             the refresh chip floats over the canvas instead of vanishing */}
-        {hideTopbar && !shellSlot && updateReady && (
-          <button type="button" className="ot-update-chip is-floating" onClick={() => window.location.reload()} title={tx("A newer version is live — reload to pick it up")}>
-            <Icon name="sparkle" size={14} />{" "}{tx("New version — refresh")}
-          </button>
+        {hideTopbar && !shellSlot && (
+          <AppUpdateButton floating signedIn={!!signedIn} bundleStale={updateReady} />
         )}
         {hideTopbar && shellSlot && createPortal(lookControls, shellSlot)}
         {!hideTopbar && (

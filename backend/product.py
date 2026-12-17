@@ -7,8 +7,8 @@ This module is the one home for the app's identity:
 - **Terms** — the Terms of Service version a seat must have accepted (``TERMS_VERSION``).
 - **Public info** — what the UI may read before sign-in (``public_info``).
 
-Accounts are per-person email + password seats (``otp_users``), or the one local seat in local mode; AI calls run on
-Kentucky AI's hosted models; the library starts blank.
+Accounts are per-person email + password seats (``otp_users``), or the one local seat in local mode; AI calls run via
+the user's Google Vertex AI or Claude/Gemini session; the library starts blank.
 """
 from __future__ import annotations
 
@@ -25,15 +25,15 @@ TENANT_NAME = os.getenv("OTP_TENANT_NAME", "").strip()
 # when backend/legal/terms.md changes materially and every seat re-accepts at next sign-in.
 TERMS_VERSION = os.getenv("OTP_TERMS_VERSION", "v2.0-agpl").strip() or "v2.0-agpl"
 
-BRAND = {"key": PRODUCT, "name": "OpenTakeoff", "assistant": "Assistant", "company": "Kentucky AI"}
+BRAND = {"key": PRODUCT, "name": "OpenTakeoff", "assistant": "Assistant", "company": "IBK-openBIM"}
 
 
 def ai_included() -> bool:
-    """The signed-in Kentucky AI account provides hosted models (so a missing AI is an outage, not a missing key)."""
+    """True when Google Vertex AI or a Claude/Gemini CLI session is ready."""
     try:
-        import kentucky_ai
-        return kentucky_ai.has("hosted_models")
-    except Exception:  # noqa: BLE001 - an unreadable account reads as "no hosted AI"
+        import ai_features
+        return ai_features.vision_available()
+    except Exception:  # noqa: BLE001
         return False
 
 

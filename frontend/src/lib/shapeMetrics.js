@@ -27,8 +27,8 @@ import { pitchFactor } from './conditionDefaults.js';
 // figure stays on the record so the estimate can show both.
 const conditionPitch = (cond) => pitchFactor(cond?.pitch_rise ?? cond?.params?.pitch_rise);
 
-// SPDX-License-Identifier: AGPL-3.0-only (linearVerticalFt, ported from Kentucky-ai/opentakeoff 7e3986b; Copyright 2026
-// Kentucky AI and the OpenTakeoff contributors; see THIRD-PARTY-NOTICES.md)
+// SPDX-License-Identifier: AGPL-3.0-only (linearVerticalFt, ported from upstream OpenTakeoff 7e3986b; Copyright 2026
+// OpenTakeoff contributors; see THIRD-PARTY-NOTICES.md)
 /** The vertical legs a linear run carries (open-source #441, ported 2026-11-20): rise and drop in feet. The condition's
  *  rise_ft / drop_ft are the DEFAULTS for its runs and re-flow them live (as thickness does); a run that carries its own
  *  rise_ft or drop_ft overrides that field outright, even to 0 (a run with no drop is a stated fact). Each field resolves

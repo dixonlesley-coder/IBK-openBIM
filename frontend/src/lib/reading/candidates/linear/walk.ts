@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/linear/walk.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // The bidirectional walker — Stage 3's final piece (WP3.4,
 // opentakeoff-corpus/goals/LINEAR_TAKEOFF.md, plan §6.4). Pure: no React,
 // no DOM, no pdf.js. Consumes `graph.ts`'s `frontier()` (WP3.3) one

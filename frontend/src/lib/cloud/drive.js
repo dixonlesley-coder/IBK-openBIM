@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
+// Copied from upstream OpenTakeoff (web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
 // Google Drive v3 REST client — browser talks to Google directly.
 //
 // Drive's API allows CORS, so there is no backend or proxy in the loop: each

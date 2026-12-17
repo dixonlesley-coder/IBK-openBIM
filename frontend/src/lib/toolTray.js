@@ -16,15 +16,14 @@ export const NEEDS_PLAN_INDEXER = new Set(["propose"]);
 
 // The standard locked state for a tool that needs the Plan Indexer: it keeps its name and place, says what it needs,
 // and its click either opens the Add page (an admin) or says who can add it (anyone else). It never runs the tool.
-// who to ask: the company owner by name (Kentucky AI GET /app/me/ company.owner_name, through GET /api/ka/account account.owner_name),
-// "your company owner" when that name is not known (signed out of Kentucky AI)
+// who to ask: the company owner by name when known, or "your company owner" otherwise
 export const askOwner = (ownerName) => tx("Ask {{v1}} to add this", { v1: String(ownerName || "").trim() || tx("your company owner") });
 
 export function lockForPlanIndexer(it, { planIndexer = false, isAdmin = false, addUrl = "", open = null, notify = null, ownerName = "" } = {}) {
   if (!it || planIndexer || !NEEDS_PLAN_INDEXER.has(it.id)) return it;
   const ask = `Needs Plan Indexer. ${askOwner(ownerName)}.`;
   return { ...it, active: false, disabled: false, locked: { note: tx("Needs Plan Indexer"), action: isAdmin ? "Add" : askOwner(ownerName) },
-    title: tx("{{v1}} — needs the Plan Indexer, which reads schedules. {{v2}}", { v1: typeof it.label === "string" ? it.label : "", v2: isAdmin ? tx("Add it on your Kentucky AI account.") : `${askOwner(ownerName)}.` }),
+    title: tx("{{v1}} — needs the Plan Indexer, which reads schedules. {{v2}}", { v1: typeof it.label === "string" ? it.label : "", v2: isAdmin ? tx("Open Settings › Account & AI.") : `${askOwner(ownerName)}.` }),
     stayOpen: !isAdmin, onSelect: () => { if (isAdmin && addUrl) open?.(addUrl); else notify?.(ask); } };
 }
 

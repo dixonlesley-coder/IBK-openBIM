@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A static file server that logs every request as one JSON line {path, install} (install = the X-OT-Install header
-or null). It stands in for the GitHub release host AND for the Kentucky AI platform's update endpoint in
+or null). It stands in for the GitHub release host AND for a custom update server endpoint in
 test-update-channels.sh, which then checks which of them got the install ID.
 
     update_stub_server.py --port 8932 --dir <folder> --log <file> [--alias stable.json=latest.json] [--status 500]
 
---alias serves <name> from another file (the platform's /stable.json from latest.json); --status makes every request
-answer with that HTTP status (a platform that is down).
+--alias serves <name> from another file (the update server's /stable.json from latest.json); --status makes every request
+answer with that HTTP status (a server that is down).
 """
 import argparse
 import functools

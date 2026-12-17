@@ -1,4 +1,4 @@
-# Ported from Kentucky AI research opentakeoff/bakeoff/pdfops.py @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+# Ported from upstream research opentakeoff/bakeoff/pdfops.py @ e019c60 (Apache-2.0). Provenance: untagged.
 """pdfminer's interpreter loop, each operator's method found once (#368).
 
 PDFPageInterpreter.execute runs a content stream's operators one by one, and

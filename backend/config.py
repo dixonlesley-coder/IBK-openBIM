@@ -1,6 +1,7 @@
 """Runtime configuration, loaded from environment / .env."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -21,8 +22,8 @@ APP_DIR = BACKEND_DIR.parent
 
 _load_dotenv(BACKEND_DIR / ".env")
 
-# NO AI PROVIDER KEYS. Every in-app model call runs on Kentucky AI hosted models through the Kentucky AI account
-# (kentucky_ai.py). A provider key in the environment (Anthropic, Gemini, OpenAI, Cerebras) is never read. Names present are
+# NO AI PROVIDER KEYS. Every in-app model call runs through Google Cloud Vertex AI or an official CLI session
+# (claude.py / ai_features.py). A provider key in the environment (Anthropic, Gemini, OpenAI, Cerebras) is never read. Names present are
 # reported (never their values) so a misplaced key is visible at startup and on /diag.
 SERVER_AI_KEY_VARS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "CEREBRAS_API_KEY")
 ANTHROPIC_API_KEY = ""
@@ -141,7 +142,16 @@ ROSTER.clear()
 if os.getenv("OTP_MULTI_REPLICA", "0") != "1":
     ROSTER.update(_otp_users.roster())
 
-STATIC_DIR = BACKEND_DIR / "static"
+def _resolve_static_dir() -> Path:
+    env_dir = os.getenv("OTP_STATIC_DIR", "").strip()
+    if env_dir:
+        candidate = Path(env_dir).expanduser().resolve()
+        if candidate.is_dir():
+            return candidate
+    return BACKEND_DIR / "static"
+
+
+STATIC_DIR = _resolve_static_dir()
 RULES_DIR = APP_DIR / "rules"
 
 # ── AI cost guardrails ───────────────────────────────────────────────────────
@@ -168,5 +178,20 @@ WHISPER_BIN   = os.getenv("SPLINE_MLX_WHISPER", "").strip() or str(Path.home() /
 WHISPER_MODEL = os.getenv("SPLINE_WHISPER_MODEL", "").strip() or "mlx-community/whisper-large-v3-turbo"
 
 
-VERSION = "0.1.0"
+def _resolve_version() -> str:
+    env_ver = os.getenv("OTP_APP_VERSION", "").strip()
+    if env_ver:
+        return env_ver
+    try:
+        raw = json.loads((APP_DIR / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            ver = str(raw.get("version") or "").strip()
+            if ver:
+                return ver
+    except (OSError, ValueError, TypeError):
+        pass
+    return "1.2.0"
+
+
+VERSION = _resolve_version()
 APP_NAME = "OpenTakeoff"

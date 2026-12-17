@@ -1,6 +1,6 @@
-# Contributing to OpenTakeoff
+# Contributing to IBK-openBIM
 
-OpenTakeoff gets better every time someone who measures plans for a living, or builds the agents that do, sends a
+IBK-openBIM gets better every time someone who measures plans for a living, or builds the agents that do, sends a
 change back. Bug reports, ideas, trade knowledge, docs fixes and code are all welcome, from people and from agents.
 
 **The one rule that matters: a pull request shows that it works.** Estimators bid real jobs with this software, so
@@ -14,7 +14,6 @@ says what that means.
 - [The checks](#the-checks)
 - [The evidence bar](#the-evidence-bar)
 - [How pull requests are reviewed and merged](#how-pull-requests-are-reviewed-and-merged)
-- [Contributor License Agreement](#contributor-license-agreement)
 - [Rules for code, data and docs](#rules-for-code-data-and-docs)
 - [Agents as contributors](#agents-as-contributors)
 
@@ -25,24 +24,23 @@ The project's rules (who decides, how releases work, what gets a contributor rem
 
 | You have | Do this |
 | --- | --- |
-| A bug | [Open a bug report](https://github.com/Kentucky-ai/opentakeoff/issues/new?template=bug_report.yml) |
-| An idea for the app | [Open a feature request](https://github.com/Kentucky-ai/opentakeoff/issues/new?template=feature_request.yml), or start a [Discussion](https://github.com/Kentucky-ai/opentakeoff/discussions) if it's still loose |
-| Knowledge of a trade the app doesn't serve well | [Fill in the trade suite form](https://github.com/Kentucky-ai/opentakeoff/issues/new?template=trade_suite.yml). No code needed |
-| An agent that got stuck or misled | [Open an agent / MCP report](https://github.com/Kentucky-ai/opentakeoff/issues/new?template=agent_report.yml) with the transcript |
-| A question | Ask in [Discussions](https://github.com/Kentucky-ai/opentakeoff/discussions) (see [SUPPORT.md](SUPPORT.md)) |
+| A bug | [Open a bug report](https://github.com/dixonlesley-coder/IBK-openBIM/issues/new?template=bug_report.yml) |
+| An idea for the app | [Open a feature request](https://github.com/dixonlesley-coder/IBK-openBIM/issues/new?template=feature_request.yml), or start a [Discussion](https://github.com/dixonlesley-coder/IBK-openBIM/discussions) if it's still loose |
+| Knowledge of a trade the app doesn't serve well | [Fill in the trade suite form](https://github.com/dixonlesley-coder/IBK-openBIM/issues/new?template=trade_suite.yml). No code needed |
+| An agent that got stuck or misled | [Open an agent / MCP report](https://github.com/dixonlesley-coder/IBK-openBIM/issues/new?template=agent_report.yml) with the transcript |
+| A question | Ask in [Discussions](https://github.com/dixonlesley-coder/IBK-openBIM/discussions) (see [SUPPORT.md](SUPPORT.md)) |
 | A security problem | **Don't open an issue.** Follow [SECURITY.md](SECURITY.md) |
-| Time to write code | Pick a [`good first issue`](https://github.com/Kentucky-ai/opentakeoff/labels/good%20first%20issue) or [`help wanted`](https://github.com/Kentucky-ai/opentakeoff/labels/help%20wanted) issue |
+| Time to write code | Pick a [`good first issue`](https://github.com/dixonlesley-coder/IBK-openBIM/labels/good%20first%20issue) or [`help wanted`](https://github.com/dixonlesley-coder/IBK-openBIM/labels/help%20wanted) issue |
 
 ## Languages
 
-The app's copy is translated (es, fr, pt-BR, de, it, pl, ru, hi, vi, zh-Hans, ja, ko). New copy goes through `tx("…")`
-or `<Tx k="…" />`; run `node scripts/i18n_catalog.mjs --write` to add it to `en.json`. You do not translate it: on `main`
-the i18n sync workflow machine-translates new strings (no secret to set), and the English shows until then. How languages
+The app's copy is translated (id, es, fr, pt-BR, de, it, pl, ru, hi, vi, zh-Hans, ja, ko). New copy goes through `tx("…")`
+or `<Tx k="…" />`; run `node scripts/i18n_catalog.mjs --write` to add it to `en.json`. How languages
 work, how to add one and how to run the sync locally: [docs/I18N.md](docs/I18N.md).
 
 ## Opening an issue
 
-1. **Search first.** Check [open and closed issues](https://github.com/Kentucky-ai/opentakeoff/issues?q=is%3Aissue)
+1. **Search first.** Check [open and closed issues](https://github.com/dixonlesley-coder/IBK-openBIM/issues?q=is%3Aissue)
    so you don't file a duplicate. If you find yours, add a 👍 and any new detail to it.
 2. **Use the form.** Choosing **New issue** shows the forms. Each one asks for what a maintainer needs to act on it.
 3. **One problem per issue.** Two bugs are two issues.
@@ -57,17 +55,15 @@ what's needed to reproduce it gets a question; if there's no answer in 14 days i
 time. Duplicates are closed with a link to the original. `wontfix` means the maintainers decided against it and said
 why in the thread.
 
-**Claiming an issue.** Comment that you'd like to work on it and link your CLA agreement (see
-[below](#contributor-license-agreement)). A maintainer assigns it to you. If nothing happens on an assigned issue for
-14 days, it may be reassigned.
+**Claiming an issue.** Comment that you'd like to work on it. A maintainer assigns it to you. If nothing happens on an
+assigned issue for 14 days, it may be reassigned.
 
 ## Your first pull request
 
 1. **Agree on the shape first for anything big.** Typos, docs fixes and small bugs can go straight to a PR. A new
    tool, panel, model or anything that changes how the canvas feels starts as an issue or Discussion, so nobody builds
    the wrong thing.
-2. **Agree to the CLA once** (see [below](#contributor-license-agreement)).
-3. **Fork, then branch** from `main`. Name the branch for the change: `fix/door-count-on-rotated-sheets`,
+2. **Fork, then branch** from `main`. Name the branch for the change: `fix/door-count-on-rotated-sheets`,
    `feat/ceiling-grid-export`, `docs/contributing`.
 4. **Make one change.** A feature, a fix or a refactor, not all three. Small PRs get reviewed quickly; mixed ones stall.
 5. **Run [the checks](#the-checks)** that cover what you touched.
@@ -124,8 +120,7 @@ PR.
   synthetic drawing;
 - the docs updated in the same PR when the steps a user follows change.
 
-Example: [#346, image captures](https://github.com/Kentucky-ai/opentakeoff/pull/346): one recording of the whole flow
-and a still of every surface, including the exported PDF.
+Example: `image captures`: one recording of the whole flow and a still of every surface, including the exported PDF.
 
 **An engine, reader or MCP change** (geometry, quantities, a reader, a tool) needs:
 
@@ -136,8 +131,7 @@ and a still of every surface, including the exported PDF.
 - **the command that reproduces it**, and a test for any change to the geometry code;
 - negative cases or mutants where they're cheap, to show the test would catch a regression.
 
-Example: [#547, room-engine scan pruning](https://github.com/Kentucky-ai/opentakeoff/pull/547): 24/24 sheets with
-zero difference on the exact-output check, mutants that fail as expected, and a timing table per stage.
+Example: `room-engine scan pruning`: 24/24 sheets with zero difference on the exact-output check, mutants that fail as expected, and a timing table per stage.
 
 **Every PR ends with notes for the reviewer**: the coordinate spaces involved, limits you chose on purpose, and
 anything you did not verify. Write "unverified" when you mean it. A passing test is not a person's approval, and a
@@ -155,21 +149,6 @@ synthetic fixture is not a real plan.
 - **A PR with no reply to review for 30 days** may be closed. It can be reopened when you're back.
 - **Changes reach `main` by pull request, maintainers included.** See [GOVERNANCE.md](GOVERNANCE.md).
 
-## Contributor License Agreement
-
-Before your first PR can merge, read [CLA.md](CLA.md) and post this comment yourself, on the issue you're working on or
-on your PR:
-
-> I have read CLA.md and agree to it for this and my future contributions to OpenTakeoff.
-
-You do this once; it covers your later contributions. Link that comment in later PRs. The CLA bot asks for it on your
-first PR. A checked box, or a comment someone else posts for you, doesn't count. Reporting bugs, suggesting features
-and joining discussions don't need it.
-
-**If the agreement is missing**, a maintainer asks for it on the thread. After 7 days they post one reminder; after 14
-days an unsigned PR is closed with a note that it can reopen once the CLA is signed, and any issue assignment is
-released. Silence never counts as agreement.
-
 ## Rules for code, data and docs
 
 **Data.** Use fictional fixtures. No customer drawings, vendor price books, real client, company or person names,
@@ -177,9 +156,7 @@ credentials, keys, private hostnames or `.env` files in code, tests, fixtures, s
 that anyone can download are fine for evidence. If you commit something private by mistake, tell a maintainer
 privately at once; deleting it in a later commit does not remove it from the history.
 
-**Free and paid.** This repository is the free, locally run app. Paid features run on Kentucky AI's servers and are
-reached only through the signed-in account. Don't add code that calls private services directly, and don't move a
-free feature behind the account. [AGENTS.md](AGENTS.md) has the exact lines.
+**Local-first.** All AI and plan reading features run locally on the user's machine with their own Google Gemini or Claude sign-in. Don't add code that calls external paid platform services. [AGENTS.md](AGENTS.md) has the exact architecture notes.
 
 **Vendor-neutral.** Generic, industry-typical rates and terms only. No manufacturer or product brand names in code,
 docs or sample data (brand names printed on a public plan sheet in a screenshot are fine).
@@ -200,10 +177,9 @@ docs or sample data (brand names printed on a public plan sheet in a screenshot 
 ## Agents as contributors
 
 Coding agents can open PRs under the same rules. Point yours at [AGENTS.md](AGENTS.md) before it edits anything. An
-agent's PR still needs the evidence above, and the person who runs the agent posts the CLA agreement and answers
-review.
+agent's PR still needs the evidence above, and the person who runs the agent answers review.
 
 ---
 
-OpenTakeoff is licensed under AGPL-3.0-only ([LICENSE](LICENSE)). Contributions made before the relicensing stay under
+IBK-openBIM is licensed under AGPL-3.0-only ([LICENSE](LICENSE)). Contributions made before the relicensing stay under
 Apache-2.0.

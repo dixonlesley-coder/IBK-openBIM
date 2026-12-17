@@ -22,8 +22,8 @@ the turn at it, and the panel follows.
 Intake in the chat. ``upload_documents`` reads files off the caller's own disk, which
 the chat does not have; ``add_attachments_to_project`` is its chat twin: it saves the
 PDFs attached to THIS turn through the same ``/upload`` route the Documents drop zone
-uses. ``start_parse`` / ``parse_status`` mirror the MCP pair. ``start_parse`` spends
-Kentucky AI hosted models, so it states the estimate first and starts only when the
+uses. ``start_parse`` / ``parse_status`` mirror the MCP pair. ``start_parse`` uses the
+configured AI model, so it states the estimate first and starts only when the
 person has said go (``confirmed``).
 
 Engine-backed reads: ``symbol_sweep`` / ``propose_symbol_count`` / ``trace_line`` / ``get_wall_model``
@@ -1295,7 +1295,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "floor_model_start",
         "description": ("Run the floor model on ONE floor or finish plan sheet: it finds every floor room and outlines it on the "
-                        "wall faces, with door openings sealed (Kentucky AI's own model, not a tracer). A page already run returns "
+                        "wall faces, with door openings sealed. A page already run returns "
                         "at once; a new dense sheet can take several minutes, so it returns a job_id at once; check it with "
                         "floor_model_status. The sheet must be open on the canvas with its scale set AND confirmed (an unconfirmed "
                         "scale is refused before any credits are used). Use on plan sheets only: an RCP, elevation, enlarged plan or detail sheet "
@@ -1629,8 +1629,8 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "find_doors",
-        "description": ("Kentucky AI's door detector on ONE plan sheet (the company's Kentucky AI models, billed per sheet; "
-                        "no Plan Indexer needed). Finds swing doors, cased openings and some sliding/bifold/overhead doors from the page "
+        "description": ("Run the AI door detector on ONE plan sheet (no Plan Indexer needed). "
+                        "Finds swing doors, cased openings and some sliding/bifold/overhead doors from the page "
                         "image, including scanned sheets, and places each as a pencil count suggestion under DR-CHECK "
                         "labelled 'check'. Needs the sheet's scale. Use it to count doors when takeoff(doors) is "
                         "unavailable or to catch doors with no tag; then look at an overlay and have the person accept or "
@@ -3392,6 +3392,8 @@ from trade_suites_tools import TOOLS as TRADE_SUITE_TOOLS
 TOOLS.extend(TRADE_SUITE_TOOLS)
 from mep_mcp_tools import TOOLS as MEP_TOOLS, HANDLERS as MEP_HANDLERS
 TOOLS.extend(MEP_TOOLS)
+from software_control_tools import SOFTWARE_CONTROL_TOOLS
+TOOLS.extend(SOFTWARE_CONTROL_TOOLS)
 
 bind_contracts(TOOLS)
 BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOLS}
@@ -3417,7 +3419,7 @@ def _service_ready(spec: dict) -> bool:
     if spec["name"] == "get_estimate_proposals":      # its route answers 404 without collaboration storage
         from collab import config as collab_config
         return collab_config.enabled()
-    if spec["name"] == "process_floor_sheet":         # the cached floor-model path, on Kentucky AI hosted models
+    if spec["name"] == "process_floor_sheet":         # the cached floor-model path
         import floor_model_cache
         try:
             return floor_model_cache.settings()[2]
@@ -3589,8 +3591,15 @@ def _build(spec: dict, project_id: str, args: dict) -> tuple[str, dict, dict | N
                     params[k] = _qs_value(obj[k])
 
     body: dict | None = None
+    if spec.get("body_from"):
+        raw_obj = args.get(spec["body_from"])
+        body = dict(raw_obj) if isinstance(raw_obj, dict) else {}
     if spec.get("body"):
-        body = {k: args[k] for k in spec["body"] if args.get(k) is not None}
+        rename = spec.get("body_rename") or {}
+        part = {rename.get(k, k): args[k] for k in spec["body"] if args.get(k) is not None}
+        body = {**(body or {}), **part}
+    if spec.get("body_fixed"):
+        body = {**(body or {}), **spec["body_fixed"]}
     if spec["name"] == "floor_model_status":
         wait = floor_model_wait()
         if wait:
@@ -5322,8 +5331,7 @@ def _run_tool(project_id: str, name: str, args: dict | None, base_url: str, toke
         # get_estimate_proposals and process_floor_sheet are gated by name, not by a "service" key
         service = spec.get('service') or _SERVICE_GATES.get(name, 'required')
         if service in ("floor_model", "floor model"):
-            # MCP audit 2026-12-02: "floor_model service not set up" named no way forward
-            raise ToolError(f"{name} needs the floor model, a Kentucky AI drawing model this app is not connected to. Without "
+            raise ToolError(f"{name} needs the floor model, which is not currently connected. Without "
                             "it, take off floors by hand: measure_polygon around each room (the wall faces get_sheet_vectors reads)")
         raise ToolError(f"{name} is not available: the {service} service is not set up on this workspace")
     if spec.get("scoped", True) and not project_id:
@@ -6356,6 +6364,20 @@ def summarize(name: str, args: dict | None, result: dict | None, error: str = ""
             t = data.get("templates") or {}
             return (f"list_library — {len(data.get('bidsheets') or [])} bid sheet(s), "
                     f"{sum(len(v) for v in t.values())} template(s)")
+        if name == "list_sheets":
+            return f"list_sheets — {len(data.get('sheets') or [])} plan file(s)"
+        if name == "delete_sheets":
+            deleted = data.get("deleted_sheets") or []
+            return f"delete_sheets — deleted {len(deleted)} sheet(s)"
+        if name == "rename_sheet":
+            return f"rename_sheet — renamed {args.get('sheet_id', '')}"
+        if name == "void_sheet":
+            act = "voided" if args.get("void", True) else "restored"
+            return f"void_sheet — {act} {args.get('sheet_id', '')}"
+        if name == "remove_document":
+            return f"remove_document — removed {data.get('removed', args.get('name', ''))}"
+        if name == "restore_document":
+            return "restore_document — restored removed document"
         if name == "preview_estimate_template":
             return "preview_estimate_template — previewed what the template would change (nothing changed)"
         if name == "apply_estimate_template":

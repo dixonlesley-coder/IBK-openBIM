@@ -142,7 +142,7 @@ try {
     assert.equal(turns.stepLabel("one_click"), table["Tracing a room"]);
     assert.equal(turns.stepLabel("edit_annotation"), table["Editing a note"]);
     assert.equal(turns.STEP.trace_room, "Tracing a room");
-    // the Kentucky AI company role in Settings › Account & AI (lib/signedInAs.js companyRole) reads in the language (it showed "owner")
+    // the company role in Settings › Account & AI (lib/signedInAs.js companyRole) reads in the language (it showed "owner")
     const who = await vite.ssrLoadModule("/src/lib/signedInAs.js");
     for (const [role, word] of [["owner", "Owner"], ["admin", "Admin"], ["member", "Member"]]) {
       assert.equal(who.companyRole(role), table[word], `the ${role} role is not translated in ${code}`);

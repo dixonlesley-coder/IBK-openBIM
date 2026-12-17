@@ -1,9 +1,9 @@
 """The Team routes in files mode, in both builds (collab/solo_api.py).
 
-Kentucky AI's build mounts the Team routers (collab.team), which answer files mode themselves; the open-source build
+Multi-user builds mount the Team routers (collab.team), which answer files mode themselves; the open-source build
 mounts their single-user stand-ins. A desktop copy must not tell the difference: the routes the app reads on every page
 answer the same, and every other Team route is a 404, never a crash. These tests run against main.app in either build,
-and compare the stand-ins with it, so the private build pins its stand-ins to its own routers.
+and compare the stand-ins with it, so the multi-user build pins its stand-ins to its own routers.
 """
 import pytest
 from fastapi import FastAPI
@@ -93,7 +93,7 @@ def test_ops_save_is_refused_in_files_mode(pid):
 def test_stand_ins_cover_every_team_route():
     """Every route of a Team router has its stand-in at the same path and method (private build only)."""
     if not team_gate.available():
-        pytest.skip("the Team routers are in Kentucky AI's build only")
+        pytest.skip("the Team routers are in the multi-user build only")
     for name, (prefix, _, routes) in solo_api.ROUTERS.items():
         real = set()
         for route in team_gate.team(name).router.routes:
@@ -107,7 +107,7 @@ def test_team_stores_are_refused_without_the_team_code(monkeypatch):
     monkeypatch.setattr(team_gate, "available", lambda: False)
     monkeypatch.setattr(config.db, "enabled", lambda: True)
     monkeypatch.setenv("OTP_COLLAB_STORE", "postgres")
-    with pytest.raises(RuntimeError, match="Team is a paid plan"):
+    with pytest.raises(RuntimeError, match="Team workspace store"):
         config.mode()
     monkeypatch.setenv("OTP_COLLAB_STORE", "files")
     assert config.mode() == "files"      # and no Team upgrade is looked for

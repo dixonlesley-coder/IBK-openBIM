@@ -105,9 +105,20 @@ def test_registry_names_are_unique_and_project_scoped():
         assert "project_id" not in props, f"{t['name']} exposes project_id — it is injected server-side"
     # No-project tools are the explicit workspace reads (the company Inbox among them), project selection and private Library draft workflow.
     workspace = {t["name"] for t in agent_tools.TOOLS if not t.get("scoped", True)}
-    assert workspace == {"discover_tools", "list_projects", "create_project", "open_project", "list_library", "resolve_materials", "read_costbook_records", "read_library_assistance", "propose_library_assistance",
-        "read_library_intake", "preview_library_import", "draft_library_assemblies", "keep_library_file", "add_attachments_to_library", "draft_company_setup",
-        "list_inbox", "read_inbox_message", "propose_inbox_action", "search_job_mail", "read_mail_quote"}
+    assert workspace == {
+        "discover_tools", "list_projects", "create_project", "open_project", "list_library", "resolve_materials",
+        "read_costbook_records", "read_library_assistance", "propose_library_assistance",
+        "read_library_intake", "preview_library_import", "draft_library_assemblies", "keep_library_file",
+        "add_attachments_to_library", "draft_company_setup",
+        "list_inbox", "read_inbox_message", "propose_inbox_action", "search_job_mail", "read_mail_quote",
+        "get_dashboard", "list_company_suites", "set_company_suites", "list_trade_catalog",
+        "list_project_templates", "save_project_template", "delete_project_template",
+        "list_condition_library", "save_condition_library_entry", "update_condition_library_entry", "delete_condition_library_entry",
+        "read_costbook", "update_costbook_entry", "delete_costbook_entry", "bulk_adjust_costbook",
+        "list_contacts_directory", "add_contact_person", "update_contact_person", "delete_contact_person",
+        "update_company_settings", "get_ai_provider_status", "configure_ai_provider",
+        "get_cloud_backup_status", "update_cloud_backup_settings", "run_cloud_backup",
+    }
 
 
 def test_registry_schemas_are_valid_json_schema():

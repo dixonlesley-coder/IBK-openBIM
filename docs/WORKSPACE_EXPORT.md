@@ -56,5 +56,5 @@ python scripts/workspace_import.py FILE DEST                         # open as a
 
 The import refuses a non-empty destination, unsafe or unlisted paths, and any size/sha256 mismatch (removing what
 it wrote). Seats arrive with an unusable password: set a new one for each with `scripts/otp_user.py`. Mailbox
-connections are made again in Settings, and the Kentucky AI sign-in on the next start (the app keeps no AI key).
+connections are made again in Settings, and AI sign-in (Google Gemini or Claude) on the next start (the app keeps no raw AI key).
 

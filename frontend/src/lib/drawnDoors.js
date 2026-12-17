@@ -34,9 +34,12 @@ export function feetInches(ft) {
   return `${Math.floor(inches / 12)}'-${inches % 12}"`;
 }
 
-/** One door's line in the list: "Door 2 · Pair · 6'-0" as drawn · dashed". */
-export function drawnDoorLabel(d, i) {
-  return [`Door ${i + 1}`, d.pair ? "Pair" : "Single", d.width_ft ? `${feetInches(d.width_ft)} as drawn` : null, d.dashed ? "dashed" : null,
+/** One door's line in the list: "Door 2 · Pair · 1829 mm as drawn · dashed" (metric) or "6'-0\" as drawn" (imperial). */
+export function drawnDoorLabel(d, i, units = "imperial") {
+  const widthLabel = d.width_ft
+    ? (units === "metric" ? `${Math.round(d.width_ft * 304.8)} mm as drawn` : `${feetInches(d.width_ft)} as drawn`)
+    : null;
+  return [`Door ${i + 1}`, d.pair ? "Pair" : "Single", widthLabel, d.dashed ? "dashed" : null,
     d.stall ? "stall door (held out)" : freeDoorHeld(d) ? "unsure (held out)" : null].filter(Boolean).join(" · ");
 }
 

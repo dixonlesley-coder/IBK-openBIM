@@ -1,8 +1,6 @@
 """Teams in the app: share a project with your team, join one a teammate shared, and see each other live (teams_sync.py).
 
-Everything runs in this app. The only outside parts are Kentucky AI (does the company pay for Teams, how many seats: kentucky_ai)
-and the Teams relay (passes edits and presence between teammates' apps). Nothing about the project is hosted there except, for 14
-days, the copy a teammate downloads to join.
+Everything runs in this app; optional real-time sync uses a self-hosted Teams relay configured via OTP_TEAMS_RELAY.
 
 * ``GET  /api/teams``                         is Teams on, the seats, this app's shared projects and the team's to join
 * ``POST /api/projects/{id}/team/share``       share this project with the team
@@ -198,19 +196,15 @@ def note_plans(local_id: str, entries: list[dict], source_dir: Path) -> None:
                 _manifest_add(local_id, add)
                 p.send_extra([{"doc": "_files", "add": add}])
         except HTTPException as e:
-            if e.status_code in (402, 403):   # Teams is off or read-only (a cancelled subscription): the file stays here, shared when Teams is back
+            if e.status_code in (402, 403, 404):
                 for e2 in entries:
                     _unshared_add(local_id, {"name": e2["name"], "document_type": e2.get("document_type") or e2.get("kind")})
             else:
                 import logging
                 logging.getLogger("teams").exception("teams: sending a new plan file failed")
-        except Exception as e:  # noqa: BLE001 — Teams never fails an upload
+        except Exception:  # noqa: BLE001 — Teams never fails an upload
             import logging
-            if type(e).__name__ == "PaidFeatureLocked":   # signed out: same as read-only, the file waits
-                for e2 in entries:
-                    _unshared_add(local_id, {"name": e2["name"], "document_type": e2.get("document_type") or e2.get("kind")})
-            else:
-                logging.getLogger("teams").exception("teams: sending a new plan file failed")
+            logging.getLogger("teams").exception("teams: sending a new plan file failed")
     threading.Thread(target=send, name="teams-plan-out", daemon=True).start()
 
 
@@ -279,54 +273,45 @@ def _receive_plan(local_id: str, op: dict) -> None:
         _RECEIVING.reset(token)
 
 
+def _relay_token() -> str:
+    return (os.getenv("OTP_TEAMS_RELAY_TOKEN") or "").strip() or "local-relay"
+
+
 def _key_and_teams() -> tuple[str, dict]:
-    """The signed-in Kentucky AI token and the company's Teams seats (raises PaidFeatureLocked without them)."""
-    import kentucky_ai
-    kentucky_ai.require("teams")
-    key = kentucky_ai.access_token()
-    v = kentucky_ai.view()
-    if not key or not v.get("teams"):
-        raise kentucky_ai.PaidFeatureLocked("teams")
-    return key, v["teams"]
+    """Return the relay token when OTP_TEAMS_RELAY is configured; else raise 404."""
+    if not T.relay_url():
+        raise HTTPException(
+            status_code=404,
+            detail={"error": "teams_off", "message": "Teams relay is not configured (set OTP_TEAMS_RELAY to enable)."},
+        )
+    return _relay_token(), {}
 
 
 def _key_and_teams_or_readonly() -> tuple[str, dict]:
-    """The sign-in token for reading what the team shared, also while Teams is cancelled (the relay still serves downloads)."""
-    import kentucky_ai
-    try:
-        return _key_and_teams()
-    except kentucky_ai.PaidFeatureLocked:
-        key = kentucky_ai.access_token()
-        if not key:
-            raise
-        return key, {}
+    return _key_and_teams()
 
 
 def _current_key() -> str:
-    """The sign-in token to present to the relay right now, or '' when Teams is not available (signed out, not paid, offline).
-    The link asks at every connect, so a token that expired while it was connected is replaced and Teams turned on after the app
-    started takes effect without a restart."""
-    try:
-        return _key_and_teams()[0]
-    except Exception:  # noqa: BLE001 — PaidFeatureLocked, offline, a refused refresh: the link waits and asks again
-        return ""
+    return _relay_token() if T.relay_url() else ""
 
 
 def _refreshed_key() -> str:
-    """A new sign-in token now, after the relay refused the current one as expired ("" when there is none)."""
+    return ""
+
+
+def _account_profile() -> dict:
     try:
-        import ka_account
-        return ka_account.refreshed_token()
+        import google_ai_account
+        s = google_ai_account.account_summary()
+        if s.get("signed_in"):
+            return {"email": s.get("email") or "", "name": s.get("name") or ""}
     except Exception:  # noqa: BLE001
-        return ""
+        pass
+    return {}
 
 
 def _me(request: Request) -> tuple[str, str]:
-    """Who this person is to the team: their sign-in email, else the email they gave in Settings, else their Kentucky AI account's.
-
-    The desktop app's own login is a placeholder (``local@localhost``) for everyone: it is never a team identity, or every
-    teammate would be the same member to the relay (one seat for all, one person on every presence roster)."""
-    import kentucky_ai
+    """Who this person is to the team: their sign-in email, else the email in Settings, else their AI account's."""
     import local_mode
     import main
     u = main.current_user(request)
@@ -336,14 +321,10 @@ def _me(request: Request) -> tuple[str, str]:
         mine = json.loads((_dir() / "me.json").read_text())
     except (OSError, ValueError):
         mine = {}
-    account = {}
-    try:
-        account = (kentucky_ai.view().get("account") or {}) if not (email or mine.get("email")) else {}
-    except Exception:  # noqa: BLE001
-        pass
+    account = _account_profile() if not (email or mine.get("email")) else {}
     email = (email or mine.get("email", "") or account.get("email", "")).strip().lower()
     if not email:
-        raise HTTPException(status_code=400, detail="Add your email under Settings › Kentucky AI to use Teams.")
+        raise HTTPException(status_code=400, detail="Add your email under Settings › Teams to use Teams.")
     placeholder = (u.get("name") or "") in ("", local_mode.DEFAULT_USER_NAME)
     return email, mine.get("name") or (u.get("name") if not placeholder else "") or account.get("name") or email
 
@@ -355,23 +336,16 @@ class MeBody(BaseModel):
 
 @router.put("/api/teams/me")
 def set_me(body: MeBody, request: Request) -> dict:
-    import kentucky_ai
     import local_mode
     import main
     u = main.current_user(request)
     email = body.email.strip().lower()
     if "@" not in email or len(email) > 200:
         raise HTTPException(status_code=422, detail="that doesn't look like an email address")
-    # Signed in, the team identity is the signed-in account's email: any other address would act as another member
-    # (QA: PUT /api/teams/me accepted any email). Only the desktop app with no sign-in names its own.
     signed = next((v.strip().lower() for v in (u.get("email"), u.get("user_id")) if isinstance(v, str) and "@" in v
                    and v.strip().lower() != local_mode.DEFAULT_USER_EMAIL), "")
     if not signed:
-        try:
-            v = kentucky_ai.view()
-            signed = str(((v.get("account") or {}).get("email") or "") if v.get("signed_in") else "").strip().lower()
-        except Exception:  # noqa: BLE001 - no account view: nobody is signed in to compare with
-            signed = ""
+        signed = str(_account_profile().get("email") or "").strip().lower()
     if signed and email != signed:
         raise HTTPException(status_code=403, detail=f"You're signed in as {signed}: Teams uses that email. Sign in as "
                                                     f"{email} to use Teams with it.")
@@ -381,6 +355,8 @@ def set_me(body: MeBody, request: Request) -> dict:
 
 
 def _start(local_id: str, member: str, name: str) -> T.Link | None:
+    if not T.relay_url():
+        return None
     with _lock:
         link = _links.get(local_id)
         if link and link.thread.is_alive():
@@ -395,7 +371,9 @@ def _start(local_id: str, member: str, name: str) -> T.Link | None:
 
 
 def start_all() -> None:
-    """At startup: reconnect every shared project on this app (they wait quietly if Teams is not paid)."""
+    """At startup: reconnect every shared project when a Teams relay is configured."""
+    if not T.relay_url():
+        return
     for local_id, entry in _registry().items():
         try:
             _start(local_id, entry["member"], entry.get("name") or entry["member"])
@@ -405,34 +383,28 @@ def start_all() -> None:
 
 # ------------------------------------------------------------------------------------------------ relay HTTP (plans and snapshots)
 def _http(method: str, path: str, key: str, member: str, body: bytes | None = None, timeout=120):
-    """One call to the relay. A token refused as expired (401, or 403 "unauthorized") is refreshed once and the call sent
-    again; any other refusal is the relay's answer."""
-    import ka_account
-    url = T.relay_url().replace("wss://", "https://").replace("ws://", "http://") + path
-    for attempt in (1, 2):
-        req = urllib.request.Request(url, data=body, method=method,
-                                     headers={"Authorization": f"Bearer {key}", "X-KA-Member": member, "User-Agent": "opentakeoff"})
+    """One call to the Teams relay."""
+    base = T.relay_url()
+    if not base:
+        raise HTTPException(status_code=404, detail="Teams relay is not configured.")
+    url = base.replace("wss://", "https://").replace("ws://", "http://") + path
+    req = urllib.request.Request(url, data=body, method=method,
+                                 headers={"Authorization": f"Bearer {key}", "X-OTP-Member": member, "User-Agent": "opentakeoff"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read()
-        except urllib.error.HTTPError as e:
-            try:
-                parsed = json.loads(e.read() or b"{}")
-            except Exception:  # noqa: BLE001
-                parsed = {}
-            if attempt == 1 and ka_account.expired_token(e.code, parsed):
-                fresh = _refreshed_key()
-                if fresh:
-                    key = fresh
-                    continue
-            err = parsed.get("error") if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict) else {}
-            refused = RelayRefused(status_code=e.code if e.code in (402, 403, 404, 413) else 502,
-                                   detail=err.get("message") or f"The Teams relay answered {e.code}.")
-            refused.code = str(err.get("code") or "")
-            raise refused from None
-        except (urllib.error.URLError, TimeoutError, OSError):
-            raise HTTPException(status_code=503, detail="The Teams relay could not be reached. Try again shortly.") from None
-    raise HTTPException(status_code=502, detail="The Teams relay refused the refreshed sign-in.")
+            parsed = json.loads(e.read() or b"{}")
+        except Exception:  # noqa: BLE001
+            parsed = {}
+        err = parsed.get("error") if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict) else {}
+        refused = RelayRefused(status_code=e.code if e.code in (402, 403, 404, 413) else 502,
+                               detail=err.get("message") or f"The Teams relay answered {e.code}.")
+        refused.code = str(err.get("code") or "")
+        raise refused from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise HTTPException(status_code=503, detail="The Teams relay could not be reached. Try again shortly.") from None
 
 
 class RelayRefused(HTTPException):
@@ -440,12 +412,9 @@ class RelayRefused(HTTPException):
     code = ""
 
 
-# the relay's codes for a member with no active seat, and what the person reads instead of the code (QA: a raw
-# "seats_full" in a 503 after the registry was already written)
 SEAT_CODES = ("seats_full", "member_required")
-SEAT_MESSAGE = ("Your Teams seat isn't active: every seat your company pays for is taken. Ask your company's admin to "
-                "free one or add a seat (Kentucky AI › Teams), then share again. Nothing was shared.")
-STATUS_WORDS = {"teams_required": "Teams isn't active for your company", "unauthorized": "your sign-in was refused",
+SEAT_MESSAGE = "Your Teams relay seat isn't active on the configured relay server. Check with your relay administrator."
+STATUS_WORDS = {"teams_required": "Teams relay isn't active", "unauthorized": "your relay token was refused",
                 "connecting": "it is still connecting", "offline": "it is offline", "error": "it answered with an error"}
 
 
@@ -630,15 +599,14 @@ def _wait(cond, seconds=15) -> bool:
 # ------------------------------------------------------------------------------------------------ routes
 @router.get("/api/teams")
 def teams_status(request: Request) -> dict:
-    import kentucky_ai
     import main
     main.current_user(request)
-    v = kentucky_ai.view()
     reg = _registry()
     mine = [{"project_id": lid, "team_project": e["team_project"], "status": (_projects.get(lid).status if lid in _projects else "offline")}
             for lid, e in reg.items()]
-    out = {"on": bool(v.get("teams")), "seats": (v.get("teams") or {}).get("seats", 0), "shared": mine, "to_join": []}
-    if out["on"]:
+    relay_on = bool(T.relay_url())
+    out = {"on": relay_on, "seats": 0, "shared": mine, "to_join": []}
+    if relay_on:
         try:
             key, _ = _key_and_teams()
             email, _ = _me(request)
@@ -647,17 +615,9 @@ def teams_status(request: Request) -> dict:
             out["to_join"] = [p for p in team if p["project"] not in joined]
             out["storage"] = _storage["value"]
             if (out["storage"] or {}).get("state") == "deleted":
-                out["on"] = False   # the team's cloud storage is gone: treated as no Teams (local copies stay)
+                out["on"] = False
         except HTTPException as e:
             out["error"] = e.detail
-    elif reg:   # Teams is off here but this app has shared projects: the relay may say why (read-only until a date, deleted)
-        try:
-            key, _ = _key_and_teams_or_readonly()
-            email = next(iter(reg.values())).get("member", "")
-            _read_projects(key, email)
-            out["storage"] = _storage["value"]
-        except Exception:  # noqa: BLE001 — the plain "not on" answer stands
-            pass
     return out
 
 
@@ -669,8 +629,8 @@ def share(project_id: str, request: Request) -> dict:
     import store
     from modules.estimator_guide import pipeline
 
-    email, name = _me(request)   # signed in first: an anonymous caller never learns whether Teams is on
     key, _ = _key_and_teams()
+    email, name = _me(request)
     record = store.get_project(project_id)
     if record is None:
         raise HTTPException(status_code=404, detail="project not found")
@@ -776,8 +736,8 @@ def join(body: JoinBody, request: Request) -> dict:
     import main
     from modules.estimator_guide import pipeline
 
-    email, name = _me(request)   # signed in first: an anonymous caller never learns whether Teams is on
     key, _ = _key_and_teams()
+    email, name = _me(request)
     reg = _registry()
     for lid, e in reg.items():
         if e["team_project"] == body.project:

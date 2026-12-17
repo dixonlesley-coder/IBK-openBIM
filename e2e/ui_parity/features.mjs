@@ -1,4 +1,4 @@
-// The open-source app's user-facing features (Kentucky-ai/opentakeoff web/src, the inventory in docs/UI_PARITY.md) and
+// The open-source app's user-facing features (upstream open-source web/src, the inventory in docs/UI_PARITY.md) and
 // where each one is in Premium for a FREE account. Each row carries a probe the UI parity suite (e2e/ui_parity/run.mjs)
 // runs in a real browser on the open-source demo plans; a row whose probe fails, or a reachable feature with no probe,
 // fails the suite. `osProbe` runs the same check on the open-source app's own build when it is given (--os).
@@ -183,13 +183,13 @@ src("Workspace", "hatch-qa", "?hatchqa hatch review wall", "hatches", "?hatchqa"
 row("Suites", "trades", "Trade suites on the canvas (roof, siding, soffit, glazing, ACT, MEP)", "lib/tradeSuites.ts", "Trade selector on the status bar", "existing", "identical", async (h) => { await h.canvas(); await h.see(/Trade/); });
 src("Suites", "doors-drawn", "Doors suite: doors read from the plan's vectors (free)", "lib/doorReader.ts", "Doors panel (drawn doors, free)", "existing", "identical", ["frontend/src/components/DoorsPanel.jsx:drawn"]);
 src("Suites", "doors-find-more", "Doors suite: Find more doors (on-device ONNX detector)", "lib/doorDetect", "Doors panel → Find more doors",
-  "one button in the free doors list: the same AGPL-3.0 door model (Kentucky-ai/opentakeoff-door-detector) run on this computer (door_detect.py), fused with the drawn-door read; finds dashed on the plan", "ported",
+  "one button in the free doors list: the same AGPL-3.0 door model (opentakeoff-door-detector) run on this computer (door_detect.py), fused with the drawn-door read; finds dashed on the plan", "ported",
   ["frontend/src/components/DoorsPanel.jsx:Find more doors", "backend/main.py:canvas/more-doors", "backend/door_detect.py:fuse_drawn"]);
 
 // ── AI and removed ──────────────────────────────────────────────────────────────────────────────────────────────
 row("AI", "connect-ai", "Connect your AI (MCP setup)", "ConnectAI.jsx", "Settings → Account & AI → Connect your own AI agent", "existing", "identical", async (h) => { await h.go("/settings"); await h.see(/Connect your own AI agent/); });
-gone("AI", "byo-ai", "Bring-your-own AI key / endpoint, local runtimes", "AiSettings.jsx, lib/ai.js", "Removed on purpose by the owner: in-app AI runs on Kentucky AI models; a person's own AI works through MCP.");
-gone("AI", "canvas-agent", "In-canvas takeoff agent on your own key; conversation memory setting", "AgentChat.jsx, lib/agentLoop.js", "Removed with bring-your-own AI; Premium's Assistant is the Kentucky AI version.");
+gone("AI", "byo-ai", "Bring-your-own AI key / endpoint, local runtimes", "AiSettings.jsx, lib/ai.js", "Replaced by 1-click Google Gemini / Claude sign-in in Settings → Account & AI; external AI works through MCP.");
+gone("AI", "canvas-agent", "In-canvas takeoff agent on your own key; conversation memory setting", "AgentChat.jsx, lib/agentLoop.js", "Replaced by the built-in Assistant backed by Google Gemini / Claude.");
 gone("AI", "assistant-window", "Talk to your own external AI inside the canvas (AssistantWindow)", "AssistantWindow.jsx, lib/assistantLink.js", "Removed on purpose by the owner (the in-canvas external AI); the MCP tools exist (docs/MCP_PARITY.md).");
 gone("AI", "language", "Language chooser (English / Russian)", "lib/i18n", "Removed on purpose: a new i18n system replaces it.");
 row("Files & sync", "profile-reset", "Reset the estimator profile to defaults", "Sheet → Reset profile to defaults", "Settings → My account → My estimating defaults → Reset my settings to defaults",

@@ -21,7 +21,7 @@ const TIME_ZONES = [["America/New_York", "Eastern"], ["America/Chicago", "Centra
   ["Australia/Sydney", "Sydney"], ["Pacific/Auckland", "Auckland"]];
 const fromSaved = (s) => ({
   ...Object.fromEntries(KEYS.map((k) => [k, s[k] == null ? "" : String(s[k])])),
-  stub_mode: s.stub_mode || "flat", units_system: s.units_system || "imperial", supporting_waste: s.supporting_waste || "own",
+  stub_mode: s.stub_mode || "flat", units_system: s.units_system || "metric", supporting_waste: s.supporting_waste || "own",
   auto_floor_takeoff: s.auto_floor_takeoff || "auto", po_prefix: s.po_prefix ?? "PO-", po_start_number: s.po_start_number == null ? "" : String(Math.round(s.po_start_number)),
   time_zone: s.time_zone || "America/New_York",
 });

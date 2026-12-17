@@ -10,11 +10,8 @@ from mailcorpus import generator, mime, mutate, newsys
 
 
 def _keep(subject, snippet, names=()):
-    import kentucky_ai
-    from unittest import mock
-    with mock.patch.object(kentucky_ai, "require", lambda f: None):
-        return relevance.is_job_mail({"subject": subject, "from": "a@gc.test", "snippet": snippet,
-                                      "attachment_names": list(names)}, {"terms": [], "domains": set(), "own": ""})[0]
+    return relevance.is_job_mail({"subject": subject, "from": "a@gc.test", "snippet": snippet,
+                                  "attachment_names": list(names)}, {"terms": [], "domains": set(), "own": ""})[0]
 
 
 def test_bug1_scanned_and_agency_invites_pass_the_prefilter():
@@ -155,14 +152,11 @@ def test_bug24_an_addendum_that_is_only_a_pdf_is_an_addendum():
 
 
 def test_bug25_a_colleagues_forward_and_add_n_files_pass_the_prefilter():
-    import kentucky_ai
-    from unittest import mock
     ctx = {"terms": [], "domains": set(), "own": "estimating@bluegrassfloor.test"}
-    with mock.patch.object(kentucky_ai, "require", lambda f: None):
-        keep = relevance.is_job_mail({"subject": "Fwd: Fw: Hawthorne Shelter", "from": "Lou <lou@bluegrassfloor.test>",
-                                      "snippet": "fyi", "attachment_names": []}, ctx)[0]
-        add = relevance.is_job_mail({"subject": "", "from": "pm@gc.test", "snippet": "",
-                                     "attachment_names": ["ADD 3.pdf"]}, ctx)[0]
+    keep = relevance.is_job_mail({"subject": "Fwd: Fw: Hawthorne Shelter", "from": "Lou <lou@bluegrassfloor.test>",
+                                  "snippet": "fyi", "attachment_names": []}, ctx)[0]
+    add = relevance.is_job_mail({"subject": "", "from": "pm@gc.test", "snippet": "",
+                                 "attachment_names": ["ADD 3.pdf"]}, ctx)[0]
     assert keep and add
 
 
@@ -270,9 +264,6 @@ def test_a_typo_in_a_known_projects_name_still_passes_the_job_mail_filter():
     ctx = {"terms": ["bluebonnet recreation center pool enclosure", "fire station 7 renovation"], "domains": set(), "own": "me@x.test"}
     meta = {"subject": "Underhill approved your NDA request for Bluebnonet Recreation Center Pool Enclosurre", "snippet": "", "from": "n@gc.test",
             "attachment_names": [], "labels": []}
-    import kentucky_ai
-    from unittest import mock
-    with mock.patch.object(kentucky_ai, "require", lambda f: None):
-        assert relevance.is_job_mail(meta, ctx)[0] is True
-        other = {**meta, "subject": "Fire Station 17 Renovation walkthrough notes"}       # another number: another job
-        assert relevance.is_job_mail(other, ctx)[0] is False
+    assert relevance.is_job_mail(meta, ctx)[0] is True
+    other = {**meta, "subject": "Fire Station 17 Renovation walkthrough notes"}
+    assert relevance.is_job_mail(other, ctx)[0] is False

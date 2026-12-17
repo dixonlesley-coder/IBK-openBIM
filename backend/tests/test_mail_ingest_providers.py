@@ -14,7 +14,6 @@ import pytest
 
 import config
 import inbox
-import kentucky_ai
 import store
 from mail_ingest import pipeline, platforms
 from mailboxes import http as mhttp, store as mstore, sync, tokens
@@ -145,7 +144,8 @@ def _connect(provider: str, address: str = "estimating@bluegrassfloor.test", sha
 
 
 def _reads():
-    return [e for e in kentucky_ai.usage_events() if e["feature"] == "mail_ingestion"]
+    with pipeline._conn() as conn:
+        return [dict(r) for r in conn.execute("SELECT message_id, key FROM ingest WHERE billed=1").fetchall()]
 
 
 def _month(n: int = 120, seed: int = 41) -> tuple[list[dict], dict]:

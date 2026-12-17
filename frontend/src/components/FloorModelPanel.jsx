@@ -31,7 +31,7 @@ const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 export function useFloorModel(projectId, sheet, { enabled = true } = {}) {
   const [status, setStatus] = useState(null);
   const [error, setError] = useState('');
-  // 402 paid_feature_locked: the floor model runs on Kentucky AI's hosted models (a paid feature)
+  // 402: requires Google Gemini / Claude sign-in
   const [locked, setLocked] = useState(null);
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);              // seconds since the last status, so the clock runs between polls
@@ -108,13 +108,12 @@ export function FloorModelBody({ fm, onTakeOff, takeOffBusy = false, compact = f
             {busy ? tx("Trying…") : tx("Retry")}
           </button>
         )}
-        {/* the floor model is not on this company's account: its Marketplace item (or the sign-in), never a dead end */}
         {state === 'disabled' && <AddFeatureAction feature="hosted_models" className="ot-btn ot-btn-sm" />}
         {state !== 'disabled' && !bad && !compact && (
           <button type="button" className="ot-btn ot-btn-sm" disabled={busy} onClick={() => run()}>{busy ? tx("Checking…") : tx("Refresh")}</button>
         )}
       </div>
-      {state === 'not_started' && <p className="fm-fine">{tx("Runs on Kentucky AI's hosted floor model for this sheet.")}</p>}
+      {state === 'not_started' && <p className="fm-fine">{tx("Uses your Google Gemini or Claude sign-in to find rooms on this sheet.")}</p>}
     </>
   );
 }

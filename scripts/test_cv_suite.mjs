@@ -1,6 +1,6 @@
 // Node tests for the suite screen every computer-vision model plugs into (owner 2026-12-01): lib/cvSuite.js adapters
 // (doors from the open-source lib/os/doorSuite.ts; windows, walls and floors from GET plan-models/<kind>), what "Add to
-// estimate" makes, and the gates (doors free; the Kentucky AI models only for an account with them).
+// estimate" makes, and the gates (doors free; AI vision models only when signed in).
 // Run: node scripts/test_cv_suite.mjs   — exits non-zero on any failure.
 import { readFileSync } from "node:fs";
 import { readDoorSchedule, readHardwareSets } from "../frontend/src/lib/os/doorSuite.ts";
@@ -132,7 +132,7 @@ const windows = {
     { mark: "SF1", type: "STOREFRONT", size: "12'-0\" x 9'-0\"", found: 1, row_sheet: "a.pdf#2", row_box: [0.1, 0.24, 0.5, 0.25] }],
   totals: {}, questions: [{ id: "schedule:B", kind: "schedule_only", mark: "B", text: "B?" }, { id: "window:a.pdf:2", kind: "plan_only", window_id: "window:a.pdf:2", text: "low" }],
 };
-console.log("windows (the Kentucky AI window model)");
+console.log("windows (the AI vision window model)");
 {
   const w = modelView({ kind: "windows", suite: windows, sheet: "a.pdf", sheetLabel: "A101", labelOf: (k) => (k === "a.pdf#2" ? "A601" : k) });
   ok(w.summary.countText === "3 windows (1 storefront)" && w.summary.matched === 2 && w.summary.matchedText === "match the window schedule", "summary: windows, storefront, matched", JSON.stringify(w.summary));
@@ -196,7 +196,7 @@ console.log("the gates and the canvas");
   const cv = readFileSync(new URL("../frontend/src/components/CvSuite.jsx", import.meta.url), "utf8");
   // Michael 2026-12-04: the door suite (boxes, review, schedule match) is paid like the others; the free path is the
   // Assistant's door finding and the drawn-door reader, not the suite screen
-  ok(/const on = !!active && !!projectId && !!features\.hosted_models && !!added\[kind\];/.test(cv) && !/const paid = kind !== "doors"/.test(cv), "every suite, doors included, needs the company's Kentucky AI models, and only a model the company added is offered");
+  ok(/const on = !!active && !!projectId && !!features\.hosted_models && !!added\[kind\];/.test(cv) && !/const paid = kind !== "doors"/.test(cv), "every suite, doors included, needs active AI sign-in and an available model");
   ok(/api\.doorSuiteDocs\(projectId\)/.test(cv) && /api\.doorSuiteSheet\(projectId, key\)/.test(cv), "doors read through the free open-source readers (canvas/door-suite)");
   ok(!/AddFeatureAction/.test(cv), "no upsell buttons on the suite screen");
   const panel = readFileSync(new URL("../frontend/src/components/CvSuitePanel.jsx", import.meta.url), "utf8");
@@ -238,6 +238,23 @@ console.log("the gates and the canvas");
   ok(/data-testid="cv-need-answer"/.test(panel) && /i\.review === "check"/.test(panel), "the need-your-answer tile filters the door list to its cards");
 }
 
+console.log("metric display (m, m², mm)");
+{
+  const wallsM = { kind: "walls", linking: "types", sheets: ["a.pdf"],
+    walls: [{ id: "wall:a.pdf:0", sheet: "a.pdf", points: [[0.1, 0.5], [0.4, 0.5]], kind: "interior", type: "WT-1", via: "tag", score: 0.9, length_ft: 100, thickness_in: 4.875 }],
+    types: [{ label: "WT-1", text: "3-5/8\" STUD", lf: 100, runs: 1, height_ft: 10, height_status: "carried" }], totals: {}, questions: [] };
+  const wm = modelView({ kind: "walls", suite: wallsM, sheet: "a.pdf", sheetLabel: "S-01", units: "metric" });
+  ok(wm.summary.countText === "1 wall runs · 30.5 m" && wm.add.label === "Add 30.5 m to estimate", "walls metric summary and add button in m", `${wm.summary.countText} | ${wm.add.label}`);
+  ok(wm.wallM2 === 92.9, "wall area in m²", String(wm.wallM2));
+  const wCard = wm.card("wall:a.pdf:0");
+  ok(wCard.countsAs === "30.5 m" && wCard.details.some(([k, v]) => k === "Thickness" && v === "124 mm"), "wall card metric length and mm thickness", JSON.stringify(wCard.details));
+
+  const floorsM = { kind: "floors", linking: "finishes", sheets: ["a.pdf"],
+    floors: [{ id: "floor:a.pdf:0", sheet: "a.pdf", points: [[0.1, 0.1], [0.3, 0.1], [0.3, 0.3], [0.1, 0.3]], kind: "floor", type: "CPT-1", via: "room", score: 0.88, area_sf: 100 }],
+    types: [{ label: "CPT-1", sf: 100, areas: 1 }], totals: {}, questions: [] };
+  const fm = modelView({ kind: "floors", suite: floorsM, sheet: "a.pdf", sheetLabel: "S-01", units: "metric" });
+  ok(fm.summary.countText === "1 floor areas · 9.3 m²" && fm.add.label === "Add 9.3 m² to estimate", "floors metric summary and add button in m²", `${fm.summary.countText} | ${fm.add.label}`);
+}
 
 if (failed) { console.error(`\n${failed} failed`); process.exit(1); }
 console.log("\nall passed");

@@ -46,7 +46,7 @@ assert.equal(scannedHelper.note,null,'a scanned page is the red case, not repeat
 assert.equal(planIndexStatus({...ready,graph:{tables:0}}).noSchedules,true);
 assert.equal(planIndexStatus({...ready,state:'reconnecting'}).ready,false);
 assert.equal(planIndexStatus({...ready,state:'error'}).ready,false);
-// a set over the company's monthly spending limit says so in Kentucky AI's words (app e2e 2026-11-25: "Re-read the pages
+// a set over the company's monthly spending limit says so in the service's words (app e2e 2026-11-25: "Re-read the pages
 // below", and a re-read was refused the same way)
 { const said = 'This would go over your monthly limit of $10.00. Raise the limit on the Billing page to go ahead. Then use Index again.';
   const over = planIndexStatus({...ready,state:'error',error:said,indexer:{state:'error',code:'spend_limit',message:'This would go over'}});
@@ -156,11 +156,49 @@ assert.ok(localNotices()[0].read_at);
   assert.equal(fin.finishing,true); assert.match(fin.message,/storing its answer/);
   assert.equal(elapsedText(65),'1:05'); assert.equal(elapsedText(0),'0:00'); assert.equal(elapsedText(null),'');
 }
+{
+  // local on-device Plan Indexer steps (reading_pages -> ai_vision_indexing -> extracting_schedules -> reading_doors -> building_record -> done)
+  const base={state:'indexing',pages_total:58,pages_total_known:true,pages_read:0,files:[]};
+  const r0=planIndexStatus({...base,progress:{stage:'indexer',done:0,total:2,step:'reading_pages'}});
+  const r1=planIndexStatus({...base,progress:{stage:'indexer',done:1,total:2,step:'reading_pages'}});
+  const r2=planIndexStatus({...base,progress:{stage:'indexer',done:2,total:2,step:'reading_pages'}});
+  assert.equal(r0.stage,'pages'); assert.equal(r0.stageNo,1); assert.equal(r0.overall,4);
+  assert.ok(r0.overall<r1.overall && r1.overall<r2.overall && r2.overall===18);
+  const v0=planIndexStatus({...base,progress:{stage:'indexer',done:0,total:40,step:'ai_vision_indexing'}});
+  const v12=planIndexStatus({...base,progress:{stage:'indexer',done:12,total:40,step:'ai_vision_indexing'}});
+  const v40=planIndexStatus({...base,progress:{stage:'indexer',done:40,total:40,step:'ai_vision_indexing'}});
+  assert.equal(v0.stageLabel,'Reading sheets with AI Vision'); assert.equal(v0.stage,'pages'); assert.equal(v0.stageNo,1);
+  assert.equal(v0.message,'AI Vision: reading 40 sheets…');
+  assert.equal(v12.message,'AI Vision: 12 of 40 sheets read.');
+  assert.equal(progressWords(v12),'Reading sheets with AI Vision');
+  assert.ok(v0.overall===18 && v12.overall>18 && v12.overall<78 && v40.overall===78);
+  assert.equal(v40.finishing,false,'completing vision pages is not the end of indexing');
+  const sch=planIndexStatus({...base,progress:{stage:'indexer',done:0,total:1,step:'extracting_schedules'}});
+  assert.equal(sch.stage,'schedules'); assert.equal(sch.stageNo,2); assert.ok(sch.overall>=78);
+  const doors=planIndexStatus({...base,progress:{stage:'indexer',done:0,total:1,step:'reading_doors'}});
+  assert.equal(doors.stage,'legends'); assert.equal(doors.stageNo,3); assert.ok(doors.overall>=86);
+  const rec=planIndexStatus({...base,progress:{stage:'indexer',done:0,total:1,step:'building_record'}});
+  assert.equal(rec.stage,'record'); assert.equal(rec.stageNo,4); assert.ok(rec.overall>=92);
+  const done=planIndexStatus({...base,progress:{stage:'indexer',done:1,total:1,step:'done'}});
+  assert.equal(done.stage,'record'); assert.equal(done.stageNo,4); assert.equal(done.finishing,true); assert.ok(done.overall>=98);
+}
 { // the Plan Indexer added but no card on file (launch fixes 2026-12-02): the locked card with its code, calm words, never a warning
   const card = planIndexStatus({state:'locked',pages_total:17,sheets:[{sheet_id:'a.pdf'}],files:[],
     locked:{code:'card_required',feature:'plan_indexer',quote:{pages:17,usd:'2.00'}}});
   assert.equal(card.locked.code,'card_required'); assert.equal(card.warning,false); assert.equal(card.busy,false);
   assert.match(card.title,/add a card/i); assert.match(card.message,/read free/);
   assert.doesNotMatch(`${card.title} ${card.message}`,/could not|failed|error/i);
+}
+{ // extracting_schedules and reading_doors also advance overall smoothly within their spans
+  const base = { state: 'indexing', pages_total: 20, pages_total_known: true, pages_read: 0, files: [] };
+  const s1 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'reading_pages', done: 5, total: 20 } });
+  const s2 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'ai_vision_indexing', done: 4, total: 8 } });
+  const s3 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'extracting_schedules', done: 10, total: 20 } });
+  const s4 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'reading_doors', done: 10, total: 20 } });
+  const s5 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'building_record', done: 0, total: 1 } });
+  const s6 = planIndexStatus({ ...base, progress: { stage: 'indexer', step: 'done', done: 1, total: 1 } });
+
+  assert.ok(s1.overall > 4 && s1.overall < s2.overall && s2.overall < s3.overall && s3.overall > 78 && s3.overall < s4.overall && s4.overall > 86 && s4.overall < s5.overall && s5.overall <= s6.overall);
+  assert.equal(s6.finishing, true);
 }
 console.log('Plan index presentation: page, table, readiness, unknown-total and failure checks passed');

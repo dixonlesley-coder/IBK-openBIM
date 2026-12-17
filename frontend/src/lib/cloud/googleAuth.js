@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
+// Copied from upstream OpenTakeoff (web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
 // Google sign-in — the optional team-only cloud mode.
 //
 // OpenTakeoff runs fully anonymous and local by default (see store.js); nothing

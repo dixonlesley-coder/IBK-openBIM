@@ -75,7 +75,7 @@ def _git_commit(message: str) -> str:
         return ""
     try:
         _git("add", "-A")
-        ident = ("opentakeoff@kentucky-ai.com", "OpenTakeoff")
+        ident = ("opentakeoff@ibk-openbim.local", "OpenTakeoff")
         _git("-c", f"user.email={ident[0]}", "-c", f"user.name={ident[1]}",
              "commit", "-m", message, "--allow-empty")
         return _git("rev-parse", "--short", "HEAD").stdout.strip()

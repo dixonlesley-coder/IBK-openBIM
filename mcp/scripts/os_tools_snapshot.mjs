@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Pin the open-source OpenTakeoff MCP server's tool list (Kentucky-ai/opentakeoff, mcp/) into app/os_tools.json: every
+// Pin the open-source OpenTakeoff MCP server's tool list (upstream AGPL-3.0 mcp/) into app/os_tools.json: every
 // tool a person can call there — the default build, the One-Click verbs and every trade suite's tools — with its
 // input schema. app/oscompat.js serves each one with these inputs; test/unit/os_parity.test.mjs fails when one is
 // missing. Run from a checkout of the open-source repo with its mcp/ and web/ packages installed:
@@ -22,7 +22,7 @@ const [ct, st] = InMemoryTransport.createLinkedPair();
 await server.connect(st);
 await client.connect(ct);
 const { tools } = await client.listTools();
-const out = { source: `Kentucky-ai/opentakeoff@${rev} mcp/ (default build + One-Click + every trade suite)`,
+const out = { source: `upstream-opentakeoff@${rev} mcp/ (default build + One-Click + every trade suite)`,
   tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })).sort((a, b) => a.name.localeCompare(b.name)) };
 writeFileSync(new URL("../app/os_tools.json", import.meta.url), JSON.stringify(out, null, 1) + "\n");
 console.log(`app/os_tools.json: ${out.tools.length} tools from ${out.source}`);

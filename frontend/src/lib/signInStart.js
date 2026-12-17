@@ -1,8 +1,6 @@
-// Starting a Kentucky AI sign-in: ask the local server for the authorize URL, then open it in the system browser. The
-// server checks the provider's discovery document first; when sign-in can't be found (the platform unreachable, its
-// discovery 404s, or names another issuer) it answers 503 { code: "unavailable" } and nothing opens: no browser tab on
-// a 404. The error carries retryIntent, so the page can offer Retry for the same "Sign in" or "Create an account".
-export const SIGN_IN_UNAVAILABLE = "Kentucky AI sign-in isn't available right now. Everything free still works.";
+// Starting an AI account sign-in: ask the local server for the authorize URL, then open it in the system browser.
+// When sign-in is unavailable (503 { code: "unavailable" }), nothing opens and Retry knows the intent.
+export const SIGN_IN_UNAVAILABLE = "AI sign-in isn't available right now. Local takeoff and estimating still work.";
 
 export const signInUnavailable = (e) => e?.detail?.code === "unavailable" || e?.code === "unavailable";
 

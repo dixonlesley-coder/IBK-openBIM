@@ -104,9 +104,9 @@ def test_the_tax_line_states_its_rate_and_a_rate_unlike_the_companys_is_flagged(
 
 def test_a_tax_on_material_cost_says_so_instead_of_a_percent_of_the_printed_materials():
     rows = [px._row("Materials", 1000.0, "material"),
-            px._row("Kentucky sales tax", 42.0, pct=6.0, check="cats", base=700.0, cats=("material",), step="tax")]
+            px._row("State sales tax", 42.0, pct=6.0, check="cats", base=700.0, cats=("material",), step="tax")]
     rows[1]["basis"] = "cost"
-    assert [r["label"] for r in px._labelled(rows)] == ["Materials", "Kentucky sales tax (6% on material cost)"]
+    assert [r["label"] for r in px._labelled(rows)] == ["Materials", "State sales tax (6% on material cost)"]
 
 
 def test_the_letterhead_proposal_is_a_selectable_builtin_beside_the_submittal_form(tmp_path, monkeypatch):

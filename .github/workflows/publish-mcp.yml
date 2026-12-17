@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   publish:
-    if: github.repository == 'Kentucky-ai/opentakeoff'
+    if: github.repository == 'dixonlesley-coder/IBK-openBIM'
     runs-on: ubuntu-latest
     environment: release   # the OIDC trust boundary for npm trusted publishing
     defaults:

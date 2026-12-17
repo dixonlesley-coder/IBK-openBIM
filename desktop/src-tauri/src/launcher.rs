@@ -141,11 +141,27 @@ impl LaunchSpec {
             ("OTP_CACHE_DIR".into(), self.cache.clone().into_os_string()),
             ("OTP_BACKEND_DIR".into(), self.runtime.backend_dir.clone().into_os_string()),
             ("OTP_DESKTOP".into(), "1".into()),
+            (
+                "OTP_APP_VERSION".into(),
+                std::env::var("OTP_APP_VERSION")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| self.runtime.active_version.clone().filter(|s| !s.trim().is_empty()))
+                    .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+                    .into(),
+            ),
+            (
+                "OTP_UPDATE_REPO".into(),
+                std::env::var("OTP_UPDATE_REPO")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| option_env!("OTP_UPDATE_REPO").unwrap_or(crate::updates::DEFAULT_REPO).to_string())
+                    .into(),
+            ),
             ("PYTHONUNBUFFERED".into(), "1".into()),
             ("PYTHONUTF8".into(), "1".into()),
             ("PYTHONDONTWRITEBYTECODE".into(), if self.runtime.bundled { "1" } else { "0" }.into()),
-            // The Marketplace opened Dec 1 (owner decision): the Plan Indexer, the Assistant and the Marketplace are on in the
-            // desktop app (backend kentucky_ai.marketplace_open). OTP_MARKETPLACE_OPEN=0 in the shell still closes it.
+            // Keep local features enabled in desktop mode; OTP_MARKETPLACE_OPEN=0 in the shell still closes optional extensions.
             ("OTP_MARKETPLACE_OPEN".into(), marketplace_open_value(std::env::var("OTP_MARKETPLACE_OPEN").ok().as_deref()).into()),
         ];
         for (name, value) in self.secrets.env() {
@@ -157,6 +173,15 @@ impl LaunchSpec {
         if let Some(mcp) = &self.runtime.mcp_bundle {
             // Settings → Connect your own AI agent offers `node <this>/index.js`; it updates with the app.
             env.push(("OTP_MCP_BUNDLE_DIR".into(), mcp.clone().into_os_string()));
+        }
+        if let Some(dwg) = &self.runtime.dwg2dxf {
+            env.push(("OTP_DWG2DXF".into(), dwg.clone().into_os_string()));
+        }
+        if let Some(static_dir) = &self.runtime.static_dir {
+            env.push(("OTP_STATIC_DIR".into(), static_dir.clone().into_os_string()));
+        }
+        if let Some(python_deps) = &self.runtime.python_deps {
+            env.push(("PYTHONPATH".into(), python_deps.clone().into_os_string()));
         }
         if self.runtime.bundled {
             env.push(("PYTHONNOUSERSITE".into(), "1".into()));
@@ -232,11 +257,11 @@ impl fmt::Display for LaunchError {
         match self {
             LaunchError::Spawn { python, error, .. } => write!(f, "could not start Python ({}): {error}", python.display()),
             LaunchError::Exited { status, .. } => match status {
-                Some(s) => write!(f, "the OpenTakeoff server stopped during start-up ({s})"),
-                None => write!(f, "the OpenTakeoff server stopped during start-up"),
+                Some(s) => write!(f, "the IBK-openBIM server stopped during start-up ({s})"),
+                None => write!(f, "the IBK-openBIM server stopped during start-up"),
             },
-            LaunchError::PortTimeout { .. } => write!(f, "the OpenTakeoff server did not report its port in time"),
-            LaunchError::HealthTimeout { port, .. } => write!(f, "the OpenTakeoff server on port {port} did not become healthy in time"),
+            LaunchError::PortTimeout { .. } => write!(f, "the IBK-openBIM server did not report its port in time"),
+            LaunchError::HealthTimeout { port, .. } => write!(f, "the IBK-openBIM server on port {port} did not become healthy in time"),
             LaunchError::Log(e, path) => write!(f, "could not write the server log {}: {e}", path.display()),
         }
     }
@@ -407,7 +432,7 @@ impl Backend {
 
         let deadline = Instant::now() + spec.port_timeout;
         let port = loop {
-            match rx.recv_timeout(Duration::from_millis(100)) {
+            match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(port) => break port,
                 Err(mpsc::RecvTimeoutError::Disconnected) | Err(mpsc::RecvTimeoutError::Timeout) => {
                     if let Ok(Some(status)) = backend.child.try_wait() {
@@ -440,7 +465,7 @@ impl Backend {
                 let log = backend.log_path.clone();
                 return Err(fail(&mut backend, &|tail| LaunchError::HealthTimeout { port, log: log.clone(), tail }));
             }
-            thread::sleep(Duration::from_millis(150));
+            thread::sleep(Duration::from_millis(25));
         }
         backend.tree.snapshot();
         Ok(backend)
@@ -561,7 +586,18 @@ mod tests {
         let entry = dir.join("entry.py");
         fs::write(&entry, script).unwrap();
         let python = std::env::var_os("OTP_DESKTOP_PYTHON").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
-        let runtime = Runtime { python, backend_dir: dir.to_path_buf(), entry, node: None, mcp_bundle: None, bundled: false };
+        let runtime = Runtime {
+            python,
+            backend_dir: dir.to_path_buf(),
+            entry,
+            node: None,
+            mcp_bundle: None,
+            dwg2dxf: None,
+            static_dir: None,
+            python_deps: None,
+            active_version: None,
+            bundled: false,
+        };
         let secrets = crate::secrets::ensure(&crate::secrets::MemoryStore::default()).unwrap();
         let mut spec = LaunchSpec::new(runtime, &paths, secrets);
         spec.port_timeout = Duration::from_secs(20);
@@ -581,13 +617,23 @@ mod tests {
         assert_eq!(env[&OsString::from("OTP_LOCAL")], OsString::from("1"));
         assert_eq!(env[&OsString::from("SPLINE_WORKSPACE")], dir.path().join("workspace").into_os_string());
         assert_eq!(env[&OsString::from("OTP_SECRET_KEY")], OsString::from(&spec.secrets.secret_key));
+        assert!(!env[&OsString::from("OTP_APP_VERSION")].is_empty());
+        assert!(!env[&OsString::from("OTP_UPDATE_REPO")].is_empty());
         let shown = format!("{spec:?}");
         assert!(!shown.contains(&spec.secrets.secret_key) && !shown.contains(&spec.secrets.local_token));
         assert!(!env.contains_key(&OsString::from("OTP_MCP_BUNDLE_DIR")), "no bundled MCP server, no variable");
         let mut with_mcp = spec.clone();
         with_mcp.runtime.mcp_bundle = Some(dir.path().join("mcp-server"));
+        with_mcp.runtime.static_dir = Some(dir.path().join("patched-static"));
+        with_mcp.runtime.python_deps = Some(dir.path().join("patched-site"));
+        with_mcp.runtime.active_version = Some("1.7.9".to_string());
         let env: std::collections::HashMap<_, _> = with_mcp.environment().into_iter().collect();
         assert_eq!(env[&OsString::from("OTP_MCP_BUNDLE_DIR")], dir.path().join("mcp-server").into_os_string());
+        assert_eq!(env[&OsString::from("OTP_STATIC_DIR")], dir.path().join("patched-static").into_os_string());
+        assert_eq!(env[&OsString::from("PYTHONPATH")], dir.path().join("patched-site").into_os_string());
+        if std::env::var_os("OTP_APP_VERSION").is_none() {
+            assert_eq!(env[&OsString::from("OTP_APP_VERSION")], OsString::from("1.7.9"));
+        }
     }
 
     #[test]

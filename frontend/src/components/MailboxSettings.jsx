@@ -7,7 +7,7 @@ import { api } from "../api.js";
 import { Icon } from "../brand/icons.jsx";
 import Notice from "./Notice.jsx";
 import PaidFeatureLocked, { paidFeatureOf } from "./PaidFeatureLocked.jsx";
-import { usePaidFeatures } from "../hooks/useKentuckyExtensions.js";
+import { useAiAccount } from "../hooks/useAiAccount.js";
 import { connectedNotice } from "../lib/mailAutoImport.js";
 import { tx, appLocale } from "../i18n/index.js";
 
@@ -82,7 +82,7 @@ export default function MailboxSettings({ scope = "mine", plumbing = true }) {
   const [state, setState] = useState(null);
   const [msg, setMsg] = useState({});
   const [n, setN] = useState(0);
-  const ka = usePaidFeatures();
+  const ka = useAiAccount();
   // local mode: one person on this computer, no server admin (Settings › Password reads the same flag)
   const [local, setLocal] = useState(false);
   useEffect(() => { api.authConfig().then((c) => setLocal(c?.provider === "local")).catch(() => {}); }, []);

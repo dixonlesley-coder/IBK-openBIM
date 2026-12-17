@@ -1,9 +1,8 @@
-"""Stand-in for Kentucky AI's ``/api/ka/v1/chat/completions`` during evaluations, with a hard-capped cost ledger.
+"""Stand-in OpenAI-compatible gateway for evaluations, with a hard-capped cost ledger.
 
-The app's own client (``agent_runtime.openai_compatible_provider.OpenAICompatibleClient``, what ``llm.kentucky_client``
-returns in production) is pointed at an OpenAI-compatible provider read from the environment, so the agents under test
-make exactly the requests they make in the app. Every response's usage is priced and appended to the ledger; once the
-ledger reaches its cap no further request is sent (``BudgetExceeded``).
+``agent_runtime.openai_compatible_provider.OpenAICompatibleClient`` is pointed at an OpenAI-compatible provider
+read from the environment, so the agents under test make the requests they expect. Every response's usage is priced
+and appended to the ledger; once the ledger reaches its cap no further request is sent (``BudgetExceeded``).
 
 Keys are read from the environment and never logged, written or printed.
 """
@@ -181,6 +180,6 @@ def app_client(model_key: str, tag: str = ""):
     from agent_runtime.openai_compatible_provider import OpenAICompatibleClient
     model = MODELS[model_key]
     sdk = MeteredSDK(model, tag)
-    client = OpenAICompatibleClient(base_url=model.base_url, model=model.model, key="eval", service="Kentucky AI",
-                                    provider="kentucky", supports_images=False, honor_model=False, sdk=sdk)
+    client = OpenAICompatibleClient(base_url=model.base_url, model=model.model, key="eval", service="AI Eval Gateway",
+                                    provider="openai_compatible", supports_images=False, honor_model=False, sdk=sdk)
     return client, sdk

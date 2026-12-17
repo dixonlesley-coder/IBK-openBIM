@@ -181,34 +181,25 @@ def test_a_planset_zip_cannot_write_outside_the_sources_folder(client, tmp_path)
     assert {p.parent for p in tmp_path.rglob("*.pdf")} == {tmp_path / pid / "source"}
 
 
-def test_a_platform_answer_that_is_not_json_is_a_retry_later_not_a_crash(monkeypatch):
+def test_vision_json_non_json_or_network_error_is_AiFeatureError_not_a_crash(monkeypatch):
+    import ai_features
     import httpx
 
-    import kentucky_ai
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: {"signed_in": True, "account": {}, "teams": None,
-                        "features": {k: True for k in kentucky_ai.FEATURES}, "error": None})
-    monkeypatch.setattr(kentucky_ai, "access_token", lambda: "fictional-token")
-    monkeypatch.setattr(httpx, "request", lambda *a, **k: httpx.Response(200, content=b"<html>proxy page</html>"))
-    reply = kentucky_ai.call("hosted_models", "POST", "/v1/chat/completions", json_body={})
-    with pytest.raises(kentucky_ai.PaidServiceError) as raised:
-        reply.json()
-    assert isinstance(raised.value, ValueError)   # callers that already guard ValueError still do
-    assert "fictional-token" not in str(raised.value)
+    monkeypatch.setattr(ai_features, "require_ai_client", lambda feature: (_ for _ in ()).throw(
+        ai_features.AiFeatureError("AI provider did not answer", status=503)
+    ))
+    with pytest.raises(ai_features.AiFeatureError, match="did not answer"):
+        ai_features.vision_json("views", b"png", "image/png", "prompt")
 
+    class BadClient:
+        class messages:
+            @staticmethod
+            def create(**kw):
+                raise httpx.ConnectError("offline")
 
-def test_the_platform_failing_in_every_way_is_a_503_that_names_the_service(client, monkeypatch):
-    import httpx
-
-    import kentucky_ai
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: {"signed_in": True, "account": {}, "teams": None,
-                        "features": {k: True for k in kentucky_ai.FEATURES}, "error": None})
-    monkeypatch.setattr(kentucky_ai, "access_token", lambda: "fictional-token")
-    for failure in [httpx.ReadTimeout("slow"), httpx.ConnectError("offline"), httpx.RemoteProtocolError("reset")]:
-        def boom(*a, _failure=failure, **k):
-            raise _failure
-        monkeypatch.setattr(httpx, "request", boom)
-        with pytest.raises(kentucky_ai.PaidServiceError, match="could not be reached"):
-            kentucky_ai.call("hosted_models", "POST", "/v1/chat/completions", json_body={})
+    monkeypatch.setattr(ai_features, "require_ai_client", lambda feature: (BadClient(), "claude-sonnet"))
+    with pytest.raises(ai_features.AiFeatureError):
+        ai_features.vision_json("views", b"png", "image/png", "prompt")
 
 
 def test_a_clock_set_back_never_sinks_the_project_the_person_is_working_on(client, monkeypatch):

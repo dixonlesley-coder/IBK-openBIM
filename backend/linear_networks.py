@@ -1309,7 +1309,7 @@ def _indexed_texts(pdf_path) -> "list[tuple[int, str]] | None":
     try:
         pages = plan_index.pages_for(path.parent.parent, sha)
     except Exception as e:   # noqa: BLE001 - no Plan Indexer: the caller reads the sheets' own text layer (free)
-        if type(e).__name__ != "PaidFeatureLocked":
+        if type(e).__name__ not in {"AiSignInRequired", "PaidFeatureLocked"}:
             raise
         return None
     if not pages:

@@ -1,9 +1,8 @@
 """The Team routes and middleware, or their single-user stand-ins.
 
-main.py mounts the Team plan's HTTP surface through ``router(name)`` and ``middleware(name)``. In Kentucky AI's build
-(collab.team present) these are the Team modules' own routers, which answer files mode themselves, so a desktop copy
-and a hosted Team workspace behave exactly as they always have. In the open-source build (no collab.team) every Team
-route is still mounted at the same path and method, so the single-user app never crashes on one:
+main.py mounts the Team plan's HTTP surface through ``router(name)`` and ``middleware(name)``. In multi-user server
+builds (collab.team present) these are the Team modules' own routers. In the single-user build (no collab.team) every
+Team route is still mounted at the same path and method, so the single-user app never crashes on one:
 
 * the routes the files-mode app reads on every page answer what the Team routes answer in files mode (an empty
   project team, an empty bell, no sheet locks, the canvas state from the local file, the estimate proposals the

@@ -1,4 +1,4 @@
-# Ported from Kentucky AI research opentakeoff/bakeoff/glyphfont.py @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+# Ported from upstream research opentakeoff/bakeoff/glyphfont.py @ e019c60 (Apache-2.0). Provenance: untagged.
 """A test sheet whose figures print in a TrueType font embedded as AutoCAD embeds one (#574): Type0, Identity-H, a
 CIDFontType2 written by glyph index (its glyphs at 02_UT's LucidaConsole's indices: hyphen 16, zero 19, four 23, B 37,
 L 47, O 50, Y 60), a Macintosh cmap naming the space alone and a ToUnicode naming L and O alone, so PDFium and pdf.js

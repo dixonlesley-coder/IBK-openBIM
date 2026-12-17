@@ -8,8 +8,10 @@ export { runSizeWords, fittingWords };
 
 // Pick a run's review list: every run picked (or found by All like this), ticked or not, with LF by size over the
 // ticked ones; ⏎ / Accept commits the ticked runs to the active condition. Nothing is written until then.
-export default function RunPickPanel({ pick, onToggle, onFocus, onLike, onAccept, onAcceptBySystem, onClear, liking, condTag, conditions = [], activeCond }) {
+export default function RunPickPanel({ pick, onToggle, onFocus, onLike, onAccept, onAcceptBySystem, onClear, liking, condTag, conditions = [], activeCond, units = "metric" }) {
   if (!pick || !pick.items.length) return null;
+  const metric = units === "metric";
+  const fmtLen = (lf) => (metric ? `${+(lf * 0.3048).toFixed(1)} m` : `${+lf.toFixed(1)} LF`);
   const on = pick.items.filter((it) => it.on);
   const total = on.reduce((s, it) => s + it.total_lf, 0);
   const totals = tickedTotals(pick.items);
@@ -26,10 +28,10 @@ export default function RunPickPanel({ pick, onToggle, onFocus, onLike, onAccept
                background: "var(--paper-bright)", border: "1px solid var(--ink-faint)", boxShadow: "0 6px 24px rgba(0,0,0,.14)", fontSize: 12.5 }}
       onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
       <header style={{ padding: "8px 10px", borderBottom: "1px solid var(--ink-faint)" }}>
-        <strong>{on.length} {" "}<Tx k={"of <0/> runs ·"} c={[pick.items.length]} />{" "} {+total.toFixed(1)} LF</strong>
+        <strong>{on.length} {" "}<Tx k={"of <0/> runs ·"} c={[pick.items.length]} />{" "} {fmtLen(total)}</strong>
         {pick.penStyle && <div style={{ color: "var(--ink-muted)", marginTop: 2 }}>{pick.penStyle}</div>}
         <div data-run-pick-totals style={{ marginTop: 4, display: "flex", flexWrap: "wrap", gap: "2px 10px" }}>
-          {totals.map(([k, v]) => <span key={k}>{runSizeWords(k)}: <strong>{+v.toFixed(1)} LF</strong></span>)}
+          {totals.map(([k, v]) => <span key={k}>{runSizeWords(k)}: <strong>{fmtLen(v)}</strong></span>)}
         </div>
         {fits && <div data-run-pick-fittings style={{ marginTop: 2 }}>{tx("Fittings:")}{" "}<strong>{fits}</strong></div>}
         {pick.more > 0 && <div style={{ color: "var(--ink-muted)", marginTop: 2 }}>{pick.more}{" "}{tx("shorter runs in this pen not listed")}</div>}
@@ -38,8 +40,8 @@ export default function RunPickPanel({ pick, onToggle, onFocus, onLike, onAccept
         {pick.items.map((it) => (
           <li key={it.id} onMouseEnter={() => onFocus(it.id)} onMouseLeave={() => onFocus(null)}
             style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 10px", borderBottom: "1px solid var(--ink-faint)" }}>
-            <input type="checkbox" checked={it.on} onChange={() => onToggle(it.id)} aria-label={tx("Include run {{id}}, {{v1}} LF", { id: it.id, v1: +it.total_lf.toFixed(1) })} />
-            <span style={{ flex: 1 }}>{+it.total_lf.toFixed(1)} LF{it.system ? ` · ${it.system}` : ""}
+            <input type="checkbox" checked={it.on} onChange={() => onToggle(it.id)} aria-label={metric ? tx("Include run {{id}}, {{v1}} m", { id: it.id, v1: +(it.total_lf * 0.3048).toFixed(1) }) : tx("Include run {{id}}, {{v1}} LF", { id: it.id, v1: +it.total_lf.toFixed(1) })} />
+            <span style={{ flex: 1 }}>{fmtLen(it.total_lf)}{it.system ? ` · ${it.system}` : ""}
               {Object.keys(it.lf_by_size || {}).filter((k) => k !== "unsized").map((k) => ` · ${runSizeWords(k)}`).join("")}
               {fittingWords(it.fittings) && <span style={{ color: "var(--ink-muted)" }}>{` · ${fittingWords(it.fittings)}`}</span>}
               {it.taken && <span data-run-taken style={{ color: "var(--c-warning)" }}>{" " + tx("· taken ({{taken}})", { taken: it.taken })}</span>}</span>

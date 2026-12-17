@@ -1,11 +1,8 @@
-# SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
-"""The door detector's input and output around the model call, and its fusion with Premium's linework door reader.
+# SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff (Apache-2.0); see THIRD-PARTY-NOTICES.md
+"""The door detector's input and output around the model call, and its fusion with the linework door reader.
 
-Ported from OpenTakeoff web/src/lib/doorDetect/tiles.ts and fuse.ts (phase 5). tiles.ts matches the model's
-published Python runner (detect_onnx.py in Kentucky-ai/opentakeoff-door-detector) step for step; this module is that
-same math in numpy, used by the hosted service (deploy/modal/door_detect_app.py) so a browser run, the published
-runner and the hosted run of one render give the same boxes. Every cutoff comes from door_detect_settings.json
-(the open-source doorDetectSettings.json, unchanged).
+Ported from upstream OpenTakeoff web/src/lib/doorDetect/tiles.ts and fuse.ts (phase 5). Every cutoff comes from
+door_detect_settings.json.
 
 A box is [x0, y0, x1, y1, score, class] (class ids: settings["model"]["classes"]). Pure: no model, no PDF.
 """
@@ -14,8 +11,32 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
+else:
+    class _LazyNumpy:
+        __slots__ = ("_mod",)
+
+        def __init__(self) -> None:
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import numpy as _np
+
+                object.__setattr__(self, "_mod", _np)
+                if globals().get("np") is self:
+                    globals()["np"] = _np
+                mod = _np
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+    np = _LazyNumpy()
 
 SETTINGS = json.loads((Path(__file__).with_name("door_detect_settings.json")).read_text())
 MEAN = (0.485, 0.456, 0.406)

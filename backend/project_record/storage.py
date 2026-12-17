@@ -1,10 +1,9 @@
 """Storage, version key and refresh of `projects/<id>/index/record.json.gz`.
 
-The project record is built by the Plan Indexer, a paid Kentucky AI feature (plan_indexer_client.py): the free app
-stores what it returns and reads it here. Nothing in this build composes a record. When the person's own inputs that
-feed the record change (the canvas, the schedule review, record corrections) the stored record is marked stale and the
-Plan Indexer is asked to rebuild those parts in the background; without the Plan Indexer the stored record stays as
-it was, and a project that never had one has none (every reader treats that as "Add Plan Indexer").
+The project record is built by the local Plan Indexer (plan_indexer_client.py / local_plan_indexer.py): the app
+stores what it returns and reads it here. When the person's own inputs that feed the record change (the canvas, the
+schedule review, record corrections) the stored record is marked stale and the Plan Indexer rebuilds those parts in
+the background.
 """
 from __future__ import annotations
 import durable

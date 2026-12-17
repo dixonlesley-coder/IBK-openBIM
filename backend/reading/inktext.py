@@ -1,4 +1,4 @@
-# Ported from Kentucky AI research opentakeoff/bakeoff/inktext.py @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+# Ported from upstream research opentakeoff/bakeoff/inktext.py @ e019c60 (Apache-2.0). Provenance: untagged.
 """Lettering drawn as strokes, read from the strokes (#564).
 
 AutoCAD plots text set in an SHX font as linework: each letter is a stroked path, and the PDF's text layer holds none

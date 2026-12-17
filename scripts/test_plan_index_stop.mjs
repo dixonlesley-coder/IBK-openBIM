@@ -53,5 +53,20 @@ test("the actions: Stop indexing behind an in-page confirm, Index again after a 
   assert.match(api, /planIndexStop: \(id\) => sendRequest\(`\/projects\/\$\{id\}\/plan-index\/stop`, \{ method: "POST" \}\)/);
 });
 
+test("local indexer steps are stoppable and light-surface compact progress is high contrast", () => {
+  for (const step of ["reading_pages", "ai_vision_indexing", "extracting_schedules", "reading_doors", "building_record"]) {
+    const s = planIndexStatus({ state: "indexing", files, pages_total: 20, pages_read: 4, progress: { stage: "indexer", step, done: 4, total: 20 } });
+    assert.equal(s.stoppable, true, step);
+    assert.equal(s.busy, true, step);
+  }
+  const jsx = readFileSync(new URL("../frontend/src/components/PlanIndexProgress.jsx", import.meta.url), "utf8");
+  assert.match(jsx, /surface = "dark"/);
+  assert.match(jsx, /is-light/);
+  assert.match(jsx, /ot-readprog-pct/);
+  const css = readFileSync(new URL("../frontend/src/styles/intake.css", import.meta.url), "utf8");
+  assert.match(css, /\.ot-readprog\.is-compact\.is-light\s+\[data-index-action="stop"\]\s+\.ot-btn/);
+  assert.match(css, /\.ot-readprog\.is-compact:not\(\.is-light\)/);
+});
+
 if (failed) { console.log(`${failed} failed`); process.exit(1); }
 console.log("plan index stop: all passed");

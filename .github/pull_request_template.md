@@ -23,4 +23,3 @@
 - [ ] No customer data, vendor prices, real client/company/person names, keys, private hostnames or `.env` files in the diff or the evidence
 - [ ] New dependencies have AGPL-compatible licences and a line in `THIRD-PARTY-NOTICES.md`
 - [ ] Docs updated if the steps a user follows changed
-- [ ] I have agreed to the [Contributor License Agreement](../CLA.md) (link: )

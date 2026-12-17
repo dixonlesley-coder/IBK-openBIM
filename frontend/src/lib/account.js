@@ -1,12 +1,11 @@
-// The Kentucky AI account this app is signed in to (backend ka_account.py). The page never sees a token: sign-in runs in
-// the system browser and comes back to the local server's /auth/callback; this module only reads the account's state.
+// The Google / Claude AI account this app is signed in to (backend ai_account_api.py). The page never sees a token:
+// sign-in runs in the system browser and comes back to the local server's /auth/callback; this module only reads the account's state.
 //
-// Freshness: the account and the company's extensions are asked again whenever the window regains focus (the person
-// may have just signed in, or added something on the platform), and for a few minutes after a Marketplace link opens.
+// Freshness: the account and AI extensions are asked again whenever the window regains focus (the person
+// may have just signed in or updated Google Cloud / Drive permissions).
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { refreshKentuckyExtensions } from "../hooks/useKentuckyExtensions.js";
-import { openPortal } from "./portal.js";
+import { refreshAiAccount } from "../hooks/useAiAccount.js";
 
 export { SIGN_IN_UNAVAILABLE, signInUnavailable } from "./signInStart.js";
 import { startThenOpen } from "./signInStart.js";
@@ -63,12 +62,9 @@ function watchForChanges(ms = 3 * 60_000) {
   }, 5_000);
 }
 
-/** Sign in ("signin") or create an account ("create") on Kentucky AI with the native-app flow (ka_account.py, RFC 8252):
- *  the local server makes the authorize URL (PKCE, loopback callback), and it opens TOP-LEVEL — the system browser in
- *  the desktop shell, a new tab in a browser. Never in an embedded pane: the platform's sign-in page then answered a
- *  Django 403 "CSRF verification failed", its SameSite=Lax csrftoken not being sent cross-site (launch blocker
- *  2026-11-21), and with sign-in required at launch nobody could get in. The account refreshes while the person signs
- *  in, so the app moves on by itself when the browser comes back to /auth/callback. */
+/** Sign in with Google OAuth (RFC 8252 loopback callback): the local server makes the authorize URL (PKCE),
+ *  and it opens TOP-LEVEL — the system browser in the desktop shell, a new tab in a browser. The account
+ *  refreshes while the person signs in, so the app moves on by itself when the browser comes back to /auth/callback. */
 export async function startSignIn(intent = "signin", next = "") {
   const url = await startThenOpen((i) => api.accountStart(i === "create" ? "create" : "signin", next), openExternal,
     intent === "create" ? "create" : "signin");
@@ -79,16 +75,9 @@ export async function startSignIn(intent = "signin", next = "") {
 export async function signOut() { publish(await api.accountSignOut()); refreshNow(); }
 export async function continueWithoutAccount() { publish(await api.accountSkip()); }
 
-/** Open a platform page (Add, Manage, Billing, Models, Train a model ...) in the portal pane: signed in already through a
- *  one-time portal login link. A person who may not add paid features gets the platform's "Ask <owner>" there. */
-export async function openPlatform(next) {
-  openPortal(next);
-  return next;
-}
-
 let lastFocus = 0;
 export function refreshNow() {
-  return api.kentuckyRefresh().then(() => refreshKentuckyExtensions(), () => refreshKentuckyExtensions());
+  return refreshAiAccount();
 }
 
 function onFocus() {
@@ -98,7 +87,6 @@ function onFocus() {
   lastFocus = now;
   refreshAccount(true);
   refreshNow();
-  window.dispatchEvent(new CustomEvent("otp:marketplace-refresh"));
 }
 
 if (typeof window !== "undefined" && !window.__otpAccountFocus) {
@@ -106,9 +94,5 @@ if (typeof window !== "undefined" && !window.__otpAccountFocus) {
   window.addEventListener("focus", onFocus);
   document.addEventListener("visibilitychange", onFocus);
 }
-
-/** The local app (sign-in available): AI runs through Kentucky AI and the app asks for no provider key. Not reactive; components
- *  that must re-render use useAccount().available. */
-export const kentuckyApp = () => !!current.available;
 
 export const SIGNED_IN = (a) => a.state === "signed_in" || a.state === "offline";

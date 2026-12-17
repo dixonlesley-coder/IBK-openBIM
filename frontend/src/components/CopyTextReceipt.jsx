@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright 2026 Kentucky AI and the OpenTakeoff contributors. Ported from Kentucky-ai/opentakeoff (7e3986b);
+// Copyright 2026 OpenTakeoff contributors. Ported from upstream OpenTakeoff (7e3986b);
 // see THIRD-PARTY-NOTICES.md.
 // The Copy text receipt (ported from the open-source app, 2026-11-20): what went on the clipboard, that the page's text
 // layer read it, and the first words to check against the sheet. If the clipboard refused the write, the receipt keeps

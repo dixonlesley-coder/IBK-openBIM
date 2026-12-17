@@ -1,5 +1,5 @@
-// Adapted from Kentucky AI research @ e019c60, opentakeoff/web/src/lib/assemblies/scheduleNotes.ts.
-// Apache-2.0, Copyright Kentucky AI and contributors. Premium retains source boxes for every note.
+// Adapted from upstream OpenTakeoff @ e019c60, opentakeoff/web/src/lib/assemblies/scheduleNotes.ts.
+// Apache-2.0, Copyright OpenTakeoff contributors. Premium retains source boxes for every note.
 // ASSEMBLIES goal, WP2 — the numbered notes a schedule prints with its grid
 // ("NOTES: 1. PROVIDE VFD FOR EACH FAN. 2. …"), and the attribute values
 // they state for the rows that cite them.

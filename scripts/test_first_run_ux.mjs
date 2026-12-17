@@ -1,4 +1,4 @@
-// First run, signed in to Kentucky AI (founder test 2026-11-25). The browser journey is e2e/first-run-ux.mjs; this checks the
+// First run, signed in (founder test 2026-11-25). The browser journey is e2e/first-run-ux.mjs; this checks the
 // rules and the wiring without a server:
 //   - one company, one person (lib/sidebarIdentity.js): a default company name takes the account's company, one the person
 //     set never does; the person row is the account's name and role while signed in, the local seat while signed out;

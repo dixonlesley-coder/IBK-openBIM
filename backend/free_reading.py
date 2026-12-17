@@ -345,8 +345,8 @@ def graph_or_free(project_dir) -> tuple[dict, str]:
     if not served_reading.free_for(project_id=project_dir.name):
         try:
             return plan_index.graph(project_dir) or {}, "plan_indexer"
-        except Exception as e:   # noqa: BLE001 - PaidFeatureLocked: the free schedules answer
-            if type(e).__name__ != "PaidFeatureLocked":
+        except Exception as e:   # noqa: BLE001 - AiSignInRequired: the free schedules answer
+            if type(e).__name__ not in {"AiSignInRequired", "PaidFeatureLocked"}:
                 raise
     return free_graph(project_dir.name), READER
 

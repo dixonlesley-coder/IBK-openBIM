@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/sheetLevels.js @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Sheet levels — the multi-floor gallery-grouping feature. Pure helpers only
 // (mirrors zone.js): the hydrate() payload sanitizer and the gallery's
 // group-and-sort logic, extracted so both are unit-testable independent of

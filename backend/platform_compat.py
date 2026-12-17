@@ -462,14 +462,31 @@ def tool_path(env_var: str, server_default: str, executable: str) -> str:
     return shutil.which(executable) or server_default
 
 
+def clean_os_path(value: str | os.PathLike | None) -> str:
+    """Strip Windows' ``\\\\?\\`` verbatim extended-length prefix (``\\\\?\\C:\\...`` -> ``C:\\...``,
+    ``\\\\?\\UNC\\srv\\share\\...`` -> ``\\\\srv\\share\\...``)."""
+    if value is None or value == "":
+        return ""
+    raw = os.fspath(value)
+    s = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    if not s:
+        return ""
+    if s.startswith("\\\\?\\"):
+        rest = s[4:]
+        if rest[:4].upper() == "UNC\\":
+            return "\\\\" + rest[4:]
+        return rest
+    return s
+
+
 def node_bin() -> str:
     """The Node.js binary: OTP_NODE (the desktop bundle's own node) when set, else ``node`` on PATH (``node.exe`` on
     Windows), else Homebrew's on a Mac. "" when there is none."""
     import shutil
-    configured = os.environ.get("OTP_NODE", "").strip()
+    configured = clean_os_path(os.environ.get("OTP_NODE", "").strip())
     if configured:
-        return configured if Path(configured).is_file() else (shutil.which(configured) or "")
-    return shutil.which("node") or ("/opt/homebrew/bin/node" if os.path.exists("/opt/homebrew/bin/node") else "")
+        return configured if Path(configured).is_file() else clean_os_path(shutil.which(configured) or "")
+    return clean_os_path(shutil.which("node") or ("/opt/homebrew/bin/node" if os.path.exists("/opt/homebrew/bin/node") else ""))
 
 
 def fsync_dir(directory) -> None:

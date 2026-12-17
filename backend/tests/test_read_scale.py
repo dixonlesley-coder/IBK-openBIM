@@ -129,7 +129,7 @@ def test_happy_path_returns_label_only(client, monkeypatch):
 
     assert len(fake.calls) == 1
     call = fake.calls[0]
-    assert call["model"] == claude.MODEL_EXTRACT
+    assert call["model"] == claude.extract_model()
     assert call["max_tokens"] == 100
     blocks = call["messages"][0]["content"]
     assert blocks[0]["type"] == "image"

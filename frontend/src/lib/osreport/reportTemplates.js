@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib/reportTemplates.js, AGPL-3.0) for the Report tab (components/ReportTab.jsx).
+// Copied from OpenTakeoff (upstream OpenTakeoff web/src/lib/reportTemplates.js, AGPL-3.0) for the Report tab (components/ReportTab.jsx).
 // Saved report templates (issue #114) — named bundles of the report's
 // column-visibility prefs + grouping mode, so a user can flip between saved
 // layouts. Per-user, cross-project → localStorage (like identity.js and the

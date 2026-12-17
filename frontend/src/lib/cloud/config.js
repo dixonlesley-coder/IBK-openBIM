@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
+// Copied from upstream OpenTakeoff (web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
 // Microsoft 365 sync configuration (#315) — build-time, self-hoster-owned.
 // The feature is DARK unless the build names an Entra app registration and a
 // document-library drive; an unconfigured build renders no 365 UI at all.

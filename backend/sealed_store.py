@@ -1,7 +1,7 @@
 """The cipher for what this app keeps sealed at rest under the workspace: ``OTP_SECRET_KEY`` derives the key.
 
-The app stores no API keys of any kind. The Kentucky AI sign-in keeps its own tokens (ka_account.py; the desktop shell
-can put them in the OS keychain). Mailbox OAuth tokens for the free Gmail/Outlook connect are sealed with this cipher
+The app stores no API keys of any kind. The Google / Claude AI sign-in keeps its own encrypted session
+(google_ai_account.py). Mailbox OAuth tokens for Gmail/Outlook connect are sealed with this cipher
 (mailboxes/tokens.py). A person's own AI subscription reaches the app only through the MCP server.
 """
 from __future__ import annotations

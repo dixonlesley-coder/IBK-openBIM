@@ -44,8 +44,8 @@ def _project() -> str:
 
 
 def _account_patches(stack: ExitStack, world: W.World, client, model_name: str):
+    import ai_features
     import claude
-    import kentucky_ai
     import llm
     from agent_runtime import provider_settings
 
@@ -54,15 +54,15 @@ def _account_patches(stack: ExitStack, world: W.World, client, model_name: str):
 
     def require(feature):
         if not has(feature):
-            raise kentucky_ai.PaidFeatureLocked(feature, signed_in=True)
+            raise ai_features.AiSignInRequired(feature=feature)
 
     stack.enter_context(patch.object(claude, "get_client", lambda: client))
     stack.enter_context(patch.object(llm, "assistant_client", lambda: client))
     stack.enter_context(patch.object(claude, "hosted_enabled", lambda: True))
-    stack.enter_context(patch.object(provider_settings, "selection", lambda: {"provider": "kentucky", "model": model_name}))
+    stack.enter_context(patch.object(provider_settings, "selection", lambda: {"provider": "google_vertex", "model": model_name}))
     stack.enter_context(patch.object(provider_settings, "configured", lambda selected=None: True))
-    stack.enter_context(patch.object(kentucky_ai, "has", has))
-    stack.enter_context(patch.object(kentucky_ai, "require", require))
+    stack.enter_context(patch.object(ai_features, "has", has))
+    stack.enter_context(patch.object(ai_features, "require", require))
     if world.indexer:
         stack.enter_context(patch.dict(os.environ, {"OTP_PLAN_READING_GRANTED": "1"}))
     else:
@@ -231,13 +231,13 @@ def _variant(variant: str):
 
 def _core_turn(pid, message, history, atts, world, client, model_name, variant=""):
     import agent_tools
-    from agent_core import catalogue, loop
+    from agent_core import loop
     from agent_core.registry import Context
     runner = agent_tools.run_tool_v1     # patched to the world above
     cat = W.catalogue(world.models, can_add=world.can_add)
     ctx = Context(project_id=pid, attachments=list(atts or []),
                   local_runner=lambda name, args: runner(pid, name, args),
-                  catalogue_source=lambda: catalogue.parse(cat),
+                  catalogue_source=lambda: W.parse_catalogue(cat),
                   model_invoker=lambda entry, inputs: W.invoke_path(world, entry, inputs),
                   local_schemas=agent_tools.schemas(True, project_id=pid))
     if variant:

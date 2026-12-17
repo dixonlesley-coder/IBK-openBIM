@@ -37,8 +37,9 @@ def list_snapshots(project_id: str, request: Request) -> dict:
 
 @router.post("/bid-snapshots")
 def save_snapshot(project_id: str, request: Request, body: dict = Body(...)) -> dict:
+    from deps import is_assistant_turn
     user = _project(project_id, request, "edit")
-    if user.get("role") in ("agent", "service", "system"):
+    if user.get("role") in ("agent", "service", "system") and not is_assistant_turn(user):
         raise HTTPException(403, "a person saves bid snapshots")
     from collab import identity
     return bid_snapshots.save(project_id, (body or {}).get("name"), actor=acting_name(user), actor_id=identity.user_id(user))
@@ -48,8 +49,9 @@ def save_snapshot(project_id: str, request: Request, body: dict = Body(...)) -> 
 def delete_snapshot(project_id: str, snapshot_id: str, request: Request) -> dict:
     """A person removes a snapshot they saved, or the project lead removes any hand-saved one; the deletion is an
     attributed operation (activity feed, history) in collaboration storage, so a saved bid never vanishes unseen."""
+    from deps import is_assistant_turn
     user = _project(project_id, request, "edit")
-    if user.get("role") in ("agent", "service", "system"):
+    if user.get("role") in ("agent", "service", "system") and not is_assistant_turn(user):
         raise HTTPException(403, "a person deletes bid snapshots")
     from collab import config, context, identity
     value = bid_snapshots.read(project_id, snapshot_id)

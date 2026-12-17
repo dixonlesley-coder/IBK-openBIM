@@ -1,7 +1,6 @@
-"""Google Drive / Microsoft 365 project sync (the open-source app's Drive and OneDrive sync, OpenTakeoff lib/google,
-lib/msgraph, lib/sync), as Premium runs it: the browser talks to the person's own Drive or document library with the
-person's own sign-in (Google Identity Services token client; MSAL), and nothing goes through this server or Kentucky
-AI. Free for every account, like the open-source app.
+"""Google Drive / Microsoft 365 project sync (Drive and OneDrive sync): the browser talks to the person's own Drive
+or document library with the person's own sign-in (Google Identity Services token client; MSAL), directly from this app.
+Free for every account.
 
 Like the open-source build, the feature is dark until the deployment names its own OAuth apps — here at run time (so a
 packaged desktop app can be configured), never a key in the code:

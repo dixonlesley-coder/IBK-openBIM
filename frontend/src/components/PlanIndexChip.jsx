@@ -14,16 +14,13 @@ import { api } from "../api.js";
 import { Icon } from "../brand/icons.jsx";
 import { planIndexStatus, unreadGroups } from "../lib/planIndexStatus.js";
 import UnreadPages from "./UnreadPages.jsx";
-import { useMarketplaceOpen } from "../lib/marketplace.js";
 import PaidFeatureLocked, { indexerLocked, indexLockDetail, paidFeatureOf } from "./PaidFeatureLocked.jsx";
 import { tx } from "../i18n/index.js";
 export default function PlanIndexChip({ projectId, index: idx, onOpenSheet, onOpenSchedule, labelOf }) {
   const status = planIndexStatus(idx, labelOf);
   const [open, setOpen] = useState(false);
-  const market = useMarketplaceOpen();
   const [tables, setTables] = useState(null);
-  // The schedules, rooms, tags and callouts come from the Plan Indexer (a Kentucky AI paid feature): without it the
-  // summary says "locked" (or the graph answers 402) and the list says so instead of "No schedules found".
+  // The schedules, rooms, tags and callouts come from the local Plan Indexer.
   const [lockDetail, setLockDetail] = useState(null);
   const locked = indexerLocked(idx) || !!lockDetail;
   useEffect(() => {
@@ -35,7 +32,7 @@ export default function PlanIndexChip({ projectId, index: idx, onOpenSheet, onOp
     return () => { alive = false; };
   }, [open, projectId, idx]);
 
-  if (!status || (status.locked && !market)) return null;   // no Indexer chip until the Marketplace opens
+  if (!status) return null;
   const g = idx.state === "ready" && !indexerLocked(idx) ? idx.graph : null;
   const busy = idx.state === "indexing" || idx.state === "stale";
   const trouble = unreadGroups(idx, labelOf).filter((x) => x.whole || x.pages.some((p) => !p.minor));

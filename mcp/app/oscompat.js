@@ -1,4 +1,4 @@
-// The open-source OpenTakeoff MCP server's tools (Kentucky-ai/opentakeoff, mcp/), served on this app.
+// The open-source OpenTakeoff MCP server's tools (upstream AGPL-3.0 mcp/), served on this app.
 //
 // The owner's rule (2026-11-24): every MCP tool a person can call on the open-source server works here for a FREE
 // account the same way — same name, the same inputs accepted, an equivalent answer. os_tools.json pins that server's
@@ -163,8 +163,8 @@ const M_PER_FT = 0.3048;
 const ftOf = (ft, m) => (typeof ft === "number" ? ft : typeof m === "number" ? m / M_PER_FT : undefined);
 const firstText = (r) => (r?.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
-// the paid reader, offered where the free one stops (never required: the census above runs on the free reader)
-const INDEXER_HINT = "With the Plan Indexer (add it from the Kentucky AI marketplace) every sheet's role and every schedule is read for you.";
+// hint offered where the free reader stops (never required: the census above runs on the free reader)
+const INDEXER_HINT = "With the local Plan Indexer enabled in Settings → Account & AI, every sheet's role and every schedule is read for you.";
 
 /** Why ``p`` is not a readable PDF ("" when it is): checked before load_plan makes anything. */
 async function notAPdf(p) {

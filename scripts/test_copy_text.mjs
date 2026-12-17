@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright 2026 Kentucky AI and the OpenTakeoff contributors. Ported from Kentucky-ai/opentakeoff (7e3986b);
+// Copyright 2026 OpenTakeoff contributors. Ported from upstream OpenTakeoff (7e3986b);
 // see THIRD-PARTY-NOTICES.md.
 // Copy text from a box or a page (frontend/src/lib/copyText.js): the page's own text layer, in reading order, read on
 // demand; the clipboard helpers' contracts ported from the open-source app (web/test/copyTextReceipt.test.ts, 7e3986b).

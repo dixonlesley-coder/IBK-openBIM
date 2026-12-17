@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/rastermask.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Raster boundary mask — One-Click on SCANNED plans.
 //
 // The vector pipeline (oneclick.ts) reads the PDF's linework and is exact, but a

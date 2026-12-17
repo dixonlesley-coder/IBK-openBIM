@@ -9,8 +9,8 @@ const base = process.env.OTP_E2E_URL || 'http://127.0.0.1:8016';
 assert(['localhost', '127.0.0.1'].includes(new URL(base).hostname));
 const browser = await chromium.launch({ headless: true, executablePath: process.env.OTP_CHROMIUM_PATH || '/usr/bin/chromium', args: ['--no-sandbox'] });
 const context = await browser.newContext({ storageState: path.join(root, 'session.json'), viewport: { width: 1366, height: 900 } });
-// reading a schedule needs the Plan Indexer; the local tenant has no Kentucky AI key, so the view is stubbed on
-await context.route('**/api/kentucky/extensions', r => r.fulfill({ json: { loaded: true, connected: true, plan_indexer: true, extensions: ['plan-indexer'], add_plan_indexer_url: '' } }));
+// stub Plan Indexer extension view on
+await context.route('**/api/ai/extensions', r => r.fulfill({ json: { loaded: true, connected: true, plan_indexer: true, extensions: ['plan-indexer'], add_plan_indexer_url: '' } }));
 // room schedules are a flooring tool: the projects carry a Flooring work package (owner rule 2026-10-31)
 const FLOORS = { work_packages: [{ id: 'floors', label: 'Flooring', trade: 'flooring', suite_id: 'flooring' }], active_work_package_id: 'floors' };
 const page = await context.newPage(); page.setDefaultTimeout(12000);

@@ -32,8 +32,6 @@ def view_of(example: dict):
 def relevance(example: dict) -> tuple[bool, str]:
     """The pre-download filter as a sync pass runs it (mailboxes.relevance, job mode), with its context built from
     the example's workspace the way relevance.context builds it from the store and the Inbox."""
-    from unittest import mock
-    import kentucky_ai
     from mailboxes import relevance as rel
     terms, domains = set(), set()
     for j in example["world"]["jobs"]:
@@ -45,8 +43,7 @@ def relevance(example: dict) -> tuple[bool, str]:
             domains.add(d)
     ctx = {"terms": sorted(terms, key=len, reverse=True), "domains": domains - rel.FREEMAIL,
            "own": "estimating@bluegrassfloor.test"}
-    with mock.patch.object(kentucky_ai, "require", lambda f: None):
-        return rel.is_job_mail(mime.meta(example["msg"], example["id"]), ctx, mode="job")
+    return rel.is_job_mail(mime.meta(example["msg"], example["id"]), ctx, mode="job")
 
 
 def predict(example: dict, *, filter: bool = True, **kw) -> dict:

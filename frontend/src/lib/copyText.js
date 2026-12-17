@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright 2026 Kentucky AI and the OpenTakeoff contributors. Ported from Kentucky-ai/opentakeoff (7e3986b);
+// Copyright 2026 OpenTakeoff contributors. Ported from upstream OpenTakeoff (7e3986b);
 // see THIRD-PARTY-NOTICES.md.
 // Copy text from a box or a whole page in reading order (ported from the open-source app's Copy-text marquee,
 // web/src/lib/copyText.ts + sheets.extractRegionText at 7e3986b, 2026-11-20).

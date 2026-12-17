@@ -1,12 +1,11 @@
-// First-run copy must not promise what is paid (AGENTS.md: reading plan content is the Plan Indexer, a paid
-// add-on) and the overview's "not yet" count must name what it counts.
+// First-run copy must describe Local Plan Indexer without paid upsell and the overview's "not yet" count must name what it counts.
 import fs from "node:fs";
 import assert from "node:assert/strict";
 
 const np = fs.readFileSync(new URL("../frontend/src/pages/NewProject.jsx", import.meta.url), "utf8");
-assert.ok(!/Both are free, without AI/.test(np), "New project must not call plan reading free");
-assert.ok(/The Plan Indexer \(5¢ a drawing page/.test(np), "New project names the Plan Indexer and its price, so nobody thinks it is free");
-assert.ok(!/read by the Plan Indexer, without AI/.test(np), "no unconditional 'read by the Plan Indexer'");
+assert.ok(!/Both are free, without AI/.test(np), "New project uses accurate Local Plan Indexer copy");
+assert.ok(/Local Plan Indexer reads sheet numbers/.test(np), "New project names Local Plan Indexer");
+assert.ok(!/5¢ a drawing page/.test(np), "no legacy per-page billing copy");
 
 const home = fs.readFileSync(new URL("../frontend/src/pages/project/HomeTab.jsx", import.meta.url), "utf8");
 assert.ok(!/\$\{notYet\.length\} once the estimate has lines/.test(home), "a bare number reads as '5 once the estimate has lines'");

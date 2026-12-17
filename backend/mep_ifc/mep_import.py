@@ -12,14 +12,25 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import ifcopenshell
-import ifcopenshell.geom
-import ifcopenshell.util.element
-import ifcopenshell.util.placement
-import ifcopenshell.util.unit
-import numpy as np
+if TYPE_CHECKING:
+    import ifcopenshell
+    import ifcopenshell.geom
+    import ifcopenshell.util.element
+    import ifcopenshell.util.placement
+    import ifcopenshell.util.unit
+    import numpy as np
+else:
+    from .arch_import import _LazyModule
+
+    ifcopenshell = _LazyModule(
+        "ifcopenshell",
+        submodules=("geom", "util.element", "util.placement", "util.unit"),
+        ns=globals(),
+        alias="ifcopenshell",
+    )
+    np = _LazyModule("numpy", ns=globals(), alias="np")
 
 from mep_engine.geometry.building import BuildingLevels, Floor, MountingHeights
 from mep_engine.network.network import (

@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/linear/graph.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Local run graph — Stage 3 of the trace engine (WP3.3,
 // opentakeoff-corpus/goals/LINEAR_TAKEOFF.md, plan §6.3). Pure: no React,
 // no DOM, no pdf.js. Answers ONE question at a time — "what does the node

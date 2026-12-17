@@ -4,8 +4,6 @@ from __future__ import annotations
 import io
 import re
 
-import openpyxl
-
 import bid_freeze
 import csv_export
 from money import ZERO, decimal, text
@@ -107,6 +105,8 @@ def csv(data):
 
 
 def xlsx(data):
+    import openpyxl
+
     workbook = openpyxl.Workbook()
     workbook.remove(workbook.active)
     for order in data["orders"]:

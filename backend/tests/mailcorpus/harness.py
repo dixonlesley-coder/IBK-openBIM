@@ -40,7 +40,6 @@ def key_of(project_id: str) -> str | None:
 def workspace(example: dict, *, paid: bool = True):
     import config
     import inbox
-    import kentucky_ai
     import store
     recs = projects(example)
     created: dict = {}
@@ -48,9 +47,6 @@ def workspace(example: dict, *, paid: bool = True):
         stack.enter_context(mock.patch.object(config, "WORKSPACE_DIR", Path(tmp)))
         stack.enter_context(mock.patch.object(store, "list_projects", lambda: list(recs.values()) + list(created.values())))
         stack.enter_context(mock.patch.object(store, "get_project", lambda pid: recs.get(pid) or created.get(pid)))
-        stack.enter_context(mock.patch.object(kentucky_ai, "has", lambda f: paid))
-        if paid:
-            stack.enter_context(mock.patch.object(kentucky_ai, "require", lambda f: None))
         with inbox.connection() as conn:
             for h in example["world"]["history"]:
                 j = next((x for x in example["world"]["jobs"] if x["key"] == h["job"]), None)

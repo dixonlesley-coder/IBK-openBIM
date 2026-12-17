@@ -44,7 +44,7 @@ needs_ocr = pytest.mark.skipif(not ocr_available(), reason="the open-source OCR 
 
 @pytest.fixture
 def hosted(monkeypatch):
-    """Kentucky AI's price-list reader, replayed from its recorded answers (tests/price_list_answers.py)."""
+    """The price-list vision reader, replayed from recorded answers (tests/price_list_answers.py)."""
     from price_list_answers import replay
     asked = []
     replay(monkeypatch, asked)
@@ -238,7 +238,7 @@ def test_crew_day_without_hours_is_never_guessed():
 # ── documents and text ───────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_typed_pdf_price_list(hosted):
-    """A digital PDF is read here, from its text layer: nothing is sent to Kentucky AI."""
+    """A digital PDF is read here, from its text layer: nothing is sent to AI vision."""
     preview, opts = stage("pricelist_typed.pdf")
     assert opts["sheets"] == ["Text, page 1"]
     assert_materials(preview, FLOORING + TILE)
@@ -246,9 +246,9 @@ def test_typed_pdf_price_list(hosted):
 
 
 @pytest.mark.parametrize("name", ["tile_quote_scanned.pdf", "tile_quote_photo.png"])
-def test_scanned_pdf_and_photo_of_a_quote_are_read_by_kentucky_ais_price_list_reader(name, hosted):
+def test_scanned_pdf_and_photo_of_a_quote_are_read_by_the_vision_price_list_reader(name, hosted):
     preview, opts = stage(name)
-    assert hosted, "a scan goes to the hosted price-list reader"
+    assert hosted, "a scan goes to the vision price-list reader"
     assert opts["sheet"] == "Scanned text, page 1 (OCR)"
     assert preview["mapping"] == {"code": "Item", "name": "Description", "unit_cost": "Price", "unit": "Unit"}
     assert_materials(preview, TILE)
@@ -261,13 +261,12 @@ def test_scanned_pdf_and_photo_of_a_quote_are_read_by_kentucky_ais_price_list_re
 @needs_ocr
 @pytest.mark.parametrize("name", ["tile_quote_scanned.pdf", "tile_quote_photo.png"])
 def test_offline_a_scan_is_read_by_the_open_source_ocr_and_says_so(name, monkeypatch):
-    """Kentucky AI's reader unreachable (signed out, offline): the open-source app's OCR reads the scan on this computer,
-    every row, unit and price, and the import says it was read offline. A space OCR adds inside a size ("6 x36") is the
-    open-source engine's known cost (its engineOptions.ts), so names are compared without spaces."""
+    """Vision reader unreachable (signed out, offline): the open-source app's OCR reads the scan on this computer,
+    every row, unit and price, and the import says it was read offline."""
     import price_list_reader
 
     def down(*_a, **_k):
-        raise price_list_reader.Unreachable("Kentucky AI could not be reached")
+        raise price_list_reader.Unreachable("vision reader unavailable")
     monkeypatch.setattr(price_list_reader, "read", down)
     preview, opts = stage(name)
     assert opts["sheet"] == "Scanned text, page 1 (OCR)"
@@ -459,10 +458,9 @@ def test_a_quote_photo_attached_in_the_chat_reaches_the_intake_through_the_assis
     import httpx
     import llm
     import library_intake
-    from agent_core import catalogue, loop
+    from agent_core import loop
     import otp_users
     from conftest import TEST_ROSTER
-    monkeypatch.setattr(catalogue, "fetch", lambda force=False: ([], {}))
     # a turn token re-reads the seats on every call: the seats file holds the test roster
     monkeypatch.setattr(otp_users, "ROLES", tuple(set(TEST_ROSTER.values())))
     otp_users.save([{"email": f"{n.split()[0].lower()}@acme.test", "name": n, "role": r, "pw": ""}

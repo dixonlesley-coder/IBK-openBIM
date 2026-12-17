@@ -145,7 +145,7 @@ def build(ann: dict, source_dir: Path, sheet_labels: dict | None = None, *, incl
     data = {"include": include, "units": "imperial", "rows": rows,
             "by_condition": [{"condition": c, "unit": u, "total": t} for (c, u), t in sorted(by_condition.items())],
             "by_sheet": [{"sheet": s, "condition": c, "unit": u, "total": t} for (s, c, u), t in sorted(by_sheet.items())]}
-    metric = (units or ("metric" if ann.get("units") == "metric" else "imperial")) == "metric"
+    metric = (units or ("imperial" if ann.get("units") == "imperial" else "metric")) == "metric"
     return _metric(data) if metric else data
 
 

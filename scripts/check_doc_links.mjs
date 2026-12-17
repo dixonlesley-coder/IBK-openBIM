@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // check_doc_links.mjs — fail CI on a broken documentation reference.
-// Ported from OpenTakeoff (Kentucky-ai/opentakeoff #197), trimmed to what
+// Ported from upstream OpenTakeoff (#197), trimmed to what
 // this repo needs: offline, deterministic, zero dependencies. No closed-issue
 // tier — this repo's docs rarely link issues and the repo is private.
 //

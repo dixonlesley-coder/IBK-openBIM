@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/sheetKey.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Sheet-key convention: page 1 = bare file name; pages 2+ = "name#page".
 // Lives in its own module so pure-math consumers (totals.js) don't drag in
 // pdfjs-dist via sheets.ts for a two-line parser.

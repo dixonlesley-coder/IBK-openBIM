@@ -1,7 +1,7 @@
-// Every tool of the open-source OpenTakeoff MCP server (Kentucky-ai/opentakeoff mcp/, pinned in app/os_tools.json) is
+// Every tool of the open-source OpenTakeoff MCP server (upstream AGPL-3.0 mcp/, pinned in app/os_tools.json) is
 // served here with the open-source arguments (app/oscompat.js). This suite fails when one goes missing from tools/list,
 // when its listed schema stops accepting the open-source inputs, or when a translation breaks. The live run against
-// the app on a free account is test/os_parity.e2e.test.mjs.
+// the app without Plan Indexer is test/os_parity.e2e.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -35,7 +35,7 @@ const setup = async (extra = {}) => {
 };
 
 test("every tool of the open-source server is listed, the trade suites' included; One-Click's flood is gated as there", async () => {
-  assert.equal(OS_TOOLS.length, 79, "app/os_tools.json pins Kentucky-ai/opentakeoff's 79 tools (70 default + 2 One-Click + 7 suite)");
+  assert.equal(OS_TOOLS.length, 79, "app/os_tools.json pins upstream open-source OpenTakeoff's 79 tools (70 default + 2 One-Click + 7 suite)");
   for (const staged of [false, true]) {
     const { m } = await setup({ staged });
     if (staged) for (const stage of ["measure", "revise", "handoff"]) await m.call("open_tool_stage", { stage });

@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/scheduleBrowse.js @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // scheduleBrowse — the pure part of browsing the schedule index.
 //
 // The sheet graph already holds every table the engine found, every row, and

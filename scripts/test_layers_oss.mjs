@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff (see THIRD-PARTY-NOTICES.md).
 // Ported from OpenTakeoff web/test/layers.test.ts (phase 5). Premium keeps its own
 // `door` role (DOOR/DR names), a deliberate divergence noted in lib/layers.js.
 // Run: node scripts/test_layers_oss.mjs

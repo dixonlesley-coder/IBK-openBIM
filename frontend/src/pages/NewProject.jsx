@@ -23,7 +23,7 @@ const fmtMB = (b) => (b / 1024 / 1024).toFixed(b < 10 * 1024 * 1024 ? 1 : 0);
 // A project name suggested from a single dropped file ("A-101 Finish Plan.pdf" → "A-101 Finish
 // Plan"; "sample-finish-plan.pdf" → "Sample finish plan").
 const nameFromFile = (f) => {
-  const base = (f?.name || "").replace(/\.(pdf|zip|dxf|png|jpg|jpeg)$/i, "");
+  const base = (f?.name || "").replace(/\.(pdf|zip|dwg|dxf|png|jpg|jpeg)$/i, "");
   const spaced = (/\s/.test(base) ? base.replace(/_+/g, " ") : base.replace(/[_-]+/g, " ")).replace(/\s+/g, " ").trim();
   return (spaced.charAt(0).toUpperCase() + spaced.slice(1)).slice(0, 80);
 };
@@ -108,10 +108,13 @@ export default function NewProject() {
       const work_packages = packages.map(({ id, label, trade, suite_id }) => ({ id, label, trade, suite_id: suite_id || null }));
       if (!work_packages.length) throw new Error(tx("Add at least one trade."));
       const proj = await uploadSession.current.run({ name, gc, market, bid_due_date: bidDate,
-        work_packages, active_work_package_id: defaultActivePackageId(work_packages) }, files, (p) => { lastPct.current = p?.pct ?? lastPct.current; setProg(p); }, setCreated, { roleOf });
+        work_packages, active_work_package_id: defaultActivePackageId(work_packages) }, files, (p) => { lastPct.current = p?.pct ?? lastPct.current; setProg(p); }, setCreated, { roleOf, asyncCad: true });
       const refused = uploadSession.current.refusedFiles();
       if (refused.length) { setBusy(false); setProg(null); setOutcome({ kind: "refused", words: refusedWords(refused) }); }   // read it before the project opens
-      else nav(`/projects/${proj.id}`);
+      else {
+        const hasCad = files.some((f) => /\.(dwg|dxf)$/i.test(f?.name || ""));
+        nav(hasCad ? `/projects/${proj.id}#documents` : `/projects/${proj.id}`);
+      }
     } catch (e2) {
       setBusy(false); setProg(null);
       // Before the project exists the error is about the form; after, it is about the upload of a project that is safe.
@@ -179,9 +182,9 @@ export default function NewProject() {
 
           <section aria-labelledby="np-docs" className="np-section">
             <h2 className="set-h" id="np-docs"><span className="set-h-n">03</span>{tx("Plans and specifications")}</h2>
-            <p className="setup-help np-section-lead">{tx("Uploading, opening and measuring on plans is free and needs no account.")}{" "}{tx("Free on this computer: sheet numbers, printed scales, page text, and finding and counting drawn doors. The Plan Indexer (5¢ a drawing page, 3¢ a spec page, $2 minimum per upload) reads sheet titles, every schedule, legends and specs, so the set is searchable and the Assistant can answer from it. The door suite (a box on each door, the review list and the door schedule match) is a paid Kentucky AI feature.")}</p>
+            <p className="setup-help np-section-lead">{tx("Uploading, opening and measuring on plans works on this computer with no account.")}{" "}{tx("Local Plan Indexer reads sheet numbers, titles, scales, schedules, legends and specs on this computer so the set is searchable and the Assistant can answer from it.")}</p>
             <div className="np-drops">
-              <DropBox kind="plan" title={tx("Plans")} empty={tx("Drop the plan set here")} sub={tx("PDF, DXF, PNG, JPG or a .zip")} accept="application/pdf,application/zip,image/png,image/jpeg,.zip,.pdf,.dxf,.png,.jpg,.jpeg"
+              <DropBox kind="plan" title={tx("Plans")} empty={tx("Drop the plan set here")} sub={tx("PDF, DWG, DXF, PNG, JPG or a .zip")} accept="application/pdf,application/zip,image/png,image/jpeg,.zip,.pdf,.dwg,.dxf,.png,.jpg,.jpeg"
                 list={plans} busy={busy} inputRef={fileRef} onAdd={(l) => addTo("plan", l)} />
               <DropBox kind="spec" title={tx("Specifications")} empty={tx("Drop the spec book here")} sub={tx("the project manual · PDF or a .zip")} accept="application/pdf,application/zip,.zip,.pdf"
                 list={specs} busy={busy} inputRef={specRef} onAdd={(l) => addTo("spec", l)} />
@@ -190,7 +193,7 @@ export default function NewProject() {
               <Notice tone="warn" onClose={() => setSkipped([])}>
                 {tx("Skipped")}{" "}{skipped.length === 1 ? <b>{skipped[0].name}</b> : `${skipped.length} files`}: {skipped[0].kind === "spec"
                   ? tx("a spec book needs to be a PDF, or a .zip of PDFs.")
-                  : tx("plans need to be PDF, DXF, PNG, JPG or a planset .zip (a DWG: export it as DXF or PDF first).")}
+                  : tx("plans need to be PDF, DWG, DXF, PNG, JPG or a planset .zip.")}
               </Notice>
             )}
             {files.length > 0 && (

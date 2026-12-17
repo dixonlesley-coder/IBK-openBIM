@@ -13,9 +13,9 @@ build time:
   GET /models/ocr/dict.txt        its character list (committed here beside the model's inference.yml it comes from)
 
 The fourth file the reader needs, the onnxruntime-web asyncify wasm, ships in this build (the worker's ``?url`` import);
-the manifest names its length and sha256, read from the built asset. Free for every account: no Plan Indexer, no
-Kentucky AI call, and nothing about a plan leaves the browser — the server only hands out the model files. This is not the
-Plan Indexer's OCR. ``VITE_OCR=off`` / ``OTP_OCR=off`` turns it off (the manifest answers 404: the app says "not installed").
+the manifest names its length and sha256, read from the built asset. Free for every account: nothing about a plan
+leaves the browser — the server only hands out the model files. ``VITE_OCR=off`` / ``OTP_OCR=off`` turns it off (the
+manifest answers 404: the app says "not installed").
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, JSONResponse
 log = logging.getLogger("otp.os_models")
 HERE = Path(__file__).resolve().parent
 
-# web/scripts/stage-ocr-model.mjs @ Kentucky-ai/opentakeoff 2950ae40, unchanged: the model rev and the pinned files
+# web/scripts/stage-ocr-model.mjs @ upstream OpenTakeoff 2950ae40, unchanged: the model rev and the pinned files
 MODEL_REV = "ppocrv5-mobile-en-1"
 
 

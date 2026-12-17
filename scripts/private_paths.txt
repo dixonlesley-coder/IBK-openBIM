@@ -118,8 +118,7 @@ scripts/compare_schedule_scores.py
 
 # The Team plan's server code (owner, 2026-12-01): the Postgres multi-user workspace store and every feature built on it
 # (live updates, presence, members, comments, notifications, sheet claims and locks, history, proposals, QA, durable
-# jobs, replica mode, the Team upgrade). Hosted Team workspaces run Kentucky AI's build of this repository. The
-# open-source app is single-user (files mode); public code reaches collab.team only through collab/team_gate.py, and
+# jobs, replica mode, the Team upgrade). The open-source app is single-user (files mode); public code reaches collab.team only through collab/team_gate.py, and
 # collab/solo_api.py answers the Team routes there (files-mode answers, else 404 "Team is a paid plan").
 backend/collab/team/
 # Team tests: they need Postgres or test collab.team itself

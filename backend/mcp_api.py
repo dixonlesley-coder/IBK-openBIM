@@ -13,13 +13,11 @@ never takes their AI key, and we charge nothing for that LLM. The MCP server (``
   writes the discovery file (``~/.opentakeoff/mcp.json``, mode 0600) with the app's URL and the token, so the install
   command carries no secret. ``GET`` reports whether one is connected and the exact install commands; ``DELETE``
   revokes it.
-* ``GET /api/mcp/tools`` lists every agent tool (``agent_tools.TOOLS``, the same 188 the in-app Assistant has) with its
+* ``GET /api/mcp/tools`` lists every agent tool (``agent_tools.TOOLS``) with its
   schema, kind and workflow stage; ``POST /api/mcp/tools/{name}`` runs one through ``agent_tools.run_tool_v1``, so an
   MCP call gets exactly the guards an Assistant call gets: schema validation, the confirm-first ``require`` flag,
   sheet references checked, the wrong-sheet refusal (agent_core/guards.py), the scale gate and pencil-only proposals on the routes, and
   exact-action approvals (answered as ``awaiting_approval`` with the link where the person decides).
-* ``/api/mcp/ka/*`` lets the MCP use the app's Kentucky AI sign-in: the platform's own tool catalogue (agent_core/catalogue.py,
-  one tool per model in My models, the Plan Indexer, usage) listed and called by name, the token never leaving the app.
 """
 from __future__ import annotations
 import durable
@@ -28,6 +26,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -71,7 +70,7 @@ def discovery_path() -> Path:
 
 def _read_discovery() -> dict:
     try:
-        data = json.loads(discovery_path().read_text())
+        data = json.loads(discovery_path().read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -86,7 +85,7 @@ def _write_discovery(data: dict) -> None:
         pass
     tmp = p.with_name(f".{p.name}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as stream:
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
         stream.write(json.dumps(data, indent=2) + "\n")
     durable.replace(tmp, p)
 
@@ -135,11 +134,36 @@ def publish_discovery(url: str, token: str | None = None, *, keep_token: bool = 
     return data
 
 
+def _win_pid_alive(pid: int) -> bool:
+    import ctypes
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel32.GetExitCodeProcess.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if not handle:
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        code = ctypes.c_uint32()
+        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        return bool(ok and code.value == STILL_ACTIVE)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _alive(pid) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
     if pid == os.getpid():
         return False          # this process is (re)publishing: an entry it wrote under another url is its own
+    if os.name == "nt":
+        return _win_pid_alive(pid)
     try:
         os.kill(pid, 0)
         return True
@@ -173,8 +197,20 @@ def publish_on_startup() -> None:
 
 def _token_valid(token: str) -> bool:
     import agent_tokens
+    import config
+    import deps
+    from collab.config import enabled as collab_enabled
+    if not token:
+        return False
     try:
-        return bool(token) and agent_tokens.lookup_identity(token) is not None
+        if collab_enabled():
+            return agent_tokens.lookup_identity(token) is not None
+        person = agent_tokens.lookup(token)
+        if not person:
+            return False
+        if person not in config.ROSTER:
+            deps._reload_roster()
+        return person in config.ROSTER
     except Exception:  # noqa: BLE001 - an unreadable registry proves nothing; the token is left as it is
         return True
 
@@ -214,18 +250,20 @@ def install_info(url: str, *, local: bool) -> dict:
 
     The top-level claude_code / codex / json_config run the open-source npm package (`npx -y opentakeoff-mcp`): it has
     no premium tools. When the desktop app ships its own copy (`bundled`), that copy is the one to use: `bundled` then
-    carries all three formats on the bundled Node + index.js, and the page shows the npm ones only as a secondary,
+    carries all formats on the bundled Node + index.js, and the page shows the npm ones only as a secondary,
     open-source option. Claude Code commands add `--scope user` so the server is there in every folder, not only the
     one `claude mcp add` ran in."""
+    import platform_compat
     env = {} if local else {"OPENTAKEOFF_URL": url, "OPENTAKEOFF_AGENT_TOKEN": "<the token shown once>"}
     npm = _formats("npx", ["-y", PACKAGE], env)
-    bundled = bundle_entry()
+    raw_bundled = bundle_entry()
+    bundled = platform_compat.clean_os_path(raw_bundled) if raw_bundled else None
     extra = {}
     if bundled and local:
         # the copy shipped inside the desktop app (mcp/scripts/build-package.mjs --out ... --with-deps): it updates with
         # the app, runs with no network and has the premium tools. The shell ships its own Node as OTP_NODE: a person
         # need not have Node on PATH.
-        node = os.getenv("OTP_NODE", "").strip() or "node"
+        node = platform_compat.clean_os_path(os.getenv("OTP_NODE", "").strip()) or "node"
         extra["bundled"] = {
             "entry": bundled,
             "node": node,
@@ -236,15 +274,18 @@ def install_info(url: str, *, local: bool) -> dict:
         **extra,
         "package": PACKAGE,
         **npm,
-        "claude_desktop_bundle": f"https://github.com/Kentucky-ai/opentakeoff/releases/latest/download/{PACKAGE}.mcpb",
-        "clients": ["Claude Code", "Claude Desktop", "Codex", "Cursor"],
-        "note": ("Runs on your own AI subscription; OpenTakeoff charges nothing for that LLM. Computer-vision models and "
-                 "the Plan Indexer are billed per use to your Kentucky AI company, as in the app."),
+        "claude_desktop_bundle": f"https://github.com/dixonlesley-coder/iSystem/releases/latest/download/{PACKAGE}.mcpb",
+        "clients": ["Google Antigravity", "Claude Code", "Claude Desktop", "Codex", "Cursor"],
+        "note": ("Runs on your own AI subscription; IBK-openBIM charges nothing for that LLM. In-app vision models "
+                 "run via your Google / Claude AI sign-in, and Plan Indexing runs locally on-device."),
     }
 
 
 def _formats(command: str, args: list[str], env: dict) -> dict:
-    """The same server (command + args + env) as a Claude Code command line, a Codex TOML table and a JSON config."""
+    """The same server (command + args + env) as Claude Code / Antigravity CLI commands, a Codex TOML table and a JSON config."""
+    import platform_compat
+    command = platform_compat.clean_os_path(command)
+    args = [platform_compat.clean_os_path(a) for a in args]
     flags = "".join(f" -e {k}={v}" for k, v in env.items())
     cmd = " ".join(_quoted(a) for a in [command, *args])
     toml = (f"[mcp_servers.{SERVER_NAME}]\ncommand = {_toml_str(command)}\n"
@@ -253,6 +294,7 @@ def _formats(command: str, args: list[str], env: dict) -> dict:
         toml += f"\n[mcp_servers.{SERVER_NAME}.env]\n" + "".join(f"{k} = {_toml_str(v)}\n" for k, v in env.items())
     return {
         "claude_code": f"claude mcp add --scope user {SERVER_NAME}{flags} -- {cmd}",
+        "antigravity_cli": f"agy mcp add {SERVER_NAME}{flags} -- {cmd}",
         "codex": toml,
         "json_config": {"mcpServers": {SERVER_NAME: {"command": command, "args": list(args), **({"env": env} if env else {})}}},
     }
@@ -283,16 +325,17 @@ def _looks_windows(arg: str) -> bool:
 
 def bundle_entry() -> str | None:
     """index.js of the MCP server the desktop shell ships (OTP_MCP_BUNDLE_DIR), when it is there."""
-    d = os.getenv("OTP_MCP_BUNDLE_DIR", "").strip()
+    import platform_compat
+    d = platform_compat.clean_os_path(os.getenv("OTP_MCP_BUNDLE_DIR", "").strip())
     if d:
         entry = Path(d) / "index.js"
-        return str(entry) if entry.is_file() else None
+        return platform_compat.clean_os_path(entry) if entry.is_file() else None
     # Run from source: the connector in this checkout (mcp/, with its packages installed) is the one that matches this
     # app. The npm package of the same name is the open-source release and cannot reach the app (test 2026-11-21
     # ISSUE-02), so the snippet that works is this one.
     src = Path(__file__).resolve().parent.parent / "mcp"
     entry = src / "index.js"
-    return str(entry) if entry.is_file() and (src / "app").is_dir() and (src / "node_modules").is_dir() else None
+    return platform_compat.clean_os_path(entry) if entry.is_file() and (src / "app").is_dir() and (src / "node_modules").is_dir() else None
 
 
 # ── who may do what ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -313,10 +356,10 @@ def _agent(request: Request) -> dict:
                                  "Settings → Account & AI → Connect your own AI agent")
     import connectors
     need = connectors.account_refusal()
-    if need:   # no valid Kentucky AI account token, no MCP access (owner 2026-11-21)
-        raise HTTPException(403, {"code": "kentucky_ai_sign_in", "message": need})
+    if need:
+        raise HTTPException(403, {"code": "ai_sign_in_required", "message": need})
     why = connectors.refusal(request.headers.get(connectors.HEADER))
-    if why:   # the official connector, or one approved once the Marketplace opens
+    if why:
         raise HTTPException(403, {"code": "connector_not_approved", "message": why})
     return u
 
@@ -448,6 +491,114 @@ def claude_desktop_connect(request: Request, body: ClaudeDesktopBody | None = No
     return out
 
 
+# ── one click: Google Antigravity (the desktop app only) ─────────────────────────────────────────────────────────
+
+
+class AntigravityBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    allow_uninstalled: bool = True
+
+
+@router.get("/api/mcp/connect/antigravity")
+def antigravity_status(request: Request) -> dict:
+    import antigravity_connector
+    _desktop_only(request)
+    return antigravity_connector.status(_desktop_node(), bundle_entry())
+
+
+@router.post("/api/mcp/connect/antigravity")
+def antigravity_connect(request: Request, body: AntigravityBody | None = None) -> dict:
+    """Connect (or update) Google Antigravity: ensure this person has an agent token in the discovery file, then merge
+    the OpenTakeoff MCP server into both ~/.gemini/antigravity/mcp_config.json and ~/.gemini/config/mcp_config.json."""
+    import agent_tokens
+    import antigravity_connector
+    import platform_compat
+    u = _desktop_only(request)
+    raw_entry = bundle_entry()
+    entry = platform_compat.clean_os_path(raw_entry) if raw_entry else None
+    if not entry:
+        raise HTTPException(409, {"code": "no_bundled_server",
+                                  "message": "This copy of OpenTakeoff has no built-in connector. Use the setup under "
+                                             "Advanced instead."})
+    node = _desktop_node()
+    before = antigravity_connector.status(node, entry)
+    allow_uninstalled = True if body is None else body.allow_uninstalled
+    if not allow_uninstalled and not before["installed"]:
+        raise HTTPException(409, {"code": "antigravity_missing", "download_url": antigravity_connector.DOWNLOAD_URL,
+                                  "message": "Google Antigravity is not installed on this computer. Download it, sign in "
+                                             "once, then click Connect Google Antigravity again."})
+    url = app_url(request)
+    held = _discovered_token(url)
+    if not any(h["name"] == u["name"] for h in agent_tokens.holders()) or not held or not _token_valid(held):
+        try:
+            publish_discovery(url, agent_tokens.mint(u["name"]))
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+    out: dict[str, Any] = {"method": "config", "connected": True}
+    try:
+        out.update(antigravity_connector.merge_all_configs(node, entry))
+    except (antigravity_connector.ConfigError, OSError) as e:
+        raise HTTPException(409, {"code": "config_unwritable", "message": str(e)}) from e
+    out["restart_needed"] = True
+    out["status"] = antigravity_connector.status(node, entry)
+    return out
+
+
+@router.post("/api/mcp/connect/antigravity/verify")
+def antigravity_verify(request: Request) -> dict:
+    """Verify local Google Antigravity MCP readiness: bundled entrypoint, discovery token, and both config files."""
+    import antigravity_connector
+    import platform_compat
+    _desktop_only(request)
+    raw_entry = bundle_entry()
+    entry = platform_compat.clean_os_path(raw_entry) if raw_entry else None
+    node = platform_compat.clean_os_path(_desktop_node())
+    url = app_url(request)
+    tok = _discovered_token(url)
+    st = antigravity_connector.status(node, entry)
+
+    node_ok = bool(node) and (node == "node" and bool(shutil.which("node")) or Path(node).is_file())
+    entry_ok = bool(entry and Path(entry).is_file())
+    token_ok = bool(tok and _token_valid(tok))
+    ide_ok = st.get("ide_state") == "connected"
+    cli_ok = st.get("cli_state") == "connected"
+    checks = [
+        {
+            "id": "bundle",
+            "label": "Bundled MCP server & Node runtime",
+            "ok": bool(node_ok and entry_ok),
+            "detail": entry or "Not found",
+        },
+        {
+            "id": "discovery",
+            "label": "Local app discovery & agent token",
+            "ok": token_ok,
+            "detail": str(discovery_path()),
+        },
+        {
+            "id": "ide_config",
+            "label": "Antigravity IDE config",
+            "ok": ide_ok,
+            "detail": st.get("ide_config_file") or "",
+        },
+        {
+            "id": "cli_config",
+            "label": "Antigravity CLI config",
+            "ok": cli_ok,
+            "detail": st.get("config_file") or "",
+        },
+    ]
+    return {
+        "ok": all(c["ok"] for c in checks),
+        "checks": checks,
+        "config_files": st.get("config_files") or [],
+        "discovery_file": str(discovery_path()),
+        "node": node,
+        "entry": entry or "",
+        "status": st,
+    }
+
+
 @router.get("/api/mcp/whoami")
 def whoami(request: Request) -> dict:
     u = _agent(request)
@@ -459,10 +610,7 @@ def whoami(request: Request) -> dict:
 
 
 def catalog(project_id: str | None = None) -> list[dict]:
-    """Every agent tool as the shared registry lists it for outside agents (agent_core.mcp.catalog: the in-app agent's
-    descriptions and schemas, with each tool's stage), plus what the MCP server needs to stage and guard it: kind,
-    project scope, confirm-first flag, suite/service and whether it is available here now. Every tool is listed, also
-    one this install cannot run right now (a call says why); Kentucky AI tools come from /api/mcp/ka/tools instead."""
+    """Every agent tool as the shared registry lists it for outside agents."""
     import agent_tools
     from agent_core import mcp as core_mcp
     every = agent_tools.schemas(True, include_legacy_geometry=True, include_unavailable=True)
@@ -471,7 +619,7 @@ def catalog(project_id: str | None = None) -> list[dict]:
         available_now = {s["name"] for s in agent_tools.schemas(True, include_legacy_geometry=True, project_id=project_id)}
     except Exception:  # noqa: BLE001 - a service probe that fails reports nothing as unavailable; a call says why
         pass
-    rows = {r["name"]: r for r in core_mcp.catalog(project_id, local_schemas=every, catalogue_source=lambda: ([], {}))
+    rows = {r["name"]: r for r in core_mcp.catalog(project_id, local_schemas=every)
             if r.get("source") == "app"}
     out = []
     for t in agent_tools.TOOLS:
@@ -498,8 +646,6 @@ class RunBody(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
-# estimate revisions read, per MCP session (agent_tools.run_tool_v1 ``revisions``): an estimate write is sent with the
-# revision this session last read, so a person's edit in between still conflicts instead of being overwritten
 _sessions: dict[tuple[str, str], tuple[float, dict]] = {}
 _sessions_lock = threading.Lock()
 
@@ -517,7 +663,6 @@ def _revisions(person: str, session: str) -> dict:
         return rev
 
 
-# proposals that carry their own geometry: checked for a scale note in reach that disagrees (scale_warn.py, OSS #153)
 SCALE_CHECKED = frozenset({"propose_takeoff", "revise_proposal"})
 
 
@@ -526,7 +671,7 @@ def _scale_warnings(project_id: str, args: dict) -> list[dict]:
     import main as app_main
     shapes = args.get("shapes") or ([args] if args.get("verts_norm") else [])
     sheets = (app_main._read_annotations(project_id) or {}).get("sheets") or []
-    return scale_warn.shapes_warnings(project_id, shapes, sheets)   # nothing swallowed: off = [], a failure raises
+    return scale_warn.shapes_warnings(project_id, shapes, sheets)
 
 
 def approval_url(request: Request, project_id: str, approval_id: str) -> str:
@@ -534,20 +679,12 @@ def approval_url(request: Request, project_id: str, approval_id: str) -> str:
     return f"{app_url(request)}/approvals/{quote(project_id, safe='')}/{quote(approval_id, safe='')}"
 
 
-def _NO_CATALOGUE():
-    # app tools only on this route: Kentucky AI tools come through /api/mcp/ka/* (no catalogue read per app call)
-    return [], {}
-
-
 def _every_schema() -> list[dict]:
-    """Every app tool the MCP lists (also the legacy geometry tools and ones this install cannot run right now: a call
-    then says why), so the registry runs exactly what GET /api/mcp/tools offered."""
+    """Every app tool the MCP lists, so the registry runs exactly what GET /api/mcp/tools offered."""
     import agent_tools
     return agent_tools.schemas(True, include_legacy_geometry=True, include_unavailable=True)
 
 
-# ── who is working on the canvas right now (demo 2026-11-21: the estimator could not tell an agent's changes from their
-# own): the last writing MCP call per project, shown as "Claude is working: placing … on <sheet>" on the canvas.
 _ACTIVITY: dict = {}
 ACTIVITY_LIVE_S = 20.0
 _VERBS = {"propose_takeoff": "placing shapes", "count_takeoff": "counting", "find_doors": "finding doors",
@@ -596,29 +733,24 @@ def run(name: str, body: RunBody, request: Request) -> dict:
     if project_id and spec.get("kind") in ("pencil", "write", "estimate"):
         _note_activity(project_id, name, args, request)
     from agent_core import guards
-    wrong = guards.check(project_id, name, args)          # the in-app agent's own pre-call guards
+    wrong = guards.check(project_id, name, args)
     if wrong:
         return {"is_error": True, "error": wrong, "guard": "wrong_sheet"}
     person = u.get("on_behalf_of") or ""
     presented = request.headers.get(agent_tools.AGENT_TOKEN_HEADER, "")
     token = presented
     if person:
-        # one call = one short turn token for the person, revoked after: the routes authorize exactly as they do for
-        # an Assistant turn (pencil writes, sheet scope, approvals that only the person can decide)
         try:
             token = agent_tokens.mint_turn(person, user_id=u.get("on_behalf_of_id") or "")
         except ValueError as e:
             raise HTTPException(403, str(e)) from e
     session = (request.headers.get(SESSION_HEADER) or "default")[:80]
     try:
-        # the shared registry runs it, exactly as for the in-app agent (argument repair, the pre-call guards, then
-        # agent_tools.run_tool_v1); this session's estimate revisions go with it, and approvals and conflicts come back
-        # here as exceptions for the review link and the 409 mapping
         from agent_core import mcp as core_mcp
         result = core_mcp.run(name, args, project_id or None, token=token, base_url=agent_tools.self_base_url(request),
                               revisions=_revisions(person or "agent:mcp", session),
                               passthrough=(agent_tools.ApprovalRequired, agent_tools.ModelConflict),
-                              local_schemas=_every_schema(), catalogue_source=_NO_CATALOGUE)
+                              local_schemas=_every_schema())
     except agent_tools.ApprovalRequired as e:
         approval = e.payload.get("approval") or {}
         aid = approval.get("approval_id", "")
@@ -645,89 +777,3 @@ def run(name: str, body: RunBody, request: Request) -> dict:
         if result.get(key) is not None:
             out[key] = result[key]
     return out
-
-
-# ── Kentucky AI through the app's sign-in ────────────────────────────────────────────────────────────────────────
-# The platform's own tool catalogue (agent_core/catalogue.py, the in-app agent's too; GET /api/ka/v1/tools): the MCP server lists what the company has and
-# calls a tool by NAME; the route comes from the catalogue, never from the caller, and the credential never leaves the app.
-
-
-class KaCall(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field(pattern=r"^[a-z0-9_]{1,64}$")
-    arguments: dict[str, Any] = Field(default_factory=dict)
-
-
-def _ka_error(e) -> HTTPException:
-    return HTTPException(e.status if 400 <= e.status < 600 else 502, {"code": e.code, "message": str(e)})
-
-
-@router.get("/api/mcp/ka/status")
-def ka_status(request: Request) -> dict:
-    import kentucky_link
-    _agent(request)
-    key, source = kentucky_link.credential()
-    return {"connected": bool(key), "source": source or None}
-
-
-@router.get("/api/mcp/ka/tools")
-def ka_tools_list(request: Request):
-    """The company's Kentucky AI tool catalogue; 304 while the caller's If-None-Match is current."""
-    from fastapi.responses import JSONResponse, Response
-
-    from agent_core import catalogue
-    _agent(request)
-    try:
-        # re-validated with the platform on every poll (a 304 there costs nothing): the MCP server's own poll interval
-        # (OPENTAKEOFF_KA_POLL_S) is the cadence, not the in-app agent's cache window
-        status, etag, body = catalogue.catalogue(request.headers.get("if-none-match"))
-    except catalogue.ToolCallError as e:
-        raise _ka_error(e) from e
-    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
-    if status == 304:
-        return Response(status_code=304, headers=headers)
-    return JSONResponse(body, headers=headers)
-
-
-@router.post("/api/mcp/ka/call")
-def ka_call(body: KaCall, request: Request) -> dict:
-    """Run one catalogue tool with the app's sign-in. Billed per use to the company, as in the app.
-
-    The owner's spend control applies however a model is called: a call priced above the company's
-    ``auto_approve_usd_per_call`` per unit (agent_core.settings, default $25; the monthly spend limit caps the total) answers ``needs_confirmation`` with the quote and
-    runs only when called again with ``confirmed: true`` — after the agent asked the person, exactly as the in-app agent
-    does. A call at or below the setting runs straight away."""
-    from agent_core import catalogue
-    _agent(request)
-    args = dict(body.arguments or {})
-    confirmed = args.pop("confirmed", False) is True
-    try:
-        quote = _ka_quote(body.name, args)
-        if quote and not confirmed and quote["unit_usd"] > quote["auto_approve_usd_per_call"]:
-            return {"tool": body.name, "status": "needs_confirmation", "quote": quote}
-        out = catalogue.call(body.name, args)
-    except catalogue.ToolCallError as e:
-        raise _ka_error(e) from e
-    if quote:
-        out["charged_estimate_usd"] = quote["estimate_usd"]
-    return out
-
-
-def _ka_quote(name: str, args: dict) -> dict | None:
-    """What one call costs (the registry's own price and unit rules), or None for a tool without a price."""
-    from agent_core import catalogue, settings
-    from agent_core.registry import _units
-    _status, _etag, cat = catalogue.catalogue()
-    entry = next((e for e in catalogue.parse(cat or {})[0] if e.name == name), None)
-    usd = float(((entry.price if entry else None) or {}).get("usd") or 0)
-    if entry is None or usd <= 0:
-        return None
-    units = _units(entry, args)
-    auto = settings.auto_approve_usd()
-    estimate = round(usd * units, 4)
-    return {"model": entry.title, "price": entry.price_text(), "units": units, "unit_usd": usd, "estimate_usd": estimate,
-            "auto_approve_usd_per_call": auto,
-            "message": (f"Running {entry.title} costs {entry.price_text()} (about ${estimate:.2f} for this request), "
-                        f"billed to your company. That is over the ${auto:.2f} your company's owner lets an agent spend "
-                        "without asking. Ask the person to confirm; if they agree, call this tool again with the same "
-                        "arguments and confirmed: true. Do not retry without their yes.")}

@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
+// Copied from upstream OpenTakeoff (web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
 // Microsoft Graph driveItem client (#315) — the second provider. Mirrors the
 // EXACT surface of google/drive.js (listChildren / findChild / getFileBytes /
 // getJson / createFolder / uploadFile / updateFileBytes / putJson /

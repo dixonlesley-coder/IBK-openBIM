@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright 2026 Kentucky AI and the OpenTakeoff contributors. Ported from Kentucky-ai/opentakeoff (7e3986b);
+# Ported from upstream OpenTakeoff (7e3986b);
 # see THIRD-PARTY-NOTICES.md.
 """Trade-suite math (suites/trade_math.py): the open-source unit tests ported (web/test/suiteMath.test.ts, every expected
 number worked by hand there), and the known-answer replay: the open-source app's own outputs for the same inputs

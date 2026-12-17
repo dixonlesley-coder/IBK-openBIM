@@ -16,12 +16,10 @@ import { useAuth } from "../../auth.jsx";
 import { useProduct } from "../../product.jsx";
 import { api } from "../../api.js";
 import AgentCorrectionPermission from "../AgentCorrectionPermission.jsx";
-import { AddFeatureAction } from "../PaidFeatureLocked.jsx";
-import AddCardCard from "../AddCardCard.jsx";
-import { needsCard, useBilling } from "../../lib/billing.js";
-import { useMarketplaceOpen } from "../../lib/marketplace.js";
-import { refreshKentuckyExtensions, usePaidFeatures } from "../../hooks/useKentuckyExtensions.js";
-import { hostedModelsReady } from "../../lib/kaAccess.js";
+import { openExternal, refreshAccount } from "../../lib/account.js";
+import { shouldShowCodeInput, useBrowserSignIn } from "../../lib/browserSignIn.js";
+import { refreshAiAccount, useAiAccount } from "../../hooks/useAiAccount.js";
+import { hostedModelsReady } from "../../lib/aiAccess.js";
 import { clampWidth, DEFAULT_W } from "../../lib/assistantFrame.js";
 import { speakableText } from "../../lib/assistantMarkdown.js";
 import { announceAgentSheet, getAssistantContext, getScheduleSelection, requestOpenSheet, requestOpenEvidence, subscribeAssistantContext } from "../../lib/assistantContext.js";
@@ -37,6 +35,7 @@ import { browserStore, displayLabel, preparedLabel, rememberLabel } from "../../
 import { toast } from "../../lib/toast.js";
 import { assistantApi } from "./assistantApi.js";
 import { forgetRun, pendingRun, rememberRun, runOwner, tabStorage } from "../../lib/assistantRunAnchor.js";
+import { groupAvailableModels, resolveSelectedModel, shortModelLabel } from "../../lib/assistantModels.js";
 import Composer from "./Composer.jsx";
 import { Ico } from "./icons.jsx";
 import { ScanStar } from "../../brand/marks.jsx";
@@ -83,6 +82,118 @@ const floorSignal = (ev, projectId) => {
     window.dispatchEvent(new CustomEvent("otp:floor-preview", { detail: { projectId } }));
 };
 
+function GoogleSetupCard({ projectId, ka, launch }) {
+  const nav = useNavigate();
+  const [projects, setProjects] = useState([]);
+  const [projInput, setProjInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const loadCfg = useCallback(async () => {
+    const cfg = await api.googleConfig().catch(() => null);
+    if (!cfg) return;
+    const detected = cfg.project_id || cfg.local_cli?.detected_project_id || "";
+    if (detected) setProjInput((old) => old || detected);
+    if (ka.signed_in || cfg.signed_in) {
+      api.googleProjects().then((r) => {
+        const list = r?.projects || [];
+        setProjects(list);
+        if (!detected && list.length === 1) setProjInput((old) => old || list[0].project_id);
+      }).catch(() => {});
+    }
+  }, [ka.signed_in]);
+
+  useEffect(() => { loadCfg(); }, [loadCfg]);
+
+  const auth = useBrowserSignIn({ onSignedIn: () => loadCfg() });
+  const busyProvider = auth.busyProvider;
+
+  const saveProject = async () => {
+    const pid = projInput.trim();
+    if (!pid) return;
+    setBusy(true); setErr("");
+    try {
+      await api.saveGoogleConfig({ project_id: pid });
+      await refreshAccount(true);
+      await refreshAiAccount();
+    } catch (e) { setErr(e?.message || tx("Could not save Google Cloud project.")); }
+    setBusy(false);
+  };
+
+  const shownErr = auth.err || err;
+
+  return (
+    <div className="as-nokey" data-testid="assistant-google-setup">
+      <ScanStar size={40} reach={2.4} rows={15} working className="as-hello-star" title={tx("OpenTakeoff assistant")} />
+      {ka.signed_in ? (
+        <>
+          <h3>{tx("Choose a Google Cloud project")}</h3>
+          <p>{tx("You're signed in with Google. Select or enter your Google Cloud project ID to run Gemini and Claude through Vertex AI.")}</p>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%" }}>
+            {projects.length > 0 && (
+              <select className="ot-input" aria-label={tx("Google Cloud project")} value={projInput} onChange={(e) => setProjInput(e.target.value)}>
+                <option value="">{tx("Select a project…")}</option>
+                {projects.map((p) => (
+                  <option key={p.project_id} value={p.project_id}>{p.name ? `${p.name} (${p.project_id})` : p.project_id}</option>
+                ))}
+              </select>
+            )}
+            <input className="ot-input" type="text" placeholder={tx("my-gcp-project-id")} aria-label={tx("Google Cloud project ID")}
+              value={projInput} onChange={(e) => setProjInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && projInput.trim()) saveProject(); }} />
+            <button type="button" className="as-btn as-btn-primary" disabled={busy || !projInput.trim()} onClick={saveProject}>
+              {busy ? tx("Saving…") : tx("Save & enable AI")}
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <h3>{tx("Sign in with Google or Claude")}</h3>
+          <p>{tx("Sign in with your Google account (for Gemini) or your Claude account directly in your browser — no API keys or manual OAuth Client ID setup needed.")}</p>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <button type="button" className="as-btn as-btn-primary" data-testid="assistant-signin-google" disabled={!!busyProvider || busy} onClick={() => auth.start("google")}>
+              {busyProvider === "google" ? tx("Signing in with Google…") : tx("Sign in with Google (Gemini)")}
+            </button>
+            <button type="button" className="as-btn as-btn-primary" data-testid="assistant-signin-claude" disabled={!!busyProvider || busy} onClick={() => auth.start("claude")}>
+              {busyProvider === "claude" ? tx("Signing in with Claude…") : tx("Sign in with Claude")}
+            </button>
+          </div>
+          {auth.activeJob && (
+            <div data-testid="assistant-browser-auth-pending" role="status"
+              style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%", padding: 10, border: "1px solid var(--ink-faint)", borderRadius: 6 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <span>{auth.activeJob.message || tx("Complete sign-in in your browser…")}</span>
+                <button type="button" className="as-btn as-btn-quiet" onClick={() => auth.cancel()}>{tx("Cancel")}</button>
+              </div>
+              {auth.activeJob.authorize_url && (
+                <button type="button" className="as-btn" onClick={() => openExternal(auth.activeJob.authorize_url)}>
+                  {tx("Open sign-in page in browser")}
+                </button>
+              )}
+              {shouldShowCodeInput(auth.activeJob) && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <input className="ot-input" type="text" placeholder={tx("Paste verification code from browser (if shown)")}
+                    aria-label={tx("Verification code")} value={auth.codeInput} onChange={(e) => auth.setCodeInput(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter" && auth.codeInput.trim()) auth.submitCode(); }} />
+                  <button type="button" className="as-btn as-btn-primary" disabled={!auth.codeInput.trim()} onClick={() => auth.submitCode()}>
+                    {tx("Submit code")}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          <button type="button" className="as-link-btn" onClick={() => nav("/settings#account-ai")}>{tx("Open Settings › Account & AI")}</button>
+        </>
+      )}
+      {auth.msg && <p className="as-muted" role="status" style={{ color: "var(--c-positive)" }}>{auth.msg}</p>}
+      {shownErr && <p className="as-muted" role="alert" style={{ color: "var(--c-danger)" }}>{shownErr}</p>}
+      <p className="as-muted">{tx("Have your own AI subscription? Connect your agent to the MCP server instead.")}</p>
+      <p className="as-muted">{tx("Measuring on the canvas, conditions, estimates and exports work without it.")}</p>
+      {projectId && <button type="button" className="as-btn as-btn-quiet" onClick={() => launch({})}>{tx("Open AI takeoff")}</button>}
+    </div>
+  );
+}
+
 export default function Assistant() {
   const prod = useProduct();
   const { user, isManager } = useAuth();
@@ -102,16 +213,10 @@ export default function Assistant() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(false);   // busy only replaying a saved run: the composer still sends
-  // In-app AI runs on Kentucky AI models only (GET /api/ka/account features.hosted_models). A turn the backend answers
-  // no_key (its code for "no hosted models") marks them missing until the account is read again.
-  const ka = usePaidFeatures();
+  const ka = useAiAccount();
   const [modelsRefused, setModelsRefused] = useState(false);
   useEffect(() => { setModelsRefused(false); }, [ka]);
   const keyState = !ka.loaded ? "unknown" : hostedModelsReady(ka) && !modelsRefused ? "ok" : "missing";   // unknown | ok | missing
-  // models added but no card on file (the platform says so): the "add a card" card instead of an input that would fail
-  const billing = useBilling();
-  const marketOpen = useMarketplaceOpen();
-  const cardMissing = keyState === "ok" && needsCard(billing);
   const [online, setOnline] = useState(() => navigator.onLine !== false);
   const [notice, setNotice] = useState("");
   const [speaking, setSpeaking] = useState(false);
@@ -222,10 +327,69 @@ export default function Assistant() {
     return () => document.body.classList.remove("as-docked");
   }, [open, narrow, width, float.floating]);
 
-  // Read the Kentucky AI account again on project/Library entry and panel opening, so task buttons start in one click.
+  // Read the AI account again on project/Library entry and panel opening, so task buttons start in one click.
   useEffect(() => {
-    if (available && open) refreshKentuckyExtensions();
+    if (available && open) refreshAiAccount();
   }, [open, available, owner]);
+
+  const [providerStatus, setProviderStatus] = useState(null);
+  const [modelsRefreshing, setModelsRefreshing] = useState(false);
+  const loadProviderModels = useCallback(async (fresh = false) => {
+    if (!available) return null;
+    if (fresh) setModelsRefreshing(true);
+    try {
+      const status = await api.assistantProviderStatus(fresh);
+      if (status) setProviderStatus(status);
+      return status || null;
+    } catch {
+      /* keep last known model list if status fails */
+      return null;
+    } finally {
+      if (fresh) setModelsRefreshing(false);
+    }
+  }, [available]);
+
+  useEffect(() => {
+    if (!available || !open) return;
+    loadProviderModels(false);
+  }, [available, open, ka, loadProviderModels]);
+
+  useEffect(() => {
+    if (!available) return undefined;
+    const onProviderChanged = async () => {
+      const status = await loadProviderModels(true);
+      if (!status) return;
+      const assistantJob = (status.jobs || []).find((j) => j.id === "assistant");
+      const resolved = assistantJob?.effective_model || assistantJob?.model || status.model || "";
+      setPref({ model: resolved });
+    };
+    window.addEventListener("otp:ai-provider-changed", onProviderChanged);
+    return () => window.removeEventListener("otp:ai-provider-changed", onProviderChanged);
+  }, [available, loadProviderModels, setPref]);
+
+  const modelGroups = groupAvailableModels(providerStatus);
+  const activeModel = resolveSelectedModel(prefs.model, providerStatus);
+  const activeModelLabel = shortModelLabel(activeModel, providerStatus?.models);
+  const selectModel = useCallback(async (modelId) => {
+    if (!modelId) return;
+    setPref({ model: modelId });
+    const jobModels = { ...(providerStatus?.job_models || {}), assistant: modelId };
+    setProviderStatus((prev) => (prev ? {
+      ...prev,
+      job_models: jobModels,
+      jobs: (prev.jobs || []).map((j) => (j.id === "assistant" ? { ...j, model: modelId, effective_model: modelId } : j)),
+    } : prev));
+    try {
+      const next = await api.assistantProviderConfigure({
+        provider: "google_vertex",
+        model: providerStatus?.model || modelId,
+        job_models: jobModels,
+      });
+      if (next) setProviderStatus(next);
+    } catch {
+      /* local pref remains active for per-turn routing */
+    }
+  }, [providerStatus, setPref]);
 
   // The project's name for the header chip.
   useEffect(() => {
@@ -515,6 +679,7 @@ export default function Assistant() {
                ...(picked.length && pid === projectId && !sheets ? { picked_sheet_labels: picked.slice(0, 40).map((x) => ({
                  sheet_id: String(x.sheet_id || "").slice(0, 200), label: String(x.label || "").slice(0, 60) })) } : {}) },
       ...(sheets ? { sheets } : picked.length && pid === projectId ? { sheets: picked.map((x) => x.sheet_id) } : {}),
+      ...(activeModel ? { model: activeModel } : {}),
     };
     try {
       const fin = await assistantApi.stream(body, (ev) => {
@@ -565,7 +730,7 @@ export default function Assistant() {
       } else {
         if (e.code === "no_key" || e.code === "ai_unavailable" || e.paidFeature?.feature === "hosted_models") {
           setModelsRefused(true);
-          refreshKentuckyExtensions();
+          refreshAiAccount();
         }
         const message = e.message;
         patch((t) => applyEvent(t, { kind: "error", code: e.code || "error", message }));
@@ -579,7 +744,7 @@ export default function Assistant() {
         if (ownerRef.current === seat) { setBusy(false); refreshList(); if (!openRef.current) setUnread(true); }
       }
     }
-  }, [busy, online, projectId, convId, onCanvas, loc.pathname, speak, refreshList, nav, trackJob, owner, picked]);
+  }, [busy, online, projectId, convId, onCanvas, loc.pathname, speak, refreshList, nav, trackJob, owner, picked, activeModel]);
 
   useEffect(() => {
     const retry = (event) => {
@@ -983,27 +1148,8 @@ export default function Assistant() {
       <div className="as-scroll" ref={scrollRef} onScroll={onScroll} role="log" aria-live="off" aria-label={tx("Conversation")} aria-busy={busy || undefined}>
         {turns.length === 0 && (
           <div className="as-empty">
-            {cardMissing || (noKey && ka.signed_in && marketOpen) ? (
-              <div className="as-nokey as-nocard" data-testid="assistant-needs-card">
-                <AddCardCard kind={cardMissing ? "assistant" : "models"} />
-                <p className="as-muted">{tx("Have your own AI subscription? Connect your agent to OpenTakeoff's MCP server instead.")}</p>
-                {projectId && <button type="button" className="as-btn as-btn-quiet" onClick={() => launch({})}>{tx("Open AI takeoff")}</button>}
-              </div>
-            ) : noKey ? (
-              <div className="as-nokey">
-                <ScanStar size={40} reach={2.4} rows={15} working className="as-hello-star" title={tx("OpenTakeoff assistant")} />
-                {ka.signed_in ? <>
-                  <h3>{tx("Add Kentucky AI models")}</h3>
-                  <p>{tx("The assistant runs on your company's Kentucky AI models. There is no key to add.")}</p>
-                </> : <>
-                  <h3>{tx("Sign in to Kentucky AI")}</h3>
-                  <p>{tx("Sign in to Kentucky AI to use AI features. The assistant runs on your company's Kentucky AI account; there is no key to add.")}</p>
-                </>}
-                <AddFeatureAction feature="hosted_models" className="as-btn as-btn-primary" />
-                <p className="as-muted">{tx("Have your own AI subscription? Connect your agent to OpenTakeoff's MCP server instead.")}</p>
-                <p className="as-muted">{tx("Measuring on the canvas, conditions, estimates and exports work without it.")}</p>
-                {projectId && <button type="button" className="as-btn as-btn-quiet" onClick={() => launch({})}>{tx("Open AI takeoff")}</button>}
-              </div>
+            {noKey ? (
+              <GoogleSetupCard projectId={projectId} ka={ka} launch={launch} />
             ) : (
               <>
                 <div className="as-hello">
@@ -1115,10 +1261,12 @@ export default function Assistant() {
         </div>
       )}
 
-      <Composer ref={composerRef} busy={busy && !restoring} disabled={!online} noKey={noKey ? { signedOut: !ka.signed_in } : cardMissing ? { needsCard: true } : null} speaking={speaking} holdVoice={!open} dropping={dropping}
+      <Composer ref={composerRef} busy={busy && !restoring} disabled={!online} noKey={noKey ? { signedOut: !ka.signed_in } : null} speaking={speaking} holdVoice={!open} dropping={dropping}
         placeholder={projectId ? tx("Ask about this project — / for requests, @ for a sheet") : tx("Ask about rates, imports or assemblies…")}
         onSend={({ text, attachments, mentions }) => send({ text, attachments, mentions })} onStop={stop} onNotice={setNotice}
         getMentionSources={projectId ? getMentionSources : null} onEditLast={editLast} editing={editingLast} onPlanFiles={onComposerPlans}
+        modelGroups={modelGroups} selectedModel={activeModel} selectedModelLabel={activeModelLabel}
+        onSelectModel={selectModel} onRefreshModels={() => loadProviderModels(true)} onOpenModelSettings={goSettings} modelsRefreshing={modelsRefreshing}
         onCancelEdit={() => { setEditingLast(false); composerRef.current?.setText(""); }} />
     </aside>
   );

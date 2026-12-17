@@ -1,5 +1,4 @@
-# The Plan Indexer's own code, removed from this repository (owner, 2026-11-24): the app reaches the Plan Indexer only
-# through its API (backend/plan_indexer_client.py, backend/served_reading.py; kentucky_ai.call). scripts/check_paid_code.py
+# Legacy proprietary Plan Indexer code, kept out of this repository: scripts/check_paid_code.py
 # (CI, and backend/tests/test_paid_code_removed.py) fails if any path below is tracked again or anything imports or
 # names it. A folder ends with "/". The tests replay the Plan Indexer's recorded answers (backend/tests/served_answers.py,
 # tests/fixtures/served_answers); new recordings are made where the Plan Indexer's code lives.
@@ -91,8 +90,7 @@ scripts/window_scorer_train.py
 backend/plan_scale.py
 
 # the table reader and OCR the Library's price-list import ran on scans (2026-11-24, third pass): a scan or a photo of a
-# quote is read by Kentucky AI's free hosted price-list reader (backend/price_list_reader.py → the Plan Indexer service's
-# POST /v1/documents/price-list, the same code), offline by the open-source app's OCR (backend/os_ocr.py); a digital PDF
+# quote is read locally or via AI vision (backend/price_list_reader.py), offline by the open-source app's OCR (backend/os_ocr.py); a digital PDF
 # by its text layer (backend/price_documents.py). docs/INDEXER_API_GAPS.md gap 7.
 backend/reading/cellocr.py
 backend/reading/celltext.py

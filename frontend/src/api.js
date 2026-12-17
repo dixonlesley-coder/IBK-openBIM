@@ -42,11 +42,12 @@ export function errorMessage(detail, fallback = "Request failed") {
 // opts.timeoutMs overrides (0 = none).
 export const GET_TIMEOUT_MS = 60_000;
 
-// The paid features Kentucky AI serves (backend contract): a locked one answers 402 with
-// { detail: { code: "paid_feature_locked", feature, title, message, signed_in, add_url, sign_in_url } }.
+// AI features (backend ai_features.py): a gated one answers 402 with
+// { detail: { code: "ai_sign_in_required", feature, title, message, signed_in, sign_in_url } }.
 export const PAID_FEATURES = ["plan_indexer", "hosted_models", "mail_ingestion", "teams", "cloud_backup"];
 export function paidFeatureDetail(status, detail) {
-  if (status !== 402 || !detail || typeof detail !== "object" || detail.code !== "paid_feature_locked") return null;
+  if (status !== 402 || !detail || typeof detail !== "object") return null;
+  if (detail.code !== "paid_feature_locked" && detail.code !== "ai_sign_in_required") return null;
   return { ...detail };
 }
 
@@ -284,6 +285,9 @@ function makeApi(sendRequest = req) {
   agentCorrectionPermission: (id) => sendRequest(`/projects/${id}/canvas/agent-correction-permission`),
   setAgentCorrectionPermission: (id, enabled) => sendRequest(`/projects/${id}/canvas/agent-correction-permission`, { method: "PUT", body: JSON.stringify({ enabled }) }),
   health: () => sendRequest("/health"),
+  appUpdateStatus: (force = false) => sendRequest(`/app/update/status${force ? "?force=1" : ""}`),
+  appUpdateCheck: () => sendRequest("/app/update/check", { method: "POST" }),
+  appUpdateDownload: () => sendRequest("/app/update/download", { method: "POST" }),
   samStatus: () => sendRequest("/sam/status"),
   modules: () => sendRequest("/modules"),
   roster: () => sendRequest("/roster"),
@@ -297,42 +301,43 @@ function makeApi(sendRequest = req) {
   tradePackages: () => sendRequest("/company/trade-packages"),
   trades: () => sendRequest("/trades"),   // the one trade catalog + the company's picks (backend/trade_catalog.py)
   setCompanySuites: (on) => sendRequest("/company/suites", { method: "PUT", body: JSON.stringify({ on }) }),
-  // Which Kentucky AI paid features the company has (GET /api/ka/account): what the locked states read.
-  kaAccount: () => sendRequest("/ka/account"),
-  kaAddedModels: () => sendRequest("/ka/added-models"),
-  // The Kentucky AI account (backend ka_account_api.py): sign-in runs in the system browser (loopback PKCE, lib/account.js);
-  // tokens never reach this page.
+  // Active AI account, extensions, and built-in vision models (backend ai_account_api.py + ai_features.py).
+  aiAccount: () => sendRequest("/ai/account"),
+  aiSignOut: () => sendRequest("/ai/sign-out", { method: "POST" }),
+  aiFirstRunSeen: () => sendRequest("/ai/first-run-seen", { method: "POST" }),
+  aiExtensions: () => sendRequest("/ai/extensions"),
+  aiAddedModels: () => sendRequest("/ai/added-models"),
+  // Google / Claude AI sign-in (backend ai_account_api.py): loopback PKCE / CLI auth; tokens stay on the local server.
   account: (refresh = false) => sendRequest(`/account${refresh ? "?refresh=true" : ""}`),
   accountStart: (intent = "signin", next = "") => sendRequest("/account/start", { method: "POST", body: JSON.stringify(next ? { intent, next } : { intent }) }),
   accountSignOut: () => sendRequest("/account/signout", { method: "POST" }),
   accountSkip: () => sendRequest("/account/skip", { method: "POST" }),
-  // The language, shared with the Kentucky AI platform: saved on the account when signed in, on this computer always.
+  // Google Sign-In & Google Cloud Vertex AI configuration (backend ai_account_api.py + google_ai_account.py)
+  googleConfig: () => sendRequest("/account/google/config"),
+  saveGoogleConfig: (body) => sendRequest("/account/google/config", { method: "PUT", body: JSON.stringify(body) }),
+  googleLocalSignIn: () => sendRequest("/account/google/local-signin", { method: "POST", body: JSON.stringify({}) }),
+  googleProjects: () => sendRequest("/account/google/projects"),
+  // 1-click browser sign-in (Google Gemini & Claude) via official CLIs / OAuth (backend ai_account_api.py + cli_auth_bridge.py)
+  browserSignIn: (provider = "google", opts = {}) => sendRequest("/account/browser-signin", { method: "POST", body: JSON.stringify({ provider, ...opts }) }),
+  cliAuthStatus: (jobId) => sendRequest(`/account/cli-auth/status?job_id=${encodeURIComponent(jobId)}`),
+  cliAuthSubmitCode: (jobId, code) => sendRequest("/account/cli-auth/code", { method: "POST", body: JSON.stringify({ job_id: jobId, code }) }),
+  cliAuthCancel: (jobId) => sendRequest("/account/cli-auth/cancel", { method: "POST", body: JSON.stringify({ job_id: jobId }) }),
+  // The UI language preference: saved on the account when signed in, and on this computer always.
   setAccountLanguage: (language) => sendRequest("/account/language", { method: "POST", body: JSON.stringify({ language }) }),
-  portalInfo: (fresh = false) => sendRequest(`/portal/info${fresh ? "?fresh=true" : ""}`),
-  portalOpen: (body) => sendRequest("/portal/open", { method: "POST", body: JSON.stringify(body) }),
-  accountWebLink: (next) => sendRequest("/account/web-link", { method: "POST", body: JSON.stringify({ next }) }),
-  marketplace: () => sendRequest("/marketplace"),
-  // The Marketplace tab's Stack Shelf: the featured stacks (GET), and one idempotent add of a whole stack (POST; 402 card_required)
-  marketplaceStacks: () => sendRequest("/marketplace/stacks"),
-  // whether the company has a card on file (null: not known), the Plan Indexer's prices and a typical bid package's price
-  marketplaceBilling: (fresh = false) => sendRequest(`/marketplace/billing${fresh ? "?fresh=true" : ""}`),
-  // a teammate who may not add a card asks the company owner by email (what, pages, price); 429 already_asked within the hour
-  askOwnerForCard: (body) => sendRequest("/marketplace/ask-owner", { method: "POST", body: JSON.stringify(body) }),
-  addMarketplaceStack: (key) => sendRequest(`/marketplace/stacks/${encodeURIComponent(key)}/add`, { method: "POST" }),
   // Connect your own AI agent (backend mcp_api.py): the per-install agent token the opentakeoff MCP server uses
   desktopUsage: () => sendRequest("/desktop/usage"),
   setDesktopUsage: (body) => sendRequest("/desktop/usage", { method: "POST", body: JSON.stringify(body) }),
   mcpConnection: () => sendRequest("/mcp/connect"),
   mcpConnect: () => sendRequest("/mcp/connect", { method: "POST" }),
   mcpDisconnect: () => sendRequest("/mcp/connect", { method: "DELETE" }),
-  // one click into Claude Desktop (desktop app only): status, and install the extension or merge its config file
+  // one click into Google Antigravity or Claude Desktop (desktop app only): status, and install / merge config file
+  antigravityStatus: () => sendRequest("/mcp/connect/antigravity"),
+  antigravityConnect: () => sendRequest("/mcp/connect/antigravity", { method: "POST", body: JSON.stringify({}) }),
+  antigravityVerify: () => sendRequest("/mcp/connect/antigravity/verify", { method: "POST", body: JSON.stringify({}) }),
   claudeDesktopStatus: () => sendRequest("/mcp/connect/claude-desktop"),
   claudeDesktopConnect: (method = "auto") => sendRequest("/mcp/connect/claude-desktop", { method: "POST", body: JSON.stringify({ method }) }),
-  // the company's extensions as the signed-in account sees them, and a forced refresh
-  kentuckyExtensions: () => sendRequest("/kentucky/extensions"),
-  kentuckyRefresh: () => sendRequest("/kentucky/refresh", { method: "POST" }),
-  // which of the company's Marketplace LLMs every AI task uses: GET {configured, provider: "kentucky", model, kentucky}
-  assistantProviderStatus: () => sendRequest("/settings/assistant-provider"),
+  // which Gemini or Claude model in-app AI tasks use: GET {configured, provider, model, label, models}
+  assistantProviderStatus: (fresh = false) => sendRequest(fresh ? "/settings/assistant-provider?fresh=1" : "/settings/assistant-provider"),
   assistantProviderConfigure: (body) => sendRequest("/settings/assistant-provider", { method: "PUT", body: JSON.stringify(body) }),
   // Teams (backend teams_api.py): share a project, join a teammate's, and live presence through the Teams relay
   teams: () => sendRequest("/teams"),
@@ -594,6 +599,7 @@ function makeApi(sendRequest = req) {
   restorePreviewCloud: (backupId) => sendRequest(`/workspace/restore/preview-cloud`, { method: "POST", body: JSON.stringify({ backup_id: backupId }) }),
   downloadCloudBackup: (id, name) => download(`/workspace/cloud-backup/${id}/download`, name || "backup.zip"),
   cloudBackupStatus: () => sendRequest(`/workspace/cloud-backup`),
+  cloudBackupSaveSettings: (body) => sendRequest("/workspace/cloud-backup/settings", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) }),
   folderBackup: () => sendRequest("/folder-backup"),
   folderBackupSave: (body) => sendRequest("/folder-backup", { method: "PUT", body: JSON.stringify(body) }),
   folderBackupRun: () => sendRequest("/folder-backup/run", { method: "POST" }),
@@ -606,6 +612,7 @@ function makeApi(sendRequest = req) {
   exportProposal: (id, format = "pdf", { draft = false, open = [] } = {}) => download(`/projects/${id}/proposal?format=${format}${draft ? "&draft=1" : ""}${openParam(draft, open)}`, `Proposal.${format}`),
   // view "estimate": the Estimate spreadsheet (estimator columns); "data": every field, for integrations
   exportTakeoff: (id, format = "xlsx", prices = "none", { view = "data", ...opts } = {}) => download(`/projects/${id}/exports/takeoff.${format}?prices=${prices}&view=${view}`, view === "estimate" ? `Estimate.${format}` : `Takeoff data.${format}`, opts),
+  exportBoq: (id, { audit = false, ...opts } = {}) => download(`/projects/${id}/exports/boq.xlsx?audit=${audit ? "true" : "false"}`, audit ? "BOQ (with Audit).xlsx" : "BOQ.xlsx", opts),
   exportBidSummary: (id, format = "pdf", opts) => download(`/projects/${id}/exports/bid-summary?format=${format}`, `Bid summary.${format}`, opts),
   exportAccounting: (id, profile = "generic", format = "csv", opts) => download(`/projects/${id}/exports/accounting?profile=${profile}&format=${format}`, `Budget-${profile}.${format}`, opts),
   // client readiness (backend bid_gate.py): the open items every client document and Send run
@@ -626,6 +633,12 @@ function makeApi(sendRequest = req) {
   downloadMarkedSet: (id) => download(`/projects/${id}/canvas/export`, "Marked set.pdf"),
   // CAD: one .dxf for one sheet, a .zip of per-sheet drawings for several (main.py canvas/dxf)
   exportDxf: (id) => download(`/projects/${id}/canvas/dxf`, "Takeoff.dxf"),
+  // Structural Rebar Details, kg/m & kg/m² factors, AI Vision extraction, and Canvas sync
+  rebarDetails: (id) => sendRequest(`/projects/${id}/rebar-details`),
+  saveRebarDetails: (id, body) => sendRequest(`/projects/${id}/rebar-details`, { method: "PUT", body: JSON.stringify(body) }),
+  extractRebarDetails: (id, sheetIds = null) => sendRequest(`/projects/${id}/rebar-details/extract`, { method: "POST", body: JSON.stringify(sheetIds ? { sheet_ids: sheetIds } : {}) }),
+  autoCountRebarTags: (id, sheetIds = null) => sendRequest(`/projects/${id}/rebar-details/auto-count`, { method: "POST", body: JSON.stringify(sheetIds ? { sheet_ids: sheetIds } : {}) }),
+  syncRebarToCanvas: (id) => sendRequest(`/projects/${id}/rebar-details/sync-canvas`, { method: "POST" }),
   exportProposalHtml: (id, { draft = false, open = [] } = {}) => download(`/projects/${id}/proposal?format=html${draft ? "&draft=1" : ""}${openParam(draft, open)}`, "Proposal.html"),
   accountingPreset: (profile) => sendRequest(`/library/accounting-presets/${profile}`),
   saveAccountingPreset: (profile, preset) => sendRequest(`/library/accounting-presets/${profile}`, { method: "PUT", body: JSON.stringify(preset) }),
@@ -798,7 +811,7 @@ function makeApi(sendRequest = req) {
   // where it is not needed and the difference between working and not where it is.
   // `signal` (optional AbortSignal): Cancel stops the chunk in flight and the rest; the session keeps the chunks that
   // landed, so uploading the same File again resumes after them.
-  uploadDocuments: async (id, fileList, onProgress, documentType = null, { signal = null } = {}) => {
+  uploadDocuments: async (id, fileList, onProgress, documentType = null, { signal = null, asyncCad = false } = {}) => {
     // The sample project keeps the plan set it ships with: plans uploaded there were listed but never read, so their
     // sheets never joined the set and the Assistant said they were not in it (customer 2026-12-05). They start a project
     // of their own, named after the first file; the result's project_id names it and from_sample says the app moved them.
@@ -806,7 +819,7 @@ function makeApi(sendRequest = req) {
       const first = Array.from(fileList || [])[0];
       const name = String(first?.name || "").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "My plans";
       const rec = await api.createProject({ name });
-      const r = await api.uploadDocuments(rec.id, fileList, onProgress, documentType, { signal });
+      const r = await api.uploadDocuments(rec.id, fileList, onProgress, documentType, { signal, asyncCad });
       return { ...r, project_id: rec.id, from_sample: true };
     }
     const release = guardUnload();   // closing the tab mid-upload loses the unsent chunks
@@ -823,9 +836,11 @@ function makeApi(sendRequest = req) {
       let last = null;
       const revised = [];   // CO-1: each file's final chunk may report plan revisions — keep them all
       const skipped = [];   // files the server named and did not store (a DWG, a drawing it could not read)
+      const asyncJobs = [];
       for (let fi = 0; fi < files.length; fi++) {
         const f = files[fi];
         const total = Math.max(1, Math.ceil(f.size / CHUNK));
+        const isCadFile = /\.(dwg|dxf)$/i.test(f.name || "");
         let projects = uploadSessions.get(f);
         if (!projects) { projects = new Map(); uploadSessions.set(f, projects); }
         const sessionKey = `${id}:${documentType || ''}`;
@@ -845,6 +860,7 @@ function makeApi(sendRequest = req) {
           form.append("total", String(total));
           form.append("chunk", blob, "chunk");
           if (documentType) form.append('document_type',documentType);
+          if (asyncCad && isCadFile) form.append("async_cad", "1");
           // Re-sending a chunk is idempotent server-side (it rewrites {index}.part),
           // so a transport failure or an edge 5xx is safe to retry. A 4xx is not —
           // an expired session or a rejected file will fail the same way forever.
@@ -909,14 +925,19 @@ function makeApi(sendRequest = req) {
             last = res.json;
             if (Array.isArray(res.json?.revised)) revised.push(...res.json.revised);
             if (Array.isArray(res.json?.skipped)) skipped.push(...res.json.skipped);
+            if (res.json?.async_job && res.json?.job) asyncJobs.push(res.json.job);
           }
         }
       }
       if (documentType === 'specification' && typeof window !== 'undefined')
         window.dispatchEvent(new CustomEvent('otp:specifications-uploaded',{detail:{projectId:id}}));
-      return { ...(last || { added: 0, source_files: [] }), revised, skipped };
+      return { ...(last || { added: 0, source_files: [] }), revised, skipped, ...(asyncJobs.length ? { async_jobs: asyncJobs } : {}) };
     } finally { release(); }
   },
+  cadJobs: (id) => sendRequest(`/projects/${id}/cad-jobs`),
+  cadJob: (id, jobId) => sendRequest(`/projects/${id}/cad-jobs/${encodeURIComponent(jobId)}`),
+  cancelCadJob: (id, jobId) => sendRequest(`/projects/${id}/cad-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }),
+  dismissCadJob: (id, jobId) => sendRequest(`/projects/${id}/cad-jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" }),
   // Takeoff canvas (Phase 0 spike)
   floorPreview: (id) => sendRequest(`/projects/${id}/canvas/floor-preview`),
   floorModelStatus: (id, sheet) => sendRequest(`/projects/${id}/floor-model?sheet_id=${encodeURIComponent(sheet)}`),
@@ -937,8 +958,8 @@ function makeApi(sendRequest = req) {
   planIndex: (id, sheets = true) => sendRequest(`/projects/${id}/plan-index?sheets=${sheets ? "true" : "false"}`),
   // "Re-read these pages": read the named plan files (sha256) again from their originals; [] = every troubled file
   planIndexReread: (id, files = []) => sendRequest(`/projects/${id}/plan-index/reread`, { method: "POST", body: JSON.stringify({ files }) }),
-  planIndexRebuild: (id) => sendRequest(`/projects/${id}/plan-index/rebuild`, { method: "POST" }),
-  // Stop indexing: cancels the set's queued or running Plan Indexer job (billed per page); 403 cancel_not_allowed names who can
+  planIndexRebuild: (id, { force = false } = {}) => sendRequest(`/projects/${id}/plan-index/rebuild${force ? "?force=true" : ""}`, { method: "POST" }),
+  // Stop indexing: cancels the set's queued or running Plan Indexer job; 403 cancel_not_allowed names who can
   planIndexStop: (id) => sendRequest(`/projects/${id}/plan-index/stop`, { method: "POST" }),
   // the set-wide sheet graph: schedules, rooms, tags, callouts — part=summary|tables|rooms|tags|…
   sheetGraph: (id, params = {}) => sendRequest(`/projects/${id}/sheet-graph?${new URLSearchParams(params)}`),
@@ -949,9 +970,9 @@ function makeApi(sendRequest = req) {
   // on-device OCR (the open-source reader, free): what a read of a sheet covers, and a finished read kept for the free plan search
   ocrText: (projectId, sheet) => sendRequest(`/projects/${projectId}/canvas/ocr-text?sheet=${encodeURIComponent(sheet)}`),
   putOcrText: (projectId, sheet, body) => sendRequest(`/projects/${projectId}/canvas/ocr-text?sheet=${encodeURIComponent(sheet)}`, { method: "PUT", body: JSON.stringify(body) }),
-  // Find more doors: Kentucky AI's door model through the platform (billed per sheet), fused with the door read; nothing written
+  // Find more doors: Claude/Gemini multimodal vision door detection fused with the local vector door reader; nothing written
   moreDoors: (projectId, sheet) => sendRequest(`/projects/${projectId}/canvas/more-doors?sheet=${encodeURIComponent(sheet)}`, { method: "POST" }),
-  // Windows / Walls: the company's Kentucky AI window and wall models, counted and linked (backend plan_models.py, model_suites.py)
+  // Windows / Walls: Claude/Gemini multimodal vision window and wall models, counted and linked (backend plan_models.py, model_suites.py)
   planModelSuite: (projectId, kind) => sendRequest(`/projects/${projectId}/plan-models/${kind}`),
   runPlanModel: (projectId, kind, sheet) => sendRequest(`/projects/${projectId}/plan-models/${kind}/run?sheet=${encodeURIComponent(sheet)}`, { method: "POST" }),
   // the suite screen's answers, row checks and notes (doors | windows | walls | floors)
@@ -1179,6 +1200,17 @@ function makeApi(sendRequest = req) {
   saveTemplate: (project_id, name) => sendRequest("/project-templates", { method: "POST", body: JSON.stringify({ project_id, name }) }),
   applyTemplate: (id, templateId, baseRev) => estimateReq("/projects/" + id + "/apply-template/" + templateId, {}, "POST", baseRev),
   deleteTemplate: (templateId) => sendRequest(`/project-templates/${templateId}`, { method: "DELETE" }),
+  // Unified 3D BIM model, auto floor/height detection, sheet grid alignment, and Unified IFC4 export (backend/bim_api.py)
+  bimModel: (id) => sendRequest(`/projects/${id}/bim`),
+  saveBimModel: (id, body) => sendRequest(`/projects/${id}/bim`, { method: "PUT", body: JSON.stringify(body) }),
+  bimDetectLevels: (id, force = false) => sendRequest(`/projects/${id}/bim/detect-levels`, { method: "POST", body: JSON.stringify({ force }) }),
+  bimAlignSheets: (id, force = false) => sendRequest(`/projects/${id}/bim/align-sheets`, { method: "POST", body: JSON.stringify({ force }) }),
+  bimSetSheetAlignment: (id, sheetId, body) => sendRequest(`/projects/${id}/bim/align-sheets/${encodeURIComponent(sheetId)}`, { method: "PUT", body: JSON.stringify(body) }),
+  bimBuild3d: (id, body = {}) => sendRequest(`/projects/${id}/bim/build`, { method: "POST", body: JSON.stringify(body) }),
+  bimPatchElement: (id, elemId, patch) => sendRequest(`/projects/${id}/bim/elements/${encodeURIComponent(elemId)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  bimDeleteElement: (id, elemId) => sendRequest(`/projects/${id}/bim/elements/${encodeURIComponent(elemId)}`, { method: "DELETE" }),
+  bimAcceptProposals: (id, body = {}) => sendRequest(`/projects/${id}/bim/accept`, { method: "POST", body: JSON.stringify(body) }),
+  exportUnifiedIfc: (id, disciplines = ["architectural", "structural", "mep"]) => download(`/projects/${id}/bim/ifc/export?disciplines=${encodeURIComponent(disciplines.join(","))}`, "BIM-Model.ifc"),
   };
 }
 

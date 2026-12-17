@@ -219,3 +219,53 @@ body:has([data-view3d]) .ps-launcher { display: none; }
 .ps-grid tr[data-door-linked] > th { border-left: 4px solid var(--door-color); }
 .ps-grid tr[data-door-selected], .ps-grid tr[data-door-selected] > th { background: color-mix(in srgb, var(--door-color) 16%, var(--paper-cream)); }
 .ps-grid tr[data-door-linked] > th button { color: var(--door-color); }
+
+/* ── Schedules / Rebar & Structural workspace tabs ───────────────────────────────────────────────────────────── */
+.ps-tabs { display: flex; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--pm-hair, var(--ink-faint)); background: var(--surface-pop, var(--paper-bright)); }
+.ps-tab { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ink-muted); font: 500 12.5px var(--f-body); cursor: pointer; }
+.ps-tab:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.ps-tab[aria-selected="true"] { color: var(--cobalt); background: var(--tint-08); border-color: color-mix(in srgb, var(--cobalt) 35%, transparent); font-weight: 600; }
+
+/* ── Rebar & Structural schedule editor inside PlanSchedules ─────────────────────────────────────────────────── */
+.rb-wrap { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: auto; }
+.rb-toolbar { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--pm-hair, var(--ink-faint)); background: var(--surface-pop, var(--paper-bright)); }
+.rb-toolbar-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.rb-add-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rb-add-bar select { min-height: 30px; padding: 4px 8px; border: 1px solid var(--pm-hair, var(--ink-faint)); border-radius: 6px; background: var(--paper-cream); color: var(--ink); font: 12.5px var(--f-body); }
+.rb-add-bar .ps-text-action { margin-left: auto; }
+.rb-assumptions { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--pm-hair, var(--ink-faint)); background: color-mix(in srgb, var(--ink) 2%, transparent); }
+.rb-assumptions label, .rb-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--ink-muted); }
+.rb-assumptions input, .rb-grid input, .rb-grid select { padding: 5px 8px; border: 1px solid var(--pm-hair, var(--ink-faint)); border-radius: 6px; background: var(--paper-cream); color: var(--ink); font: 12px var(--f-mono); }
+.rb-notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 14px; border-bottom: 1px solid color-mix(in srgb, var(--c-positive) 35%, transparent); background: color-mix(in srgb, var(--c-positive) 8%, transparent); color: var(--ink); font-size: 12px; }
+.rb-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--pm-hair, var(--ink-faint)); }
+.rb-kpi { padding: 7px 9px; border: 1px solid var(--pm-hair, var(--ink-faint)); border-radius: 8px; background: color-mix(in srgb, var(--ink) 2%, transparent); }
+.rb-kpi small { display: block; font-size: 10.5px; color: var(--ink-muted); }
+.rb-kpi strong { font: 600 13px var(--f-mono); color: var(--ink); }
+.rb-dia-pills { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--pm-hair, var(--ink-faint)); }
+.rb-dia-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--pm-hair, var(--ink-faint)); border-radius: 999px; font: 11px var(--f-mono); background: var(--paper-cream); }
+.rb-dia-pill strong { color: var(--cobalt); }
+.rb-dia-pill small { color: var(--ink-muted); }
+.rb-type-filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--pm-hair, var(--ink-faint)); }
+.rb-filter-chip { padding: 4px 10px; border: 1px solid var(--pm-hair, var(--ink-faint)); border-radius: 999px; background: transparent; color: var(--ink-muted); font: 11.5px var(--f-body); cursor: pointer; }
+.rb-filter-chip[aria-selected="true"] { background: var(--tint-14); border-color: var(--cobalt); color: var(--cobalt); font-weight: 600; }
+.rb-list { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; }
+.rb-card { border: 1px solid var(--pm-hair, var(--ink-faint)); border-radius: 9px; background: var(--paper-cream); }
+.rb-card[data-open] { border-color: color-mix(in srgb, var(--cobalt) 45%, var(--pm-hair, var(--ink-faint))); }
+.rb-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; }
+.rb-card-toggle { display: inline-flex; align-items: center; gap: 7px; border: 0; background: none; padding: 0; color: var(--ink); cursor: pointer; font: 500 12.5px var(--f-body); text-align: left; }
+.rb-code-badge { padding: 2px 7px; border-radius: 5px; background: var(--tint-14); color: var(--cobalt); font: 700 12px var(--f-mono); }
+.rb-type-pill { padding: 2px 6px; border-radius: 4px; background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink-muted); font-size: 11px; }
+.rb-card-name { font-weight: 600; }
+.rb-card-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font: 11.5px var(--f-mono); }
+.rb-factor-badge { padding: 2px 7px; border-radius: 5px; border: 1px solid color-mix(in srgb, var(--cobalt) 35%, transparent); color: var(--cobalt); font-weight: 600; }
+.rb-submetric { color: var(--ink-muted); }
+.rb-qty-badge { color: var(--ink); }
+.rb-linked-badge { padding: 2px 6px; border-radius: 4px; background: color-mix(in srgb, var(--c-positive) 14%, transparent); color: var(--c-positive); font: 600 10.5px var(--f-body); }
+.rb-card-sub { padding: 0 12px 9px 32px; color: var(--ink-muted); font: 11.5px var(--f-mono); }
+.rb-card-body { padding: 10px 12px 12px; border-top: 1px solid var(--pm-hair, var(--ink-faint)); display: flex; flex-direction: column; gap: 10px; }
+.rb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; }
+.rb-span-2 { grid-column: span 2; }
+.rb-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.rb-card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.rb-source-info { font: 11px var(--f-mono); color: var(--ink-muted); }
+

@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/linear/guidedWalk.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Guided multi-hop continuation — a bench-only complement to WP3.4's own
 // single-call walker (walk.ts), not a change to it. Plan §6.3's own design
 // intent for an "ambiguous" stop is to "offer the candidate fan, not block

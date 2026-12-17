@@ -42,7 +42,7 @@ run() { # run <name> <port> <script>; scripts that seed through the backend modu
   env "${store[@]}" OTP_E2E_URL="http://127.0.0.1:$2" OTP_E2E_SEATS_FILE="$WORK/$1/seats.json" OTP_E2E_PDF="$WORK/$1/A101.pdf" OTP_E2E_PYTHON="$PYTHON" SPLINE_PRODUCT=opentakeoff SPLINE_WORKSPACE="$WORK/$1/workspace" node "e2e/$3.mjs"
 }
 
-# Live (Team) mode needs the Team server code, which only Kentucky AI's build carries; the open-source build checks files mode.
+# Live (Team) mode runs only when the Team server code is present; the open-source build checks files mode.
 if [ -d backend/collab/team ]; then   # public-build: optional
   serve live "${E2E_LIVE_PORT:-8003}" live
   for s in canvas-seats canvas-reopen canvas-live presence comments notifications mention-unsubscribe history session-record estimate-proposals action-locks; do echo "=== live: $s"; run live "${E2E_LIVE_PORT:-8003}" "$s"; done

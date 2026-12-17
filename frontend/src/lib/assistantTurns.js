@@ -228,6 +228,135 @@ export const STEP = {
   get_sheet_graph: "Reading the schedules across the set",
   read_room_finish_schedule: "Reading the room finish schedule",
   reconcile_rooms: "Checking plan rooms against the schedule",
+  bim_detect_levels: "Detecting building floors and heights",
+  bim_align_sheets: "Aligning plan sheets to the structural grid",
+  bim_build_3d: "Building the 3D BIM model",
+  bim_export_unified_ifc: "Exporting the unified IFC4 model",
+  list_sheets: "Checking the project's sheets",
+  delete_sheets: "Deleting sheets from the project",
+  rename_sheet: "Renaming a sheet",
+  void_sheet: "Updating sheet void status",
+  list_voided_sheets: "Checking voided sheets",
+  check_document_removal: "Checking takeoffs before document removal",
+  remove_document: "Removing a document from the project",
+  restore_document: "Restoring a removed document",
+  unsplit_document: "Unsplitting the PDF document",
+  rotate_sheet_pages: "Rotating plan pages",
+  reorder_sheet_pages: "Reordering plan pages",
+  delete_sheet_pages: "Deleting pages from a plan PDF",
+  extract_sheet_pages: "Extracting pages into a new PDF",
+  merge_sheet_pdfs: "Merging plan PDFs",
+  insert_sheet_pages: "Inserting pages into a plan PDF",
+  rebuild_plan_index: "Rebuilding the local plan index",
+  reread_plan_index: "Re-reading failed plan pages",
+  stop_plan_index: "Stopping the plan index job",
+  rematch_addendum: "Re-matching addendum sheets",
+  delete_addendum: "Deleting an addendum",
+  preview_slip_sheet: "Previewing slip-sheet matches",
+  apply_slip_sheet: "Applying slip-sheet revisions",
+  set_project_status: "Updating the project status",
+  set_bid_date: "Updating the bid due date",
+  set_project_owner: "Updating the project owner",
+  set_takeoff_mode: "Updating the takeoff mode",
+  set_project_address: "Updating the project address",
+  set_gc_contact: "Updating the GC contact",
+  accept_bid: "Marking the bid won",
+  create_share_link: "Creating a project share link",
+  get_project_readiness: "Checking project readiness",
+  get_project_digest: "Reading the project digest",
+  get_project_capabilities: "Checking work packages and suites",
+  set_project_work_packages: "Updating work packages",
+  toggle_project_suite: "Updating a project trade suite",
+  get_project_ai_settings: "Checking project AI settings",
+  set_project_ai_settings: "Updating project AI settings",
+  remove_condition: "Removing a takeoff condition",
+  list_overlaps: "Checking overlapping measurements",
+  review_overlap: "Reviewing an overlapping measurement",
+  get_ai_takeoff_scope: "Checking AI takeoff options",
+  start_ai_takeoff: "Starting AI takeoff",
+  list_ai_takeoff_runs: "Checking AI takeoff runs",
+  get_ai_takeoff_run: "Checking AI takeoff progress",
+  stop_ai_takeoff_run: "Stopping the AI takeoff run",
+  list_canvas_revisions: "Checking canvas revisions",
+  restore_canvas_revision: "Restoring a canvas estimate backup",
+  delete_canvas_revision: "Deleting a canvas revision",
+  list_bid_snapshots: "Checking bid snapshots",
+  save_bid_snapshot: "Saving a bid snapshot",
+  delete_bid_snapshot: "Deleting a bid snapshot",
+  get_estimate_provenance: "Checking estimate provenance",
+  get_estimate_diff: "Comparing estimate versions",
+  set_scope_measure: "Updating scope item measurements",
+  set_container_rounding: "Updating container rounding",
+  set_attic_stock: "Updating attic stock settings",
+  reprice_bid: "Repricing the frozen bid",
+  get_estimating_rules: "Reading estimating rules",
+  list_corrections: "Checking logged corrections",
+  list_project_changes: "Checking recent project changes",
+  get_client_readiness: "Checking client bid readiness",
+  get_proposal_layout: "Reading proposal layout",
+  save_proposal_layout: "Updating proposal layout",
+  create_accept_link: "Creating a client accept link",
+  export_boq: "Exporting Bill of Quantities",
+  export_rooms: "Exporting room schedule",
+  export_bid_summary: "Exporting bid summary",
+  get_rebar_details: "Reading rebar details",
+  save_rebar_details: "Saving rebar details",
+  extract_rebar_details: "Extracting rebar details from plans",
+  auto_count_rebar: "Auto-counting rebar tags",
+  sync_rebar_to_canvas: "Syncing rebar to the canvas",
+  get_bim_model: "Reading the 3D BIM model",
+  save_bim_model: "Saving 3D BIM model changes",
+  set_bim_sheet_alignment: "Updating sheet alignment in 3D BIM",
+  update_bim_element: "Updating a 3D BIM element",
+  delete_bim_element: "Deleting a 3D BIM element",
+  accept_bim_proposals: "Accepting 3D BIM proposals",
+  get_bim_ifc: "Exporting unified IFC",
+  get_change_orders: "Listing change orders",
+  list_change_orders: "Listing change orders",
+  create_change_order: "Creating a change order",
+  get_change_order: "Reading change order details",
+  update_change_order: "Updating a change order",
+  set_change_order_status: "Updating change order status",
+  list_purchase_orders: "Listing purchase orders",
+  get_purchase_order: "Reading purchase order details",
+  update_purchase_order: "Updating a purchase order",
+  set_purchase_order_status: "Updating purchase order status",
+  export_purchase_orders: "Exporting purchase orders",
+  answer_decision: "Answering a project decision",
+  delete_decision: "Deleting a project decision",
+  promote_decision_to_rfi: "Converting a decision to an RFI",
+  list_issues: "Checking project issues",
+  update_issue: "Updating a project issue",
+  add_project_material: "Adding a material to the project",
+  update_project_material: "Updating a project material",
+  delete_project_material: "Removing a project material",
+  get_project_contacts: "Reading project contacts",
+  apply_project_template: "Applying a project template",
+  get_dashboard: "Reading company bid dashboard",
+  list_company_suites: "Checking company trade suites",
+  set_company_suites: "Updating company trade suites",
+  list_trade_catalog: "Reading trade catalog",
+  list_project_templates: "Listing project templates",
+  save_project_template: "Saving project as template",
+  delete_project_template: "Deleting a project template",
+  list_condition_library: "Reading company condition library",
+  save_condition_library_entry: "Saving to condition library",
+  update_condition_library_entry: "Updating condition library entry",
+  delete_condition_library_entry: "Deleting condition library entry",
+  read_costbook: "Reading company costbook",
+  update_costbook_entry: "Updating costbook entry",
+  delete_costbook_entry: "Deleting costbook entry",
+  bulk_adjust_costbook: "Adjusting costbook prices",
+  list_contacts_directory: "Reading contacts directory",
+  add_contact_person: "Adding a contact person",
+  update_contact_person: "Updating a contact person",
+  delete_contact_person: "Deleting a contact person",
+  update_company_settings: "Updating company settings",
+  get_ai_provider_status: "Checking AI account and models",
+  configure_ai_provider: "Changing AI model settings",
+  get_cloud_backup_status: "Checking Google Drive backup status",
+  update_cloud_backup_settings: "Updating cloud backup settings",
+  run_cloud_backup: "Starting a Google Drive backup",
 };
 // Tools whose result changes what a project's own page shows (documents, the read, the library pick,
 // the estimate) — the panel tells the page to re-pull after one of these.
@@ -235,6 +364,18 @@ export const PROJECT_WRITES = new Set([
   'propose_estimate_review', 'propose_library_assistance',
   "create_project", "rename_project", "add_attachments_to_project", "start_parse", "set_project_library", "apply_estimate_template",
   "propose_price_edit", "propose_quantity_edit", "propose_estimate_changes", "propose_coverage_edit", "build_estimate", "create_rfi", "resolve_rfi", "delete_rfi", "scope_merge", "add_bid_terms", "set_bid_terms", "set_proposal_warranty",
+  "delete_sheets", "rename_sheet", "void_sheet", "remove_document", "restore_document", "unsplit_document",
+  "rotate_sheet_pages", "reorder_sheet_pages", "delete_sheet_pages", "extract_sheet_pages", "merge_sheet_pdfs", "insert_sheet_pages",
+  "rebuild_plan_index", "reread_plan_index", "stop_plan_index", "rematch_addendum", "delete_addendum", "apply_slip_sheet",
+  "set_project_status", "set_bid_date", "set_project_owner", "set_takeoff_mode", "set_project_address", "set_gc_contact",
+  "accept_bid", "create_share_link", "set_project_work_packages", "toggle_project_suite", "set_project_ai_settings",
+  "remove_condition", "review_overlap", "start_ai_takeoff", "stop_ai_takeoff_run", "restore_canvas_revision", "delete_canvas_revision",
+  "save_bid_snapshot", "delete_bid_snapshot", "set_scope_measure", "set_container_rounding", "set_attic_stock", "reprice_bid",
+  "save_proposal_layout", "create_accept_link", "save_rebar_details", "extract_rebar_details", "auto_count_rebar", "sync_rebar_to_canvas",
+  "save_bim_model", "set_bim_sheet_alignment", "update_bim_element", "delete_bim_element", "accept_bim_proposals",
+  "create_change_order", "update_change_order", "set_change_order_status", "update_purchase_order", "set_purchase_order_status",
+  "answer_decision", "delete_decision", "promote_decision_to_rfi", "update_issue",
+  "add_project_material", "update_project_material", "delete_project_material", "apply_project_template",
 ]);
 // A finished step that changed the project — a saved write, or any tool the server marks `writes`
 // (pencil proposals, canvas edits, a parse): an open canvas or project page refetches what it shows.
@@ -397,9 +538,10 @@ export function applyEvent(turn, ev) {
 // How the router's decision reads under an answer ("" = nothing to say). Which model answered is developer
 // telemetry: shown only with the panel's developer details on (audit #59).
 export function routeNote(route, developer = false) {
-  if (!route || !route.tier || !developer) return "";
+  if (!route || !developer) return "";
   if (route.tier === "assistant_question") return tx("Quick answer");
   if (route.escalated_from) return tx("Escalated from {{escalated_from}}{{v1}}", { escalated_from: route.escalated_from, v1: route.reason ? ` — ${route.reason}` : "" });
+  if (route.model) return route.provider ? `${route.model} (${route.provider})` : String(route.model);
   return "";
 }
 
@@ -510,24 +652,21 @@ export function historyFrom(turns, max = 6) {
     .flatMap((t) => [{ role: "user", content: t.ask || "(sent a screenshot)" }, { role: "assistant", content: t.reply }]);
 }
 
-// What each failure looks like in the panel. Every one has a next step (audit #59): retry, add Kentucky AI models
-// (`addModels`), the Kentucky AI account in Settings (`settings`), or
+// What each failure looks like in the panel. Every one has a next step (audit #59): retry, AI sign-in
+// (`addModels`), Account & AI in Settings (`settings`), or
 // `review` — open the canvas where anything already done is waiting — when running it again could repeat work.
 export const ERROR_TEXT = {
   // also a drawing image a step returned to a model that reads text only (full stack 2026-11-21: DeepSeek); the
   // server's sentence, shown as the detail, says which
   unsupported_capability: { title: tx("This model can't read that"), body: tx("The model can't read this kind of content (an attachment, or a drawing image a step returned). Nothing was dropped silently and no request was sent."), retry: true },
   incomplete_model_response: { title: tx("The answer was cut off"), body: tx("Nothing from the unfinished part was saved. Anything done before it is on the canvas."), retry: true, review: true },
-  // no_key is the backend's code for "this workspace has no Kentucky AI models"; there is no key of your own to add.
-  // Kentucky AI refused for want of a card (backend chat_runtime): Turn shows the "add a card" card, not a failure
-  card_required: { title: tx("The Assistant runs once a card is on file"), body: tx("Nothing was charged; everything you made is saved.") },
-  no_key: { title: tx("Add Kentucky AI models"), body: tx("The assistant runs on Kentucky AI models, and this account doesn't have them yet."), addModels: true },
-  key_rejected: { title: tx("Kentucky AI refused this account"), body: tx("Kentucky AI refused the sign-in. Sign in again in Settings › Account & AI."), settings: true },
-  // the Kentucky AI sign-in ended (a 401) and the platform failing (a 5xx), in words a person acts on (QA 2026-11-30:
-  // both read "Couldn't reach the AI service")
-  signed_out: { title: tx("Your Kentucky AI sign-in ended"), body: tx("Sign in again in Settings › Account & AI. Your work is saved."), settings: true },
-  service_error: { title: tx("Kentucky AI had a problem"), body: tx("Try again in a moment. Your work is saved."), retry: true },
-  rate_limited: { title: tx("Usage limit reached"), body: tx("Your Kentucky AI account hit its usage limit. Wait a minute, then retry."), retry: true },
+  // no_key is the backend's code for "no AI sign-in or project configured"; there is no API key of your own to add.
+  card_required: { title: tx("Sign in with Google or Claude to use the Assistant"), body: tx("Everything you made is saved.") },
+  no_key: { title: tx("Sign in with Google or Claude"), body: tx("The assistant runs on your Google Gemini or Claude account, and none is connected yet."), addModels: true },
+  key_rejected: { title: tx("AI sign-in was refused"), body: tx("Your Google or Claude sign-in was refused. Sign in again in Settings › Account & AI."), settings: true },
+  signed_out: { title: tx("Your AI sign-in ended"), body: tx("Sign in again in Settings › Account & AI. Your work is saved."), settings: true },
+  service_error: { title: tx("The AI service had a problem"), body: tx("Try again in a moment. Your work is saved."), retry: true },
+  rate_limited: { title: tx("Usage limit reached"), body: tx("Your AI account hit its usage limit. Wait a minute, then retry."), retry: true },
   overloaded: { title: tx("AI service busy"), body: tx("The AI service is busy right now. Retry in a moment."), retry: true },
   provider_unreachable: { title: tx("Couldn't reach the AI service"), body: tx("The server couldn't reach the AI service. Retry shortly."), retry: true },
   // The service answered and refused this request (a 4xx): it was reached, so "couldn't reach" would send people to
@@ -541,8 +680,7 @@ export const ERROR_TEXT = {
   turn_conflict: { title: tx("Already sent"), body: tx("This message is already being answered. Nothing new started."), review: true },
   forbidden: { title: tx("Not available on this seat"), body: tx("This seat can't use the assistant on this project. Ask your workspace admin for access.") },
   provider_refused: { title: tx("The AI service refused the connection"), body: tx("Contact support; manual takeoff keeps working.") },
-  // A Kentucky AI paid feature this workspace has not added (402 paid_feature_locked): Settings › AI & data adds it.
-  paid_feature_locked: { title: tx("This needs a Kentucky AI feature"), body: tx("Sign in to Kentucky AI, or add the feature in the Marketplace. Manual takeoff keeps working."), settings: true },
+  paid_feature_locked: { title: tx("Sign in with Google or Claude"), body: tx("Sign in in Settings › Account & AI to use this AI feature. Manual takeoff keeps working."), settings: true },
   error: { title: tx("Something went wrong"), body: tx("The assistant couldn't finish. Anything already suggested is on the canvas."), retry: true, review: true },
 };
 // The friendly body stays (it says what was saved, exactly when it matters); the server's own sentence is added when
@@ -608,7 +746,7 @@ export function currentActivity(steps, setup = null) {
   return setup ? { label: setup.label, elapsed_s: setup.elapsed_s } : null;
 }
 
-// Tools that run a Kentucky AI drawing model. Its service sleeps when nobody uses it, so the first run after a quiet
+// Tools that run an AI vision drawing model. Its service sleeps when nobody uses it, so the first run after a quiet
 // spell waits for it to start (measured 2026-12-02: about 3.5 min cold, about 6 s warm). Past MODEL_SLOW_S the work card
 // says so, instead of a bare timer that reads as a hang.
 export const MODEL_TOOLS = new Set(["find_doors", "floor_model_start", "floor_model_click"]);

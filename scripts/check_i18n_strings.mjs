@@ -21,7 +21,7 @@ const SRC = join(ROOT, "frontend", "src");
 const SKIP = [/[\\/]i18n[\\/]/, /[\\/]locales[\\/]/, /SetGallery\.jsx$/];
 const COPY_ATTRS = new Set(["title", "placeholder", "aria-label", "alt", "label", "aria-description", "aria-roledescription", "aria-valuetext"]);
 // Names, units and tokens that read the same in every language.
-const KEEP = new Set(["OpenTakeoff", "OpenTakeoff Premium", "Kentucky AI", "Kentucky", "Claude", "ChatGPT", "Gemini", "Codex",
+const KEEP = new Set(["OpenTakeoff", "IBK-openBIM", "Claude", "ChatGPT", "Gemini", "Codex",
   "Cursor", "Bluebeam", "Excel", "QuickBooks", "Procore", "Sage", "Windows", "macOS", "Linux", "Outlook", "Gmail", "Microsoft",
   "Google", "Slack", "Dropbox", "OneDrive", "iCloud", "MCP", "AI", "API", "PDF", "DXF", "DWG", "CSV", "XLSX", "ZIP", "JSON", "URL",
   "ID", "OK", "SKU", "CSI", "RFI", "PO", "GC", "IFC", "BIM", "CAD", "OCR", "LLM", "SF", "LF", "SY", "EA", "CY", "CF", "LS", "HR",

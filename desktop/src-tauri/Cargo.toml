@@ -1,10 +1,10 @@
 [package]
 name = "opentakeoff-desktop"
-version = "1.0.0"
-description = "OpenTakeoff desktop shell: runs Premium's local server (OTP_LOCAL=1) and shows it in a window"
+version = "1.7.6"
+description = "IBK-openBIM desktop shell: runs the local server (OTP_LOCAL=1) and shows it in a window"
 edition = "2021"
 rust-version = "1.89"
-license = "LicenseRef-Proprietary"
+license = "AGPL-3.0-only"
 publish = false
 default-run = "opentakeoff"
 
@@ -33,20 +33,34 @@ shell = [
   "dep:tauri-plugin-dialog",
 ]
 # In-app updates from GitHub Releases. Off until the updater signing key exists (see desktop/README.md).
-updater = ["shell", "dep:tauri-plugin-updater"]
+updater = [
+  "shell",
+  "dep:tauri-plugin-updater",
+  "dep:reqwest",
+  "dep:futures-util",
+  "dep:rustls",
+]
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true, features = [] }
 
 [dependencies]
+base64 = "0.23"
 dirs = "6"
+flate2 = "1"
+futures-util = { version = "0.3", optional = true }
 getrandom = "0.2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+minisign-verify = "0.3"
+reqwest = { version = "0.13", optional = true, default-features = false, features = ["rustls-no-provider", "stream", "system-proxy"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring"] }
 serde = { version = "1", features = ["derive"] }
 notify-rust = "4"
 semver = "1"
 serde_json = "1"
-# "unstable": child webviews (the Kentucky AI portal is shown inside the window, see src/portal.rs)
+sha2 = "0.10"
+tar = "0.4"
+# "unstable": child webviews inside the window
 tauri = { version = "2", optional = true, features = ["unstable"] }
 tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-opener = { version = "2", optional = true }
@@ -56,11 +70,6 @@ url = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# Linux only: the portal pane is a GTK overlay child (Tauri lays child webviews out in a vertical box and ignores their position).
-# The same gtk version Tauri's webview already uses.
-[target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -74,7 +83,6 @@ windows-sys = { version = "0.59", features = [
 tempfile = "3"
 
 [profile.release]
-codegen-units = 1
-lto = true
+lto = "thin"
 opt-level = "s"
 strip = true

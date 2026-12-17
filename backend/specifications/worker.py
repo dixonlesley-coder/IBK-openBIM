@@ -19,9 +19,7 @@ def json_safe(value):
 
 
 def run(request):
-    """Replaced by each caller (analysis_rooms, analysis_operations, wall_diagnostics) with its own read-only engine.
-    The specification readers this worker once ran (OpenDataLoader, Docling, OCR, embeddings) are the Plan Indexer, a
-    paid Kentucky AI feature; this build ships none of them."""
+    """Replaced by each caller (analysis_rooms, analysis_operations, wall_diagnostics) with its own read-only engine."""
     raise ValueError("unknown worker engine")
 
 

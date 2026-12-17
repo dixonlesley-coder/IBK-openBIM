@@ -6,8 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import agent_tools
+import ai_features
 import config
-import kentucky_ai
 import main
 import pdf_fixtures
 import plan_reading
@@ -21,9 +21,7 @@ AGENT = "agent-secret-for-tests-0123456789"
 
 @pytest.fixture(autouse=True)
 def _no_plan_indexer(monkeypatch):
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: {
-        "signed_in": False, "account": None, "features": {n: False for n in kentucky_ai.FEATURES}, "teams": None,
-        "error": None})
+    monkeypatch.setenv("OTP_LOCAL_PLAN_INDEXER", "0")
     plan_reading.forget()
 
 
@@ -98,9 +96,7 @@ def test_without_the_indexer_the_free_reader_answers_and_with_it_the_indexer_doe
     assert out["reader"] == "free_text_layer" and "Plan Indexer would add" in out["reader_note"]
     assert list(out)[:2] == ["reader", "reader_note"]
     assert agent_tools._with_reader(client.pid, "roof_takeoff", {})["reader"] == "free_linework"
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: {
-        "signed_in": True, "account": None, "features": {n: n == "plan_indexer" for n in kentucky_ai.FEATURES},
-        "teams": None, "error": None})
+    monkeypatch.setenv("OTP_LOCAL_PLAN_INDEXER", "1")
     plan_reading.forget()
     out = agent_tools._with_reader(client.pid, "count_takeoff", {"status": "done"})
     assert out["reader"] == "plan_indexer" and "reader_note" not in out
@@ -137,7 +133,6 @@ def test_wall_finish_ceiling_roof_and_systems_answer_without_402(client):
     _post(client, "wall-finish-takeoff", {"sheet_id": "set.pdf"})
     _post(client, "ceiling-takeoff", {"sheet_id": "set.pdf"})
     roof = _post(client, "roof-takeoff", {"sheet_id": "set.pdf", "pitch_in_12": 6})
-    # the roof outline is read off the linework (the drawn 320 x 220 pt box at 1/9 ft per pt), free as before
     assert roof["status"] == "done" and abs(roof["areas"][0]["plan_sf"] - 869.14) < 1, roof
     r = client.get(f"{client.base}/canvas/systems", headers=client.h, params={"sheet": "set.pdf"})
     assert r.status_code == 200, r.text[:300]
@@ -145,7 +140,7 @@ def test_wall_finish_ceiling_roof_and_systems_answer_without_402(client):
 
 def test_the_room_finish_schedule_reads_the_text_layer(client):
     out = _post(client, "room-finish-schedule", {"sheet_id": "set.pdf"})
-    assert out["source"] == "sheet_text" and "note" in out          # no room finish schedule on this sheet: said
+    assert out["source"] == "sheet_text" and "note" in out
 
 
 def test_schedule_plan_match_uses_the_free_reader_not_sheet_graph_unavailable(client):
@@ -181,9 +176,9 @@ def test_the_record_questions_answer_from_the_text_layer(client):
     assert out["status"] == "not_found_on_text_layer" and "not found" in out["say"]
 
 
-def test_the_locked_message_no_longer_says_only_counting_works():
-    msg = kentucky_ai.FEATURES["plan_indexer"]["message"]
-    assert "text layer" in msg and "Measuring, counting and markups work without it" not in msg
+def test_the_locked_message_says_sign_in_with_google_or_claude():
+    msg = ai_features.AiSignInRequired("plan_indexer").detail()["message"]
+    assert "Google or Claude" in msg and "Measuring, counting and markups work without it" not in msg
 
 
 def test_door_swings_come_from_the_open_source_door_reader_without_the_indexer(client, monkeypatch):
@@ -193,11 +188,11 @@ def test_door_swings_come_from_the_open_source_door_reader_without_the_indexer(c
     path = store.PROJECTS_DIR / client.pid / "source" / "set.pdf"
     got = served_reading.door_swings_doors(path, 0, 1 / 18.0)
     assert len(got) == 1 and got[0]["width_in"] == 36 and got[0]["kind"] == "swing"
-    assert got[0]["reader"] == "free_door_swings" and got[0]["hand"] is None          # the hand is not guessed
+    assert got[0]["reader"] == "free_door_swings" and got[0]["hand"] is None
     assert got[0]["at"] == [0.5 * 1224, 0.525 * 792]
 
     def unavailable(*a, **k):
         raise os_reading.Unavailable("no node")
     monkeypatch.setattr(os_reading, "doors", unavailable)
-    with pytest.raises(kentucky_ai.PaidFeatureLocked):                 # not read here: said, never an empty answer
+    with pytest.raises(ai_features.AiSignInRequired):
         served_reading.door_swings_doors(path, 0, 1 / 18.0)

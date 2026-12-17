@@ -30,11 +30,6 @@ import re
 from datetime import date
 from pathlib import Path
 
-import openpyxl
-from openpyxl.cell.cell import MergedCell
-from openpyxl.utils import column_index_from_string, get_column_letter
-from openpyxl.utils.cell import coordinate_from_string
-
 import export_units
 from modules.estimator_guide.model import WorksheetModel
 from modules.estimator_guide.engines import takeoff
@@ -68,6 +63,7 @@ def builtin_workbook(n_rows: int = 12, rates: dict | None = None, currency="USD"
     """The built-in bid sheet with an empty line table of ``n_rows`` rows. ``rates`` are
     the model's percentages (margins, tax, handling, overhead, contingency, bond, round_to)
     written as the sheet's inputs, so its formulas land on the priced total."""
+    import openpyxl
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     rates = rates or {}
     # The engine rounds each figure to the cent (rounding "per_line", "sheet_rows"); only the company's unrounded
@@ -252,6 +248,8 @@ def _is_formula(v) -> bool:
 def _anchor(ws, ref: str):
     """The cell a write to ``ref`` should land in — the top-left of a merged range when
     ``ref`` sits inside one (a merged header cell is written where Excel shows it)."""
+    from openpyxl.cell.cell import MergedCell
+
     cell = ws[ref]
     if isinstance(cell, MergedCell):
         for rng in ws.merged_cells.ranges:
@@ -386,6 +384,8 @@ def _line_area_end(ws, mapping: dict, need: int) -> int:
     start = int(lines["start_row"])
     if lines.get("end_row"):
         return int(lines["end_row"])
+    from openpyxl.utils import column_index_from_string
+
     cols = [column_index_from_string(c) for c in lines["columns"].values()]
     desc = column_index_from_string(lines["columns"]["description"])
     for r in range(start, max(ws.max_row, start) + 1):
@@ -400,7 +400,9 @@ def _line_area_end(ws, mapping: dict, need: int) -> int:
 def fill_workbook(wb, mapping: dict, rows: list[dict], header: dict, totals: dict) -> dict:
     """Write ``header`` / ``rows`` / ``totals`` into ``wb`` per ``mapping``. Pure openpyxl;
     the caller loads and saves. Returns what happened."""
+    from openpyxl.cell.cell import MergedCell
     from openpyxl.styles import Font
+    from openpyxl.utils import column_index_from_string
     ws = wb[mapping["sheet"]]
     kept = 0
     written_header = []
@@ -502,6 +504,7 @@ def export(model: WorksheetModel, out_path: str, record: dict | None = None, *,
     m, m² and m³ (default: the project's, export_units.project_system)."""
     import company_library
     import bid_freeze
+    import openpyxl
     from openpyxl.styles import Font
     record = record or {}
     model, priced, saved_settings = bid_freeze.context_for(model.project_id, model=model, pricing=pricing)
@@ -884,6 +887,8 @@ def _num_of(v):
 def formula_values(ws) -> dict:
     """{cell ref: value} for every formula on ``ws`` this evaluator can read; a formula it cannot is left out."""
     import math
+    from openpyxl.utils import column_index_from_string, get_column_letter
+    from openpyxl.utils.cell import coordinate_from_string
     formulas = {c.coordinate: c.value[1:] for row in ws.iter_rows() for c in row
                 if isinstance(c.value, str) and c.value.startswith("=") and c.data_type == "f"}
     memo: dict[str, object] = {}

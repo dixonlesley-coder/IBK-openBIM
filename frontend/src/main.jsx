@@ -19,43 +19,9 @@ import { AuthProvider, useAuth } from "./auth.jsx";
 import { ProductProvider } from "./product.jsx";
 import Shell from "./components/Shell.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
-import OwnerDashboard from "./pages/OwnerDashboard.jsx";
-import ManagerDashboard from "./pages/ManagerDashboard.jsx";
-import NewProject from "./pages/NewProject.jsx";
-import ProjectDetail from "./pages/ProjectDetail.jsx";
-import TakeoffCanvas from "./pages/TakeoffCanvas.jsx";
-import UserGuide from "./pages/UserGuide.jsx";
-import About from "./pages/About.jsx";
-import Login from "./pages/Login.jsx";
-import Settings from "./pages/Settings.jsx";
-import SetupFlow from "./pages/Setup/SetupFlow.jsx";   // /setup/:sheet — company setup sheets (redesign v2 §2)
-import Library from "./pages/Library.jsx";
-import Marketplace from "./pages/Marketplace.jsx";
-import { loadMarketplaceFlag, useMarketplaceOpen } from "./lib/marketplace.js";
 import { loadHostedWorkspaceFlag } from "./lib/hostedWorkspace.js";
 import { api } from "./api.js";
-import { startSignIn } from "./lib/account.js";
-import AgentApproval from "./pages/AgentApproval.jsx";
-import Inbox from "./pages/Inbox.jsx";
-import Bids from "./pages/Bids.jsx";
 import NotFound from "./pages/NotFound.jsx";
-// Closed until Dec 1 (lib/marketplace.js): an old link lands on a plain line, never an upsell.
-function MarketplaceGate() {
-  const open = useMarketplaceOpen();
-  const intent = new URLSearchParams(window.location.search).get("intent");
-  React.useEffect(() => {
-    // an old "sign in" link to /marketplace?intent=signin: the native-app sign-in, top-level (never this page's pane)
-    if (!open && (intent === "signin" || intent === "create")) startSignIn(intent).catch(() => {});
-  }, [open, intent]);
-  if (open) return <Marketplace />;
-  return (
-    <div style={{ padding: 32, maxWidth: 560 }} data-testid="marketplace-closed">
-      <h1 style={{ font: "600 20px/1.3 var(--f-display, inherit)", margin: "0 0 8px" }}>{tx("The Marketplace isn't open yet")}</h1>
-      <p className="ot-help" style={{ margin: 0 }}>{tx("Takeoff, estimates, proposals and your own AI agent all work now.")}</p>
-    </div>
-  );
-}
-const SetGallery = React.lazy(() => import("./pages/SetGallery.jsx"));   // /dev/set — the set foundation gallery
 import ErrorBoundary from "./components/ErrorBoundary.jsx";
 import { I18nextProvider } from "react-i18next";
 import i18n from "./i18n/index.js";
@@ -63,11 +29,28 @@ import Toaster from "./components/Toaster.jsx";
 import DialogHost from "./components/DialogHost.jsx";
 import { tx } from "./i18n/index.js";
 
+// Route-level code splitting: initial boot loads only Shell + Dashboard, deferring heavy
+// pages (TakeoffCanvas, pdfjs-dist, jsts, three, react-data-grid, etc.) until navigated to.
+const OwnerDashboard = React.lazy(() => import("./pages/OwnerDashboard.jsx"));
+const ManagerDashboard = React.lazy(() => import("./pages/ManagerDashboard.jsx"));
+const NewProject = React.lazy(() => import("./pages/NewProject.jsx"));
+const ProjectDetail = React.lazy(() => import("./pages/ProjectDetail.jsx"));
+const TakeoffCanvas = React.lazy(() => import("./pages/TakeoffCanvas.jsx"));
+const UserGuide = React.lazy(() => import("./pages/UserGuide.jsx"));
+const About = React.lazy(() => import("./pages/About.jsx"));
+const Login = React.lazy(() => import("./pages/Login.jsx"));
+const Settings = React.lazy(() => import("./pages/Settings.jsx"));
+const SetupFlow = React.lazy(() => import("./pages/Setup/SetupFlow.jsx"));   // /setup/:sheet — company setup sheets (redesign v2 §2)
+const Library = React.lazy(() => import("./pages/Library.jsx"));
+const AgentApproval = React.lazy(() => import("./pages/AgentApproval.jsx"));
+const Inbox = React.lazy(() => import("./pages/Inbox.jsx"));
+const Bids = React.lazy(() => import("./pages/Bids.jsx"));
+const SetGallery = React.lazy(() => import("./pages/SetGallery.jsx"));   // /dev/set — the set foundation gallery
+
 initTheme();   // index.html set data-theme pre-paint; this keeps it live
 {
-  const config = api.authConfig();   // one request for both flags
+  const config = api.authConfig();
   config.catch(() => {});
-  loadMarketplaceFlag(() => config);   // Marketplace closed until the server says open
   loadHostedWorkspaceFlag(() => config);   // Teams (seats, roles, sharing) only in a hosted workspace (lib/hostedWorkspace.js)
 }
 initDrawStyle();      // drawing-style preference — cross-tab sync via `storage`
@@ -95,50 +78,67 @@ function ProjectsAlias() {
   return <Navigate to={{ pathname: "/", search: loc.search, hash: loc.hash }} replace />;
 }
 
+function PageFallback({ fullHeight = false }) {
+  return (
+    <div
+      aria-busy="true"
+      style={{
+        height: fullHeight ? "100vh" : "100%",
+        minHeight: 240,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "var(--paper-bright)",
+      }}
+    >
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, width: 260 }}>
+        <div className="skeleton" style={{ height: 14, width: "60%" }} />
+        <div className="skeleton" style={{ height: 10, width: "92%" }} />
+        <div className="skeleton" style={{ height: 10, width: "78%" }} />
+      </div>
+    </div>
+  );
+}
+
 function Gate() {
   const { loading, mustLogin, isManager, isOwner } = useAuth();
   if (loading) {
-    return (
-      <div style={{ height: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "var(--paper-bright)" }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 10, width: 260 }}>
-          <div className="skeleton" style={{ height: 14, width: "60%" }} />
-          <div className="skeleton" style={{ height: 10, width: "92%" }} />
-          <div className="skeleton" style={{ height: 10, width: "78%" }} />
-        </div>
-      </div>
-    );
+    return <PageFallback fullHeight />;
   }
   // The local app answers /api/me with its signed-in user; only a password-gated server shows the sign-in page.
-  if (mustLogin) return <Login />;
+  if (mustLogin) return <React.Suspense fallback={<PageFallback fullHeight />}><Login /></React.Suspense>;
   return (
-    <ErrorBoundary name="app" label={tx("Something went wrong")} reload><Routes>
-      <Route path="/dev/set" element={<React.Suspense fallback={null}><SetGallery /></React.Suspense>} />
-      <Route element={<Shell />}>
-        <Route path="/" element={<Dashboard />} />
-        {/* Every bid in progress and every invitation not started yet, by due date (pages/Bids.jsx). */}
-        <Route path="/bids" element={<Bids />} />
-        <Route path="/owner" element={(isOwner || isManager) ? <OwnerDashboard /> : <Navigate to="/" replace />} />
-        <Route path="/dashboard" element={isManager ? <ManagerDashboard /> : <Navigate to="/" replace />} />
-        {/* The dashboard at / is titled Projects: an old link or a typed /projects lands there, filters kept. */}
-        <Route path="/projects" element={<ProjectsAlias />} />
-        <Route path="/projects/new" element={<NewProject />} />
-        <Route path="/projects/:id" element={<ProjectDetail />} />
-        <Route path="/projects/:id/canvas" element={<TakeoffCanvas />} />
-        <Route path="/guide" element={<UserGuide />} />
-        <Route path="/about" element={<About />} />
-        <Route path="/library" element={<Library />} />
-        {/* Kentucky AI extensions and models (pages/Marketplace.jsx); signed out it shows prices and a sign-in button */}
-        <Route path="/marketplace" element={<MarketplaceGate />} />
-        <Route path="/inbox" element={<Inbox />} />
-        {/* the review link an MCP-connected agent hands the person for an exact-action approval (pages/AgentApproval.jsx) */}
-        <Route path="/approvals/:projectId/:approvalId" element={<AgentApproval />} />
-        {/* Contacts moved into Settings (2026-10-21): old links land there. */}
-        <Route path="/contacts" element={<Navigate to="/settings#contacts" replace />} />
-        <Route path="/settings" element={<Settings />} />
-        <Route path="/setup/:sheet?" element={<SetupFlow />} />
-        <Route path="*" element={<NotFound />} />
-      </Route>
-    </Routes></ErrorBoundary>
+    <ErrorBoundary name="app" label={tx("Something went wrong")} reload>
+      <React.Suspense fallback={<PageFallback />}>
+        <Routes>
+          <Route path="/dev/set" element={<SetGallery />} />
+          <Route element={<Shell />}>
+            <Route path="/" element={<Dashboard />} />
+            {/* Every bid in progress and every invitation not started yet, by due date (pages/Bids.jsx). */}
+            <Route path="/bids" element={<Bids />} />
+            <Route path="/owner" element={(isOwner || isManager) ? <OwnerDashboard /> : <Navigate to="/" replace />} />
+            <Route path="/dashboard" element={isManager ? <ManagerDashboard /> : <Navigate to="/" replace />} />
+            {/* The dashboard at / is titled Projects: an old link or a typed /projects lands there, filters kept. */}
+            <Route path="/projects" element={<ProjectsAlias />} />
+            <Route path="/projects/new" element={<NewProject />} />
+            <Route path="/projects/:id" element={<ProjectDetail />} />
+            <Route path="/projects/:id/canvas" element={<TakeoffCanvas />} />
+            <Route path="/guide" element={<UserGuide />} />
+            <Route path="/about" element={<About />} />
+            <Route path="/library" element={<Library />} />
+            <Route path="/marketplace" element={<Navigate to="/settings#account-ai" replace />} />
+            <Route path="/inbox" element={<Inbox />} />
+            {/* the review link an MCP-connected agent hands the person for an exact-action approval (pages/AgentApproval.jsx) */}
+            <Route path="/approvals/:projectId/:approvalId" element={<AgentApproval />} />
+            {/* Contacts moved into Settings (2026-10-21): old links land there. */}
+            <Route path="/contacts" element={<Navigate to="/settings#contacts" replace />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/setup/:sheet?" element={<SetupFlow />} />
+            <Route path="*" element={<NotFound />} />
+          </Route>
+        </Routes>
+      </React.Suspense>
+    </ErrorBoundary>
   );
 }
 

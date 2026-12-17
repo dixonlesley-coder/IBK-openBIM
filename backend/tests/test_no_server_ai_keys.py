@@ -1,6 +1,6 @@
-"""No AI provider keys anywhere in the app (owner decision): every in-app model call runs on Kentucky AI hosted models
-through the Kentucky AI account. A provider key in the environment (Anthropic, Gemini, OpenAI, Cerebras) is never read,
-even when present; its NAME is reported so it can be removed."""
+"""No AI provider keys anywhere in the app: every in-app model call runs via Google Vertex AI
+or official CLI sessions. A provider key in the environment (Anthropic, Gemini, OpenAI, Cerebras)
+is never read, even when present; its NAME is reported so it can be removed."""
 import importlib
 
 import pytest
@@ -39,16 +39,16 @@ def test_present_names_are_reported_without_values(server_keys):
     assert sorted(cfg.server_ai_keys_present()) == sorted(KEYS)
 
 
-def test_claude_runs_only_on_kentucky_ai(server_keys, monkeypatch, tmp_path):
+def test_claude_ignores_env_provider_keys(server_keys, monkeypatch, tmp_path):
     import claude
+    import google_ai_account
     import sealed_store
-    from agent_runtime import provider_settings
     monkeypatch.setattr(config, "WORKSPACE_DIR", tmp_path)
     monkeypatch.setenv("OTP_SECRET_KEY", "test-secret")
-    monkeypatch.setattr(provider_settings, "kentucky_credential", lambda: ("", ""))
+    monkeypatch.setattr(google_ai_account, "ready", lambda: False)
     assert claude.is_configured() is False and claude.get_client() is None   # env provider keys ignored
     assert not hasattr(sealed_store, "set_key")      # the app stores no key of any kind
-    monkeypatch.setattr(provider_settings, "kentucky_credential", lambda: ("fictional-account-token", "account"))
+    monkeypatch.setattr(google_ai_account, "ready", lambda: True)
     assert claude.is_configured() is True
 
 

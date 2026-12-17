@@ -5,7 +5,7 @@
 // sheet's text layer with pdf.js and, from it alone, the sheet number, the printed scale, the plan-set search index and
 // the sheet graph (roles, schedule tables, room tags, detail callouts, revision markers) with resolve_tag; its door
 // reader reads every swing from the page's vectors. This CLI runs exactly that code: frontend/src/lib/os holds the
-// open-source files verbatim (Kentucky-ai/opentakeoff web/src/lib @ 5570658, AGPL-3.0), and the page loading below is
+// open-source files verbatim (upstream web/src/lib @ 5570658, AGPL-3.0), and the page loading below is
 // the open-source MCP's own (mcp/src/pdf.ts openPdf/textSpans). Nothing here is the Plan Indexer: no index service, no
 // OCR, no spec books, no project record, no legends, no placed doors or walls.
 //

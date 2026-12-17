@@ -1,7 +1,6 @@
-"""Kentucky AI's hosted price-list reader, replayed: its recorded answers (fixtures/price_list_answers/<sha256>.json, made
-by the Plan Indexer service's POST /v1/documents/price-list on the committed fixture scans) stand in for the service, the
-way served_answers.py stands in for the Plan Indexer. A document with no recording is "unreachable", so the import reads
-it offline (os_ocr.py), as it would with the service down."""
+"""Recorded price-list reader answers (fixtures/price_list_answers/<sha256>.json) stand in for the vision
+reader during offline tests. A document with no recording raises Unreachable, so the import falls back to on-device
+OCR (os_ocr.py)."""
 import hashlib
 import json
 from pathlib import Path
@@ -19,6 +18,6 @@ def replay(monkeypatch, asked=None):
         path = ANSWERS / f"{sha}.json"
         if not path.is_file():
             raise price_list_reader.Unreachable("no recorded answer")
-        return {**json.loads(path.read_text()), "reader": "kentucky_ai"}
+        return {**json.loads(path.read_text()), "reader": "claude_gemini_vision"}
 
     monkeypatch.setattr(price_list_reader, "read", read)

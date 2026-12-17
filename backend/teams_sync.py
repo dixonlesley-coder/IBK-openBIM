@@ -1,6 +1,7 @@
-"""Teams: keep a shared project in step with teammates' copies of the app through the Kentucky AI Teams relay.
+"""Teams: keep a shared project in step with teammates' copies of the app through an optional self-hosted Teams relay.
 
-Every person runs their own app; nothing about the project is hosted. For a project the company shared with its team:
+Every person runs their own app; nothing about the project is hosted unless OTP_TEAMS_RELAY is configured. For a
+project shared with a team:
 
 * **out**: every save of the project's documents (the canvas ``annotations`` and the estimate ``model``) is turned into entity edits
   (``put`` a row with its data and order, or ``del`` it) by diffing the document before and after, with the same encoding the
@@ -12,8 +13,6 @@ Conflicts resolve the same way everywhere: the later number wins, per row. An ed
 rows: a teammate's earlier-numbered edit to the same row is skipped here, and ours (numbered after it) then wins on every copy.
 
 Presence (sheet, view, cursor, follow) is passed through the relay and never stored.
-
-The relay accepts the company's Kentucky AI key only while the company pays for Teams (kentucky_ai), and holds it to its seats.
 """
 from __future__ import annotations
 
@@ -30,7 +29,7 @@ from typing import Callable
 
 log = logging.getLogger("teams_sync")
 
-RELAY_URL = "wss://relay.kentucky-ai.com"
+RELAY_URL = ""
 DOCS = ("annotations", "model")
 BATCH = 400
 BATCH_BYTES = 128 * 1024   # a batch is one WebSocket message; the relay refuses one over 256 KiB of JSON text (its envelope included)
@@ -84,8 +83,8 @@ def _keep_local(name: str, doc: dict, current: dict | None) -> None:
 
 
 def relay_url() -> str:
-    """The Teams relay (KENTUCKY_TEAMS_RELAY overrides it)."""
-    return (os.getenv("KENTUCKY_TEAMS_RELAY") or RELAY_URL).rstrip("/")
+    """The optional self-hosted Teams relay (OTP_TEAMS_RELAY)."""
+    return (os.getenv("OTP_TEAMS_RELAY") or RELAY_URL).strip().rstrip("/")
 
 
 # ------------------------------------------------------------------------------------------------ documents <-> rows
@@ -689,7 +688,7 @@ class Link:
                     self.error = {"t": "error", "code": "teams_required", "message": "Teams is not available on this account right now."}
                     self.stop_event.wait(min(self.REFUSED_WAIT, 15))
                     continue
-                headers = {"Authorization": f"Bearer {key}", "X-KA-Member": self.member, "X-KA-Member-Name": self.name}
+                headers = {"Authorization": f"Bearer {key}", "X-OTP-Member": self.member, "X-OTP-Member-Name": self.name}
                 with connect(self.url, additional_headers=headers, open_timeout=10, max_size=RECEIVE_MAX) as ws:
                     self.ws = ws
                     for raw in ws:

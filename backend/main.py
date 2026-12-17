@@ -61,11 +61,21 @@ from display_format import content_disposition as _content_disposition
 import reading_memo  # noqa: E402
 reading_memo.install()
 from project_lock import project_write_lock
-from modules.estimator_guide.engines.takeoff import WALL_LABOR_CLASSES
 import users
 import config
 import security
 import login_guard
+
+
+_WALL_LABOR_CLASSES_CACHE: frozenset[str] | None = None
+
+
+def _wall_labor_classes() -> frozenset[str]:
+    global _WALL_LABOR_CLASSES_CACHE
+    if _WALL_LABOR_CLASSES_CACHE is None:
+        from modules.estimator_guide.engines.takeoff import WALL_LABOR_CLASSES as _WLC
+        _WALL_LABOR_CLASSES_CACHE = frozenset(_WLC)
+    return _WALL_LABOR_CLASSES_CACHE
 from config import APP_NAME, ROSTER, SECURE_COOKIES, STATIC_DIR, VERSION  # noqa: F401
 from modules import registry
 
@@ -86,7 +96,7 @@ if os.getenv("OTP_ENV", "").strip().lower() == "production":
     if len(users.SESSION_SECRET) < 32 or users.SESSION_SECRET == "spline-dev-secret-change-me":
         raise RuntimeError("OTP_ENV=production needs SPLINE_SESSION_SECRET (>= 32 random chars)")
     if len(os.getenv("OTP_SECRET_KEY", "").strip()) < 16:
-        raise RuntimeError("OTP_ENV=production needs OTP_SECRET_KEY (the encryption secret for the Kentucky AI token and mailbox tokens)")
+        raise RuntimeError("OTP_ENV=production needs OTP_SECRET_KEY (the encryption secret for AI session and mailbox tokens)")
 # OTP_LOCAL=1 (local_mode.py): the desktop shell provides the same two secrets through the environment.
 import local_mode  # noqa: E402
 if local_mode.enabled():
@@ -165,7 +175,7 @@ async def _sample_project_reading(request: Request, call_next):
 async def _asset_cache_headers(request: Request, call_next):
     resp = await call_next(request)
     if request.url.path.startswith("/assets/"):
-        ok = resp.status_code == 200 and not (resp.headers.get("content-type") or "").startswith("text/html")
+        ok = resp.status_code in (200, 304) and not (resp.headers.get("content-type") or "").startswith("text/html")
         resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" if ok else "no-store"
     return resp
 
@@ -278,8 +288,8 @@ async def _same_origin_writes(request: Request, call_next):
 
 if config.server_ai_keys_present():   # names only, never values
     logging.getLogger("otp").warning(
-        "AI provider key(s) set in the environment are IGNORED: %s. Model calls run on Kentucky AI "
-        "hosted models through the Kentucky AI account. Remove them.",
+        "AI provider key(s) set in the environment are IGNORED: %s. Model calls run through "
+        "Google Vertex AI or official CLI sign-in. Remove them.",
         ", ".join(config.server_ai_keys_present()))
 
 
@@ -610,11 +620,23 @@ async def _start_memory_trimmer() -> None:
     memory_release.start_idle_trimmer()
 
 
+_CHAT_WARM_DELAY_S = 4.0
+
+
 @app.on_event("startup")
 async def _start_chat_warm() -> None:
-    """The chat stack loaded now, in the background, not on the first person's question (chat_warm.py)."""
-    import chat_warm
-    chat_warm.start()
+    """The chat stack loaded in the background after cold startup/first render (chat_warm.py)."""
+    if os.environ.get("OTP_CHAT_WARM", "1") == "0":
+        return
+
+    def _kick() -> None:
+        import chat_warm
+        chat_warm.start()
+
+    timer = threading.Timer(_CHAT_WARM_DELAY_S, _kick)
+    timer.name = "chat-warm-defer"
+    timer.daemon = True
+    timer.start()
 
 
 @app.on_event("startup")
@@ -651,7 +673,7 @@ async def _start_background_sweeps() -> None:
     _background_sweeps.add(task)
     task.add_done_callback(_background_sweeps.discard)
 
-    # AI runs through Kentucky AI only: AI keys an older version stored (Anthropic, Cerebras) are removed
+    # AI runs via Google Vertex AI / official CLI only: legacy API key files are removed
     from agent_runtime import provider_settings
     removed = provider_settings.clear_legacy_ai_keys()
     if removed:
@@ -686,20 +708,19 @@ async def _stop_background_sweeps() -> None:
     _background_sweeps.difference_update(task for task in tuple(_background_sweeps) if task.done())
 
 
-import kentucky_ai  # noqa: E402
+import ai_features  # noqa: E402
 
 
-@app.exception_handler(kentucky_ai.PaidFeatureLocked)
-async def _paid_feature_locked(request: Request, exc: kentucky_ai.PaidFeatureLocked) -> JSONResponse:
-    """A paid Kentucky AI feature without a sign-in or without the feature on the account: a clear locked state the
-    app shows as "Add Plan Indexer" (etc.), never a generic failure or a quietly smaller answer."""
+@app.exception_handler(ai_features.AiSignInRequired)
+async def _ai_sign_in_required(request: Request, exc: ai_features.AiSignInRequired) -> JSONResponse:
+    """An AI/vision feature without an active Google/Claude sign-in: clear 402 with sign_in_url."""
     back = request.headers.get("x-otp-return-to") or ""
-    return JSONResponse(status_code=402, content={"detail": exc.detail(back)})
+    return JSONResponse(status_code=exc.status, content={"detail": exc.detail(back)})
 
 
-@app.exception_handler(kentucky_ai.PaidServiceError)
-async def _paid_service_error(request: Request, exc: kentucky_ai.PaidServiceError) -> JSONResponse:
-    return JSONResponse(status_code=503, content={"detail": {"code": "paid_service_unavailable", "message": str(exc)}})
+@app.exception_handler(ai_features.AiFeatureError)
+async def _ai_feature_error(request: Request, exc: ai_features.AiFeatureError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status, content={"detail": exc.to_http_detail()})
 
 
 @app.exception_handler(RequestValidationError)
@@ -885,6 +906,10 @@ from ledger_api import router as _ledger_router  # noqa: E402
 app.include_router(_ledger_router)
 from estimating_exports_api import router as _estimating_exports_router
 app.include_router(_estimating_exports_router)
+from rebar_api import router as _rebar_router  # noqa: E402
+app.include_router(_rebar_router)
+from bim_api import router as _bim_router  # noqa: E402
+app.include_router(_bim_router)
 # The bid to the GC by email, and purchase orders to vendors (outbound_docs.py, purchase_orders.py).
 from purchasing_api import router as _purchasing_router  # noqa: E402
 app.include_router(_purchasing_router)
@@ -945,8 +970,7 @@ _http_receipts = _solo_api.middleware("http_receipts")  # noqa: E402
 app.middleware("http")(_http_receipts)
 @app.get("/api/billing/status")
 def _billing_status(request: Request) -> dict:
-    """There is no billing in this app (paid features are added on the Kentucky AI account). Older SPA builds ask
-    this before they render, so it answers full access."""
+    """There is no billing in this app. Older SPA builds ask this before they render, so it answers full access."""
     current_user(request)
     return {"enabled": False, "hosted": False, "local": local_mode.enabled(), "access": True, "readOnly": False,
             "canManage": True}
@@ -958,12 +982,19 @@ from specifications.api import router as _specifications_router  # noqa: E402
 app.include_router(_specifications_router)
 from floor_model_api import router as _floor_model_router
 app.include_router(_floor_model_router)
-from agent_runtime.provider_api import router as _assistant_provider_router  # noqa: E402  (the Kentucky AI model choice)
+from agent_runtime.provider_api import router as _assistant_provider_router  # noqa: E402
 app.include_router(_assistant_provider_router)
-from ka_account_api import router as _ka_account_router  # noqa: E402  (Kentucky AI sign-in, Marketplace)
-app.include_router(_ka_account_router)
+from ai_account_api import router as _ai_account_router  # noqa: E402
+app.include_router(_ai_account_router)
 from desktop_usage_api import router as _desktop_usage_router  # noqa: E402  ("Help improve OpenTakeoff": the shell's install-ID choice)
 app.include_router(_desktop_usage_router)
+from github_updater import router as _github_updater_router, start_startup_check as _start_github_update_check  # noqa: E402
+app.include_router(_github_updater_router)
+
+
+@app.on_event("startup")
+def _github_update_check() -> None:
+    _start_github_update_check()
 from mep_api import router as _mep_router  # noqa: E402  (engineered MEP: iSystem solve, seed, estimate bridge)
 app.include_router(_mep_router)
 from mep_ifc_api import router as _mep_ifc_router  # noqa: E402  (bidirectional IFC4, storey GLBs, 3D clashes)
@@ -978,7 +1009,7 @@ def _ui_bundle() -> str:
     The SPA compares this against the bundle it's running to offer a refresh —
     VERSION is hand-bumped and can't be trusted to move on every deploy."""
     try:
-        m = re.search(r"assets/(index-[^\"']+\.js)", (STATIC_DIR / "index.html").read_text())
+        m = re.search(r"assets/((?:index|main)-[^\"']+\.js)", (STATIC_DIR / "index.html").read_text())
         return m.group(1) if m else ""
     except OSError:
         return ""
@@ -1014,8 +1045,7 @@ def _deployed_commit() -> str:
         return ""
 
 
-# What an AI route answers when the Kentucky AI account has no hosted models. It reaches the estimator as an error line.
-_NO_AI_KEY = ("AI runs on Kentucky AI models: add them to your Kentucky AI account in Settings. "
+_NO_AI_KEY = ("Sign in with Google or Claude in Settings → Account & AI to use AI features. "
               "Your own AI subscription works through OpenTakeoff's MCP server.")
 
 
@@ -1023,9 +1053,7 @@ def _ai_unavailable_message() -> str:
     import product
     if product.ai_included():
         return "AI is temporarily unavailable. Please try again shortly or contact support."
-    if claude.account_choice() == "kentucky":
-        return claude.no_ai_message()
-    return _NO_AI_KEY
+    return claude.no_ai_message()
 
 
 @app.get("/api/cloud-sync/config")
@@ -1105,10 +1133,7 @@ def product_info() -> dict:
 def auth_config() -> dict:
     """Public: how this app signs in (email seats, or none in local mode)."""
     import hosted_workspace
-    import kentucky_ai
-    # marketplace_open: the app hides the Marketplace, the Indexer and every upsell until it opens (lib/marketplace.js)
-    # hosted_workspace: Teams (seats, roles, invites, Share with team) is offered only there (hosted_workspace.py)
-    return {"provider": "local" if local_mode.enabled() else "email", "marketplace_open": kentucky_ai.marketplace_open(),
+    return {"provider": "local" if local_mode.enabled() else "email",
             "hosted_workspace": hosted_workspace.enabled()}
 
 
@@ -1434,7 +1459,7 @@ def admin_keys(request: Request) -> dict:
         return f"…{s[-4:]} ({len(s)} chars)"
 
     return ({
-        "kentucky_ai": {"signed_in": kentucky_ai.signed_in_now()},
+        "ai": {"signed_in": ai_features.signed_in_now(), "vision_ready": ai_features.vision_available()},
         # provider keys found in the server environment — IGNORED, listed so a misplaced one is seen
         "server_ai_keys_ignored": config.server_ai_keys_present(),
         "spline_auth_token": fp(config.AUTH_TOKEN),
@@ -1471,7 +1496,7 @@ def ai_spend(request: Request, days: int = 7) -> dict:
 
 
 def _floor_model_spend(recs: list[dict]) -> dict:
-    """Floor-model sheets run on Kentucky AI's hosted models, and what they cost."""
+    """Floor-model sheets run and what they cost."""
     import ai_log
     floor = [r for r in recs if r.get("kind") == "floor_model"]
     usd = round(sum(ai_log.record_cost(r) for r in floor), 4)
@@ -1622,7 +1647,8 @@ def set_project_owner(project_id: str, body: OwnerBody, request: Request) -> dic
     """Hand a project to someone on the roster. Signed-in manager (or the service
     token) only — this is how a project an agent created under the shared token
     gets a real owner."""
-    if not is_real_manager(request):
+    from deps import is_assistant_manager_request
+    if not (is_real_manager(request) or is_assistant_manager_request(request)):
         raise HTTPException(status_code=403, detail="manager only")
     name = body.owner.strip()
     if name not in ROSTER:
@@ -2167,6 +2193,16 @@ def _commit_upload(project_id: str, staged: list[dict], document_type, touched: 
             if isinstance(entry.get("original"), dict):   # a DWG keeps its original bytes
                 rel = entry["original"]["path"]
                 upload_limits.write(source_dir / rel, (staged_path.parent / rel).read_bytes())
+            meta_bytes = row.get("_cad_meta")
+            if meta_bytes is None:
+                sib_meta = staged_path.with_name(f"{staged_path.stem}.cad_meta.json")
+                if sib_meta.is_file():
+                    meta_bytes = sib_meta.read_bytes()
+            if meta_bytes:
+                try:
+                    upload_limits.write(source_dir / f"{Path(name).stem}.cad_meta.json", meta_bytes)
+                except Exception:  # noqa: BLE001
+                    log.debug("upload: skipped copying .cad_meta.json for %r", name, exc_info=True)
             if name != requested and requested in preexisting and entry.get("kind") != "attachment":
                 _link_revision(saved, requested, entry)
             saved.append(entry)
@@ -2229,10 +2265,6 @@ _IMG_EXTS = {".png", ".jpg", ".jpeg"}
 _CAD_EXTS = {".dxf", ".dwg"}
 # Everything the plan-upload zip loops extract (PDFs verbatim, images and DXF converted).
 _PLAN_EXTS = (".pdf", *sorted(_IMG_EXTS), *sorted(_CAD_EXTS))
-# A drawing that takes longer than this to draw is refused, not waited on.
-_CAD_TIMEOUT_S = 180
-
-
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.getenv(name, "").strip() or default)
@@ -2240,6 +2272,8 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+# A drawing that takes longer than this to draw is refused, not waited on.
+_CAD_TIMEOUT_S = _env_int("OTP_CAD_TIMEOUT_S", 600)
 # Limits on the drawing child (env-tunable; 0 turns a limit off). A DXF is text, and a few KB of
 # nested blocks can expand ~10x per level, so the file size, the child's address space and the
 # number of paths it may emit are all capped: a hostile drawing costs one refusal, not the server.
@@ -2340,15 +2374,70 @@ def _record_dwg_attempt(report: dict) -> None:
         log.warning("DWG attempt metrics could not be recorded")
 
 
-def _cad_to_pdf(data: bytes) -> tuple[bytes, dict]:
+def _vision_detect_dwg_frames(pdf_bytes: bytes, report: dict) -> list[list[float]] | None:
+    """When Model Space has >= 2 unframed sheets arranged in a wide strip, ask AI Vision for frame boxes."""
+    sheets = report.get("sheets") or []
+    if len(sheets) != 1:
+        return None
+    sh = sheets[0]
+    w_in = float(sh.get("width_in") or 0)
+    h_in = float(sh.get("height_in") or 0)
+    if w_in <= 0 or h_in <= 0:
+        return None
+    aspect = max(w_in, h_in) / min(w_in, h_in)
+    if aspect < 2.25 and int(sh.get("text_lines") or 0) < 250:
+        return None
+    try:
+        import ai_features
+        import pdfdoc
+        if not ai_features.vision_available():
+            return None
+        png = pdfdoc.render_png(pdf_bytes, page=1, scale=max(0.5, min(1.5, 1600.0 / max(w_in * 72.0, h_in * 72.0, 1.0))))
+        ans = ai_features.vision_json(
+            "dwg_frames",
+            png,
+            "image/png",
+            (
+                "This image is a full AutoCAD Model Space dump. Does it contain 2 or more separate drawing sheets / "
+                "plans arranged side by side? If YES, return ONLY JSON {\"sheets\": [{\"bbox\": [x0, y0, x1, y1]}]} "
+                "with normalized top-left [0..1] bounding boxes covering each separate sheet in reading order. "
+                "If it is just 1 single drawing sheet, return {\"sheets\": []}."
+            ),
+            max_tokens=1024,
+        )
+        rows = ans.get("sheets") if isinstance(ans, dict) else None
+        if isinstance(rows, list) and len(rows) >= 2:
+            boxes = []
+            for row in rows:
+                b = row.get("bbox") if isinstance(row, dict) else None
+                if isinstance(b, list) and len(b) == 4:
+                    vals = [max(0.0, min(1.0, float(v))) for v in b]
+                    if vals[2] > vals[0] + 0.02 and vals[3] > vals[1] + 0.02:
+                        boxes.append(vals)
+            if len(boxes) >= 2:
+                return boxes
+    except Exception:  # noqa: BLE001 - optional Vision frame fallback never blocks CAD upload
+        log.debug("vision dwg frame detection skipped", exc_info=True)
+    return None
+
+
+def _cad_to_pdf(
+    data: bytes,
+    *,
+    explicit_frames: list[list[float]] | None = None,
+    progress_file: Path | None = None,
+    preview_dir: Path | None = None,
+    cancel_event: threading.Event | None = None,
+    on_progress=None,
+    proc_hook=None,
+) -> tuple[bytes, dict]:
     """A DXF drawing → (vector PDF bytes, report). cad_to_pdf.py (ezdxf) draws
-    each paper-space layout as a sheet, every CAD text entity as LIVE text and
-    every CAD layer as a PDF layer of the same name, so the canvas, the text
-    search and every vector reader read it like any CAD-exported PDF. Runs in
-    a child process with a time, memory and path-count limit: a malformed or
-    enormous drawing costs one refusal, never the server. BLOCKING: async callers
-    run it in a thread (see _store_plan_file's call sites). Raises ValueError
-    with the reason."""
+    each paper-space layout (or detected Model-Space frame) as one sheet, every
+    CAD text entity as LIVE text and every CAD layer as a PDF layer of the same
+    name, so the canvas, the text search and every vector reader read it like
+    any CAD-exported PDF. Runs in a child process with a time, memory and
+    path-count limit: a malformed or enormous drawing costs one refusal, never
+    the server. BLOCKING: async callers run it in a thread."""
     import sys
     import tempfile
 
@@ -2356,34 +2445,133 @@ def _cad_to_pdf(data: bytes) -> tuple[bytes, dict]:
         raise ValueError(f"the drawing is too large ({len(data) // (1024 * 1024)} MB; the limit is "
                          f"{_CAD_MAX_BYTES // (1024 * 1024)} MB) — export it as PDF or purge unused blocks")
     with tempfile.TemporaryDirectory(prefix="otp-cad-") as td:
-        src, dst = Path(td) / "in.dxf", Path(td) / "out.pdf"
+        src, dst, meta_p = Path(td) / "in.dxf", Path(td) / "out.pdf", Path(td) / "meta.json"
+        cmd = [
+            sys.executable,
+            str(Path(__file__).with_name("cad_to_pdf.py")),
+            str(src),
+            str(dst),
+            "--meta",
+            str(meta_p),
+            "--max-paths",
+            str(_CAD_MAX_PATHS),
+        ]
+        if explicit_frames:
+            frames_p = Path(td) / "frames.json"
+            frames_p.write_text(json.dumps(explicit_frames), encoding="utf-8")
+            cmd.extend(["--frames-json", str(frames_p)])
+        if progress_file is not None:
+            cmd.extend(["--progress-file", str(progress_file)])
+        if preview_dir is not None:
+            cmd.extend(["--preview-dir", str(preview_dir)])
         src.write_bytes(data)
+
+        streaming = any(x is not None for x in (progress_file, preview_dir, cancel_event, on_progress, proc_hook))
+        if not streaming:
+            try:
+                r = subprocess.run(cmd,
+                                   capture_output=True, timeout=_CAD_TIMEOUT_S, text=True,
+                                   preexec_fn=_cad_child_limits if os.name == "posix" else None)
+            except subprocess.TimeoutExpired:
+                raise ValueError(f"the drawing took longer than {_CAD_TIMEOUT_S} s to draw")
+            stdout_text, stderr_text, returncode = r.stdout or "", r.stderr or "", r.returncode
+        else:
+            import platform_compat
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                **platform_compat.NEW_PROCESS_GROUP,
+                preexec_fn=_cad_child_limits if os.name == "posix" else None,
+            )
+            platform_compat.adopt(proc, memory_bytes=None)
+            if proc_hook is not None:
+                proc_hook(proc)
+            out_buf: list[str] = []
+            err_buf: list[str] = []
+
+            def _drain(pipe, bag: list[str]) -> None:
+                if pipe is None:
+                    return
+                try:
+                    bag.append(pipe.read())
+                except Exception:  # noqa: BLE001
+                    pass
+
+            t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
+            t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
+            t_out.start()
+            t_err.start()
+
+            deadline = time.monotonic() + _CAD_TIMEOUT_S
+            last_prog_raw = ""
+
+            def _poll_progress() -> None:
+                nonlocal last_prog_raw
+                if on_progress is None or progress_file is None or not progress_file.is_file():
+                    return
+                try:
+                    raw = progress_file.read_text(encoding="utf-8")
+                    if raw and raw != last_prog_raw:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict):
+                            last_prog_raw = raw
+                            on_progress(parsed)
+                except (OSError, ValueError):
+                    pass
+
+            try:
+                while True:
+                    _poll_progress()
+                    if cancel_event is not None and cancel_event.is_set():
+                        platform_compat.kill_process_group(proc)
+                        import cad_jobs
+                        raise cad_jobs.JobCancelled("Conversion cancelled")
+                    if time.monotonic() >= deadline:
+                        platform_compat.kill_process_group(proc)
+                        raise ValueError(f"the drawing took longer than {_CAD_TIMEOUT_S} s to draw")
+                    rc = proc.poll()
+                    if rc is not None:
+                        returncode = rc
+                        break
+                    time.sleep(0.2)
+                t_out.join(timeout=2.0)
+                t_err.join(timeout=2.0)
+                _poll_progress()
+            finally:
+                if proc_hook is not None:
+                    proc_hook(None)
+                if proc.poll() is None:
+                    platform_compat.kill_process_group(proc)
+            stdout_text = "".join(out_buf)
+            stderr_text = "".join(err_buf)
+
         try:
-            r = subprocess.run([sys.executable, str(Path(__file__).with_name("cad_to_pdf.py")), str(src), str(dst),
-                                "--max-paths", str(_CAD_MAX_PATHS)],
-                               capture_output=True, timeout=_CAD_TIMEOUT_S, text=True,
-                               preexec_fn=_cad_child_limits if os.name == "posix" else None)
-        except subprocess.TimeoutExpired:
-            raise ValueError(f"the drawing took longer than {_CAD_TIMEOUT_S} s to draw")
-        try:
-            report = json.loads((r.stdout or "").strip().splitlines()[-1])
+            report = json.loads((stdout_text or "").strip().splitlines()[-1])
         except (ValueError, IndexError):
-            report = {"ok": False, "error": (r.stderr or "no report").strip()[-300:]}
-            if r.returncode and "MemoryError" in (r.stderr or ""):
+            report = {"ok": False, "error": (stderr_text or "no report").strip()[-300:]}
+            if returncode and "MemoryError" in (stderr_text or ""):
                 report["error"] = "the drawing is too complex to draw within the memory limit"
-            elif r.returncode < 0:  # killed by a signal (e.g. the OS ended it for memory)
+            elif returncode < 0:  # killed by a signal (e.g. the OS ended it for memory)
                 report["error"] = "the drawing is too complex: the drawing process was stopped"
 
         if not report.get("ok") or not dst.exists():
             raise ValueError(report.get("error") or "the drawing could not be read")
         if not report.get("sheets"):
             raise ValueError("the drawing has no sheet with anything drawn on it")
-        return dst.read_bytes(), report
+        pdf_bytes = dst.read_bytes()
+        if meta_p.is_file():
+            try:
+                report["_cad_meta"] = json.loads(meta_p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        return pdf_bytes, report
 
 
 def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: bytes,
                preexisting: frozenset = frozenset(), skipped: list | None = None) -> bool:
-    """Save one DXF drawing as a vector PDF (one page per sheet). Same dedup
+    """Save one DWG/DXF drawing as a vector PDF (one page per sheet). Same dedup
     and naming rules as _store_image: dedup on the ORIGINAL bytes (the drawn
     PDF is not byte-stable), A101.dxf → A101.pdf, a collision with a
     preexisting name links the entry as a revision."""
@@ -2405,6 +2593,7 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
     dwg_recorded = False
     try:
         dwg_report = None
+        src_dxf = data
         if ext == ".dwg":
             from reading.settings import SETTINGS
             from reading.cad import dwg_to_dxf
@@ -2417,19 +2606,25 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
             dxf_bytes, dwg_report = dwg_to_dxf(data)
             dwg_report["ms"] = round((time.monotonic() - dwg_started) * 1000)
             _record_dwg_attempt(dwg_report)
-            dwg_recorded=True
+            dwg_recorded = True
+            src_dxf = dxf_bytes
             pdf_bytes, report = _cad_to_pdf(dxf_bytes)
             if mode == "shadow":
                 raise ValueError("DWG shadow conversion succeeded; export it from AutoCAD as DXF or PDF until enabled")
         else:
             pdf_bytes, report = _cad_to_pdf(data)
+        if report.get("split_mode") == "model_single":
+            v_frames = _vision_detect_dwg_frames(pdf_bytes, report)
+            if v_frames:
+                pdf_bytes, report = _cad_to_pdf(src_dxf, explicit_frames=v_frames)
     except ValueError as e:
         if dwg_started is not None and not dwg_recorded:
-            _record_dwg_attempt({"ms":round((time.monotonic()-dwg_started)*1000),"failed":True})
+            _record_dwg_attempt({"ms": round((time.monotonic() - dwg_started) * 1000), "failed": True})
         log.warning("upload: could not draw CAD file %r — %s", safe, e)
         if skipped is not None:
             skipped.append({"name": safe, "reason": str(e)})
         return False
+    cad_meta = report.pop("_cad_meta", None)
     stem = safe[: -len(ext)]
     orig = f"{stem}.pdf"
     name = orig
@@ -2439,6 +2634,12 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
             i += 1
         name = f"{stem}-{i}.pdf"
     _write_source(source_dir / name, pdf_bytes)
+    if isinstance(cad_meta, dict):
+        try:
+            meta_bytes = json.dumps(cad_meta, ensure_ascii=False).encode("utf-8")
+            _write_source(source_dir / f"{Path(name).stem}.cad_meta.json", meta_bytes)
+        except Exception:  # noqa: BLE001
+            log.debug("upload: skipped writing .cad_meta.json for %r", name, exc_info=True)
     sheets = report.get("sheets") or []
     entry = {
         "name": name, "bytes": len(pdf_bytes),
@@ -2449,6 +2650,9 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
         # what the drawing held, for the audit trail: its layouts (one page
         # each, in tab order) and how much text came through as live text
         "cad": {"layouts": [str(sh.get("layout", "")) for sh in sheets],
+                "sheet_nos": [str(sh.get("sheet_no", "")) for sh in sheets],
+                "sheet_titles": [str(sh.get("sheet_title", "")) for sh in sheets],
+                "split_mode": report.get("split_mode") or "paper_space",
                 "text_lines": sum(int(sh.get("text_lines") or 0) for sh in sheets),
                 "pictures_not_drawn": sum(int(sh.get("pictures") or 0) for sh in sheets)},
     }
@@ -3110,6 +3314,7 @@ async def upload_chunk(
     total: int = Form(...),
     chunk: UploadFile = File(...),
     document_type: Literal['drawing','specification','reference','unknown'] | None = Form(None),
+    async_cad: str | None = Form(None),
     _: None = Depends(require_auth),
 ) -> dict:
     """Receive one slice of a file. The browser splits oversized plansets into
@@ -3118,7 +3323,10 @@ async def upload_chunk(
     are streamed to disk (low memory). Returns the same shape as /upload when done."""
     _refuse_sample_upload(project_id)
     data = await upload_limits.read(chunk)
-    return await run_in_threadpool(_receive_upload_chunk, project_id, upload_id, name, index, total, data, document_type)
+    is_async_cad = str(async_cad or "").strip().lower() in ("1", "true", "yes")
+    return await run_in_threadpool(
+        _receive_upload_chunk, project_id, upload_id, name, index, total, data, document_type, is_async_cad
+    )
 
 
 # A chunk upload may not claim more parts than this (the browser sends 4 MB parts, so a
@@ -3126,7 +3334,16 @@ async def upload_chunk(
 _MAX_CHUNKS = 10_000
 
 
-def _receive_upload_chunk(project_id: str, upload_id: str, name: str, index: int, total: int, data: bytes, document_type=None) -> dict:
+def _receive_upload_chunk(
+    project_id: str,
+    upload_id: str,
+    name: str,
+    index: int,
+    total: int,
+    data: bytes,
+    document_type=None,
+    async_cad: bool = False,
+) -> dict:
     # Hold the project lock in one worker thread, never across an async yield.
     # This also serializes source-file updates from simultaneous chunk uploads.
     with project_write_lock(project_id):
@@ -3134,11 +3351,11 @@ def _receive_upload_chunk(project_id: str, upload_id: str, name: str, index: int
     if "_final" in result:
         # The last part landed: draw and stage without the project lock (a drawing can take
         # minutes, and in collaboration mode the lock is a held database row), then commit.
-        result = _finish_chunk_upload(project_id, name, total, document_type, **result["_final"])
+        result = _finish_chunk_upload(project_id, name, total, document_type, async_cad=async_cad, **result["_final"])
     # The background reader must see the committed source list on other connections.
-    if result.get("done"):
+    if result.get("done") and not result.get("async_job"):
         plan_index.schedule(project_id)
-        _queue_upload_specs(project_id,result['source_files'])
+        _queue_upload_specs(project_id, result['source_files'])
     return result
 
 
@@ -3187,7 +3404,8 @@ def _receive_upload_chunk_locked(project_id: str, upload_id: str, name: str, ind
 
 
 def _finish_chunk_upload(project_id: str, name: str, total: int, document_type, *, cdir: Path,
-                         receipt_path: Path, identity: dict, hashes: dict, known: set) -> dict:
+                         receipt_path: Path, identity: dict, hashes: dict, known: set,
+                         async_cad: bool = False) -> dict:
     """The final chunk → reassemble on disk, stage like /upload (no lock), commit under the
     lock. A retry of the same final chunk that finished first wins: its receipt is returned.
     Landed parts are kept on failure so the same final request can recover."""
@@ -3208,6 +3426,55 @@ def _finish_chunk_upload(project_id: str, name: str, total: int, document_type, 
                         raise HTTPException(status_code=400, detail=f"missing chunk {i + 1} of {total} — re-drop the file")
                     with open(part, "rb") as pf:
                         shutil.copyfileobj(pf, out)
+
+            if async_cad and Path(name).suffix.lower() in _CAD_EXTS:
+                safe = _plain_upload_name(name) or Path(name).name
+                ext = Path(safe).suffix.lower()
+                orig_sha = _file_sha256(assembled)
+                fast_skip: str | None = None
+                if orig_sha in known:
+                    fast_skip = "it is already in this project, so nothing was added"
+                elif ext == ".dwg":
+                    from reading.settings import SETTINGS as _reading
+                    if _reading.modes["dwg"] == "off":
+                        fast_skip = "a DWG can't be read here — export it from AutoCAD as DXF (SAVEAS → DXF) or PDF and upload that"
+                    elif _CAD_MAX_BYTES > 0 and assembled.stat().st_size > _CAD_MAX_BYTES:
+                        fast_skip = "the drawing is too large to convert"
+                elif _CAD_MAX_BYTES > 0 and assembled.stat().st_size > _CAD_MAX_BYTES:
+                    fast_skip = (
+                        f"the drawing is too large ({assembled.stat().st_size // (1024 * 1024)} MB; the limit is "
+                        f"{_CAD_MAX_BYTES // (1024 * 1024)} MB) — export it as PDF or purge unused blocks"
+                    )
+                with project_write_lock(project_id):
+                    receipt = shared_workspace.read_json(receipt_path)
+                    if receipt:
+                        return receipt["result"]
+                    current_sources = (store.get_project(project_id) or {}).get("source_files", [])
+                    if fast_skip is not None:
+                        result = {
+                            "project_id": project_id,
+                            "source_files": current_sources,
+                            "added": 0,
+                            "done": True,
+                            "skipped": [{"name": safe, "reason": fast_skip}],
+                        }
+                    else:
+                        import cad_jobs
+                        job = cad_jobs.start_job(project_id, name, assembled, document_type, orig_sha=orig_sha)
+                        result = {
+                            "project_id": project_id,
+                            "source_files": current_sources,
+                            "added": 0,
+                            "done": True,
+                            "async_job": True,
+                            "job": job,
+                        }
+                    shared_workspace.write_json(receipt_path, {"created": time.time(), "identity": identity,
+                                                              "hashes": hashes, "result": result})
+                    if shared_workspace.enabled(): shared_workspace.delete_tree(cdir)
+                shutil.rmtree(cdir, ignore_errors=True)
+                return result
+
             staged: list[dict] = []
             _stage_upload(stage_dir, source_dir, name, assembled, known, skipped, touched, staged)
             document_type = _sort_staged(staged, document_type, skipped)
@@ -3878,8 +4145,9 @@ def get_company_settings(_: None = Depends(require_auth)) -> dict:
 def set_company_settings(body: dict, request: Request) -> dict:
     """Patch company settings (unknown keys ignored, bad numbers skipped). Company
     settings feed every seat's bids, so only a company admin may change them."""
-    current_user(request)   # 401 before 403 for a signed-out caller
-    if not is_real_manager(request):
+    from deps import is_assistant_manager
+    u = current_user(request)   # 401 before 403 for a signed-out caller
+    if not (is_real_manager(request) or is_assistant_manager(u)):
         raise HTTPException(status_code=403, detail="company admins only")
     import settings as settings_mod
     problems = settings_mod.field_errors(body or {})
@@ -5047,8 +5315,13 @@ def _stamp_scale_origins(body: dict, prior: dict, user: dict) -> None:
         if not isinstance(s, dict) or not s.get("sheet_id"):
             continue
         p = prior_by.get(s["sheet_id"])
+        if p and "units_per_px" not in s and p.get("units_per_px") \
+                and isinstance(p.get("scale_origin"), dict) and p["scale_origin"].get("via") in ("auto_printed", "auto_vision", "auto_cad", "auto_cad_vision"):
+            # preserve server auto-set scales if the canvas sends an autosave before adopting the reload
+            s["units_per_px"] = p["units_per_px"]
+            s["scale_origin"] = p["scale_origin"]
         if p and "calibration_regions" not in s and p.get("calibration_regions") \
-                and isinstance(p.get("scale_origin"), dict) and p["scale_origin"].get("via") == "auto_printed":
+                and isinstance(p.get("scale_origin"), dict) and p["scale_origin"].get("via") in ("auto_printed", "auto_vision", "auto_cad", "auto_cad_vision"):
             # the views "Confirm all printed scales" just boxed: a canvas that saves before it has loaded them sends no
             # regions at all (removing them sends an empty list), so they stay with the sheet's scale
             s["calibration_regions"] = p["calibration_regions"]
@@ -5847,7 +6120,7 @@ def _reading_operation(mode: str, context: dict, options: dict) -> dict:
         return result
     except Exception as error:   # noqa: BLE001 - a failed read is reported as failed coverage, never a crash
         if not isinstance(error, (ValueError, OSError)) and type(error).__name__ not in {
-                "NotIndexed", "PaidServiceError", "PaidFeatureLocked"}:
+                "NotIndexed", "AiFeatureError", "AiSignInRequired"}:
             raise
         return {"error":"The reading operation could not complete.", "coverage":{
             **context["coverage"],"complete":False,
@@ -5887,8 +6160,8 @@ def reading_query_table(project_id: str, title: str = Query("", max_length=200),
                     words = sheet_image.legend_entry(store.PROJECTS_DIR / project_id / 'source', match.get('sheet') or '', row_key)
                 except (OSError, ValueError, IndexError):
                     words = ''
-                except Exception as error:   # noqa: BLE001 - no indexed read of this sheet (free path, locked): the row stands
-                    if type(error).__name__ not in {"PaidFeatureLocked", "NotIndexed", "PaidServiceError"}:
+                except Exception as error:   # noqa: BLE001 - no indexed read of this sheet: the row stands
+                    if type(error).__name__ not in {"AiSignInRequired", "NotIndexed", "AiFeatureError"}:
                         raise
                     words = ''
                 if words:
@@ -6045,9 +6318,9 @@ def post_door_suite_answer(project_id: str, body: DoorAnswerBody, _: None = Depe
     return {"ok": True}
 
 
-# ── Windows and Walls (the Door Suite's other halves): the company's Kentucky AI plan models, counted and linked ──
+# ── Windows and Walls (the Door Suite's other halves): Claude/Gemini vision plan models, counted and linked ──
 import plan_models as _plan_model_registry  # noqa: E402
-PLAN_MODEL_KINDS = tuple(_plan_model_registry.MODELS)   # every offered model (plan_models.MODELS); floors not yet offered
+PLAN_MODEL_KINDS = tuple(_plan_model_registry.MODELS)
 SUITE_ANSWER_KINDS = PLAN_MODEL_KINDS + ("doors",)
 
 
@@ -6062,13 +6335,13 @@ def get_plan_model_suite(project_id: str, kind: str,
                          _: None = Depends(require_auth)) -> dict:
     """The Windows / Walls panel: what the window or wall model found on the sheets it read (kept beside the project),
     counted, linked to the window schedule or the wall types where the Plan Indexer has the set, each with its score.
-    No model call, no PDF opened. ``model`` says whether the model can run (the company's Kentucky AI models)."""
+    No model call, no PDF opened. ``model`` says whether the model can run."""
     import plan_models
     from project_record import model_suites
     _plan_model_project(project_id, kind)
     suite = model_suites.build(store.PROJECTS_DIR / project_id, kind)
     st = plan_models.status(kind)
-    if st.get("available"):   # the panel is open: a run may follow, so its service starts booting now (a cold start is 2-4 min)
+    if st.get("available"):
         plan_models.warm(st.get("model") or plan_models.slug(kind))
     return {**suite, "model": st}
 
@@ -6077,8 +6350,7 @@ def get_plan_model_suite(project_id: str, kind: str,
 async def post_plan_model_run(project_id: str, kind: str,
                               sheet: str = Query(..., min_length=1, max_length=300),
                               _: None = Depends(require_auth)) -> dict:
-    """Run the window or wall model on one sheet (POST /api/ka/v1/models/<slug>/predict through the sign-in token; the
-    platform meters it per sheet). The read is kept, so the panel reads it again for free. Writes no takeoff."""
+    """Run the window or wall vision model on one sheet. The read is kept, so the panel reads it again without re-running."""
     import plan_models
     _plan_model_project(project_id, kind)
     try:
@@ -6444,14 +6716,19 @@ def reading_compare_takeoffs(project_id: str, before: str, after: str, include_p
 
 
 @app.post("/api/projects/{project_id}/plan-index/rebuild")
-def rebuild_plan_index(project_id: str, _: None = Depends(require_auth)) -> dict:
+def rebuild_plan_index(project_id: str, force: bool = False, _: None = Depends(require_auth)) -> dict:
     """Read the set again (an index is a pure function of the plans, so this
-    only re-reads what changed — or everything, after a reader upgrade)."""
+    only re-reads what changed — or everything when ``force=true``)."""
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
+    import local_plan_indexer
     import plan_indexer_client
-    plan_indexer_client.clear_stopped(store.PROJECTS_DIR / project_id)   # "Index again" after Stop indexing
-    plan_indexer_client.clear_wait(store.PROJECTS_DIR / project_id)   # a person asked: a refused set is asked again now
+    project_dir = store.PROJECTS_DIR / project_id
+    plan_indexer_client.clear_stopped(project_dir)   # "Index again" after Stop indexing
+    plan_indexer_client.clear_wait(project_dir)   # a person asked: a refused set is asked again now
+    if force:
+        plan_indexer_client.forget_set(project_dir)
+        local_plan_indexer.clear_vision_cache(project_dir)
     if not plan_index.schedule(project_id):
         raise HTTPException(status_code=503, detail="this host can't index plans (needs Node and the frontend "
                                                     "packages) — search still walks the set page by page")
@@ -6460,21 +6737,18 @@ def rebuild_plan_index(project_id: str, _: None = Depends(require_auth)) -> dict
 
 @app.post("/api/projects/{project_id}/plan-index/stop")
 def stop_plan_index(project_id: str, _: None = Depends(require_auth)) -> dict:
-    """Stop indexing: cancel the set's queued or running Plan Indexer job (billed per page, so a wrong upload can be
-    stopped). The set shows "Indexing stopped — not charged" with Index again (POST .../plan-index/rebuild) and is never
-    sent again on its own. 409 from the platform (not_cancellable: the job already finished) answers the summary, whose
-    pass then fetches the result; 403 cancel_not_allowed answers 403 with who can stop it."""
+    """Stop indexing: cancel the project's running local Plan Indexer job."""
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
-    import kentucky_ai
+    import ai_features
     import plan_indexer_client
     project_dir = store.PROJECTS_DIR / project_id
     record = store.get_project(project_id) or {}
     try:
         out = plan_indexer_client.cancel(project_dir, plan_index.plan_files(project_dir, record))
-    except kentucky_ai.PaidFeatureLocked:
-        raise                                    # the app's 402 paid_feature_locked handler answers it
-    except kentucky_ai.PaidServiceError as error:
+    except ai_features.AiSignInRequired:
+        raise
+    except ai_features.AiFeatureError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     if out["state"] == "not_allowed":
         raise HTTPException(status_code=403, detail={"code": "cancel_not_allowed", "message": out["message"]})
@@ -6605,7 +6879,7 @@ def _door_takeoff_for_panel(project_id: str, sheet_key) -> dict | None:
         if not (plan_index.graph(store.PROJECTS_DIR / project_id) or {}).get("tables"):
             return None
         res = doors_windows_analysis(project_id)
-    except Exception:   # noqa: BLE001 - PaidFeatureLocked or a failed read: the free panel stands
+    except Exception:   # noqa: BLE001 - AiSignInRequired or a failed read: the free panel stands
         return None
     doors = res.get("doors") or {}
     on = lambda k: _parse_key(k or "") == sheet_key   # noqa: E731
@@ -6700,10 +6974,7 @@ def put_ocr_text(project_id: str, body: OcrTextBody, request: Request, sheet: st
 @app.post("/api/projects/{project_id}/canvas/more-doors")
 async def post_more_doors(project_id: str, sheet: str = Query(..., min_length=1, max_length=300),
                           _: None = Depends(require_auth)) -> dict:
-    """Find more doors on one sheet: Kentucky AI's door model (door_detect.py: the door detector v2 through the platform,
-    billed per sheet, owner 2026-12-01) reads the sheet and answers the doors the door read does not have: the Plan
-    Indexer's when the sheet has one, else the open-source door reader's drawn doors. Writes nothing: each find is a
-    suggestion the person checks on the plan. The agent's find_doors (POST canvas/find-doors) places them as pencil counts."""
+    """Find more doors on one sheet using the Claude/Gemini vision door detector (door_detect.py)."""
     import door_detect
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
@@ -9531,7 +9802,7 @@ def _fills_wall_runs(project_id: str, shape: dict, upp: float):
     except Exception as error:   # noqa: BLE001
         # the fills read the sheet's words through the Plan Indexer; without it the free stroke hug answers instead of a
         # 402 (review 2026-12-03: derive_base refused unless called with openings and fills:false)
-        if type(error).__name__ != "PaidFeatureLocked":
+        if type(error).__name__ != "AiSignInRequired":
             raise
         return None
     if fs.meta.get("wall_fills", 0) < 4:
@@ -10073,18 +10344,19 @@ async def agent_derive_base(project_id: str, request: Request) -> dict:
                 if len(keep) != len(ann.get("conditions") or []):
                     ann["conditions"] = keep
                     _write_annotations(project_id, ann)
-        if isinstance(exc, kentucky_ai.PaidFeatureLocked):
-            raise kentucky_ai.PaidFeatureLocked(
-                exc.feature, "Reading each room's door openings off the plan is the Plan Indexer. Without it, state the door "
+        if isinstance(exc, ai_features.AiSignInRequired):
+            raise ai_features.AiSignInRequired(
+                "Reading each room's door openings off the plan is the Plan Indexer. Without it, state the door "
                 "widths yourself: pass openings [{shape_id, lf}] with fills: false (or boundary_only: true for the full "
-                "perimeter). Where the walls already show a gap at a door, that width is not deducted twice.", signed_in=exc.signed_in) from exc
+                "perimeter). Where the walls already show a gap at a door, that width is not deducted twice.",
+                feature=exc.feature) from exc
         raise
 
 
 async def _agent_derive_base(project_id: str, request: Request, made: list | None = None) -> dict:
     """Derive wall base from committed rooms (#184) — the most mechanical
     Division 9 derivation: base LF = room perimeter − stated door openings.
-    Ported from OpenTakeoff's ``derive_base`` (Kentucky-ai/opentakeoff#148),
+    Ported from upstream OpenTakeoff's ``derive_base`` (#148),
     landed through the pencil contract instead of a headless commit.
 
     For every ACCEPTED floor_area shape of the source condition, one linear
@@ -11499,13 +11771,13 @@ def _run_symbol_sweep_inner(project_id: str, body: SymbolSweepBody) -> tuple[dic
     precise = body.engine != "v1"
     # A manual tool is never locked (owner rule; electrical trade check 2026-11-21: signed out, this answered 402): the
     # label masking reads the sheet's text through the Plan Indexer, so without it the sweep counts unmasked and says so.
-    import kentucky_ai
+    import ai_features
     unmasked = []
 
     def free_text(read, key):
         try:
             return read()
-        except (kentucky_ai.PaidFeatureLocked, kentucky_ai.PaidServiceError):
+        except ai_features.AiFeatureError:
             unmasked.append(key)
             return None
     if precise or reading_settings.modes["symbol_legend"] == "on":
@@ -11625,11 +11897,10 @@ def _indexed_room_graph(project_id: str, sheet_keys: list[str] | None = None) ->
     N E S W) keeps every column — so the agent's schedule answers match the takeoff's (live 2026-10-18, AE-102: the
     text re-read put "RB1" in every room number and left every floor blank while the index had all 27 rows right).
     sheet_keys limits the plan room tags to those sheets; every schedule stays (a schedule sheet answers for all)."""
-    import kentucky_ai
+    import ai_features
     try:
         graph = plan_index.graph(store.PROJECTS_DIR / project_id) or {}
-    except kentucky_ai.PaidFeatureLocked:
-        # expected without the Plan Indexer: the tools read the sheet text (no traceback; platform e2e 2026-11-24, O9)
+    except ai_features.AiSignInRequired:
         log.info("plan index locked for room schedule tools on %s: reading the sheet text", project_id)
         return None
     except Exception:   # noqa: BLE001 - an unreadable index falls back to the sheet text
@@ -12097,7 +12368,7 @@ async def _count_takeoff_sheet(project_id: str, body: CountTakeoffBody, request:
     try:
         pdir = store.PROJECTS_DIR / project_id      # the indexed schedules, else those on the sheets' own text layer
         index = await run_in_threadpool(lambda: floor_model_check.sheet_index(pdir, sheet, graph=_plan_graph(pdir)))
-    except kentucky_ai.PaidFeatureLocked:
+    except ai_features.AiSignInRequired:
         index = None      # no Plan Indexer: count from the sheet's own text; the unindexed-schedule rule below still applies
     tables = (index or ([], [], {}))[1]
     from shapely.geometry import Point
@@ -14736,8 +15007,7 @@ class FindDoorsBody(BaseModel):
 
 @app.post("/api/projects/{project_id}/canvas/find-doors")
 async def agent_find_doors(project_id: str, body: FindDoorsBody, request: Request) -> dict:
-    """Kentucky AI's door detector on ONE sheet (door_detect.py: v2 through the platform, billed per sheet; no Plan Indexer
-    needed). Every door it finds lands as a pencil
+    """Run the Claude/Gemini vision door detector on ONE sheet (door_detect.py). Every door it finds lands as a pencil
     count suggestion under DR-CHECK labelled "check" for the person to accept; a door already on the canvas from an
     earlier run is not placed twice. Needs the sheet's scale (it reads doors at a known size)."""
     from agent_runtime import receipts
@@ -20145,9 +20415,12 @@ def void_sheet(project_id: str, body: SheetVoidBody, request: Request) -> dict:
     One step each way; un-voiding restores every count exactly. A sheet an addendum voided is un-voided by removing
     that addendum's decision (unlink its page), not here."""
     import voided
+    from deps import is_assistant_turn, is_read_only
     u = current_user(request)
-    if u.get("role") == "agent":
+    if u.get("role") == "agent" and not is_assistant_turn(u):
         raise HTTPException(403, "voiding a sheet is the estimator's call")
+    if is_read_only(u) or not can_access(project_id, u, "edit"):
+        raise HTTPException(403, "project editing permission required")
     _require_canvas_project(project_id)
     actor = u.get("name") or u.get("role") or ""
     cur_rec = store.get_project(project_id)
@@ -20219,7 +20492,7 @@ _MAX_SCALE_LABEL_LEN = 40
 
 def _scale_read_prompt(labels: list[str]) -> str:
     return ("This image is the title block region of a construction drawing. Find the stated "
-            "drawing scale (usually after the word SCALE). Reply with exactly one of the following "
+            "drawing scale (usually after the word SCALE or SKALA). Reply with exactly one of the following "
             "labels, character for character, or the single word UNKNOWN if no scale is stated. "
             f"Labels: {' | '.join(labels)}. Reply with the label only — no other words.")
 
@@ -20274,8 +20547,9 @@ async def read_scale(project_id: str, request: Request,
         raise HTTPException(status_code=400, detail="labels required")
 
     import ai_log
-    client = claude.get_client()
-    scale_model = claude.extract_model()
+    from agent_runtime import provider_settings
+    scale_model = provider_settings.model_for("scale_read")
+    client = claude.client_for(model=scale_model, job="scale_read")
     with ai_log.timed_call(model=scale_model, kind="scale_read", project_id=project_id) as _b:
         _b["resp"] = client.messages.create(
             model=scale_model, max_tokens=100,
@@ -20438,7 +20712,7 @@ def _ai_scale_offer(project_id: str, sheet_id: str) -> dict | None:
     rec = store.get_project(project_id) or {}
     if not claude.is_configured() or not _ai_settings(rec).get("scale_read"):
         return None
-    labels = list(scale_labels.SCALES)
+    labels = list(scale_labels.NOTE_SCALES)
     try:
         crops = [(0.76, 0.55, 1.0, 1.0), (0.0, 0.74, 0.4, 1.0), (0.3, 0.74, 0.7, 1.0), (0.6, 0.74, 1.0, 1.0)]
         images = [sheet_image.render_sheet_image(store.PROJECTS_DIR / project_id / "source", sheet_id, crop=c, px=1400)[0]
@@ -20446,14 +20720,16 @@ def _ai_scale_offer(project_id: str, sheet_id: str) -> dict | None:
     except (FileNotFoundError, IndexError, ValueError, OSError):
         return None
     import ai_log
+    from agent_runtime import provider_settings
     try:
-        client = claude.get_client()
-        model = claude.extract_model()
+        model = provider_settings.model_for("scale_read")
+        client = claude.client_for(model=model, job="scale_read")
         content = [{"type": "image", "source": {"type": "base64", "media_type": "image/png",
                                                  "data": base64.b64encode(b).decode()}} for b in images]
         content.append({"type": "text", "text": (
             "These images are crops of ONE construction drawing sheet: its title block and the bottom band where view titles "
-            "sit. Find the drawing scale of the main floor or finish PLAN view (never a detail's or an enlarged plan's). "
+            "sit. Find the drawing scale of the main floor or finish PLAN view (never a detail's or an enlarged plan's), "
+            "including metric ratios (e.g. 1:100, 1:50) or imperial scales. "
             "Reply with exactly one of these labels, character for character, or the single word UNKNOWN. "
             f"Labels: {' | '.join(labels)}. Reply with the label only.")})
         with ai_log.timed_call(model=model, kind="scale_read", project_id=project_id) as _b:
@@ -20465,9 +20741,10 @@ def _ai_scale_offer(project_id: str, sheet_id: str) -> dict | None:
     except Exception:  # noqa: BLE001 - a suggestion; never fail the caller on it
         log.warning("AI scale read failed for %s %s", project_id, sheet_id, exc_info=True)
         return None
-    if label not in scale_labels.SCALES:
+    canon = scale_labels.canonical_scale(label)
+    if not canon:
         return None
-    return {"label": label, "sheet_id": sheet_id, "ai": True, "source": "ai", "printed": True,
+    return {"label": canon, "sheet_id": sheet_id, "ai": True, "source": "ai", "printed": True,
             "why": "read by AI from the sheet image (the scale is not in the sheet's text): check one dimension before you rely on it"}
 
 
@@ -21305,7 +21582,7 @@ def _commit_alternates(model, shape_members: list, base_vals_by_si: dict, accumu
                         pass
                 if vals.get("labor_class"):
                     si.labor_class = vals["labor_class"]
-                    if vals["labor_class"] in WALL_LABOR_CLASSES:
+                    if vals["labor_class"] in _wall_labor_classes():
                         si.surface = "wall"
                 if vals.get("substrate"):
                     si.measure.substrate = vals["substrate"]
@@ -22204,7 +22481,7 @@ def _commit_annotations(project_id: str, request: Request | None, fingerprints: 
         # estimate showed a measured condition as "draw a region to see qty". The
         # Surface tool (run × height) still lands here too; this makes the region
         # tool land in the same place.
-        if not t["trade"] and role in ("floor_area", "deduct") and (cond.get("labor_class") or "") in WALL_LABOR_CLASSES:
+        if not t["trade"] and role in ("floor_area", "deduct") and (cond.get("labor_class") or "") in _wall_labor_classes():
             role = "surface_area" if role == "floor_area" else "surface_deduct"
         # role-aware: area shapes → SF, linear → LF (base/transitions) plus border
         # SF when the condition carries a thickness, surface_area → wall SF (traced
@@ -22532,7 +22809,7 @@ def _commit_annotations(project_id: str, request: Request | None, fingerprints: 
         # the surface-aware tile mechanism and the subgroup label agree.
         if vals.get("labor_class"):
             si.labor_class = vals["labor_class"]
-            if vals["labor_class"] in WALL_LABOR_CLASSES:
+            if vals["labor_class"] in _wall_labor_classes():
                 si.surface = "wall"
         # Carry the estimator's manual build-up onto the scope item — run_takeoff
         # explodes the estimate from it (their waste) instead of the recipe. An empty
@@ -23077,16 +23354,7 @@ async def reset_demo(request: Request, _: None = Depends(require_auth)) -> dict:
         log.warning("demo reset: commit failed for %s", pid, exc_info=True)
 
     def seed_chat():
-        # the Assistant panel opens on a recorded, cited conversation about the sample (modules/demo_tour.py), with the
-        # first plan set's offer when the platform makes one
-        try:
-            import ka_account
-            got = (ka_account.billing_known() or {}).get("first_set_free") or {}   # what is known: never asks, never caches
-            free = (f"{int(got['pages'])} pages" if got.get("pages") else
-                    f"${float(got['usd']):,.2f}".removesuffix(".00") if got.get("usd") else "")
-        except Exception:  # noqa: BLE001 - signed out or offline: no offer named
-            free = ""
-        demo_tour.seed_sample_chat(_assistant_user_key(current_user(request)), _read_annotations(pid), free)
+        demo_tour.seed_sample_chat(_assistant_user_key(current_user(request)), _read_annotations(pid), "")
     try:
         await run_in_threadpool(seed_chat)
     except Exception:
@@ -25468,11 +25736,11 @@ def inbox_mark(message_id: str, payload: InboxMark, _: None = Depends(require_au
 @app.post("/api/inbox/{message_id}/triage")
 def inbox_retriage(message_id: str, _: None = Depends(require_auth)) -> dict:
     """Have the assistant read it (again, if a first read failed), then route it as new mail is (auto-import)."""
+    import ai_features
     import inbox
-    import kentucky_ai
     if inbox.get_message(message_id) is None:
         raise HTTPException(status_code=404, detail="no such message")
-    kentucky_ai.require("mail_ingestion")      # reading mail is the paid add-on: say so (402), not "could not read"
+    ai_features.require("mail_ingestion")
     return {"triage": inbox.read_and_route(message_id)}
 
 
@@ -26259,6 +26527,7 @@ class ChatBody(BaseModel):
     # the sheet picker's selection for an AI takeoff run (canvas sheet keys); None = no pick.
     # The turn's token may land takeoff only on these (metering.check_write).
     sheets: list[str] | None = Field(default=None, max_length=200)
+    model: str | None = Field(default=None, max_length=200)
     approval_id: str | None = Field(default=None, max_length=80)  # reference, never approval authority
     confirmed_spec_instruction_id: str | None = Field(default=None,pattern=r'^spec-instruction-[a-f0-9]{64}$')
 
@@ -26320,7 +26589,7 @@ def _assistant_gate(body: ChatBody, request: Request) -> tuple[dict, list[dict]]
     """Who may spend a turn, on which project, with which attachments. Shared by
     the blocking and the streaming routes so the two can never drift apart.
 
-    - no Kentucky AI models → 503 ``no_key`` (the panel shows "Add Kentucky AI models");
+    - no AI sign-in configured → 503 ``no_key`` (or ``ai_unavailable``);
     - a read-only seat (owner) → 403: every turn spends the company's key;
     - a project the person cannot see on their board → 403 (404 if it doesn't exist),
       the same rule the board and the project-settings routes apply;
@@ -26427,23 +26696,21 @@ class AgentSettingsBody(BaseModel):
 
 @app.get("/api/agent/settings")
 def agent_settings_read(request: Request) -> dict:
-    """The company's agent settings (agent_core/settings.py) and whether this person may change them."""
-    current_user(request)
-    import kentucky_ai
+    """The agent settings (agent_core/settings.py) and whether this person may change them."""
+    u = current_user(request)
     from agent_core import settings
-    return {**settings.read(), "can_change": kentucky_ai.can_add_paid()}
+    can_change = local_mode.enabled() or u.get("role") in ("precon_manager", "owner")
+    return {**settings.read(), "can_change": can_change}
 
 
 @app.put("/api/agent/settings")
 def agent_settings_write(body: AgentSettingsBody, request: Request) -> dict:
-    """Set how much one AI-model call may cost before the agent asks (default $0: always ask). Only a person who may
-    add paid features on the Kentucky AI account (the owner) may change it."""
-    current_user(request)
-    import kentucky_ai
+    """Set how much one AI-model call may cost before the agent asks. Only an admin/owner may change it."""
+    u = current_user(request)
     from agent_core import settings
-    if not kentucky_ai.can_add_paid():
+    if not (local_mode.enabled() or u.get("role") in ("precon_manager", "owner")):
         raise HTTPException(status_code=403, detail={"code": "forbidden", "message": (
-            "Only your Kentucky AI account owner can change how much the agent may spend without asking.")})
+            "Only an account owner or admin can change how much the agent may spend without asking.")})
     return {**settings.write(body.auto_approve_usd_per_call), "can_change": True}
 
 
@@ -26489,6 +26756,7 @@ def assistant_chat(body: ChatBody, request: Request) -> dict:
                              user=u.get("name", ""), attachments=atts, where=body.where,
                              base_url=agent_tools.self_base_url(request),
                              **({"sheets": list(body.sheets)} if body.sheets else {}),
+                             **({"model": body.model.strip()} if (body.model or "").strip() else {}),
                              **({"approved_request": approved_request} if approved_request else {}),
                              **({'confirmed_spec_instruction':spec_instruction} if spec_instruction else {}),
                              **({"user_id": u.get("user_id")} if u.get("user_id") else {})),
@@ -26623,6 +26891,7 @@ def _assistant_stream(body: ChatBody, request: Request):
                                      **({"approved_request": approved_request} if approved_request else {}),
                                      **({'confirmed_spec_instruction':spec_instruction} if spec_instruction else {}),
                                      **({"sheets": list(body.sheets)} if body.sheets else {}),
+                                     **({"model": body.model.strip()} if (body.model or "").strip() else {}),
                                      on_event=on_event, where=body.where, should_stop=stop.is_set,
                                      **({"user_id": u.get("user_id")} if u.get("user_id") else {}))
             if not out.get("scale_offers") and not out.get("stopped"):
@@ -26651,6 +26920,11 @@ def _assistant_stream(body: ChatBody, request: Request):
                 # an unclassified failure is a bug: keep its traceback (held-out set 3, 2026-10-26: an AttributeError
                 # ended a turn mid-tool and left nothing to find it by)
                 logging.getLogger("spline").error("assistant turn %s failed", turn_id, exc_info=True)
+            else:
+                logging.getLogger("spline").warning(
+                    "assistant turn %s classified error %s (provider_code=%s status=%s): %.240s",
+                    turn_id, code, getattr(e, "code", ""), getattr(e, "status_code", ""), str(e),
+                )
             turn.update(error=message, error_code=code)
             try:
                 on_event("error", {"code": code, "message": message})
@@ -26775,41 +27049,6 @@ def takeoff_sheets_preview(project_id: str, body: SheetPreviewBody, request: Req
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
     return {"metered": False}
-
-
-# ── Kentucky AI account: OAuth sign-in for the paid features (kentucky_ai.py) ──
-
-@app.get("/api/ka/account")
-def kentucky_account(request: Request) -> dict:
-    """Which paid features the company has (the locked states read it); the account itself is /api/account."""
-    current_user(request)
-    return kentucky_ai.view()
-
-
-@app.get("/api/ka/added-models")
-def kentucky_added_models(request: Request) -> dict:
-    """Which drawing models the company has ADDED in the Marketplace (its My models): {added: {doors, walls, windows}}.
-    Run models, the model suites and AI takeoff offer only these; a model not added is not offered at all (owner
-    2026-12-05). Signed out or unreachable: nothing added. Never raises."""
-    current_user(request)
-    import door_detect
-    import plan_models
-    added = {}
-    for kind, read in (("doors", door_detect.status), ("walls", lambda: plan_models.status("walls")),
-                       ("windows", lambda: plan_models.status("windows"))):
-        try:
-            added[kind] = bool((read() or {}).get("available"))
-        except Exception:  # noqa: BLE001 - unreadable reads as not added
-            added[kind] = False
-    return {"added": added, "marketplace_url": "/marketplace"}
-
-
-@app.get("/api/kentucky/extensions")
-def kentucky_extensions(request: Request) -> dict:
-    """Which Kentucky AI extensions are on for this company (the Plan Indexer turns Schedules on)."""
-    import kentucky_link
-    current_user(request)
-    return kentucky_link.view()
 
 
 # ── GC-facing shareable scope-gap report (read-only, unauthenticated link) ────
@@ -27025,8 +27264,19 @@ def get_feedback_attachment(item_id: str, file_name: str, request: Request,
 
 # ── Static SPA serving ───────────────────────────────────────────────────────
 
+_IMMUTABLE_ASSET_CACHE = "public, max-age=31536000, immutable"
+
+
+class _ImmutableAssets(StaticFiles):
+    async def get_response(self, path: str, scope):
+        resp = await super().get_response(path, scope)
+        if resp.status_code in (200, 304) and not (resp.headers.get("content-type") or "").startswith("text/html"):
+            resp.headers["Cache-Control"] = _IMMUTABLE_ASSET_CACHE
+        return resp
+
+
 if (STATIC_DIR / "assets").exists():
-    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
+    app.mount("/assets", _ImmutableAssets(directory=STATIC_DIR / "assets"), name="assets")
 
 
 @app.get("/terms")
@@ -27180,6 +27430,71 @@ async def agent_roof_takeoff(project_id: str, body: RoofTakeoffBody, request: Re
                      "withheld item with its reason. Do not re-measure the roof by hand.")})
 
 
+@app.get("/api/projects/{project_id}/cad-jobs")
+def list_cad_jobs(project_id: str, _: None = Depends(require_auth)) -> dict:
+    """List active and recent background CAD (DWG/DXF) conversion jobs for a project."""
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    import cad_jobs
+    return {"jobs": cad_jobs.list_jobs(project_id)}
+
+
+@app.get("/api/projects/{project_id}/cad-jobs/{job_id}")
+def get_cad_job(project_id: str, job_id: str, _: None = Depends(require_auth)) -> dict:
+    """Poll one background CAD conversion job's progress and emitted per-sheet previews."""
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    import cad_jobs
+    job = cad_jobs.get_job(project_id, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="cad job not found")
+    return job
+
+
+@app.get("/api/projects/{project_id}/cad-jobs/{job_id}/preview/{page}")
+async def get_cad_job_preview(
+    project_id: str,
+    job_id: str,
+    page: int,
+    w: int | None = None,
+    _: None = Depends(require_auth),
+) -> Response:
+    """Serve the live WebP preview thumbnail rendered during CAD conversion for sheet `page` (1-based)."""
+    if not store.is_safe_id(project_id) or page < 1 or store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="not found")
+    import cad_jobs
+    path = await run_in_threadpool(cad_jobs.preview_path, project_id, job_id, page, w)
+    if path is None:
+        raise HTTPException(status_code=404, detail="preview not ready")
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.post("/api/projects/{project_id}/cad-jobs/{job_id}/cancel")
+def cancel_cad_job(project_id: str, job_id: str, _: None = Depends(require_auth)) -> dict:
+    """Cancel an active background CAD conversion job and kill its subprocess tree."""
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    import cad_jobs
+    job = cad_jobs.cancel_job(project_id, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="cad job not found")
+    return job
+
+
+@app.delete("/api/projects/{project_id}/cad-jobs/{job_id}")
+def dismiss_cad_job(project_id: str, job_id: str, _: None = Depends(require_auth)) -> dict:
+    """Remove a finished, failed, or cancelled CAD conversion job record and its cached previews."""
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    import cad_jobs
+    status = cad_jobs.dismiss_job(project_id, job_id)
+    if status == "not_found":
+        raise HTTPException(status_code=404, detail="cad job not found")
+    if status == "running":
+        raise HTTPException(status_code=409, detail="cannot dismiss a running conversion job; cancel it first")
+    return {"ok": True}
+
+
 @app.exception_handler(405)
 async def _unknown_api_method(request: Request, exc):
     # The SPA catch-all is GET-only; it must not turn a removed API into a 405.
@@ -27208,7 +27523,8 @@ def spa(full_path: str):
     except (ValueError, OSError):   # an embedded NUL ("/%00") or an over-long name: no such file, not a server error
         served = False
     if served:
-        return FileResponse(candidate, headers={"Cache-Control": "no-cache"})
+        cache_hdr = _IMMUTABLE_ASSET_CACHE if full_path.startswith("assets/") else "no-cache"
+        return FileResponse(candidate, headers={"Cache-Control": cache_hdr})
     if full_path.startswith("assets/"):
         # a hashed bundle that is not here (an old hash after a deploy) is a 404, never the SPA page served as script
         return JSONResponse({"detail": "not found"}, status_code=404, headers={"Cache-Control": "no-store"})

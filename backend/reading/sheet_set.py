@@ -8,13 +8,29 @@ from __future__ import annotations
 
 import re
 
-_INDEX_TITLE = re.compile(r"^(?:[A-Z]+\s+)?(?:SHEET\s+INDEX|DRAWING\s+INDEX|INDEX\s+OF\s+(?:DRAWINGS|SHEETS)|"
-                          r"DRAWING\s+LIST|SHEET\s+LIST|LIST\s+OF\s+(?:DRAWINGS|SHEETS))$", re.I)
+_INDEX_TITLE = re.compile(
+    r"^(?:[A-Z]+\s+)?(?:SHEET\s+INDEX|DRAWING\s+INDEX|INDEX\s+OF\s+(?:DRAWINGS|SHEETS)|"
+    r"DRAWING\s+LIST|SHEET\s+LIST|LIST\s+OF\s+(?:DRAWINGS|SHEETS)|"
+    r"DAFTAR\s+(?:ISI\s+)?GAMBAR(?:\s+[A-Z&/\-]+){0,4})$",
+    re.I,
+)
 _DISCIPLINE_INDEX = re.compile(r"^(?:(?:SHEET|DRAWING)\s+)?INDEX\s*[-–—:]\s*[A-Z][A-Z&/]*(?:\s+[A-Z&/]+){0,3}$", re.I)
-_TITLE_COLUMN = re.compile(r"TITLE|DESCRIPTION|DRAWING NAME|SHEET NAME|^\s*NAME\s*$|COL2", re.I)
+_TITLE_COLUMN = re.compile(r"TITLE|DESCRIPTION|DRAWING NAME|SHEET NAME|JUDUL(?:\s+GAMBAR)?|NAMA\s+GAMBAR|^\s*NAME\s*$|COL2", re.I)
+_SPACED_LETTERS_RE = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z]\s+){2,}[A-Za-z](?![A-Za-z0-9])")
 # "SEE SHEET M-108", "REFER TO DWG E-401", "SEE 3/A-501": a sheet named by a reference verb (a bare number is not)
 _TEXT_REFERENCE = re.compile(r"\b(?:SEE|REFER\s+TO|REF\.?)\s+(?:(?:SHEET|SHT\.?|DWG\.?|DRAWING)\s+)?"
                              r"(?:DETAIL\s+\d{1,2}\s*/\s*|\d{1,2}\s*/\s*)?([A-Z]{1,2}-?\d{1,3}(?:\.\d+)?)\b", re.I)
+
+
+def _collapse_spaced_letters(text: str) -> str:
+    if not text or " " not in text:
+        return text
+
+    def _join(match: re.Match[str]) -> str:
+        parts = re.split(r"\s{2,}", match.group(0))
+        return " ".join(re.sub(r"\s+", "", p) for p in parts if p.strip())
+
+    return _SPACED_LETTERS_RE.sub(_join, text)
 
 
 def normalize_sheet_number(value) -> str:
@@ -28,7 +44,7 @@ def _table_title(table: dict) -> str:
 
 
 def is_drawing_index_title(text: str) -> bool:
-    text = (text or "").strip()
+    text = _collapse_spaced_letters((text or "").strip())
     if len(text) < 8 or len(text) > 78:
         return False
     if _INDEX_TITLE.match(text):

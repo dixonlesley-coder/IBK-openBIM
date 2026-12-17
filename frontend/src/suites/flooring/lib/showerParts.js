@@ -1,7 +1,7 @@
 // SHOWER / TUB SURROUND PARTS — the Schluter bill of materials for every surround on the job,
 // read off the shared wall model (lib/wallModel.js) instead of re-deriving the wall.
 //
-// Based on the Tread shower prototype (Kentucky-ai/tread, tread-standalone-app @8fc808c):
+// Based on the Tread shower prototype (upstream Tread, tread-standalone-app @8fc808c):
 // schluterSystem.js (showerSystemParts — tray, drain, board or membrane, KERDI-BAND LF, KERECK
 // corners, seals, curb, benches, thin-set) and schluterCatalog.js (codes, coverage, sizes). Its
 // domain rules are kept and cited line by line. What changed:

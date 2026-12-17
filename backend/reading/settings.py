@@ -92,12 +92,24 @@ def default_cache_dir(env: Mapping[str, str]) -> str:
 
 
 def default_dwg2dxf() -> str:
-    """The image's converter when present; else a dwg2dxf on PATH (a desktop bundle puts it there); else the
-    server path, which the health probe then reports as absent."""
+    """The image's converter when present; else dwg2dxf(.exe) on PATH or bundled resources; else SERVER_DWG2DXF."""
     if Path(SERVER_DWG2DXF).is_file():
         return SERVER_DWG2DXF
     import shutil
-    return shutil.which("dwg2dxf") or SERVER_DWG2DXF
+    for exe in ("dwg2dxf", "dwg2dxf.exe", "Dwg2Dxf.exe"):
+        found = shutil.which(exe)
+        if found:
+            return found
+    # Check sibling desktop resources layout (<resources>/app/backend -> <resources>/dwg2dxf/dwg2dxf[.exe])
+    try:
+        res_dir = Path(__file__).resolve().parents[3] / "dwg2dxf"
+        for name in ("dwg2dxf.exe", "Dwg2Dxf.exe", "dwg2dxf"):
+            cand = res_dir / name
+            if cand.is_file():
+                return str(cand)
+    except IndexError:
+        pass
+    return SERVER_DWG2DXF
 
 
 SETTINGS = ReadingSettings.from_env()

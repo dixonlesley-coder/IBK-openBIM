@@ -9,8 +9,7 @@ import { GATED_TOOLS, OS_NAMES } from "../../app/oscompat.js";
 const OLD = OS_NAMES.filter((n) => !GATED_TOOLS.includes(n) && !snapshot().tools.some((t) => t.name === n)).length;
 
 const stageOf = new Map(snapshot().tools.map((t) => [t.name, t.stage]));
-const LOCAL = ["connection_status", "upload_documents", "kentucky_status", "kentucky_sign_in", "kentucky_sign_out",
-  "list_kentucky_tools", "open_tool_stage"];
+const LOCAL = ["connection_status", "upload_documents", "open_tool_stage"];
 
 // ── staging ─────────────────────────────────────────────────────────────────
 test("staged: only setup tools at start; each stage opens its tools and says so", async () => {
@@ -26,7 +25,7 @@ test("staged: only setup tools at start; each stage opens its tools and says so"
   await m.call("open_tool_stage", { stage: "revise" });
   await m.call("open_tool_stage", { stage: "handoff" });
   const all = (await m.client.listTools()).tools.map((t) => t.name);
-  assert.equal(all.length, 227 + LOCAL.length + OLD);
+  assert.equal(all.length, 358 + LOCAL.length + OLD);
   assert.equal(new Set(all).size, all.length);
 });
 
@@ -69,7 +68,7 @@ test("a closed stage's tool is refused with the move that opens it, and nothing 
 test("flat: every tool listed at once, no open_tool_stage", async () => {
   const m = await connect({ staged: false });
   const names = (await m.client.listTools()).tools.map((t) => t.name);
-  assert.equal(names.length, 227 + LOCAL.length - 1 + OLD);
+  assert.equal(names.length, 358 + LOCAL.length - 1 + OLD);
   assert.ok(!names.includes("open_tool_stage"));
 });
 
@@ -211,7 +210,7 @@ test("wiki resources read with the app closed; tool-index lists every tool", asy
   const list = (await m.client.listResources()).resources.map((r) => r.uri);
   for (const u of ["takeoff://projects", "takeoff://sheets", "takeoff://wiki", "takeoff://wiki/guards", "takeoff://wiki/tool-index"]) assert.ok(list.includes(u), u);
   const idx = (await m.client.readResource({ uri: "takeoff://wiki/tool-index" })).contents[0].text;
-  assert.equal(idx.split("\n").filter((l) => l.startsWith("| `")).length, 227);
+  assert.equal(idx.split("\n").filter((l) => l.startsWith("| `")).length, 358);
   assert.match((await m.client.readResource({ uri: "takeoff://wiki" })).contents[0].text, /takeoff:\/\/wiki\/workflow/);
   const templates = (await m.client.listResourceTemplates()).resourceTemplates.map((t) => t.uriTemplate);
   assert.ok(templates.includes("takeoff://project/{project_id}/sheet/{sheet_id}/image"));
@@ -239,12 +238,13 @@ test("project, sheets, sheet text and sheet image resources read through the app
   assert.match((await m.client.readResource({ uri: "takeoff://sheets" })).contents[0].text, /a\.pdf#1/);   // current project
 });
 
-test("connection_status reports the app and Kentucky AI without any secret", async () => {
-  const m = await connect({ client: fakeApp(), env: { OPENTAKEOFF_KA_KEY: "ka_fictional_secret" } });
+test("connection_status reports the app and AI provider without any secret", async () => {
+  const m = await connect({ client: fakeApp(), env: { OPENTAKEOFF_AGENT_TOKEN: "agent_fictional_secret" } });
   const r = await m.call("connection_status");
   assert.equal(r.data.app.connected, true);
-  assert.equal(r.data.kentucky_ai.via, "pasted_key");
-  assert.ok(!r.text.includes("ka_fictional_secret"));
+  assert.deepEqual(Object.keys(r.data).sort(), ["ai", "app", "tools"]);
+  assert.ok(r.data.ai?.provider);
+  assert.ok(!r.text.includes("agent_fictional_secret"));
 });
 
 // review 2026-12-03: connection_status said 200 tools while discover_tools said 243
@@ -255,26 +255,6 @@ test("connection_status counts the same tools discover_tools does, and says what
   assert.equal(st.count, found.available_count);
   assert.equal(st.app_tools + st.other_tools, st.count);
   assert.equal(st.listed, (await m.client.listTools()).tools.length);
-});
-
-// review 2026-12-03: kentucky_sign_in waited for the person and answered without the link to give them
-test("kentucky_sign_in answers with the link at once and finishes the sign-in in the background", async () => {
-  const { Kentucky } = await import("../../app/kentucky.js");
-  const ka = new Kentucky({ env: { OPENTAKEOFF_HOME: tempHome() } });
-  let finish;
-  ka.signIn = ({ onUrl }) => { onUrl("https://ka.example.test/oauth/authorize/?state=s"); return new Promise((r) => { finish = r; }); };
-  const m = await connect({ client: fakeApp(), kentucky: ka });
-  const r = await m.call("kentucky_sign_in", { wait_s: 30 });
-  assert.equal(r.isError ?? false, false);
-  assert.equal(r.data.url, "https://ka.example.test/oauth/authorize/?state=s");
-  assert.equal(r.data.waiting, true);
-  assert.match(r.data.next, /kentucky_status/);
-  finish({ signed_in: true });
-  // nothing to open: refused, no link
-  ka.signIn = async () => { throw new Error("Kentucky AI sign-in is unavailable"); };
-  const bad = await m.call("kentucky_sign_in", { wait_s: 30 });
-  assert.equal(bad.isError, true);
-  assert.ok(!/https:/.test(bad.text));
 });
 
 // review 2026-12-03: "setup" was described as orientation only while it holds set_scale, rename_project, rotate_page and

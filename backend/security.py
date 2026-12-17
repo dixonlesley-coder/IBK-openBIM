@@ -34,26 +34,17 @@ CSP = "; ".join([
     "frame-ancestors 'none'",
 ])
 
-# The app's own OAuth return. In the Kentucky AI portal pane the sign-in runs in a frame whose last hop is this page (a
-# browser install: an iframe of the portal that ends on the app's callback), so this one path may be framed by the app itself.
+# The app's own OAuth return.
 CALLBACK_PATH = "/auth/callback"
 
 
 def portal_origin() -> str:
-    """The Kentucky AI portal's origin when this server shows it in a pane (the local app), else "" (a hosted tenant)."""
-    try:
-        import local_mode
-        if not local_mode.enabled():
-            return ""
-        import ka_account
-        return ka_account.platform_url() if ka_account.available() else ""
-    except Exception:  # noqa: BLE001 — headers must never fail a request
-        return ""
+    """No external portal origin in standalone mode."""
+    return ""
 
 
 def csp(path: str = "") -> str:
-    """The policy for this process: the static CSP above, with the portal's origin as a frame source in the local app
-    (the Marketplace pane is an iframe in a browser) and the OAuth callback frameable by the app itself."""
+    """The policy for this process: the static CSP above, plus configured cloud sync hosts."""
     portal = portal_origin()
     cloud = _cloud_sources()
     out = []
@@ -79,9 +70,6 @@ def _cloud_sources() -> dict:
 
 
 def permissions_policy() -> str:
-    """The base policy, except that in the local app the Kentucky AI portal's origin (and no other) may use the Payment
-    Request API, so wallet buttons (Apple Pay, Google Pay) can work on the portal's billing page in the pane. The pane's
-    iframe carries ``allow="payment"``, which delegates to its own origin only."""
     base = BASE_HEADERS["permissions-policy"]
     portal = portal_origin()
     return base.replace("payment=()", f'payment=("{portal}")') if portal else base

@@ -1,5 +1,5 @@
-"""The evaluation's model calls: an OpenAI-dialect chat-completions endpoint standing in for the Kentucky AI gateway
-(``/api/ka/v1/chat/completions``), with a spend ledger and a response cache so a rerun costs nothing.
+"""The evaluation's model calls: an OpenAI-dialect chat-completions endpoint standing in for the AI model gateway,
+with a spend ledger and a response cache so a rerun costs nothing.
 
 The stand-in is DeepSeek (``DEEPSEEK_API_KEY`` from the environment; never written anywhere). Every call is appended
 to the ledger (tokens, estimated dollars); ``spent()`` is checked before each call against the hard cap.

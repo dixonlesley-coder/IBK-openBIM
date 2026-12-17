@@ -18,7 +18,7 @@ def client(monkeypatch):
 @pytest.mark.parametrize("status,code,http", [(400, "error", 502), (429, "rate_limited", 429), (None, "provider_unreachable", 502)])
 def test_a_model_failure_is_named_not_a_bare_500(client, monkeypatch, status, code, http):
     def chat(*_a, **_k):
-        raise ProviderFailure("Kentucky AI request failed; no tool calls from this response ran", status)
+        raise ProviderFailure("AI service request failed; no tool calls from this response ran", status)
     monkeypatch.setattr(main, "_chat_entry", lambda: chat)
     r = client.post("/api/assistant/chat", json={"message": "count the data outlets"})
     assert r.status_code == http, r.text

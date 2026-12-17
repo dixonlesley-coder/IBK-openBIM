@@ -37,7 +37,7 @@ def relay(tmp_path):
 
 
 def team(tmp_path, relay, n=3):
-    people = [Person(tmp_path, f"u{i}", relay, key="ka_test_signin_token_") for i in range(n)]
+    people = [Person(tmp_path, f"u{i}", relay, key="otp_test_signin_token_") for i in range(n)]
     for p in people:
         p.link.start()
     assert until(lambda: all(p.p.status == "live" for p in people), 30), [p.p.status for p in people]
@@ -242,7 +242,7 @@ def test_blobs_roundtrip_expire_to_404_and_survive_a_relay_blip(tmp_path, relay,
     import teams_api
     from fastapi import HTTPException
     monkeypatch.setattr(T, "RELAY_URL", relay.url)
-    key, member = "ka_test_blob_signin_token", "u0@example.test"
+    key, member = "otp_test_blob_signin_token", "u0@example.test"
     relay.tokens.add(key)
     data = os.urandom(3_000_000)
     blob = json.loads(teams_api._http("POST", f"/v1/blobs/{PROJECT}?name=plan.pdf", key, member, data, timeout=60))
@@ -268,28 +268,27 @@ def app_world(tmp_path, monkeypatch, relay):
     from fastapi.testclient import TestClient
 
     import config
-    import kentucky_ai
+    import google_ai_account
     import main
     import store
     import teams_api
     monkeypatch.setattr(store, "PROJECTS_DIR", tmp_path / "projects")
     monkeypatch.setattr(config, "WORKSPACE_DIR", str(tmp_path / "ws"))
     monkeypatch.setattr(T, "RELAY_URL", relay.url)
+    monkeypatch.setenv("OTP_TEAMS_RELAY_TOKEN", "otp_app_signin_token_0001")
     monkeypatch.setattr(teams_api, "_links", {})
     monkeypatch.setattr(teams_api, "_projects", {})
     pid = "p1"
     (tmp_path / "projects" / pid).mkdir(parents=True)
     (tmp_path / "projects" / pid / "project.json").write_text(json.dumps({"id": pid, "name": "Maple Court"}))
-    relay.tokens.add("ka_app_signin_token_0001")
+    relay.tokens.add("otp_app_signin_token_0001")
     state = {"on": True}
-
-    def view(force=False):
-        on = state["on"]
-        return {"signed_in": True, "account": {"email": "pat@example.test", "name": "Pat"},
-                "features": {n: (on if n == "teams" else False) for n in kentucky_ai.FEATURES},
-                "teams": {"seats": 3, "seats_used": 1} if on else None, "error": None}
-    monkeypatch.setattr(kentucky_ai, "me", view)
-    monkeypatch.setattr(kentucky_ai, "access_token", lambda: "ka_app_signin_token_0001")
+    monkeypatch.setattr(T, "relay_url", lambda: relay.url if state["on"] else "")
+    monkeypatch.setattr(
+        google_ai_account,
+        "account_summary",
+        lambda: {"signed_in": True, "email": "pat@example.test", "name": "Pat"},
+    )
     client = TestClient(main.app)
     client.put("/api/teams/me", json={"email": "pat@example.test", "name": "Pat"})
     from test_teams_api_sweep import add_plan
@@ -308,16 +307,16 @@ def test_storage_is_reported_and_over_quota_blocks_nothing(app_world):
     client, relay, state, pid = app_world
     relay.storage = {"state": "active", "quota_bytes": 10_000_000_000}
     teams_api._storage.update(at=0.0, value=None)
-    assert client.post(f"/api/projects/{pid}/team/share").status_code == 200       # uploads the plans and a snapshot
+    assert client.post(f"/api/projects/{pid}/team/share").status_code == 200
     teams_api._storage.update(at=0.0, value=None)
     t = client.get("/api/teams").json()
     assert t["storage"]["state"] == "active" and t["storage"]["used_bytes"] > 0 and t["storage"]["text"].endswith("of 10.0 GB used")
-    relay.storage = {"state": "active", "quota_bytes": 1000}                       # far over what is included
-    time.sleep(1.5)                                                                # the relay caches the platform's answer (shortened to 1 s here)
+    relay.storage = {"state": "active", "quota_bytes": 1000}
+    time.sleep(1.5)
     teams_api._storage.update(at=0.0, value=None)
     t = client.get("/api/teams").json()
     assert t["storage"]["text"].startswith("Over by ") and "billed $1 per extra 25 GB" in t["storage"]["text"]
-    assert until(lambda: _team(client, pid)["status"] == "live", 20)               # nothing is blocked
+    assert until(lambda: _team(client, pid)["status"] == "live", 20)
 
 
 def test_read_only_closes_live_editing_keeps_local_work_and_still_downloads(app_world, tmp_path, monkeypatch):
@@ -328,16 +327,15 @@ def test_read_only_closes_live_editing_keeps_local_work_and_still_downloads(app_
     relay.storage = {"state": "active", "quota_bytes": 25_000_000_000}
     assert client.post(f"/api/projects/{pid}/team/share").status_code == 200
     assert until(lambda: _team(client, pid)["status"] == "live", 20)
-    # a teammate's plan, in the team's snapshot manifest
     from test_teams_api_sweep import _teammate_pdf
     data = _teammate_pdf()
-    blob = relay.upload_blob(pid, "ka_app_signin_token_0001", "sam@example.test", data)
+    blob = relay.upload_blob(pid, "otp_app_signin_token_0001", "sam@example.test", data)
     snap0 = relay.head(pid)
-    old = json.loads(relay.http("GET", f"/v1/blobs/{pid}/{snap0['snapshot']}", "ka_app_signin_token_0001", "pat@example.test"))
-    snap = relay.upload_blob(pid, "ka_app_signin_token_0001", "sam@example.test", json.dumps({**old, "files": [
+    old = json.loads(relay.http("GET", f"/v1/blobs/{pid}/{snap0['snapshot']}", "otp_app_signin_token_0001", "pat@example.test"))
+    snap = relay.upload_blob(pid, "otp_app_signin_token_0001", "sam@example.test", json.dumps({**old, "files": [
         {"name": "A-201.pdf", "sha256": blob["sha256"], "blob": blob["id"], "document_type": "drawing", "by_name": "Sam"}]}).encode())
     from websockets.sync.client import connect
-    with connect(relay.url + f"/v1/live?project={pid}", additional_headers={"Authorization": "Bearer ka_app_signin_token_0001", "X-KA-Member": "sam@example.test"}) as ws:
+    with connect(relay.url + f"/v1/live?project={pid}", additional_headers={"Authorization": "Bearer otp_app_signin_token_0001", "X-OTP-Member": "sam@example.test"}) as ws:
         ws.recv()
         ws.send(json.dumps({"t": "snapshot", "blob": snap["id"], "seq": relay.head(pid)["seq"]}))
         time.sleep(0.5)

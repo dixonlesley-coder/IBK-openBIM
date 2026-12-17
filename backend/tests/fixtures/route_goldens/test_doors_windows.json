@@ -17,7 +17,7 @@
     "DR-- 3-0x7-0"
    ],
    "door_model": {
-    "note": "The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff.",
+    "note": "Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors.",
     "ran": false
    },
    "doors": {
@@ -157,7 +157,7 @@
      "why": "no window schedule, tags or glass read"
     }
    ],
-   "next": "doors_windows_takeoff placed 1 count marker(s) as pencil awaiting Accept: 2 scheduled door(s) in 2 type/size group(s), 1 tagged on the plans; 0 window(s) in 0 type(s). Report EA per door type and size, frames, hardware sets and window types with their schedule citations, and every needs_you row. The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff.",
+   "next": "doors_windows_takeoff placed 1 count marker(s) as pencil awaiting Accept: 2 scheduled door(s) in 2 type/size group(s), 1 tagged on the plans; 0 window(s) in 0 type(s). Report EA per door type and size, frames, hardware sets and window types with their schedule citations, and every needs_you row. Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors.",
    "proposed_count": 1,
    "schedules": [
     {
@@ -279,7 +279,7 @@
     "DR-- 3-0x7-0"
    ],
    "door_model": {
-    "note": "The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff.",
+    "note": "Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors.",
     "ran": false
    },
    "doors": {
@@ -421,7 +421,7 @@
      "why": "listed in the window schedule, no tag found on the plan sheets read: carried the schedule QTY 2, no marker placed"
     }
    ],
-   "next": "doors_windows_takeoff placed 1 count marker(s) as pencil awaiting Accept: 2 scheduled door(s) in 2 type/size group(s), 1 tagged on the plans; 2 window(s) in 1 type(s). Report EA per door type and size, frames, hardware sets and window types with their schedule citations, and every needs_you row. The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff.",
+   "next": "doors_windows_takeoff placed 1 count marker(s) as pencil awaiting Accept: 2 scheduled door(s) in 2 type/size group(s), 1 tagged on the plans; 2 window(s) in 1 type(s). Report EA per door type and size, frames, hardware sets and window types with their schedule citations, and every needs_you row. Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors.",
    "proposed_count": 1,
    "schedules": [
     {
@@ -555,7 +555,7 @@
    },
    "conditions_created": [],
    "door_model": {
-    "note": "The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff.",
+    "note": "Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors.",
     "ran": false
    },
    "doors": {
@@ -697,7 +697,7 @@
      "why": "listed in the window schedule, no tag found on the plan sheets read: carried the schedule QTY 2, no marker placed"
     }
    ],
-   "next": "NOTHING WAS PROPOSED by this run: say so plainly, with the reason. doors_windows_takeoff placed 0 count marker(s) as pencil awaiting Accept: 2 scheduled door(s) in 2 type/size group(s), 1 tagged on the plans; 2 window(s) in 1 type(s). Report EA per door type and size, frames, hardware sets and window types with their schedule citations, and every needs_you row. The door model in the Kentucky AI Marketplace can catch untagged or scanned doors; with it in My models it runs with this takeoff.",
+   "next": "NOTHING WAS PROPOSED by this run: say so plainly, with the reason. doors_windows_takeoff placed 0 count marker(s) as pencil awaiting Accept: 2 scheduled door(s) in 2 type/size group(s), 1 tagged on the plans; 2 window(s) in 1 type(s). Report EA per door type and size, frames, hardware sets and window types with their schedule citations, and every needs_you row. Sign in with Google or Claude in Settings → Account & AI to run the AI vision door detector on untagged or scanned doors.",
    "proposed_count": 0,
    "schedules": [
     {

@@ -271,13 +271,6 @@ def search(manufacturer: str, product: str, sales_unit: str, details: dict) -> d
     try:
         with httpx.Client(timeout=150.0, transport=TRANSPORT) as c:
             r = c.post(url + "/v1/tenant/web/manufacturer-lookup", json=body, headers=headers)
-            if r.status_code in (401, 403):
-                import ka_account
-                if ka_account.expired_token(r.status_code, r):     # refreshed once, sent again
-                    fresh = ka_account.refreshed_token()
-                    if fresh:
-                        r = c.post(url + "/v1/tenant/web/manufacturer-lookup", json=body,
-                                   headers={**headers, "Authorization": "Bearer " + fresh})
     except httpx.HTTPError:
         raise LookupUnavailable(502, "upstream_unavailable", "The manufacturer search did not answer; nothing was charged "
                                                               "beyond what the control plane reports.")

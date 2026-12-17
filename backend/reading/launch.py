@@ -24,8 +24,8 @@ _state: dict[str, dict] = {}
 
 
 class ReadingSidecarError(RuntimeError):
-    def __init__(self, engine: str, kind: str, returncode: int | None = None):
-        self.engine, self.kind, self.returncode = engine, kind, returncode
+    def __init__(self, engine: str, kind: str, returncode: int | None = None, detail: str = ""):
+        self.engine, self.kind, self.returncode, self.detail = engine, kind, returncode, detail
         super().__init__(f"{engine} reading sidecar failed ({kind})")
 
 
@@ -70,7 +70,7 @@ def run_json(engine: str, module: str, args: tuple[str, ...] = (), *,
     payload = None if input_value is None else (json.dumps(input_value, allow_nan=False) + "\n").encode()
     command = [settings.python, str(BOOTSTRAP), "--memory-mb", str(settings.memory_mb),
                "--file-limit-mb", str(256 if executable else FILE_LIMIT_MB.get(module, 16)),
-               *( ["--native-reserve-mb", "2560"] if executable else [] ),
+               *( ["--native-reserve-mb", "10240"] if executable else [] ),
                *( ["--exec", executable] if executable else ["--module", module] ), "--", *args]
     started = time.monotonic()
     with _lock:
@@ -86,7 +86,12 @@ def run_json(engine: str, module: str, args: tuple[str, ...] = (), *,
                                          stdout=stdout, stderr=stderr, **platform_compat.NEW_PROCESS_GROUP,
                                          env=_plan_reading_env({**os.environ, **(environment or {})}) if plan_content
                                          else {**os.environ, **(environment or {})})
-                platform_compat.adopt(child, memory_bytes=None if os.name == "posix" else settings.memory_mb * 1024 * 1024)
+                adopt_mem = (
+                    (settings.memory_mb + 512) * 1024 * 1024
+                    if (os.name != "posix" and executable and settings.memory_mb > 512)
+                    else settings.memory_mb * 1024 * 1024
+                )
+                platform_compat.adopt(child, memory_bytes=None if os.name == "posix" else adopt_mem)
             except OSError:
                 raise ReadingSidecarError(engine, "launch") from None
             try:
@@ -125,11 +130,26 @@ def run_json(engine: str, module: str, args: tuple[str, ...] = (), *,
             # A sidecar must not leave descendants alive after the parent exits.
             _kill(child)
             if child.returncode != 0:
-                raise ReadingSidecarError(engine, "exit", child.returncode)
+                detail = ""
+                try:
+                    stdout.seek(0)
+                    err_raw = stdout.read(4096)
+                    if err_raw.startswith(b"\xef\xbb\xbf"):
+                        err_raw = err_raw[3:]
+                    parsed = json.loads(err_raw) if err_raw.strip() else None
+                    if isinstance(parsed, dict) and parsed.get("ok") is False and isinstance(parsed.get("error"), str):
+                        msg = parsed["error"].strip()
+                        if msg and "\n" not in msg and "\r" not in msg:
+                            detail = msg[:200]
+                except Exception:
+                    pass
+                raise ReadingSidecarError(engine, "exit", child.returncode, detail=detail)
             stdout.seek(0)
             output = stdout.read(OUTPUT_LIMIT + 1)
             if len(output) > OUTPUT_LIMIT:
                 raise ReadingSidecarError(engine, "output_limit")
+            if output.startswith(b"\xef\xbb\xbf"):
+                output = output[3:]
             try:
                 result = json.loads(output, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             except (UnicodeDecodeError, json.JSONDecodeError, ValueError):

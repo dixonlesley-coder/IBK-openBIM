@@ -336,13 +336,13 @@ def test_signed_out_an_addendum_keeps_its_before_snapshot_and_acknowledgement(ws
     the "Before" snapshot, the proposal acknowledgement and linking pages by hand are free; the Plan Indexer only
     automates reading the sheet numbers. Without it every page is recorded unread."""
     import addenda
-    import kentucky_ai
+    import ai_features
     c, tmp = ws
     _base_and_addendum(c)
     _seed_takeoff(tmp)
 
     def locked(*_a, **_k):
-        raise kentucky_ai.PaidFeatureLocked("plan_reading", signed_in=False)
+        raise ai_features.AiSignInRequired("plan_reading")
     monkeypatch.setattr(addenda, "file_pages", locked)
     r = c.post("/api/projects/p1/addenda", json={"files": ["ADD1-DRAWINGS-2026-09-11.pdf"], "kind": "addendum"})
     assert r.status_code == 200, r.text

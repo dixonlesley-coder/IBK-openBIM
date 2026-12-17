@@ -1,4 +1,4 @@
-// The OS-parity script: one call (or more) per MCP tool OpenTakeoff's open-source server (Kentucky-ai/opentakeoff,
+// The OS-parity script: one call (or more) per MCP tool OpenTakeoff's open-source server (upstream AGPL-3.0,
 // mcp/) offers, with the OPEN-SOURCE server's own argument shapes — sheet keys, image px at render scale 2, finish tags —
 // on the open-source demo plans (demo/sample-plan.pdf: four rooms, 1/4" = 1'-0"; demo/sample-finish-plan.pdf: a floor
 // finish plan and its room-finish schedule). Run against this app's server (os_parity.e2e.test.mjs, a free account)

@@ -1,7 +1,7 @@
 """The open-source OpenTakeoff app's on-device OCR, run on this computer: the offline reader of a scanned price list or a
-photo of a quote when Kentucky AI's hosted price-list reader cannot be reached (costbook_imports.document_read).
+photo of a quote when AI vision cannot be reached (costbook_imports.document_read).
 
-The code is the open-source app's own (``frontend/src/lib/os/ocr``, verbatim from Kentucky-ai/opentakeoff
+The code is the open-source app's own (``frontend/src/lib/os/ocr``, from upstream OpenTakeoff
 web/src/lib/ocr @ 2950ae40, AGPL-3.0) run in Node by ``mcp/scripts/os_ocr_cli.mjs``: ppu-paddle-ocr 6.6.0 (MIT) on
 onnxruntime-node (MIT) with PaddlePaddle's PP-OCRv5 mobile detection and English recognition models (Apache-2.0, the
 model cards' licence), pinned below to the same Hugging Face commits and sha256 as the open-source app's

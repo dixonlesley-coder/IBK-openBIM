@@ -1,11 +1,10 @@
-"""A tiny fake of Kentucky AI's hosted-model routes for tests — never a real service.
+"""A tiny fake of hosted-model routes for tests — never a real service.
 
 - ``POST /anthropic/v1/messages`` and ``POST /cerebras/v1/chat/completions``: canned replies for older tests' request
-  logs (the app no longer has these per-family routes; every model goes through /api/ka/v1/chat/completions)
+  logs (every model now goes through the active AI client)
 
 plus test-only knobs under ``/_fake/*`` and a request log. No model is called: every completion is canned from the
-request. Tests: ``install(monkeypatch)`` points claude.hosted_* at this app. (The entitlement and sheet routes below are kept for older tests' request logs; the app no longer
-calls them.)
+request. Tests: ``install(monkeypatch)`` points claude.hosted_* at this app.
 """
 from __future__ import annotations
 
@@ -200,9 +199,7 @@ async def get_log():
 # ── in-process wiring for tests ──────────────────────────────────────────────
 
 def install(monkeypatch, url: str = "http://control.test", token: str = "otp-test-control-token") -> None:
-    """Point the app's Kentucky AI hosted models at this fake, in-process: claude.hosted_*. Every model now goes
-    through Kentucky AI's Chat Completions (llm.kentucky_client); the per-family routes this fake once stood in for
-    (``/anthropic/v1/messages``, ``/cerebras/v1/chat/completions``) are gone from the app."""
+    """Point hosted model URL/token at this fake for legacy test harnesses."""
     import claude
     import metering
 

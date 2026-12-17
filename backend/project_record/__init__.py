@@ -5,7 +5,7 @@
               supersedes, excludes — each with method, confidence and source
     conflicts and unresolved items, first-class, never silently resolved
 
-The record is built by the Plan Indexer, a paid Kentucky AI feature (plan_indexer_client.py), and stored at
+The record is built by the local Plan Indexer (plan_indexer_client.py / local_plan_indexer.py) and stored at
 projects/<id>/index/record.json.gz; a person's corrections at projects/<id>/record_corrections.json. This package
 holds the readers (storage, api, answers and the fact readers they use); nothing here composes a record.
 """

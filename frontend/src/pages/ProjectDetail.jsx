@@ -41,8 +41,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { api as baseApi, onModelRevisions } from "../api.js";
 import { useAuth } from "../auth.jsx";
-import { usePaidFeatures } from "../hooks/useKentuckyExtensions.js";
-import { hostedModelsReady } from "../lib/kaAccess.js";
+import { useAiAccount } from "../hooks/useAiAccount.js";
+import { hostedModelsReady } from "../lib/aiAccess.js";
 import { conditionFingerprint, dirtyConditionIds, removedScopeItems } from "../lib/dirty.js";
 import { isBidLocked, isLockedError } from "../lib/bidLock.js";
 import useProjectCapabilities from '../hooks/useProjectCapabilities.js';
@@ -255,7 +255,7 @@ export default function ProjectDetail() {
   }, [id]);
   const libState = useProjectLibrary(id);           // Company Library picks (bid sheet, templates)
   const [estimate, setEstimate] = useState(null);   // pre-run parse cost guardrail
-  const ka = usePaidFeatures();   // in-app AI runs on Kentucky AI models (features.hosted_models)
+  const ka = useAiAccount();   // in-app AI runs via Google Gemini / Claude sign-in
   const [job, setJob] = useState(null);
   const [err, setErr] = useState("");
   const [versions, setVersions] = useState([]);
@@ -328,6 +328,54 @@ export default function ProjectDetail() {
   const { roster, isManager, user } = useAuth();
   const [uploading, setUploading] = useState(false);
   const [uploadMsg, setUploadMsg] = useState("");
+  const [uploadProg, setUploadProg] = useState(null);
+  const [cadJobs, setCadJobs] = useState([]);
+  const uploadAbortRef = useRef(null);
+  const prevRunningJobIdsRef = useRef(new Set());
+  const cadJobsBusy = cadJobs.some((j) => j && (j.state === "queued" || j.state === "running"));
+
+  useEffect(() => {
+    setCadJobs([]);
+    prevRunningJobIdsRef.current = new Set();
+    if (!id) return undefined;
+    let live = true;
+    baseApi.cadJobs(id).then((r) => {
+      if (!live || !Array.isArray(r?.jobs)) return;
+      setCadJobs(r.jobs);
+      prevRunningJobIdsRef.current = new Set(
+        r.jobs.filter((j) => j.state === "queued" || j.state === "running").map((j) => j.job_id)
+      );
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [id, baseApi]);
+
+  useEffect(() => {
+    if (!id || !cadJobsBusy) return undefined;
+    let live = true;
+    const poll = async () => {
+      try {
+        const r = await baseApi.cadJobs(id);
+        if (!live || !Array.isArray(r?.jobs)) return;
+        const list = r.jobs;
+        const finishedNow = list.filter(
+          (j) => j.state === "completed" && prevRunningJobIdsRef.current.has(j.job_id)
+        );
+        prevRunningJobIdsRef.current = new Set(
+          list.filter((j) => j.state === "queued" || j.state === "running").map((j) => j.job_id)
+        );
+        setCadJobs(list);
+        if (finishedNow.length > 0) {
+          const fresh = await api.getProject(id);
+          if (live && fresh) setProject(fresh);
+          for (const doneJob of finishedNow) {
+            toast(tx("CAD ready: {{name}}", { name: doneJob.result?.filename || doneJob.filename }), { tone: "positive" });
+          }
+        }
+      } catch { /* retry next tick */ }
+    };
+    const timer = setInterval(poll, 1200);
+    return () => { live = false; clearInterval(timer); };
+  }, [id, cadJobsBusy, baseApi, api]);
   const [walkOpen, setWalkOpen] = useState({ docs: true });
   const [takeoffBusy, setTakeoffBusy] = useState(false);
   const [priced, setPricedState] = useState(null);
@@ -1250,20 +1298,34 @@ export default function ProjectDetail() {
     const picked = Array.from(fileList || []);   // any file type — PDFs are parsed; others are stored for reference
     if (docRef.current) docRef.current.value = "";
     if (!picked.length) { setErr(tx("Choose at least one file.")); return; }
-    setUploading(true); setErr(""); setUploadMsg("");
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    uploadAbortRef.current = ac;
+    setUploading(true); setErr(""); setUploadMsg(""); setUploadProg(null);
     let notice = "";   // CO-1: a plan-revision upload leaves a PERSISTENT notice, not a transient progress line
     try {
-      const r = await api.uploadDocuments(id, picked, (p) => setUploadMsg(
-        // pct/MB matter: a big planset can be minutes on the wire, and a bare
-        // "Uploading…" gives the estimator no way to tell moving from hung.
-        tx("Uploading {{file}}{{v1}}{{v2}}{{v3}}", { file: p.file, v1: p.fileCount > 1 ? ` (${p.fileIndex + 1}/${p.fileCount})` : "", v2: p.chunks > 1 ? " " + tx("— part {{chunk}}/{{chunks}}", { chunk: p.chunk, chunks: p.chunks }) : "", v3: p.pct >= 100 ? " " + tx("— sent, storing the sheets…") : ` — ${p.pct}% of ${(p.total / 1048576).toFixed(1)}MB…` })
-      ), documentType);
+      const r = await api.uploadDocuments(id, picked, (p) => {
+        setUploadProg(p);
+        setUploadMsg(
+          // pct/MB matter: a big planset can be minutes on the wire, and a bare
+          // "Uploading…" gives the estimator no way to tell moving from hung.
+          tx("Uploading {{file}}{{v1}}{{v2}}{{v3}}", { file: p.file, v1: p.fileCount > 1 ? ` (${p.fileIndex + 1}/${p.fileCount})` : "", v2: p.chunks > 1 ? " " + tx("— part {{chunk}}/{{chunks}}", { chunk: p.chunk, chunks: p.chunks }) : "", v3: p.pct >= 100 ? " " + tx("— sent, storing the sheets…") : ` — ${p.pct}% of ${(p.total / 1048576).toFixed(1)}MB…` })
+        );
+      }, documentType, { signal: ac?.signal || null, asyncCad: true });
       if (r?.from_sample && r.project_id) {
         // plans dropped on the sample project start a project of their own (api.uploadDocuments): open it
-        setUploading(false);
+        setUploading(false); setUploadProg(null);
         setUploadMsg(tx("Your plans are in a new project of their own; the sample keeps its set."));
         nav(`/projects/${encodeURIComponent(r.project_id)}`);
         return;
+      }
+      if (Array.isArray(r?.async_jobs) && r.async_jobs.length) {
+        for (const j of r.async_jobs) {
+          if (j?.job_id) prevRunningJobIdsRef.current.add(j.job_id);
+        }
+        setCadJobs((prev) => [
+          ...r.async_jobs,
+          ...prev.filter((x) => !r.async_jobs.some((n) => n.job_id === x.job_id)),
+        ]);
       }
       setProject(await api.getProject(id));
       const revised = r?.revised || [];
@@ -1280,8 +1342,31 @@ export default function ProjectDetail() {
       if (documentType === 'specification') notice += ' Specifications saved. Local indexing is queued; check each source in the Specification library.';
       const split = splitSummary(r?.source_files, picked.map((f) => f.name));
       if (split) notice = [notice, split, "Each part is being read by its own reader."].filter(Boolean).join(" ");
+    } catch (e) {
+      if (e?.reason === "cancelled" || e?.name === "AbortError") {
+        notice = tx("Upload cancelled.");
+      } else {
+        setErr(e.message);
+      }
+    } finally {
+      uploadAbortRef.current = null;
+      setUploadProg(null);
+      setUploading(false);
+      setUploadMsg(notice);
+    }
+  }
+  const cancelUpload = () => { uploadAbortRef.current?.abort(); };
+  async function cancelCadJob(jobId) {
+    try {
+      const updated = await baseApi.cancelCadJob(id, jobId);
+      setCadJobs((prev) => prev.map((x) => (x.job_id === jobId ? updated : x)));
     } catch (e) { setErr(e.message); }
-    setUploading(false); setUploadMsg(notice);
+  }
+  async function dismissCadJob(jobId) {
+    try {
+      await baseApi.dismissCadJob(id, jobId);
+      setCadJobs((prev) => prev.filter((x) => x.job_id !== jobId));
+    } catch (e) { setErr(e.message); }
   }
   async function uploadTakeoffPlans(fileList) {
     const picked = Array.from(fileList || []).filter((f) => /\.pdf$/i.test(f.name));
@@ -1420,7 +1505,7 @@ export default function ProjectDetail() {
   const parserOn = !!aiSettings.parser;
   const canGenerate = docs.length > 0 && !uploading && claudeReady && parserOn;
   const generateWhy = !docs.length ? tx("Upload the plan set first")
-    : !claudeReady ? (ka.signed_in ? tx("Add Kentucky AI models first") : tx("Sign in to Kentucky AI to use AI features"))
+    : !claudeReady ? (ka.signed_in ? tx("Select a Google Cloud project first") : tx("Sign in with Google to use Gemini & Claude"))
     : !parserOn ? tx("Turn on “Draft scope from the drawings” under Reading options") : undefined;
   const panelTabs = [...STAGES, ...UTILITIES, MEP_UTILITY].map((s) => s.id).filter((key) => key === active || (visited.id === id && visited.tabs.includes(key)));
   const canEdit = ['estimator', 'lead', 'precon_manager'].includes(user?.role) && project.collaboration?.can_edit !== false;
@@ -1524,6 +1609,7 @@ export default function ProjectDetail() {
       case "documents": return <DocumentsStage {...stageProps} projectChannel={projectChannel} docs={docs} planIndex={planIndex} job={job} running={running} estimate={estimate}
         claudeReady={claudeReady} isManager={isManager} canGenerate={canGenerate} generateWhy={generateWhy} generate={generate}
         aiSettings={aiSettings} setAiToggle={setAiToggle} uploadMore={uploadMore} uploading={uploading} uploadMsg={uploadMsg}
+        uploadProg={uploadProg} cancelUpload={cancelUpload} cadJobs={cadJobs} onCancelCadJob={cancelCadJob} onDismissCadJob={dismissCadJob}
         onProjectChanged={async () => setProject(await api.getProject(id))} libState={libState} actionBusy={actionBusy}
         onEstimateApplied={(next) => { setModel(next); go("estimate"); }} addenda={addenda} onAddenda={(list) => setAddenda(list)} />;
       case "takeoff": return <TakeoffStage {...stageProps} capabilities={capabilities} tradeChips={tradeChips} canvasState={canvasState} onImportedMarkups={readCanvas} onSendUnsent={sendUnsent} sending={sending}
@@ -1576,7 +1662,12 @@ export default function ProjectDetail() {
         stages={STAGES.filter((s) => s.id !== "takeoff").map((s) => ({ id: s.id, label: s.label, status: statuses[s.id]?.status, count: statuses[s.id]?.count, doneWord: TAB_DONE[s.id] }))}
         utilities={[...UTILITIES, MEP_UTILITY].map((s) => ({ id: s.id, label: s.label, status: statuses[s.id]?.status, count: statuses[s.id]?.count, doneWord: TAB_DONE[s.id] }))}
         active={active} onSelect={(sid) => go(sid)}
-        action={<><Link className="ot-btn ot-btn-primary" to={`/projects/${id}/canvas`} data-tour="open-canvas"><Icon name="takeoff" size={16} />{tx("Open the canvas")}</Link></>} />
+        action={<>
+          <Link className="ot-btn" to={`/projects/${encodeURIComponent(id)}/canvas?bim=1`} data-testid="open-3d-bim-btn" title={tx("Open 3D BIM & MEP model")}>
+            <Icon name="layers" size={16} />{tx("3D BIM")}
+          </Link>
+          <Link className="ot-btn ot-btn-primary" to={`/projects/${id}/canvas`} data-tour="open-canvas"><Icon name="takeoff" size={16} />{tx("Open the canvas")}</Link>
+        </>} />
       {/* ONE fixed-height status line under the header (components/StatusSlot.jsx), always mounted: a notice or the
           plan-reading progress takes the line, so neither pushes the stage down when it comes or goes (e2e
           ui-project-navigation, ui-project-stability; docs/PROJECT_UI_STABILITY.md). A notice wins the line while one
@@ -1588,7 +1679,7 @@ export default function ProjectDetail() {
         style={{ height: active === "documents" && !notices.length ? 0 : 49, boxSizing: "border-box", flexShrink: 0 }}>
         {notices.length > 0 && <StatusSlot notices={notices} />}
         {docs.length > 0 && <div className="pw-progress" hidden={active === "documents" || notices.length > 0} style={{ padding: 0, border: 0, flex: 1, minWidth: 0 }}>
-          <PlanIndexProgress index={planIndex} projectId={id} projectName={project.name} quietWhenReady compact
+          <PlanIndexProgress index={planIndex} projectId={id} projectName={project.name} quietWhenReady compact surface="light"
             hidden={active === "documents"} quietToast={active === "documents"}
             onOpen={() => nav(`/projects/${id}/canvas`)} onReview={() => go("documents")} /></div>}
       </div>

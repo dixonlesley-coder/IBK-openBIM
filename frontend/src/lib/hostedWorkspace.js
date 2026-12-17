@@ -1,11 +1,11 @@
 // Is this a hosted workspace? The one switch for the Team features' UI: Team features are offered in hosted
 // workspaces; the app on someone's own computer is a single-user workspace. The server says so on GET /api/auth/config
-// (hosted_workspace, backend/hosted_workspace.py: a Team workspace Kentucky AI runs). The desktop app and any copy on
+// (hosted_workspace, backend/hosted_workspace.py). The desktop app and any copy on
 // someone's own computer are not one, and the answer is "no" until the server has said otherwise, so nothing about
 // Teams flashes on load.
 //
-// Off: no Teams section or "Share with team", no Team sheet in setup or Settings › Company, no Teams in the
-// Marketplace. The Teams code itself (api.team*, TeamShareButton, TeamsSection, the Team sheet) is kept for hosted
+// Off: no Teams section or "Share with team", no Team sheet in setup or Settings › Company.
+// The Teams code itself (api.team*, TeamShareButton, TeamsSection, the Team sheet) is kept for hosted
 // workspaces. The setup sheets read the same answer from the setup view (view.hosted_workspace, lib/setupModel.js).
 import { useEffect, useState } from "react";
 

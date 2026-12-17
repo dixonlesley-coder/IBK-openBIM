@@ -15,7 +15,7 @@ import json
 
 import pytest
 
-import kentucky_ai
+import ai_features
 import plan_reading
 import sheet_index
 from test_slip_sheet import _ann, _apply, _long_run_plan, _n, _plan, _seed, _upload, ws  # noqa: F401  (ws is a fixture)
@@ -26,7 +26,7 @@ BID, ADD = "Bid Set.pdf", "ADD1.pdf"
 @pytest.fixture
 def signed_out(monkeypatch):
     def require(*a, **k):
-        raise kentucky_ai.PaidFeatureLocked("plan_indexer", signed_in=False)
+        raise ai_features.AiSignInRequired(feature="plan_indexer")
     monkeypatch.setattr(plan_reading, "require", require)
 
 
@@ -130,7 +130,7 @@ def test_signed_out_auto_match_is_the_only_locked_step(ws, signed_out):
     r = c.post(f"/api/projects/p1/addenda/{aid}/rematch")
     assert r.status_code == 402, r.text
     d = r.json()["detail"]
-    assert d["code"] == "paid_feature_locked" and d["feature"] == "plan_indexer"
+    assert d["code"] == "ai_sign_in_required" and d["feature"] == "plan_indexer"
     # nothing was lost: the record and a hand link are untouched
     assert _link(c, {"sheet_id": ADD, "revises": BID}).status_code == 200
     rows = c.get("/api/projects/p1/addenda").json()["addenda"][0]["pages"]

@@ -12,15 +12,63 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import ifcopenshell
-import ifcopenshell.geom
-import ifcopenshell.util.element
-import ifcopenshell.util.placement
-import ifcopenshell.util.unit
-import numpy as np
-import trimesh
+if TYPE_CHECKING:
+    import ifcopenshell
+    import ifcopenshell.geom
+    import ifcopenshell.util.element
+    import ifcopenshell.util.placement
+    import ifcopenshell.util.unit
+    import numpy as np
+    import trimesh
+else:
+    class _LazyModule:
+        __slots__ = ("_name", "_submodules", "_ns", "_alias", "_mod")
+
+        def __init__(
+            self,
+            name: str,
+            *,
+            submodules: tuple[str, ...] = (),
+            ns: dict[str, Any] | None = None,
+            alias: str | None = None,
+        ) -> None:
+            object.__setattr__(self, "_name", name)
+            object.__setattr__(self, "_submodules", submodules)
+            object.__setattr__(self, "_ns", ns)
+            object.__setattr__(self, "_alias", alias)
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import importlib
+
+                mod = importlib.import_module(object.__getattribute__(self, "_name"))
+                for sub in object.__getattribute__(self, "_submodules"):
+                    importlib.import_module(f"{mod.__name__}.{sub}")
+                object.__setattr__(self, "_mod", mod)
+                ns = object.__getattribute__(self, "_ns")
+                alias = object.__getattribute__(self, "_alias")
+                if ns is not None and alias and ns.get(alias) is self:
+                    ns[alias] = mod
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+        def __setattr__(self, attr: str, value: Any) -> None:
+            setattr(self._load(), attr, value)
+
+    ifcopenshell = _LazyModule(
+        "ifcopenshell",
+        submodules=("geom", "util.element", "util.placement", "util.unit"),
+        ns=globals(),
+        alias="ifcopenshell",
+    )
+    np = _LazyModule("numpy", ns=globals(), alias="np")
+    trimesh = _LazyModule("trimesh", ns=globals(), alias="trimesh")
 
 from mep_engine.geometry.building import BuildingLevels, Floor
 from mep_engine.geometry.structural_grid import GridFamily, canonical_grid_label

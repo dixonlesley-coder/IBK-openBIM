@@ -1,7 +1,6 @@
-"""The Assistant names an ended Kentucky AI sign-in and a Kentucky AI failure in words a person acts on (QA 2026-11-30:
-both read "provider_unreachable")."""
+"""The Assistant names an ended AI sign-in and an AI service failure in plain words."""
+import ai_features
 import chat_runtime
-import kentucky_ai
 from agent_runtime.cerebras_provider import ProviderFailure
 
 
@@ -12,27 +11,28 @@ class _Status(Exception):
 
 
 def test_an_ended_sign_in_says_sign_in_again():
-    for e in (kentucky_ai.PaidFeatureLocked("hosted_models", signed_in=False),
+    for e in (ai_features.AiSignInRequired(feature="hosted_models"),
               ProviderFailure("request failed", 401, "provider_access_denied"),
               _Status(401)):
         code, message = chat_runtime.classify_error(e)
         assert code == "signed_out", e
-        assert message.startswith("Your Kentucky AI sign-in ended. Sign in again")
+        assert message.startswith("Your Google or Claude AI sign-in ended. Sign in again")
 
 
 def test_a_platform_failure_says_try_again():
-    for e in (kentucky_ai.PaidServiceError("Kentucky AI answered 500"),
+    for e in (ai_features.AiFeatureError("AI service answered 500", status=500),
               ProviderFailure("request failed", 500, "provider_failure"),
               ProviderFailure("request failed", 502, "provider_failure"),
               _Status(500)):
         code, message = chat_runtime.classify_error(e)
         assert code == "service_error", e
-        assert message.startswith("Kentucky AI had a problem. Try again")
+        assert message.startswith("The AI service had a problem. Try again")
 
 
 def test_the_others_keep_their_meaning():
-    assert chat_runtime.classify_error(kentucky_ai.PaidServiceError("Kentucky AI could not be reached (ConnectError)"))[0] == "provider_unreachable"
-    assert chat_runtime.classify_error(kentucky_ai.PaidServiceError("Kentucky AI answered 429"))[0] == "rate_limited"
+    assert chat_runtime.classify_error(ai_features.AiFeatureError("AI service unreachable (ConnectError)", status=503))[0] == "service_error"
+    assert chat_runtime.classify_error(ai_features.AiFeatureError("AI service unreachable (ConnectError)", status=0))[0] == "provider_unreachable"
+    assert chat_runtime.classify_error(ai_features.AiFeatureError("AI service answered 429", status=429))[0] == "rate_limited"
     assert chat_runtime.classify_error(ProviderFailure("request failed", 403, "provider_access_denied"))[0] == "key_rejected"
     assert chat_runtime.classify_error(ProviderFailure("request failed", 429, "provider_rate_limited"))[0] == "rate_limited"
     assert chat_runtime.classify_error(ProviderFailure("stream failed", None, "provider_failure"))[0] == "provider_unreachable"

@@ -9,11 +9,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+import ai_features
 import doors_windows_takeoff as dwt
 from procedures import receipt, reconcile
 from procedures.measure import schedule_matched_marks
 from project_record import doors_placed
-from test_door_detect import V2_SUBTYPES, FakeKA
 
 
 # ── #12: "none of the counts match a door schedule row" only when none did ──────────────────────────────────────────
@@ -74,20 +74,14 @@ def test_walk_in_words(word, hit):
 
 # ── #16: a pair of leaves is one opening box, never one leaf ────────────────────────────────────────────────────────
 
-def _answer(doors):
-    def answer(path, body):
-        return httpx.Response(200, json={"doors": doors, "openings": [], "boxes": [],
-                                          "endpoint": {"model": {"version": "r12-e01-v1", "subtypes": V2_SUBTYPES}}})
-    return answer
-
-
 def test_two_leaves_meeting_on_one_wall_are_one_pair_box(monkeypatch):
     import door_detect
-    # 20 px/ft: two 3'-0" leaves (60 px) meeting at x=160 on the wall y=100, and a lone door further along
-    leaves = [{"subtype": "single_swing", "bbox_pt": [100, 100, 160, 160], "conf": 0.9, "cls_id": 0, "p1": [100, 100], "p2": [160, 100]},
-              {"subtype": "single_swing", "bbox_pt": [160, 100, 220, 160], "conf": 0.8, "cls_id": 0, "p1": [220, 100], "p2": [161, 101]},
-              {"subtype": "single_swing", "bbox_pt": [400, 100, 460, 160], "conf": 0.9, "cls_id": 0, "p1": [400, 100], "p2": [460, 100]}]
-    monkeypatch.setitem(sys.modules, "kentucky_ai", FakeKA(predict=_answer(leaves)))
+    monkeypatch.delenv("OTP_DOOR_DETECT", raising=False)
+    leaves = [{"subtype": "single_swing", "bbox_pt": [100, 100, 160, 160], "conf": 0.9, "p1": [100, 100], "p2": [160, 100]},
+              {"subtype": "single_swing", "bbox_pt": [160, 100, 220, 160], "conf": 0.8, "p1": [220, 100], "p2": [161, 101]},
+              {"subtype": "single_swing", "bbox_pt": [400, 100, 460, 160], "conf": 0.9, "p1": [400, 100], "p2": [460, 100]}]
+    monkeypatch.setattr(ai_features, "vision_available", lambda: True)
+    monkeypatch.setattr(ai_features, "vision_json", lambda *a, **k: {"doors": leaves})
     out = door_detect.predict(b"png", 20)
     kinds = sorted((out["classes"][b[5]], [round(v) for v in b[:4]]) for b in out["boxes"])
     assert kinds == [("double_swing", [90, 90, 230, 111]), ("single_swing", [390, 90, 470, 110])]
@@ -106,7 +100,6 @@ def test_two_doors_with_a_pier_between_stay_two_doors():
 # ── #11: the drawn-door reader's box spans the opening ──────────────────────────────────────────────────────────────
 
 def test_opening_box_spans_jamb_to_jamb_half_a_foot_either_side():
-    # a page of 100 x 80 ft at 1 ft per point: half a foot is 0.005 / 0.00625 of the page
     b = dwt.opening_box([(0.40, 0.50), (0.43, 0.50)], 0.5 / 100, 0.5 / 80)
     assert b == pytest.approx([0.395, 0.49375, 0.435, 0.50625])
     assert dwt.opening_box([(0.4, 0.5)], 0.01, 0.01) is None
@@ -117,47 +110,46 @@ def test_indexed_door_rows_carry_the_opening_from_hinge_to_closed_end():
             "width_in": 36}
     read = {"doors": [{"leaves": [leaf]}], "fpp": 1.0, "page_pt": [100.0, 80.0]}
     row = doors_placed.plan_door_rows(read)[0]
-    assert row["opening_norm"] == pytest.approx([0.395, 0.49375, 0.435, 0.50625])     # not the arc's swing into the room
+    assert row["opening_norm"] == pytest.approx([0.395, 0.49375, 0.435, 0.50625])
 
 
-# ── #25: the receipt names each door's source and whether the paid door model ran ───────────────────────────────────
+# ── #25: the receipt names each door's source and whether the AI vision door model ran ────────────────────────────────
 
 def test_door_sources_name_the_schedule_tag_the_drawn_reader_and_the_door_model():
     shapes = [{"label": "2", "sweep": {"method": "schedule_tag"}}, {"label": "drawn 1", "sweep": {"method": "schedule_tag"}},
               {"label": "check", "sweep": {"method": "door_model:swing", "score": 0.9}},
               {"label": "check", "sweep": {"method": "door_model:pair"}}]
-    assert dwt.door_sources(shapes) == {"schedule tag": 1, "drawn door reader": 1, "Kentucky AI door model": 2}
+    assert dwt.door_sources(shapes) == {"schedule tag": 1, "drawn door reader": 1, "AI vision door model": 2}
 
 
 @pytest.mark.parametrize("dm, says", [
     ({"ran": True, "found": 3, "sheets": [{"sheet_id": "A1.0", "status": "ok", "found": 3}]},
-     "The Kentucky AI door model ran on A1.0: 3 door(s)"),
+     "The AI vision door model ran on A1.0: 3 door(s)"),
     ({"ran": True, "found": 0, "sheets": [{"sheet_id": "A1.0", "status": "error", "why": "the door detector answered 502"}]},
      "did not run (A1.0: the door detector answered 502)"),
-    ({"ran": False, "needs_ok": True, "note": "Your company's door model ($1.00 a sheet) can also read…"},
+    ({"ran": False, "needs_ok": True, "note": "AI vision door detector can also read…"},
      "did not run (its cost was not approved for this turn)"),
-    ({"ran": False, "note": "Sign in to Kentucky AI to use the door model."},
-     "did not run (Sign in to Kentucky AI to use the door model)"),
+    ({"ran": False, "note": "Sign in with Google or Claude to use the door model."},
+     "did not run (Sign in with Google or Claude to use the door model)"),
 ])
 def test_the_door_model_line_says_plainly_whether_it_ran(dm, says):
     assert says in dwt.door_model_line(dm)
 
 
 def test_the_receipt_carries_the_sources_and_the_model_line():
-    r = {"door_sources": {"schedule tag": 2, "drawn door reader": 0, "Kentucky AI door model": 3},
-         "door_model_line": "The Kentucky AI door model did not run (no scale)."}
-    assert receipt.door_source_lines(r) == ["Doors by source: 2 from the schedule tag, 3 from the Kentucky AI door model",
-                                            "The Kentucky AI door model did not run (no scale)"]
+    r = {"door_sources": {"schedule tag": 2, "drawn door reader": 0, "AI vision door model": 3},
+         "door_model_line": "The AI vision door model did not run (no scale)."}
+    assert receipt.door_source_lines(r) == ["Doors by source: 2 from the schedule tag, 3 from the AI vision door model",
+                                            "The AI vision door model did not run (no scale)"]
 
 
 def test_the_doors_takeoff_runs_the_door_model_and_reports_its_source(monkeypatch):
-    """The model call mocked: the tool's result carries its finds by source and the ran line, which the procedure keeps."""
     from procedures import measure
     dm = {"ran": True, "found": 1, "sheets": [{"sheet_id": "A1.0", "status": "ok"}]}
     res = {"doors": {"groups": []}, "door_model": dm, "door_model_line": dwt.door_model_line(dm),
-           "door_sources": {"schedule tag": 0, "drawn door reader": 0, "Kentucky AI door model": 1}}
+           "door_sources": {"schedule tag": 0, "drawn door reader": 0, "AI vision door model": 1}}
     run = SimpleNamespace(options={}, sheets=["A1.0"], platform=SimpleNamespace(canvas=lambda: {"shapes": [], "conditions": []}),
                           measured_without_shapes={}, condition_is_trade=lambda c: True)
     monkeypatch.setattr(measure, "_call", lambda run_, tool, call: res)
     measure.m_tool_job(run, {"tool": "doors_windows_takeoff"})
-    assert run.door_sources["Kentucky AI door model"] == 1 and run.door_model_line.startswith("The Kentucky AI door model ran")
+    assert run.door_sources["AI vision door model"] == 1 and run.door_model_line.startswith("The AI vision door model ran")

@@ -18,16 +18,43 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-import overlap_guard
 import store
 from deps import current_user, require_auth
 from project_access import can_access
+
+if TYPE_CHECKING:
+    import overlap_guard
+else:
+    class _LazyOverlapGuard:
+        __slots__ = ("_mod",)
+
+        def __init__(self) -> None:
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import overlap_guard as _og
+
+                object.__setattr__(self, "_mod", _og)
+                if globals().get("overlap_guard") is self:
+                    globals()["overlap_guard"] = _og
+                mod = _og
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+        def __setattr__(self, attr: str, value: Any) -> None:
+            setattr(self._load(), attr, value)
+
+    overlap_guard = _LazyOverlapGuard()
 from project_lock import project_write_lock
 
 log = logging.getLogger(__name__)
@@ -254,7 +281,7 @@ def list_overlaps(project_id: str, request: Request) -> dict:
     rates = _rates(project_id, ann, compute=True)
     pairs, summary = pairs_for(project_id, ann, rates=rates)
     return {"overlaps": pairs, "summary": summary, "rev": ann.get("rev"),
-            "units": ann.get("units") or "imperial", "can_review": can_access(project_id, user, "edit")}
+            "units": ann.get("units") or "metric", "can_review": can_access(project_id, user, "edit")}
 
 
 class _Shape(BaseModel):
@@ -309,9 +336,10 @@ class ReviewBody(BaseModel):
 def review_overlap(project_id: str, key: str, body: ReviewBody, request: Request) -> dict:
     """Mark one pair intentional (both kept on purpose: two layers, an alternate, a deliberate repeat) or open it
     again. The note says why; the quantity is recorded so an overlap that later grows asks again."""
+    from deps import is_assistant_turn
     user = current_user(request)
     _require(project_id, user, "edit")
-    if user.get("role") in ("agent", "service", "system"):
+    if user.get("role") in ("agent", "service", "system") and not is_assistant_turn(user):
         raise HTTPException(status_code=403, detail="Only a person can mark a double count intentional.")
     if body.status == "intentional" and len(body.note.strip()) < 3:
         raise HTTPException(status_code=422, detail="Say why both measurements stay (a few words).")

@@ -23,20 +23,17 @@ try{
   const restored=await get('/settings');for(const key of ['company_email','currency','units_system','proposal_valid_days'])assert.deepEqual(restored[key],before[key],key);
   const switches=page.getByRole('switch');for(let i=0;i<await switches.count();i++){const control=switches.nth(i),original=await control.isChecked(),name=(await control.locator('xpath=..').innerText()).split('\n')[0];await hit(control,name);await page.waitForFunction(([i,value])=>document.querySelectorAll('[role=switch]')[i]?.checked===value&&!document.querySelectorAll('[role=switch]')[i]?.disabled,[i,!original]);await hit(control,name);await page.waitForFunction(([i,value])=>document.querySelectorAll('[role=switch]')[i]?.checked===value&&!document.querySelectorAll('[role=switch]')[i]?.disabled,[i,original]);coverage.push({control:name,status:'toggled-and-restored'})}
  });
- await run('no key field anywhere: AI and paid features run through the signed-in Kentucky AI account',async()=>{
-  // the app holds no key at all (no provider key, no Kentucky AI key): signed in or out, Settings never asks for one
+ await run('no raw API key field anywhere: AI runs through Google Gemini or Claude sign-in',async()=>{
+  // the app holds no raw key at all: signed in or out, Settings never asks for one
   for(const state of ['signed_out','signed_in']){
    await page.route('**/api/account*',route=>route.fulfill({json:{available:true,state,profile:state==='signed_in'?{name:'Fictional Owner',email:'owner@example.invalid',company:'Fictional Flooring',role:'Owner',can_add_paid:true}:null,first_run:false,skipped:true,message:''}}));
    for(const hash of ['account-ai','ai']){
     await page.goto(base+'/settings#'+hash);await page.waitForLoadState('networkidle');
     assert.equal(await page.locator('input[type=password]').count(),0,`${state} settings#${hash} shows a key field`);
-    assert.equal(await page.getByPlaceholder('ka_…').count(),0);
     assert.doesNotMatch(await page.locator('body').innerText(),/Can't sign in here|Marketplace key|key instead/i);
    }
    await page.unroute('**/api/account*');
   }
-  // the Kentucky AI API key note is information only: calling Kentucky AI from other software
-  await page.goto(base+'/settings#account-ai');await page.getByRole('link',{name:'API keys',exact:true}).waitFor();
  });
  await run('estimator default waste and password changes, restored afterwards',async()=>{
   const own=await browser.newContext({viewport:{width:1280,height:720}});page=await own.newPage();page.setDefaultTimeout(12000);page.on('pageerror',e=>errors.push(e.message));const seat=JSON.parse(fs.readFileSync(path.join(root,'seats.json'))).find(s=>s.email==='eve@example.invalid');const login=await own.request.post(base+'/api/login',{data:{name:seat.email,password:seat.password,accept_terms:true}});assert(login.ok());let release;const loaded=new Promise(resolve=>release=resolve);await page.route('**/api/me/prefs',async route=>{await loaded;await route.continue()});await page.goto(base+'/settings#account');const loading=page.getByLabel('My default waste');await loading.waitFor();assert(await loading.isDisabled());release();

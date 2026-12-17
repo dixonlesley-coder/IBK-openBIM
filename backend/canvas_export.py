@@ -1388,7 +1388,7 @@ def build_marked_set(record: dict, source_dir: Path, ann: dict,
     referenced source sheet is missing from disk).
     """
     conditions = ann.get("conditions") or []
-    units = "metric" if ann.get("units") == "metric" else "imperial"
+    units = "imperial" if ann.get("units") == "imperial" else "metric"
     cond_by_id = {c.get("id"): c for c in conditions}
     stitch_by_id = _stitch_index(ann)
     drawn = [s for s in (ann.get("shapes") or []) if s.get("verts_norm")]

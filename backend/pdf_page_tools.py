@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+# SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff; see THIRD-PARTY-NOTICES.md
 """PDF page tools: rotate, reorder, delete, extract, insert and merge pages, on bytes, with pypdf (BSD-3).
 
 Ported from OpenTakeoff web/src/lib/pdfPageTools.ts (#578), which edits in the browser with pdf-lib. Premium keeps

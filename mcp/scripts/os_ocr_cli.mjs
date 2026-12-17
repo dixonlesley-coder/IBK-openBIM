@@ -4,7 +4,7 @@
 // The open-source app reads a text-less page with PaddleOCR PP-OCRv5 (mobile detection + English recognition, Apache-2.0
 // models from PaddlePaddle's Hugging Face repositories, pinned by sha256) through ppu-paddle-ocr (MIT) on ONNX Runtime
 // (MIT). This CLI runs that code: frontend/src/lib/os/ocr holds the open-source web/src/lib/ocr files verbatim
-// (Kentucky-ai/opentakeoff @ 2950ae40, AGPL-3.0). A page is read as the open-source app reads it (regionRead.ts
+// (upstream AGPL-3.0 @ 2950ae40). A page is read as the open-source app reads it (regionRead.ts
 // readRegionText: 216 DPI tiles, seams patched, rasterizeRegion rendering with pdf.js); the one piece not copied is the
 // browser worker shell (src/ocr.worker.ts + workerCore.ts's message loop), replaced below by its Node equivalent the
 // open-source repository uses for its own measurements (scripts/measure-ocr-code-fixtures.mjs: ppu's Node service, its

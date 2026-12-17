@@ -23,7 +23,7 @@ const SOURCES = { project: "Saved from a job", import: "From your price list", a
 const fmtDate = (s) => { if (!s) return ""; const d = new Date(s); return d.toLocaleDateString(appLocale(), { month: "short", day: "numeric", ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) }); };
 const titleCase = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
 
-export default function ConditionLibraryPanel({ book, params, setParams, onChanged, onImport, units = "imperial" }) {
+export default function ConditionLibraryPanel({ book, params, setParams, onChanged, onImport, units = "metric" }) {
   const [data, setData] = useState(null), [err, setErr] = useState("");
   const tradeName = (t) => data?.trade_labels?.[t] || titleCase(t);   // "doors_windows" prints "Doors & windows"
   const [q, setQ] = useState("");
@@ -182,7 +182,7 @@ function PricedWith({ row, book }) {
 }
 
 // Inline editor: tag, name, trade, measure, colour, height / depth, pitch and (for a price-list condition) waste.
-function ConditionEditor({ row, book = null, units = "imperial", busy, onSave, onCancel }) {
+function ConditionEditor({ row, book = null, units = "metric", busy, onSave, onCancel }) {
   const items = book?.items || [];
   const materials = items.filter((x) => x.category !== "labor"), labors = items.filter((x) => x.category === "labor");
   const [d, setD] = useState(() => ({ tag: row.tag, name: row.name, trade: row.trade, measure_kind: row.measure_kind, color: row.look?.color || "",

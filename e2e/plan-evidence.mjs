@@ -18,8 +18,8 @@ const browser = await chromium.launch({ executablePath: process.env.OTP_CHROMIUM
 const context = await browser.newContext({ storageState: path.join(root, 'session.json'), viewport: { width: 1600, height: 1000 } });
 await context.addInitScript(() => localStorage.setItem('spline_tour_seen', '1'));
 const page = await context.newPage(), errors = [], checks = [];
-// Schedules open only for a company that added the Plan Indexer on Kentucky AI: this run is one
-await context.route('**/api/ka/account', r => r.fulfill({ json: { signed_in: true, account: { email: 'estimator@example.invalid', name: 'E2E Estimator', company: 'Example Co' }, features: { plan_indexer: true, hosted_models: false, mail_ingestion: false, teams: false }, error: null, sign_in_url:'/marketplace', add_urls: {} } }));
+// Stub /api/ai/account with Plan Indexer enabled
+await context.route('**/api/ai/account', r => r.fulfill({ json: { signed_in: true, account: { email: 'estimator@example.invalid', name: 'E2E Estimator', company: 'Example Co' }, features: { plan_indexer: true, hosted_models: false, mail_ingestion: false, teams: false }, error: null } }));
 page.on('pageerror', e => errors.push(e.message)); page.setDefaultTimeout(20000);
 const canvasUrl = `${base}/projects/${pid}/canvas`;
 const schedules = page.getByRole('complementary', { name: 'Schedules', exact: true });
@@ -61,8 +61,8 @@ try {
   const result = spawnSync(python, ['-c', 'import json,sys;sys.path.insert(0,"backend");from assistant_citations import source_link;print(json.dumps(source_link("query_table",{},json.load(open(sys.argv[1])),sys.argv[2])))', queryFile, pid], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr); const link = JSON.parse(result.stdout); assert(link.citations.length);
   const cellCite = link.citations.find(c => c.column === column); assert(cellCite);
-  // the assistant runs on Kentucky AI models: the account says it has them (GET /api/ka/account features.hosted_models)
-  await page.route('**/api/ka/account', r => r.fulfill({ json: {signed_in:true,account:{email:'owner@example.invalid',name:'Fictional Owner',company:'Fictional Flooring',company_id:'fictional-co',can_add_features:true},features:{plan_indexer:true,hosted_models:true,mail_ingestion:false,teams:false},error:null,can_add_features:true,teams:null,sign_in_url:'/marketplace',add_urls:{}} }));
+  // the assistant runs on configured AI models (GET /api/ai/account features.hosted_models)
+  await page.route('**/api/ai/account', r => r.fulfill({ json: { signed_in: true, account: { email: 'owner@example.invalid', name: 'Fictional Owner', company: 'Fictional Flooring', company_id: 'fictional-co', can_add_features: true }, features: { plan_indexer: true, hosted_models: true, mail_ingestion: false, teams: false }, error: null, can_add_features: true } }));
   await page.route('**/assistant/stream', r => {
     const events = [{kind:'start',turn_id:r.request().postDataJSON().turn_id}, {kind:'tool',tool:'query_table'},
       {kind:'done_tool',tool:'query_table',ok:true,summary:'Read the indexed room row',link},

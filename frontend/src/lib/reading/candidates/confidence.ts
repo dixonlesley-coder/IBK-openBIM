@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/confidence.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Trace confidence — the upstream RFC's item D: surface the engine's internal
 // state per trace as a 0–1 score plus the factors behind it, for UI and
 // provenance. Pure and deliberately TRANSPARENT: multiplicative deductions

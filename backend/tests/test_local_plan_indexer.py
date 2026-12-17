@@ -1,11 +1,11 @@
 """End-to-end integration tests for the 100% local on-device Plan & Specification Indexer.
 
-Verifies that with ``OTP_LOCAL_PLAN_INDEXER=1`` and all test stand-ins cleared (``STANDIN = None``),
+Verifies that with all test stand-ins cleared (``STANDIN = None``),
 OpenTakeoff indexes multi-sheet drawing sets and CSI MasterFormat specification books locally on
-the user's machine with zero registration and zero network calls to Kentucky AI:
+the user's machine with zero registration and zero network calls:
 
 - Account, desktop welcome gate (``OTP_DESKTOP=1``), and MCP connector checks require no sign-in.
-- ``GET /api/ka/account`` reports ``signed_in: False`` and ``features.plan_indexer: True``.
+- ``GET /api/ai/account`` reports ``signed_in: False`` and ``plan_indexer`` is always local.
 - Drawing sheets, title blocks, printed scales, schedules, rooms, tags, legends, and door swings
   are indexed and stored in every reader store ``plan_indexer_client.store_result`` populates.
 - ``served_reading`` job and page queries (``query-table``, ``extract_sheet_text``, ``find_tags``,
@@ -24,11 +24,10 @@ import pdf_fixtures as fitz
 import pytest
 from fastapi.testclient import TestClient
 
+import ai_features
 import config
 import connectors
-import ka_account
-import kentucky_ai
-import kentucky_link
+import google_ai_account
 import main
 import plan_index
 import plan_indexer_client as pic
@@ -181,10 +180,9 @@ def _build_spec_book_pdf(path: Path) -> Path:
 
 @pytest.fixture
 def local_env(tmp_path, monkeypatch):
-    """Enable OTP_LOCAL_PLAN_INDEXER=1 with all stand-ins cleared and all Kentucky AI network calls blocked."""
+    """Enable local indexer with all stand-ins cleared and all network calls blocked."""
     monkeypatch.setenv("OTP_LOCAL_PLAN_INDEXER", "1")
     monkeypatch.setenv("OTP_LOCAL", "1")
-    monkeypatch.setenv("OTP_MARKETPLACE_OPEN", "1")
     monkeypatch.delenv("OTP_REQUIRE_SIGN_IN", raising=False)
     monkeypatch.setattr(store, "PROJECTS_DIR", tmp_path / "projects")
     monkeypatch.setattr(config, "WORKSPACE_DIR", tmp_path / "ws")
@@ -200,23 +198,22 @@ def local_env(tmp_path, monkeypatch):
     sr._MEM.clear()
     sr._FREE_FOR.clear()
 
-    # Signed out of Kentucky AI, and fail immediately if any network call to Kentucky AI is attempted
-    ka_account.set_token_store(ka_account.MemoryStore())
-    kentucky_link.forget()
+    mem: dict = {}
+    google_ai_account.set_memory_only_for_tests(mem)
+    google_ai_account.forget(clear_config=True)
     plan_reading.forget()
 
-    def _no_network(*args, **kwargs):
-        raise AssertionError(f"Unexpected Kentucky AI network call in local indexer mode: {args!r} {kwargs!r}")
+    import httpx
 
-    monkeypatch.setattr(kentucky_ai, "call", _no_network)
-    monkeypatch.setattr(kentucky_ai.httpx, "request", _no_network)
-    monkeypatch.setattr(ka_account, "_http", _no_network)
-    monkeypatch.setattr(kentucky_link, "fetch_models", _no_network)
+    def _no_network(*args, **kwargs):
+        raise AssertionError(f"Unexpected network call in local indexer mode: {args!r} {kwargs!r}")
+
+    monkeypatch.setattr(httpx, "request", _no_network)
     yield tmp_path
     sr._MEM.clear()
     sr._FREE_FOR.clear()
-    ka_account.set_token_store(None)
-    kentucky_ai.forget()
+    google_ai_account.forget(clear_config=True)
+    google_ai_account.set_memory_only_for_tests(None)
 
 
 @pytest.mark.plan_reading_locked
@@ -228,28 +225,22 @@ def test_no_registration_required_for_account_desktop_mcp_and_plan_reading(local
     assert local_plan_indexer.enabled() is True
     assert local_plan_indexer.use_local_indexer() is True
 
-    # Desktop shell (OTP_DESKTOP=1) opens directly without forcing a Kentucky AI welcome gate
     monkeypatch.setenv("OTP_DESKTOP", "1")
-    assert ka_account.sign_in_required() is False
-    assert ka_account.sign_in_switched_off() is True
     assert connectors.account_refusal() is None
 
     # Plan reading and feature gates pass while signed out
     assert plan_reading.allowed() is True
     plan_reading.require()
-    assert kentucky_ai.has("plan_indexer") is True
-    kentucky_ai.require("plan_indexer")
-    with pytest.raises(kentucky_ai.PaidFeatureLocked):
-        kentucky_ai.require("cloud_backup")
+    assert ai_features.has("plan_indexer") is True
+    ai_features.require("plan_indexer")
+    with pytest.raises(ai_features.AiSignInRequired):
+        ai_features.require("hosted_models")
 
     client = TestClient(main.app)
-    ka_view = client.get("/api/ka/account").json()
-    assert ka_view["signed_in"] is False
-    assert ka_view["account"] is None
-    assert ka_view["features"]["plan_indexer"] is True
-    assert ka_view["features"]["hosted_models"] is False
-    assert ka_view["features"]["teams"] is False
-    assert ka_view["features"]["cloud_backup"] is False
+    ai_view = client.get("/api/ai/account").json()
+    assert ai_view["signed_in"] is False
+    assert ai_view["vision_ready"] is False
+    assert ai_view["drive_backup_ready"] is False
 
     acct_view = client.get("/api/account").json()
     assert acct_view["state"] == "signed_out"
@@ -257,20 +248,9 @@ def test_no_registration_required_for_account_desktop_mcp_and_plan_reading(local
     skip_res = client.post("/api/account/skip")
     assert skip_res.status_code == 200 and skip_res.json()["skipped"] is True
 
-    # Explicit enterprise override OTP_REQUIRE_SIGN_IN=1 is still respected
+    # Explicit enterprise override OTP_REQUIRE_SIGN_IN=1 is still respected for MCP
     monkeypatch.setenv("OTP_REQUIRE_SIGN_IN", "1")
-    assert ka_account.sign_in_required() is True
-    assert ka_account.sign_in_switched_off() is False
     assert connectors.account_refusal() == connectors.SIGN_IN
-
-    # If a user IS signed into a cloud account with the paid plan-indexer extension, cloud takes precedence
-    monkeypatch.delenv("OTP_REQUIRE_SIGN_IN", raising=False)
-    monkeypatch.setattr(
-        kentucky_link,
-        "extensions",
-        lambda force=False: {"connected": True, "extensions": ["plan-indexer"], "error": None, "source": "account"},
-    )
-    assert local_plan_indexer.use_local_indexer() is False
 
 
 def test_local_multi_sheet_plan_indexing_served_queries_and_record_refresh(local_env, monkeypatch):

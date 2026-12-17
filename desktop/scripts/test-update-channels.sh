@@ -8,13 +8,13 @@
 #   D  tampered     0.1.1 signed correctly, then one byte of the file changed -> refused, same
 #   E  no beta.json beta on, beta.json is a 404                               -> stable still offered; the failure is logged
 #
-# And the anonymous install ID ("Help improve OpenTakeoff", on by default), with a stand-in for the Kentucky AI
-# platform's update endpoint beside the GitHub stand-in; both log every request and its X-OT-Install header:
+# And the anonymous install ID ("Help improve IBK-openBIM", on by default), with a stand-in for an optional
+# custom update server beside the GitHub stand-in; both log every request and its X-OT-Install header:
 #
-#   F  on, first launch   the ID is made at launch, the platform gets it (uuid4) with target/arch/version filled in
-#   G  on, second launch  same home: the same ID is persisted, and the platform is not asked again the same day
-#   H  platform down      the check falls back to GitHub, the update still arrives, GitHub never sees the ID
-#   I  opted out          no ID on disk, no platform request, no header anywhere; updates still arrive
+#   F  on, first launch   the ID is made at launch, the update server gets it (uuid4) with target/arch/version filled in
+#   G  on, second launch  same home: the same ID is persisted, and the update server is not asked again the same day
+#   H  server down        the check falls back to GitHub, the update still arrives, GitHub never sees the ID
+#   I  opted out          no ID on disk, no update server request, no header anywhere; updates still arrive
 #   J  opt out after on   the ID that existed is deleted from the settings file
 #
 # Needs the same tools as test-update-e2e.sh (Xvfb, dbus-run-session, gnome-keyring, secret-tool, cargo tauri, the
@@ -23,7 +23,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TAURI_DIR="$ROOT/desktop/src-tauri"
-if [ -d /usr/lib/OpenTakeoff ]; then echo "remove the installed OpenTakeoff package first (its resources would be used)"; exit 2; fi
+if [ -d /usr/lib/OpenTakeoff ] || [ -d /usr/lib/IBK-openBIM ]; then echo "remove the installed IBK-openBIM package first (its resources would be used)"; exit 2; fi
 T="$(mktemp -d)"
 cleanup() {
   pkill -f "$T/install/opentakeoff" 2>/dev/null || true
@@ -63,9 +63,9 @@ sign() {  # sign <file> <key>
 # stage <name>: a folder with one signed AppImage-named binary and its manifest, for the scenario's channel files
 publish() {  # publish <channel-file> <version> <signing-key> [tamper]
   local dir="$T/serve/$2"; mkdir -p "$dir"
-  cp "$T/opentakeoff-$2" "$dir/OpenTakeoff_$2_amd64.AppImage"
-  sign "$dir/OpenTakeoff_$2_amd64.AppImage" "$3"
-  [ "${4:-}" = tamper ] && printf 'x' >> "$dir/OpenTakeoff_$2_amd64.AppImage"
+  cp "$T/opentakeoff-$2" "$dir/IBK-openBIM_$2_amd64.AppImage"
+  sign "$dir/IBK-openBIM_$2_amd64.AppImage" "$3"
+  [ "${4:-}" = tamper ] && printf 'x' >> "$dir/IBK-openBIM_$2_amd64.AppImage"
   python3 "$ROOT/desktop/scripts/make_update_manifest.py" --version "$2" --base-url "http://127.0.0.1:$PORT/$2" \
     --notes "channels e2e" --out "$T/serve/$1" "$dir" >/dev/null
 }
@@ -157,7 +157,7 @@ IDF="$(idof F)"
 check '[[ "$IDF" =~ ^'"$UUID4"'$ ]]' "F first launch: a random uuid4 install ID was made and saved ($IDF)"
 check '[ "$(header_ids "$T/platform.log")" = "$IDF" ]' "F the platform got that ID in X-OT-Install"
 check 'grep -q "stable.json?target=linux&arch=x86_64&version=0.1.0" "$T/platform.log"' "F target, arch and version are filled in on the platform URL"
-check '[ -z "$(header_ids "$T/serve.log")" ] && grep -q "OpenTakeoff_0.1.1_amd64.AppImage" "$T/serve.log"' "F the installer download (GitHub) happened, and never carried the ID"
+check '[ -z "$(header_ids "$T/serve.log")" ] && grep -q "IBK-openBIM_0.1.1_amd64.AppImage" "$T/serve.log"' "F the installer download (GitHub) happened, and never carried the ID"
 check 'grep -q "update 0.1.1 downloaded and verified" "$(L F)"' "F the update came through the platform's manifest, verified"
 check 'grep -q "\"last_platform_check\"" "$T/home-F/desktop.json"' "F the day's platform check is recorded"
 
@@ -170,7 +170,7 @@ check '[ -z "$(header_ids "$T/serve.log")" ]' "G and GitHub still never gets the
 check 'grep -q "update 0.1.1 downloaded and verified" "$(L G)"' "G updates still arrive (from GitHub)"
 
 PLATFORM_URL="http://127.0.0.1:$DEADPORT" run H 0
-check 'grep -q "via the platform failed" "$(L H)"' "H platform down: logged"
+check 'grep -q "via the update server failed" "$(L H)"' "H update server down: logged"
 check 'grep -q "update 0.1.1 downloaded and verified" "$(L H)"' "H platform down: the update still arrives, from GitHub"
 check '[ -z "$(header_ids "$T/serve.log")" ]' "H GitHub never gets the ID, even as the fallback"
 check '! grep -q "last_platform_check" "$T/home-H/desktop.json"' "H a failed platform check is not recorded as done"

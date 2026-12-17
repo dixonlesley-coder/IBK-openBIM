@@ -1,4 +1,4 @@
-# Ported from Kentucky AI research opentakeoff/bakeoff/pdftokens.py @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+# Ported from upstream research opentakeoff/bakeoff/pdftokens.py @ e019c60 (Apache-2.0). Provenance: untagged.
 """pdfminer's content-stream tokens, read with fewer steps (#367).
 
 pdfminer reads a page's drawing by tokenizing its content streams one

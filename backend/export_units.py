@@ -33,7 +33,7 @@ MEASURE_FIELDS = {
 
 
 def system(model=None, ann=None, settings=None) -> str:
-    """"metric" or "imperial": the estimate's units, else the canvas's, else (a canvas that never chose) the company's."""
+    """"metric" or "imperial": the estimate's units, else the canvas's, else (a canvas that never chose) the company's (default metric)."""
     if str(getattr(model, "units_system", "") or "").lower() == "metric":
         return "metric"
     chosen = (ann or {}).get("units") if isinstance(ann, dict) else None
@@ -45,7 +45,11 @@ def system(model=None, ann=None, settings=None) -> str:
             settings = _settings.get_settings()
         except Exception:  # noqa: BLE001 - no company settings readable: the stored model decides
             settings = {}
-    return "metric" if (settings or {}).get("units_system") == "metric" else "imperial"
+    if (settings or {}).get("units_system") in ("metric", "imperial"):
+        return settings["units_system"]
+    if str(getattr(model, "units_system", "") or "").lower() == "imperial":
+        return "imperial"
+    return "metric"
 
 
 def is_metric(units) -> bool:

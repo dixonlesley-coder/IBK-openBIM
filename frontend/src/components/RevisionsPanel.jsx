@@ -236,8 +236,8 @@ export default function RevisionsPanel({ actionBusy, projectId, projectName = ""
                     <th style={th}>{tx("Δ Border")}{" "}{AU}</th>
                     <th style={th}>{tx("Δ")}{" "}{LU}</th>
                     <th style={th}>{tx("Δ EA")}</th>
-                    {vol && <th style={th}>{tx("Δ CY")}</th>}
-                    {vol && <th style={th} title={tx("The pour with its waste: what is ordered")}>{tx("Δ CY ordered")}</th>}
+                    {vol && <th style={th}>{units === "metric" ? tx("Δ m³") : tx("Δ CY")}</th>}
+                    {vol && <th style={th} title={tx("The pour with its waste: what is ordered")}>{units === "metric" ? tx("Δ m³ ordered") : tx("Δ CY ordered")}</th>}
                     <th style={{ ...th, color: "var(--cobalt)" }}>{AU}{" "}{tx("ordered")}</th>
                   </tr></thead>
                   <tbody>

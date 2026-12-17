@@ -5,9 +5,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createServer } from "node:http";
-import { createHash } from "node:crypto";
-import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { ROOT, pythonBin, startLocalApp, mcpClient } from "./harness.mjs";
 import { snapshot } from "../app/catalog.js";
 
@@ -17,7 +14,7 @@ const ready = spawnSync(pythonBin(), ["-c", "import fastapi, uvicorn, pypdfium2"
 const skip = ready ? false : `backend Python packages not importable with ${pythonBin()} (set OTP_PYTHON)`;
 
 test("an agent connected from Settings drives the local app over stdio", { skip, timeout: 600_000 }, async () => {
-  const app = await startLocalApp({ env: { OTP_REQUIRE_SIGN_IN: "0" } });   // a developer checkout: no Kentucky AI account asked for
+  const app = await startLocalApp({ env: { OTP_REQUIRE_SIGN_IN: "0" } });
   let m;
   try {
     // the person clicks Connect: the token lands in the discovery file, never in a command
@@ -126,145 +123,6 @@ test("an agent connected from Settings drives the local app over stdio", { skip,
   } finally {
     await m?.close();
     await app.stop();
-  }
-});
-
-// A Kentucky AI platform on the 845ab63 contract (GET /api/ka/v1/tools with ETag / 304) and the routes its tools name.
-async function fakePlatform() {
-  const state = { tools: [], seen: [] };
-  const predict = (slug) => ({ name: `${slug.replaceAll("-", "_")}_predict`, title: `${slug} predict`, description: `Find things with ${slug} (fictional).`,
-    access: "use", source: "own", http: { method: "POST", path: "/api/ka/v1/models/{slug}/predict", path_params: ["slug"], body: "json" },
-    input_schema: { type: "object", required: ["slug"], properties: { slug: { type: "string", const: slug },
-      image: { type: "string", contentEncoding: "base64" } } }, output: { summary: "predictions" },
-    model: { slug, name: slug, version: 1, task: "object_detection", price_per_call_usd: 0.01 } });
-  state.tools.push(predict("door-finder"));
-  const version = () => createHash("sha256").update(JSON.stringify(state.tools)).digest("hex").slice(0, 20);
-  const srv = createServer(async (req, res) => {
-    const u = new URL(req.url, "http://x");
-    let body = "";
-    for await (const c of req) body += c;
-    state.seen.push({ method: req.method, path: u.pathname, auth: req.headers.authorization, inm: req.headers["if-none-match"] });
-    const send = (status, obj, headers = {}) => { res.writeHead(status, { "Content-Type": "application/json", ...headers }); res.end(obj === null ? "" : JSON.stringify(obj)); };
-    if (req.headers.authorization !== "Bearer ka_e2e_fictional") return send(401, { error: { code: "unauthorized", message: "no credentials" } });
-    if (u.pathname === "/api/ka/v1/models") return send(200, { data: [] });   // the account's extensions: none needed
-    if (u.pathname === "/api/ka/v1/tools") {
-      const etag = `"${version()}"`;
-      if (req.headers["if-none-match"] === etag) return send(304, null, { ETag: etag });
-      return send(200, { schema: "kentucky.tools.v1", version: version(), company_id: "c1", tools: state.tools }, { ETag: etag, "Cache-Control": "private, no-cache" });
-    }
-    const m = /^\/api\/ka\/v1\/models\/([a-z-]+)\/predict$/.exec(u.pathname);
-    if (m && state.refuse) return send(state.refuse[0], { error: { code: state.refuse[1], message: "refused (fictional platform)" } });
-    if (m && state.tools.some((t) => t.model?.slug === m[1])) {
-      const b = JSON.parse(body || "{}");
-      return send(200, { predictions: [{ label: m[1], image_bytes: Buffer.from(b.image || "", "base64").length }] });
-    }
-    return send(404, { error: { code: "not_found", message: "no such model" } });
-  });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  return { state, predict, url: `http://127.0.0.1:${srv.address().port}`, close: () => srv.close() };
-}
-
-test("Kentucky AI tools come from the platform's catalogue through the app, and update mid-session", { skip, timeout: 600_000 }, async () => {
-  const platform = await fakePlatform();
-  // the app holds the credential (the person's Kentucky AI sign-in); the MCP server never sees it
-  const app = await startLocalApp({ env: { KENTUCKY_AI_URL: platform.url },
-    kaSignIn: { token: "ka_e2e_fictional", profile: { name: "Pat Manager", owner_name: "Fictional Owner", can_add_paid: false } } });
-  let m;
-  try {
-    await app.person("POST", "/api/mcp/connect");
-    m = await mcpClient({ home: app.home, staged: false, env: { OPENTAKEOFF_KA_POLL_S: "1" } });
-    let changed = 0;
-    m.client.setNotificationHandler(ToolListChangedNotificationSchema, () => { changed++; });
-    const listed = await m.call("list_kentucky_tools");
-    assert.equal(listed.data.via, "app_sign_in");
-    assert.deepEqual(listed.data.tools.map((t) => t.name), ["door_finder_predict"]);
-    assert.ok((await m.client.listTools()).tools.some((t) => t.name === "door_finder_predict"));
-    const img = Buffer.from("89504e470d0a1a0a", "hex");
-    // priced ($0.01), under the default auto-approve ($25 a call; the monthly spend limit caps the total): runs straight away
-    const calls = () => platform.state.seen.filter((s) => s.path.endsWith("/predict")).length;
-    const r = await m.call("door_finder_predict", { slug: "door-finder", image: img.toString("base64") });
-    assert.equal(calls(), 1);
-    assert.equal(r.isError, undefined, r.text);
-    assert.deepEqual(r.data.result.predictions, [{ label: "door-finder", image_bytes: 8 }]);
-
-    platform.state.tools.push(platform.predict("window-finder"));          // the company adds a model on the platform
-    for (let i = 0; i < 100 && !changed; i++) await new Promise((res) => setTimeout(res, 100));
-    assert.ok(changed >= 1, "tools/list_changed reached the agent");
-    assert.ok((await m.client.listTools()).tools.some((t) => t.name === "window_finder_predict"));
-    const w = await m.call("window_finder_predict", { slug: "window-finder", image: img.toString("base64"), confirmed: true });
-    assert.equal(w.data.result.predictions[0].label, "window-finder");
-    assert.ok(platform.state.seen.some((s) => s.path === "/api/ka/v1/tools" && s.inm), "the app asked with If-None-Match");
-    assert.ok(platform.state.seen.every((s) => s.auth === "Bearer ka_e2e_fictional"));
-    assert.ok(!m.stderr.join("").includes("ka_e2e_fictional"));
-  } finally {
-    await m?.close();
-    await app.stop();
-    platform.close();
-  }
-});
-
-test("the owner's auto-approve setting decides when a priced Kentucky AI call needs confirmation", { skip, timeout: 600_000 }, async () => {
-  const platform = await fakePlatform();
-  const member = { token: "ka_e2e_fictional", profile: { name: "Pat Manager", owner_name: "Fictional Owner", can_add_paid: false } };
-  const app = await startLocalApp({ env: { KENTUCKY_AI_URL: platform.url, OTP_SECRET_KEY: "e2e-fixed-seal-key" }, kaSignIn: member });
-  let m;
-  try {
-    await app.person("POST", "/api/mcp/connect");
-    m = await mcpClient({ home: app.home, staged: false, env: { OPENTAKEOFF_KA_POLL_S: "1" } });
-    const img = Buffer.from("89504e470d0a1a0a", "hex").toString("base64");
-    const calls = () => platform.state.seen.filter((s) => s.path.endsWith("/predict")).length;
-    // a member cannot raise the limit; the refusal names the owner and nothing changes
-    const denied = await fetch(app.url + "/api/agent/settings", { method: "PUT", headers: { "Content-Type": "application/json", "X-OTP-Local-Token": app.localToken },
-      body: JSON.stringify({ auto_approve_usd_per_call: 5 }) });
-    assert.equal(denied.status, 403);
-    assert.match(JSON.stringify(await denied.json()), /account owner/);
-    // the default ($25 a call) runs a $0.01 call straight away, member or owner
-    const first = await m.call("door_finder_predict", { slug: "door-finder", image: img });
-    assert.equal(first.isError, undefined, first.text);
-    assert.equal(calls(), 1);
-    // the owner signs in: a $0.05 limit runs a $0.01 call straight away, a $0.005 limit quotes it again
-    const { spawnSync } = await import("node:child_process");
-    const owner = spawnSync(pythonBin(), ["-c", "import json, os, time, ka_account\nka_account.token_store().save({'access_token': 'ka_e2e_fictional', 'refresh_token': 'rt', 'access_expires_at': time.time() + 86400, 'profile': {'name': 'Fictional Owner', 'can_add_paid': True}, 'profile_at': time.time()})"],
-      { cwd: join(ROOT, "backend"), encoding: "utf8", env: { ...process.env, OPENTAKEOFF_HOME: app.home, OTP_SECRET_KEY: "e2e-fixed-seal-key", SPLINE_WORKSPACE: join(app.base, "ws") } });
-    assert.equal(owner.status, 0, owner.stderr);
-    const put = async (usd) => fetch(app.url + "/api/agent/settings", { method: "PUT", headers: { "Content-Type": "application/json", "X-OTP-Local-Token": app.localToken }, body: JSON.stringify({ auto_approve_usd_per_call: usd }) });
-    assert.equal((await put(0.05)).status, 200);
-    const ran = await m.call("door_finder_predict", { slug: "door-finder", image: img });
-    assert.equal(ran.isError, undefined, ran.text);
-    assert.equal(ran.data.result.predictions[0].label, "door-finder");
-    assert.equal(calls(), 2);
-    assert.equal((await put(0.005)).status, 200);
-    assert.equal((await m.call("door_finder_predict", { slug: "door-finder", image: img })).data.state, "needs_confirmation");
-    assert.equal(calls(), 2, "a quote is not a billed call");
-  } finally {
-    await m?.close();
-    await app.stop();
-    platform.close();
-  }
-});
-
-test("a platform refusal reaches the agent naming the owner to ask (403 not added, 402 spend limit)", { skip, timeout: 600_000 }, async () => {
-  const platform = await fakePlatform();
-  const app = await startLocalApp({ env: { KENTUCKY_AI_URL: platform.url },
-    kaSignIn: { token: "ka_e2e_fictional", profile: { name: "Pat Manager", owner_name: "Fictional Owner", can_add_paid: false } } });
-  let m;
-  try {
-    await app.person("POST", "/api/mcp/connect");
-    m = await mcpClient({ home: app.home, staged: false, env: { OPENTAKEOFF_KA_POLL_S: "1" } });
-    const img = Buffer.from("89504e470d0a1a0a", "hex").toString("base64");
-    for (const [status, code, ask] of [[403, "not_added", /Fictional Owner/], [402, "spend_limit", /Fictional Owner/]]) {
-      platform.state.refuse = [status, code];
-      const r = await m.call("door_finder_predict", { slug: "door-finder", image: img, confirmed: true });
-      assert.equal(r.isError, true, r.text);
-      assert.match(r.text, ask, `${status} ${code}: ${r.text}`);
-      assert.ok(!r.text.includes("ka_e2e_fictional"));
-    }
-    platform.state.refuse = null;            // the owner fixed it: the same call works, no restart
-    assert.equal((await m.call("door_finder_predict", { slug: "door-finder", image: img, confirmed: true })).isError, undefined);
-  } finally {
-    await m?.close();
-    await app.stop();
-    platform.close();
   }
 });
 

@@ -49,13 +49,13 @@ console.log("stop + errors");
   ok(errorView(e.error).retry === true && errorView({ code: "key_rejected" }).settings === true, "error views know their action");
   {
     const nk = errorView({ code: "no_key", message: "No AI key configured." });
-    ok(nk.addModels === true && nk.title === "Add Kentucky AI models" && !/ai key/i.test(nk.body), "no_key asks for Kentucky AI models, never a key", J(nk));
+    ok(nk.addModels === true && nk.title === "Sign in with Google or Claude" && !/ai key/i.test(nk.body), "no_key asks for Google or Claude sign-in, never a key", J(nk));
     const rj = errorView({ code: "key_rejected" }), rl = errorView({ code: "rate_limited" });
-    ok(/Kentucky AI/.test(rj.title + rj.body) && /Kentucky AI account/.test(rl.body) && !/ai key|anthropic/i.test(rj.body + rl.body), "refused and rate-limited talk about the Kentucky AI account");
+    ok(/Google or Claude/.test(rj.title + rj.body) && /AI account/.test(rl.body) && !/ai key|anthropic/i.test(rj.body + rl.body), "refused and rate-limited talk about the AI account");
   }
   {
-    // full stack 2026-11-21: a 400 from Kentucky AI (a drawing image sent to text-only DeepSeek) read "Couldn't reach"
-    const rr = errorView({ code: "request_refused", message: "Kentucky AI refused this request (400). No tools from this response ran; anything done before it is saved. Try asking it differently or with another model." });
+    // a 400 from the AI service (a drawing image sent to text-only DeepSeek) should read as refused, never "Couldn't reach"
+    const rr = errorView({ code: "request_refused", message: "The AI service refused this request (400). No tools from this response ran; anything done before it is saved. Try asking it differently or with another model." });
     ok(rr.title === "The AI service refused this request" && !/reach/i.test(rr.title + rr.body) && /\(400\)/.test(rr.body), "a refused request says refused, with the server's sentence", J(rr));
     const uc = errorView({ code: "unsupported_capability", message: "The model deepseek-chat reads text only, and this step returned a drawing image; no model request was sent." });
     ok(!/file/i.test(uc.title) && /deepseek-chat reads text only/.test(uc.detail || ""), "a text-only model's image refusal names the model", J(uc));
@@ -267,4 +267,18 @@ console.log("\nall assistant turn tests passed");
   if (fromStored({ reply: 'x', changes }).ledger.changes[1].text !== 'WT-3 new: 388 SF') throw new Error('stored ledger');
   if (cleanChanges(null) !== null || cleanChanges({ changes: [] }) !== null) throw new Error('empty ledger');
   console.log('turn ledger: carried on final and stored turns');
+}
+
+{
+  const { routeNote } = await import('../frontend/src/lib/assistantTurns.js');
+  if (routeNote({ model: 'gemini-3.1-pro', provider: 'antigravity' }, true) !== 'gemini-3.1-pro (antigravity)') {
+    throw new Error('routeNote with developer=true mismatch');
+  }
+  if (routeNote({ model: 'gemini-3.1-pro', provider: 'antigravity' }, false) !== '') {
+    throw new Error('routeNote with developer=false should be empty');
+  }
+  if (routeNote({ tier: 'assistant_question' }, true) !== 'Quick answer') {
+    throw new Error('routeNote tier=assistant_question mismatch');
+  }
+  console.log('routeNote: model and provider shown only in developer mode');
 }

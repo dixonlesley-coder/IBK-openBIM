@@ -28,30 +28,38 @@ NON_DEFINING = {"panel", "revisions", "sheet_index", "title_block", "non_schedul
 
 _T = lambda *words: re.compile(r"\b(?:" + "|".join(words) + r")\b", re.I)   # noqa: E731
 TITLE_RULES = [
-    ("revisions", _T(r"REVISIONS?", r"REV\.? ?HISTORY", r"ISSUE(?:S)? ?LOG")),
-    ("sheet_index", _T(r"SHEET INDEX", r"DRAWING INDEX", r"DRAWING LIST", r"SHEET LIST", r"INDEX OF DRAWINGS")),
-    ("keynotes", _T(r"KEY ?NOTES?(?: LEGEND)?", r"KEYED NOTES?")),
-    ("panel", re.compile(r"^\s*PANEL\b|\bPANEL ?BOARD SCHEDULE|\bPANEL SCHEDULE\b", re.I)),
-    ("conductor", _T(r"CONDUCTOR", r"FEEDER SCHEDULE")),
+    ("revisions", _T(r"REVISIONS?", r"REV\.? ?HISTORY", r"ISSUE(?:S)? ?LOG", r"DAFTAR REVISI", r"TABEL REVISI")),
+    ("sheet_index", _T(r"SHEET INDEX", r"DRAWING INDEX", r"DRAWING LIST", r"SHEET LIST", r"INDEX OF DRAWINGS",
+                       r"DAFTAR (?:ISI )?GAMBAR(?:\s+\w+){0,3}")),
+    ("keynotes", _T(r"KEY ?NOTES?(?: LEGEND)?", r"KEYED NOTES?", r"CATATAN")),
+    ("panel", re.compile(r"^\s*PANEL\b|\bPANEL ?BOARD SCHEDULE|\bPANEL SCHEDULE\b|\bDAFTAR PANEL\b|\bTABEL PANEL\b", re.I)),
+    ("conductor", _T(r"CONDUCTOR", r"FEEDER SCHEDULE", r"DAFTAR KABEL", r"TABEL KABEL")),
     ("hanger", _T(r"HANGER SCHEDULE")),
-    ("room_finish", _T(r"ROOM FINISH(?:ES)?", r"FINISH SCHEDULE - ROOMS?", r"INTERIOR FINISH SCHEDULE")),
-    ("hardware", _T(r"HARDWARE SCHEDULE", r"HARDWARE SETS?", r"HDWR? SCHEDULE")),
-    ("demolition", _T(r"DEMOLITION", r"DEMO SCHEDULE")),
+    ("room_finish", _T(r"ROOM FINISH(?:ES)?", r"FINISH SCHEDULE - ROOMS?", r"INTERIOR FINISH SCHEDULE",
+                       r"DAFTAR FINISHING RUANG", r"TABEL FINISHING RUANG")),
+    ("hardware", _T(r"HARDWARE SCHEDULE", r"HARDWARE SETS?", r"HDWR? SCHEDULE", r"DAFTAR KUNCI", r"DAFTAR PENGGANTUNG")),
+    ("demolition", _T(r"DEMOLITION", r"DEMO SCHEDULE", r"PEMBONGKARAN")),
     ("glazing", _T(r"GLASS(?: TYPES?| SCHEDULE)?", r"GLAZING(?: TYPES?| SCHEDULE)?", r"CURTAIN ?WALL\w*", r"STOREFRONT TYPES?")),
-    ("door", re.compile(r"\bDOOR (?:AND FRAME )?SCHEDULE\b|\bDOOR SCHEDULE\b|\bDOORS?\b.*\bSCHEDULE\b", re.I)),
-    ("window", _T(r"WINDOW SCHEDULE", r"STOREFRONT SCHEDULE", r"WINDOW TYPES?")),
-    ("lighting_fixture", _T(r"LIGHTING FIXTURE", r"LUMINAIRE", r"LIGHT FIXTURE", r"FIXTURE SCHEDULE - LIGHTING")),
+    ("door", re.compile(r"\bDOOR (?:AND FRAME )?SCHEDULE\b|\bDOOR SCHEDULE\b|\bDOORS?\b.*\bSCHEDULE\b|"
+                        r"\b(?:DAFTAR|JADWAL|TABEL)\s+(?:KUSEN\s+(?:DAN\s+)?)?PINTU\b", re.I)),
+    ("window", _T(r"WINDOW SCHEDULE", r"STOREFRONT SCHEDULE", r"WINDOW TYPES?",
+                  r"(?:DAFTAR|JADWAL|TABEL)\s+(?:KUSEN\s+(?:DAN\s+)?)?JENDELA")),
+    ("lighting_fixture", _T(r"LIGHTING FIXTURE", r"LUMINAIRE", r"LIGHT FIXTURE", r"FIXTURE SCHEDULE - LIGHTING",
+                            r"(?:DAFTAR|TABEL|JADWAL)\s+(?:LAMPU|PENERANGAN|ARMATUR)")),
     ("site", _T(r"STORM(?: SEWER| DRAIN(?:AGE)?)? STRUCTURES?", r"SANITARY (?:SEWER|STRUCTURES?)", r"MANHOLES?",
                 r"CATCH BASINS?", r"(?:DRAINAGE |UTILITY )?STRUCTURE(?: AND PIPE)? SCHEDULE", r"PIPE AND STRUCTURE",
                 r"CURB\w*", r"PAVING", r"PAVEMENT", r"STRIPING", r"PARKING", r"HYDRANTS?", r"WATER MAIN", r"SITE UTILIT\w*")),
     ("landscape", _T(r"PLANT(?:ING)? (?:SCHEDULE|LIST|LEGEND)", r"PLANTING", r"LANDSCAP\w*", r"TREES?", r"SHRUBS?",
                      r"IRRIGATION", r"SOD", r"SEEDING")),
-    ("plumbing_fixture", _T(r"PLUMBING FIXTURE", r"SHOCK ARREST(?:O|E)R", r"WATER HEATER", r"DRAIN SCHEDULE")),
-    ("plumbing_piping", _T(r"PIPE (?:SCHEDULE|MATERIALS?)", r"PIPING(?: SCHEDULE| MATERIALS?)?", r"VALVE SCHEDULE")),
+    ("plumbing_fixture", _T(r"PLUMBING FIXTURE", r"SHOCK ARREST(?:O|E)R", r"WATER HEATER", r"DRAIN SCHEDULE",
+                            r"(?:DAFTAR|TABEL)\s+SANITAIR")),
+    ("plumbing_piping", _T(r"PIPE (?:SCHEDULE|MATERIALS?)", r"PIPING(?: SCHEDULE| MATERIALS?)?", r"VALVE SCHEDULE",
+                           r"(?:DAFTAR|TABEL)\s+PIPA")),
     ("air_distribution", _T(r"AIR DISTRIBUTION", r"AIR DEVICES?", r"DIFFUSER", r"GRILLE", r"REGISTER", r"DUCT\w*")),
     ("mechanical_equipment", _T(r"FAN COIL", r"CONDENSING UNIT", r"HEAT PUMP", r"FAN SCHEDULE", r"AHU", r"RTU",
                                 r"ROOFTOP UNIT", r"AIR HANDL\w*", r"PENTHOUSE", r"LOUVER", r"VAV", r"EXHAUST FAN",
-                                r"UNIT HEATER", r"BOILER", r"PUMP SCHEDULE", r"MECHANICAL EQUIPMENT")),
+                                r"UNIT HEATER", r"BOILER", r"PUMP SCHEDULE", r"MECHANICAL EQUIPMENT",
+                                r"(?:DAFTAR|TABEL)\s+(?:POMPA|PERALATAN MEKANIKAL|AC|CHILLER)")),
     ("fire_alarm", _T(r"FIRE ALARM", r"FA DEVICES?", r"NOTIFICATION APPLIANCES?", r"SMOKE DETECT\w*", r"DETECTION")),
     ("fire_sprinkler", _T(r"SPRINKLER\w*", r"STANDPIPE", r"FIRE PROTECTION")),
     ("specialties", _T(r"TOILET PARTITIONS?", r"TOILET COMPARTMENTS?", r"SPECIALT\w*", r"LOCKERS?", r"CORNER GUARDS?",
@@ -61,33 +69,36 @@ TITLE_RULES = [
     ("low_voltage", _T(r"DATA (?:OUTLETS?|DEVICES?|SCHEDULE)", r"TELECOM\w*", r"COMMUNICATIONS?", r"SECURITY",
                        r"ACCESS CONTROL", r"CCTV", r"CAMERAS?", r"AUDIO ?VISUAL", r"NURSE CALL", r"LOW VOLTAGE",
                        r"INTERCOM", r"PAGING")),
-    ("electrical_equipment", _T(r"ELECTRICAL EQUIPMENT", r"DISCONNECT", r"TRANSFORMER", r"MOTOR SCHEDULE")),
-    ("wall_type", _T(r"WALL TYPES?", r"PARTITION TYPES?", r"PARTITION SCHEDULE")),
+    ("electrical_equipment", _T(r"ELECTRICAL EQUIPMENT", r"DISCONNECT", r"TRANSFORMER", r"MOTOR SCHEDULE",
+                                r"(?:DAFTAR|TABEL)\s+(?:PERALATAN ELEKTRIKAL|TRAFO|GENSET)")),
+    ("wall_type", _T(r"WALL TYPES?", r"PARTITION TYPES?", r"PARTITION SCHEDULE", r"(?:DAFTAR|TABEL)\s+(?:TIPE )?DINDING")),
     ("roofing", _T(r"ROOF(?:ING)? (?:SCHEDULE|TYPES?|ASSEMBL\w*)")),
     ("masonry", _T(r"MASONRY", r"CMU", r"BRICK", r"BLOCK SCHEDULE", r"STONE VENEER")),
     ("steel", _T(r"STEEL", r"JOISTS?", r"EMBED\w*", r"LINTELS?", r"MISC\.? METALS?", r"MISCELLANEOUS METALS?",
-                 r"BASE PLATES?", r"BRACING", r"DECK(?:ING)? SCHEDULE")),
+                 r"BASE PLATES?", r"BRACING", r"DECK(?:ING)? SCHEDULE", r"(?:DAFTAR|TABEL)\s+BAJA")),
     ("structural", _T(r"FOOTINGS?", r"PIERS?", r"PILES?", r"CAISSONS?", r"COLUMN SCHEDULE", r"BEAM SCHEDULE",
                       r"GRADE BEAMS?", r"SLAB SCHEDULE", r"REBAR", r"REINFORC\w*", r"CONCRETE (?:SCHEDULE|MIX\w*)",
-                      r"SHEAR WALLS?", r"HOLD-?DOWNS?", r"ANCHOR BOLTS?", r"HEADER SCHEDULE", r"FOUNDATION SCHEDULE")),
+                      r"SHEAR WALLS?", r"HOLD-?DOWNS?", r"ANCHOR BOLTS?", r"HEADER SCHEDULE", r"FOUNDATION SCHEDULE",
+                      r"(?:DAFTAR|TABEL|JADWAL)\s+(?:KOLOM|BALOK|PONDASI|PLAT|SLOOF|TULANGAN|STRUKTUR|BETON|PILE\s*CAP)")),
     ("insulation", _T(r"INSULATION")),
     ("waterproofing", _T(r"WATERPROOF\w*", r"DAMPPROOF\w*", r"AIR BARRIER", r"VAPOR (?:BARRIER|RETARDER)", r"MEMBRANES?",
                          r"SEALANT SCHEDULE", r"FLASHING")),
     ("cladding", _T(r"CLADDING", r"SIDING", r"EXTERIOR (?:WALL )?(?:FINISH(?:ES)?|MATERIALS?)", r"METAL PANELS?", r"ACM",
                     r"EIFS", r"STUCCO")),
     ("casework", _T(r"CASEWORK", r"MILLWORK", r"CABINET\w*", r"COUNTER ?TOPS?")),
-    ("ceiling", _T(r"CEILING SCHEDULE", r"CEILING TYPES?")),
+    ("ceiling", _T(r"CEILING SCHEDULE", r"CEILING TYPES?", r"(?:DAFTAR|TABEL)\s+PLAFON")),
     ("material", _T(r"CARPET", r"TILE", r"VINYL", r"LVT", r"VCT", r"RESILIENT", r"RUBBER BASE", r"WALL BASE",
                     r"PAINT", r"COATING", r"LAMINATE", r"QUARTZ", r"SOLID SURFACE", r"WOOD", r"COMPOSITE",
-                    r"TERRAZZO", r"STONE", r"MATERIAL", r"FINISH(?:ES)?")),
-    ("equipment", _T(r"EQUIPMENT")),
+                    r"TERRAZZO", r"STONE", r"MATERIAL", r"FINISH(?:ES)?", r"FINISHING")),
+    ("equipment", _T(r"EQUIPMENT", r"PERALATAN")),
 ]
 # A table whose title says nothing (or only "SCHEDULE") is typed by its header row: (kind, rule, headers needed).
 HEADER_RULES = [
     ("landscape", re.compile(r"\bBOTANICAL\b|\bCOMMON NAME\b|\bCALIPER\b|\bROOT ?BALL\b", re.I), 1),
     ("site", re.compile(r"\bINVERT\b|\bRIM(?: ELEV\w*)?\b|^\s*I\.?E\.?\s*$|\bSTRUCTURE (?:NO|ID|TYPE)\b|"
                         r"^\s*(?:SLOPE|DIRECTION|BEARING|NORTHING|EASTING|(?:TOP OF )?GRATE)\b", re.I), 2),
-    ("structural", re.compile(r"\bREINF\w*\b|\bBOTTOM BARS?\b|\bTOP BARS?\b|\bFOOTING\b|\bTIES\b|\bVERT\w* BARS\b", re.I), 2),
+    ("structural", re.compile(r"\bREINF\w*\b|\bBOTTOM BARS?\b|\bTOP BARS?\b|\bFOOTING\b|\bTIES\b|\bVERT\w* BARS\b|"
+                              r"\bTULANGAN\b|\bSENGKANG\b|\bDIMENSI\b|\bKOLOM\b|\bBALOK\b", re.I), 2),
     ("fire_alarm", re.compile(r"\bCANDELA\b|\bFIRE ALARM\b|\bSTROBE\b|\bHORN\b", re.I), 1),
     ("plumbing_piping", re.compile(r"\bPIPE (?:SIZE|MATERIAL)\b|\bPIPING\b", re.I), 2),
     ("casework", re.compile(r"\bCOUNTERTOP\b|\bCABINET\b|\bCASEWORK\b", re.I), 1),
@@ -111,7 +122,7 @@ _TYPE_WINS = {"revisions", "sheet_index", "panel", "conductor"}
 _FINISH_CODE_HEADER = re.compile(r"\bFINISH (?:CODE|TAG|MARK|NO)\b|\bMATERIAL (?:CODE|TAG)\b", re.I)
 _ROOM_HEADERS = re.compile(r"^\s*(?:ROOM|RM\.?)\s*(?:NO\.?|NUMBER|#)?\s*$|\bROOM NAME\b", re.I)
 _FLOOR_HEADERS = re.compile(r"\bFLOOR\b|\bBASE\b|\bWALLS?\b|\bCEILING\b", re.I)
-_DOOR_HEADERS = re.compile(r"\bDOOR\b|\bFRAME\b|\bHARDWARE\b|\bHDW\b", re.I)
+_DOOR_HEADERS = re.compile(r"\bDOOR\b|\bFRAME\b|\bHARDWARE\b|\bHDW\b|\bPINTU\b|\bKUSEN\b", re.I)
 _TITLE_BLOCK_WORDS = {"ISSUEDATE", "COMMNO", "DRAWNBY", "CHECKEDBY", "PROJECTNO", "JOBNO", "ISSUED", "DRAWN",
                       "CHECKED", "APPROVED", "DATE", "SCALE", "SHEET", "SHEETNO", "PROJECT", "COMMISSION", "SEAL",
                       "REVISIONS", "REV", "NORTH", "KEYPLAN", "MARK", "DESCRIPTION", "CONSULTANT", "OWNER", "CLIENT"}
@@ -127,7 +138,8 @@ def title_block_word(text) -> bool:
 # ABBREVIATIONS AND NOTES") has at most one of them.
 _OPENING_COLUMN = re.compile(r"\bMARK\b|\bNO\b\.?|\bNUMBER\b|\bOPENING\b|\bSIZE\b|\bWIDTH\b|\bHEIGHT\b|\bFRAME\b|"
                              r"\bHARDWARE\b|\bHDWE?\b|\bHW\b|\bRATING\b|\bLABEL\b|\bMAT(?:ERIA)?L\b|\bTYPE\b|\bSILL\b|"
-                             r"\bHEAD\b|\bOPERATION\b|\bGLAZING\b|\bGLASS\b|^\s*W\s*$|^\s*HT?\s*$", re.I)
+                             r"\bHEAD\b|\bOPERATION\b|\bGLAZING\b|\bGLASS\b|\bUKURAN\b|\bLEBAR\b|\bTINGGI\b|\bTIPE\b|"
+                             r"\bKUSEN\b|\bBAHAN\b|\bKODE\b|^\s*W\s*$|^\s*HT?\s*$", re.I)
 _NOT_OPENING_COLUMN = re.compile(r"\bAS SCHEDULED\b|\bSEE\b|\bNOT IN SCOPE\b|\bABBREVIATIONS?\b|\bNOTES?\b", re.I)
 
 
@@ -164,7 +176,7 @@ def _classify(title: str, headers: list[str], row_keys: list[str], graph_kind: s
         if title and rule.search(title):
             if kind == "equipment" and typed:
                 return typed       # "EQUIPMENT SCHEDULE" headed MARK / CFM / MBH: the headers name the trade
-            if kind == "door" and not any(_DOOR_HEADERS.search(h) or re.search(r"\bMARK|NO\b", h, re.I) for h in headers):
+            if kind == "door" and not any(_DOOR_HEADERS.search(h) or re.search(r"\b(?:MARK|NO|KODE|TIPE|LEBAR|TINGGI)\b", h, re.I) for h in headers):
                 continue           # "SCHEDULE DOOR" on a duct sheet (access doors by duct size) is not a door schedule
             if kind == "door" and any(re.search(r"\bDUCT\b", h, re.I) for h in headers):
                 return "reference_table"

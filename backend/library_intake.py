@@ -602,8 +602,8 @@ def _summarize_document(source: Path, filename: str) -> dict:
     if read.get("offline"):
         notes.append(costbook_imports.OFFLINE_NOTE)
     if read.get("ocr_unavailable"):
-        notes.append("This is a scan, and it could not be read: Kentucky AI's price-list reader could not be reached and "
-                     "text recognition could not run on this computer. Try again when online, or ask for the spreadsheet.")
+        notes.append("This is a scan, and it could not be read: sign in with Google or Claude in Settings → Account & AI "
+                     "for AI scan reading, or ask for the spreadsheet.")
     if fmt == "text":
         notes.append("Read line by line: each line with a price is a row (Code, Description, Unit, Price).")
     if not sheets:
@@ -952,7 +952,7 @@ class KeepBody(BaseModel):
 
 @router.post("/api/library/intake/{intake_id}/keep")
 def keep(intake_id: str, body: KeepBody, request: Request) -> dict:
-    """Keep the file as a company reference document and report the data with no home to Kentucky AI."""
+    """Keep the file as a company reference document and log what had no home locally."""
     meta, user = _load(intake_id, request)
     kept = {"what": body.what, "why": body.why, "sheets": body.sheets, "at": _now(),
             "by": user.get("on_behalf_of") or user.get("name", "")}
@@ -962,7 +962,7 @@ def keep(intake_id: str, body: KeepBody, request: Request) -> dict:
         _save(fresh)
     threading.Thread(target=report_unplaced, args=(meta["filename"], body.what, body.why), daemon=True).start()
     return {"kept": True, "filename": meta["filename"],
-            "notice": "Saved under Library → Reference documents. Kentucky AI was told what had no place (not the file)."}
+            "notice": "Saved under Library → Reference documents. Unplaced details were logged locally."}
 
 
 def report_unplaced(filename: str, what: str, why: str) -> None:

@@ -12,10 +12,9 @@ const root = path.dirname(process.env.OTP_E2E_SEATS_FILE), evidence = process.en
 fs.mkdirSync(evidence, { recursive: true });
 const browser = await chromium.launch({ headless: true, executablePath: process.env.OTP_CHROMIUM_PATH || '/usr/bin/chromium', args: ['--no-sandbox'] });
 const context = await browser.newContext({ viewport: { width: 1800, height: 1100 } });
-// The schedule tools need the Plan Indexer; the local tenant has no Kentucky AI key, so the extension view is stubbed
-// (as ui-schedules-chat does) and flipped on once the locked state has been checked.
+// The schedule tools use the Plan Indexer; stub the extension view so the locked state can be flipped on.
 let planIndexer = false;
-await context.route('**/api/kentucky/extensions', r => r.fulfill({ json: { loaded: true, connected: planIndexer, plan_indexer: planIndexer, extensions: planIndexer ? ['plan-indexer'] : [], add_plan_indexer_url: 'https://example.invalid/plan-indexer', owner_name: 'Fictional Owner' } }));
+await context.route('**/api/ai/extensions', r => r.fulfill({ json: { loaded: true, connected: planIndexer, plan_indexer: planIndexer, extensions: planIndexer ? ['plan-indexer'] : [], add_plan_indexer_url: '', owner_name: 'Fictional Owner' } }));
 const page = await context.newPage(), errors = [], projects = [];
 page.on('pageerror', e => errors.push(e.message));
 let pid;

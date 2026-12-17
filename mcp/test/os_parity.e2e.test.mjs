@@ -1,8 +1,8 @@
-// OS parity on a FREE account, live: every tool of the open-source OpenTakeoff MCP server (app/os_tools.json), called
+// OS parity without Plan Indexer, live: every tool of the open-source OpenTakeoff MCP server (app/os_tools.json), called
 // with the open-source arguments on the open-source demo plans (os_parity/steps.mjs), against this app's MCP server and
-// the local app signed in to a Kentucky AI account with no Plan Indexer (os_parity/free_app.mjs). Fails when a tool is
+// the local app with no Plan Indexer (os_parity/free_app.mjs). Fails when a tool is
 // missing from tools/list, or refuses where the open-source server answered (os_parity/os_baseline.json, recorded from
-// Kentucky-ai/opentakeoff by scripts/os_parity.mjs), or answers that it is a paid feature. docs/MCP_PARITY.md is the table.
+// upstream OpenTakeoff by scripts/os_parity.mjs), or answers that it is a paid feature. docs/MCP_PARITY.md is the table.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

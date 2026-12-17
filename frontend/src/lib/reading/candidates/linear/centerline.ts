@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/linear/centerline.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // SHOULD THIS BE ON THE SHARED PATH? Yes (AUDIT-ME06). A double-line duct is
 // two drawn rails; its physical length runs along the centerline between
 // them, not along whichever rail was clicked. This reconstructs that

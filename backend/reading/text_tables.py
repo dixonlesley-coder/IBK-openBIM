@@ -15,16 +15,51 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-TITLE = re.compile(r"\b(SCHEDULE|LEGEND)\b", re.I)
-KINDS = (("ROOM FINISH", "room_finish"), ("FINISH", "finish"), ("DOOR", "door"), ("WINDOW", "window"),
-         ("HARDWARE", "hardware"), ("FIXTURE", "fixture"), ("PLUMBING", "plumbing"), ("LIGHT", "lighting"),
-         ("PANEL", "panel"), ("EQUIPMENT", "equipment"), ("DIFFUSER", "air_device"), ("GRILLE", "air_device"),
-         ("FAN", "equipment"), ("WALL", "wall_type"), ("PARTITION", "wall_type"))
+TITLE = re.compile(
+    r"\b(?:SCHEDULE|LEGEND|LEGENDA|DAFTAR|JADWAL|TABEL|REKAPITULASI|"
+    r"DRAWING\s+(?:LIST|INDEX)|SHEET\s+(?:LIST|INDEX))\b",
+    re.I,
+)
+KINDS = (
+    ("DAFTAR GAMBAR", "drawing-index"), ("DAFTAR ISI GAMBAR", "drawing-index"),
+    ("DRAWING LIST", "drawing-index"), ("DRAWING INDEX", "drawing-index"),
+    ("SHEET INDEX", "drawing-index"), ("SHEET LIST", "drawing-index"),
+    ("ROOM FINISH", "room_finish"), ("FINISHING", "finish"), ("FINISH", "finish"),
+    ("DOOR", "door"), ("PINTU", "door"),
+    ("WINDOW", "window"), ("JENDELA", "window"),
+    ("HARDWARE", "hardware"),
+    ("FIXTURE", "fixture"), ("PLUMBING", "plumbing"), ("SANITAIR", "plumbing"), ("PIPA", "plumbing"),
+    ("LIGHT", "lighting"), ("LAMPU", "lighting"), ("PENERANGAN", "lighting"),
+    ("PANEL", "panel"),
+    ("EQUIPMENT", "equipment"), ("PERALATAN", "equipment"), ("POMPA", "equipment"),
+    ("DIFFUSER", "air_device"), ("GRILLE", "air_device"), ("FAN", "equipment"),
+    ("WALL", "wall_type"), ("PARTITION", "wall_type"), ("DINDING", "wall_type"),
+    ("KOLOM", "structural"), ("BALOK", "structural"), ("PONDASI", "structural"),
+    ("PLAT", "structural"), ("SLOOF", "structural"), ("TULANGAN", "structural"),
+    ("STRUKTUR", "structural"), ("COLUMN", "structural"), ("BEAM", "structural"),
+    ("FOOTING", "structural"), ("FOUNDATION", "structural"), ("SLAB", "structural"),
+)
+_ORDINAL_COL = re.compile(r"^\s*(?:NO\.?|#|ITEM|SR\.?\s*NO\.?|SL\.?\s*NO\.?|URUT)\s*$", re.I)
+_ORDINAL_VAL = re.compile(r"^\s*\d{1,4}\.?\s*$")
+_SPACED_LETTERS_RE = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z]\s+){2,}[A-Za-z](?![A-Za-z0-9])")
 MAX_ROWS = 400
 
 
+def _collapse_spaced_letters(text: str) -> str:
+    """Join AutoCAD SHX wide-tracked single letters ('D A F T A R  G A M B A R' -> 'DAFTAR GAMBAR')."""
+    if not text or " " not in text:
+        return text
+
+    def _join(match: re.Match[str]) -> str:
+        # Preserve multi-space word breaks inside a spaced-letter run.
+        parts = re.split(r"\s{2,}", match.group(0))
+        return " ".join(re.sub(r"\s+", "", p) for p in parts if p.strip())
+
+    return _SPACED_LETTERS_RE.sub(_join, text)
+
+
 def _kind(title: str) -> str:
-    t = title.upper()
+    t = _collapse_spaced_letters(title).upper()
     return next((k for word, k in KINDS if word in t), "schedule")
 
 
@@ -49,6 +84,20 @@ def _lines(words: list, W: float, H: float) -> list[dict]:
     return rows
 
 
+def _join_words_preserving_gaps(words: list) -> str:
+    """Join words with single spaces inside tight runs and double spaces across wider word gaps (for SHX spaced letters)."""
+    if not words:
+        return ""
+    parts = [words[0][4]]
+    for prev, cur in zip(words, words[1:]):
+        gap = cur[0] - prev[2]
+        char_h = max(1.0, prev[3] - prev[1])
+        is_single = len(prev[4]) == 1 and len(cur[4]) == 1
+        sep = "  " if (is_single and gap > char_h * 0.45) else " "
+        parts.append(sep + cur[4])
+    return "".join(parts)
+
+
 def _segments(line: dict, gap: float) -> list[dict]:
     """A visual line split where its words are far apart (two schedules side by side, a note beside a table)."""
     out, cur = [], []
@@ -60,7 +109,7 @@ def _segments(line: dict, gap: float) -> list[dict]:
     if cur:
         out.append(cur)
     return [{"words": s, "x0": s[0][0], "x1": s[-1][2], "y0": min(w[1] for w in s), "y1": max(w[3] for w in s),
-             "text": " ".join(w[4] for w in s)} for s in out]
+             "text": _join_words_preserving_gaps(s)} for s in out]
 
 
 def tables_on_page(words: list, W: float, H: float, sheet: str) -> list[dict]:
@@ -69,15 +118,32 @@ def tables_on_page(words: list, W: float, H: float, sheet: str) -> list[dict]:
         return []
     med_h = sorted(l["y1"] - l["y0"] for l in lines)[len(lines) // 2] or 6.0
     tables = []
+    covered_boxes: list[tuple[float, float, float, float]] = []
     for i, line in enumerate(lines):
-        for seg in _segments(line, med_h * 6):
-            if not TITLE.search(seg["text"]) or len(seg["text"]) > 80:
+        line_segs = _segments(line, med_h * 6)
+        for si, seg in enumerate(line_segs):
+            # Don't re-trigger on a data row inside an already-extracted table (e.g. row 1 "S-00 DAFTAR GAMBAR STRUKTUR").
+            scx, scy = (seg["x0"] + seg["x1"]) * 0.5, (seg["y0"] + seg["y1"]) * 0.5
+            if any(bx0 <= scx <= bx1 and by0 <= scy <= by1 for bx0, by0, bx1, by1 in covered_boxes):
                 continue
-            x_lo, x_hi = seg["x0"] - med_h * 3, max(seg["x1"], seg["x0"]) + W * 0.45
+            clean_title = _collapse_spaced_letters(seg["text"]).strip()
+            if not TITLE.search(clean_title) or len(clean_title) > 96:
+                continue
+            prev_right = line_segs[si - 1]["x1"] + med_h * 2 if si > 0 else 0.0
+            next_left = line_segs[si + 1]["x0"] - med_h * 2 if si + 1 < len(line_segs) else W
+            x_lo, x_hi = max(prev_right, seg["x0"] - med_h * 3), min(next_left, max(seg["x1"], seg["x0"]) + W * 0.45)
+            # Centered titles sit above wider tables: adopt the first header line's horizontal extent within sibling bounds.
+            if i + 1 < len(lines) and lines[i + 1]["y0"] - seg["y1"] <= med_h * 4.0:
+                hdr_words = [w for w in lines[i + 1]["words"] if prev_right <= w[0] <= next_left]
+                if len(hdr_words) >= 2:
+                    hx0, hx1 = min(w[0] for w in hdr_words), max(w[2] for w in hdr_words)
+                    if hx0 < seg["x1"] and hx1 > seg["x0"]:
+                        x_lo = max(prev_right, min(x_lo, hx0 - med_h * 3))
+                        x_hi = min(next_left, max(x_hi, hx1 + med_h * 6))
             body = []
             last_y = seg["y1"]
             for nxt in lines[i + 1:]:
-                if nxt["y0"] - last_y > med_h * 2.6:
+                if nxt["y0"] - last_y > med_h * 3.5:
                     break
                 parts = [s for s in _segments(nxt, med_h * 6) if s["x1"] > x_lo and s["x0"] < x_hi]
                 if not parts:
@@ -99,7 +165,8 @@ def tables_on_page(words: list, W: float, H: float, sheet: str) -> list[dict]:
                     cols[-1]["x1"] = w[2]
                 else:
                     cols.append({"name": w[4], "x0": w[0], "x1": w[2]})
-            names = [c["name"].upper() for c in cols]
+            names = [_collapse_spaced_letters(c["name"]).upper().strip() for c in cols]
+            key_col_idx = 1 if (len(names) >= 2 and _ORDINAL_COL.match(names[0])) else 0
             rows = []
             for b in body[body.index(header) + 1:]:
                 cells: dict = {}
@@ -110,16 +177,30 @@ def tables_on_page(words: list, W: float, H: float, sheet: str) -> list[dict]:
                     cell["text"] = (cell["text"] + " " + w[4]).strip()
                     bb = cell["bbox"]
                     cell["bbox"] = [min(bb[0], w[0] / W), min(bb[1], w[1] / H), max(bb[2], w[2] / W), max(bb[3], w[3] / H)]
-                key = (cells.get(names[0]) or {}).get("text", "").strip()
+                for cell in cells.values():
+                    cell["text"] = _collapse_spaced_letters(cell["text"]).strip()
+                first_txt = (cells.get(names[0]) or {}).get("text", "").strip()
+                alt_txt = (cells.get(names[key_col_idx]) or {}).get("text", "").strip()
+                if key_col_idx == 1 and alt_txt:
+                    key = alt_txt
+                elif len(names) >= 2 and _ORDINAL_VAL.match(first_txt) and (cells.get(names[1]) or {}).get("text", "").strip():
+                    key = (cells.get(names[1]) or {}).get("text", "").strip()
+                else:
+                    key = first_txt
                 if key:
                     rows.append({"key": key, "sheet": sheet, "cells": cells})
             if rows:
                 xs = [c["bbox"][0] for r in rows for c in r["cells"].values()] + [c["bbox"][2] for r in rows for c in r["cells"].values()]
                 ys = [c["bbox"][3] for r in rows for c in r["cells"].values()]
-                tables.append({"sheet": sheet, "title": {"text": seg["text"].strip(),
+                kind = _kind(clean_title)
+                reg = [min(xs + [seg["x0"] / W]), seg["y0"] / H, max(xs + [seg["x1"] / W]), max(ys)]
+                covered_boxes.append((reg[0] * W - med_h, reg[1] * H, reg[2] * W + med_h, reg[3] * H + med_h))
+                tables.append({"sheet": sheet, "title": {"text": clean_title,
                                                          "bbox": [seg["x0"] / W, seg["y0"] / H, seg["x1"] / W, seg["y1"] / H]},
-                               "kind": _kind(seg["text"]), "headers": names, "columns": names,
-                               "region": [min(xs + [seg["x0"] / W]), seg["y0"] / H, max(xs + [seg["x1"] / W]), max(ys)],
+                               "kind": "reference" if kind == "drawing-index" else kind,
+                               **({"schedule_type": "drawing-index"} if kind == "drawing-index" else {}),
+                               "headers": names, "columns": names,
+                               "region": reg,
                                "rows": rows, "source": "text_layer"})
     return tables
 

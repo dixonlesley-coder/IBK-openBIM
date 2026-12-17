@@ -32,9 +32,10 @@ INDEX_HEAD = re.compile(r"^\W*(?:[A-Z&/]+\s+){0,2}(?:SHEET|DRAWING)S?\s+(?:INDEX
                         r"^\W*(?:INDEX|LIST|SCHEDULE)\s+OF\s+(?:DRAWINGS|SHEETS)\s*:?\s*$|^\W*DRAWINGS?\s+INDEX\s*:?$|"
                         # a discipline's own list on the cover's index sheet: "INDEX - STRUCTURAL", "INDEX: FIRE PROTECTION"
                         # (real-set check 2026-11-21: S100-S106 were never read, so the unnumbered S-sheets took no number)
-                        r"^\W*(?:INDEX|LIST)\s*[-\u2013\u2014:]\s*[A-Z][A-Z &/]{2,30}?(?:\s+(?:DRAWINGS|SHEETS))?\s*:?\s*$")
-SHEET_NO = r"(?:\d{1,4}[-. ])?[A-Z]{1,4}[-. ]?\d{1,3}(?:[.\-]\d{1,3}){0,2}[A-Z]{0,2}"
-ENTRY = re.compile(r"^\W{0,2}(?P<num>" + SHEET_NO + r")(?:\s+[-–—]?\s*(?P<title>[A-Z(].{2,}))?$")
+                        r"^\W*(?:INDEX|LIST)\s*[-\u2013\u2014:]\s*[A-Z][A-Z &/]{2,30}?(?:\s+(?:DRAWINGS|SHEETS))?\s*:?\s*$|"
+                        r"^\W*DAFTAR\s+(?:ISI\s+)?GAMBAR(?:\s+[A-Z0-9&/\-]+){0,4}\s*:?\s*$")
+SHEET_NO = r"(?:\d{1,4}[-. ])?[A-Z]{1,4}[-. ]?\d{1,3}(?:[.\-]\d{1,3}){0,2}(?:[A-Z]{1,2}|[a-z])?"
+ENTRY = re.compile(r"^\W{0,2}(?:(?:\d{1,4}\.?)\s+)?(?P<num>" + SHEET_NO + r")(?:\s+[-–—]?\s*(?P<title>[A-Z(].{2,}))?$")
 
 # discipline words, for an index group row ("Civil", "STRUCTURAL DRAWINGS") and for a sheet's title
 DISCIPLINE_WORDS = [
@@ -44,7 +45,8 @@ DISCIPLINE_WORDS = [
               r"\bEXISTING\s+CONDITIONS\b|\bROADWAY\b|\bPLAN\s+AND\s+PROFILE\b"),
     ("survey", r"\bSURVEY\b|\bTOPOGRAPHIC\b|\bBOUNDARY\b|\bALTA\b"),
     ("landscape", r"\bLANDSCAP\w*\b|\bPLANTING\b|\bIRRIGATION\b|\bHARDSCAPE\b|\bTREE\s+(?:PROTECTION|PRESERVATION|SURVEY)\b"),
-    ("structural", r"\bSTRUCTURAL\b|\bFOUNDATION\s+PLAN\b|\bFRAMING\s+PLAN\b|\bSTRUCT\.?\b"),
+    ("structural", r"\bSTRUCTURAL\b|\bFOUNDATION\s+PLAN\b|\bFRAMING\s+PLAN\b|\bSTRUCT\.?\b|"
+                   r"\bSTRUKTUR\w*\b|\bBALOK\b|\bKOLOM\b|\bPONDASI\b|\bSLOOF\b|\bPELAT\b"),
     ("architectural", r"\bARCHITECTURAL\b|\bREFLECTED\s+CEILING\b|\bEXTERIOR\s+ELEVATIONS?\b|\bWALL\s+SECTIONS?\b|"
                       r"\bDOOR\s+(?:SCHEDULE|TYPES)\b|\bFINISH\s+(?:PLAN|SCHEDULE)\b|\bBUILDING\s+SECTIONS?\b|\bINTERIOR\s+ELEVATIONS?\b"),
     ("interiors", r"\bINTERIORS\b|\bFURNITURE\s+PLAN\b"),
@@ -133,12 +135,17 @@ def _entries_under(lines, head, sheet) -> list[dict]:
                 continue
             top = run[0][0].box[1]
             if first_top is None:
-                if top - hy > 0.12 or abs(x0 - hx) > 0.1:
+                if top - hy > 0.18 or abs(x0 - hx) > 0.16:
                     continue
                 first_top = top
-            elif top - first_top > 0.05 and not (abs(x0 - hx) <= 0.1 and top - hy < 0.8):
+            elif top - first_top > 0.05 and not (abs(x0 - hx) <= 0.16 and top - hy < 0.8):
                 continue
             picked.append(run)
+    _TRAILING_SCALE = re.compile(
+        r"\s+(?:N\.?\s*T\.?\s*S\.?|TANPA\s+SKALA|AS\s+SHOWN|VARIES|"
+        r"(?:SKALA\s*:?\s*)?1\s*:\s*\d+(?:\s*[,/&]\s*1\s*:\s*\d+)*)\s*$",
+        re.I,
+    )
     out = []
     by_i = {ln.i: ln for ln in lines}
     for run in picked:
@@ -152,6 +159,8 @@ def _entries_under(lines, head, sheet) -> list[dict]:
                 right = by_i.get(ln.right)
                 if right is not None and right.box and re.search(r"[A-Z]{3,}", right.up) and not ENTRY.match(right.up):
                     title = right.text.strip()
+            if title:
+                title = _TRAILING_SCALE.sub("", title).strip(" -–—:")
             group = max((g for g in groups if g.box[1] < ln.box[1]), key=lambda g: g.box[1], default=None)
             group_text = group.text.strip() if group is not None else ""
             num = m.group("num").strip()
@@ -185,14 +194,19 @@ def read_index(pages_by_sheet: dict, info: dict) -> list[dict]:
                 got = _entries_under(lines, ln, sheet)
                 if len(got) >= 3:
                     entries += got
+    for ext in info.get("drawing_index_entries") or []:
+        if isinstance(ext, dict) and ext.get("number"):
+            entries.append(dict(ext))
     seen, out = {}, []
     for e in entries:
         k = sheet_key(e["number"])
         if k in seen:
-            if not seen[k]["title"] and e["title"]:
+            if not seen[k]["title"] and e.get("title"):
                 seen[k]["title"] = e["title"]
+            if not seen[k].get("discipline") and e.get("discipline"):
+                seen[k]["discipline"] = e["discipline"]
             seen[k].setdefault("also_listed_on", [])
-            if e["listed_on"] != seen[k]["listed_on"] and e["listed_on"] not in seen[k]["also_listed_on"]:
+            if e.get("listed_on") and e["listed_on"] != seen[k].get("listed_on") and e["listed_on"] not in seen[k]["also_listed_on"]:
                 seen[k]["also_listed_on"].append(e["listed_on"])
             continue
         seen[k] = e
@@ -249,11 +263,11 @@ def _via(basis_text: str) -> str:
     return ("title_block" if "title block" in text else "title_match" if "title matches" in text else "index_position")
 
 
-_TYPE_WORDS = [("schedules_and_diagrams", r"\bSCHEDULES?\b|\bDIAGRAMS?\b|\bRISERS?\b|\bONE[- ]LINE\b"),
-               ("details", r"\bDETAILS?\b|\bDETALS\b"), ("sections", r"\bSECTIONS?\b"),
-               ("elevations", r"\bELEVATIONS?\b"), ("plans", r"\bPLANS?\b|\bRCP\b"),
+_TYPE_WORDS = [("schedules_and_diagrams", r"\bSCHEDULES?\b|\bDIAGRAMS?\b|\bRISERS?\b|\bONE[- ]LINE\b|\bDAFTAR\s+(?:KOLOM|BALOK|PONDASI|PINTU|JENDELA|MATERIAL|TULANGAN|PLAT|PELAT)\b|\bJADWAL\b"),
+               ("details", r"\bDETAILS?\b|\bDETALS\b"), ("sections", r"\bSECTIONS?\b|\bPOTONGAN\b"),
+               ("elevations", r"\bELEVATIONS?\b|\bTAMPAK\b"), ("plans", r"\bPLANS?\b|\bRCP\b|\bDENAH\b"),
                ("general", r"\bNOTES\b|\bCOVER\b|\bTITLE\s+SHEET\b|\bINDEX\b|\bLEGENDS?\b|\bABBREVIATIONS\b|"
-                           r"\bCODE\s+ANALYSIS\b|\bPROJECT\s+INFORMATION\b")]
+                           r"\bCODE\s+ANALYSIS\b|\bPROJECT\s+INFORMATION\b|\bDAFTAR\s+(?:ISI\s+)?GAMBAR\b")]
 
 
 _STAMP = re.compile(r"^\W*(?:(?:100|[1-9]\d)\s*%\s*)?(?:BID\s+SET|BID(?:DING)?\s+DOCUMENTS?|BID\s+PACKAGE|ISSUED?\s+FOR\s+[A-Z ]{3,20}|"
@@ -376,7 +390,7 @@ REPEATED_TITLE_NOTE = "title not read (title block text repeats on every sheet)"
 GENERIC_TITLE = re.compile(
     r"^(?:typ(?:ical)?\.?\s+)?(?:details?|graphic\s+scales?(?:\s*\(s\))?|key(?:ed)?\s*notes?|general\s+notes?|"
     r"sheet\s+notes?|plan\s+notes?|notes?|legends?|symbols?(?:\s+legend)?|abbreviations?|north(?:\s+arrow)?|"
-    r"scales?|key\s*plan)\s*(?:[(/:\-–|,]\s*[^/:]{0,12})?$", re.I)
+    r"scales?|key\s*plan|drawing\s+title|sheet\s+title|judul\s+gambar|nama\s+gambar)\s*(?:[(/:\-–|,]\s*[^/:]{0,12})?$", re.I)
 
 
 def is_generic_title(text) -> bool:

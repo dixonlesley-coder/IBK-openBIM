@@ -2833,7 +2833,7 @@
   },
   {
    "available": true,
-   "description": "Run the floor model on ONE floor or finish plan sheet: it finds every floor room and outlines it on the wall faces, with door openings sealed (Kentucky AI's own model, not a tracer). A page already run returns at once; a new dense sheet can take several minutes, so it returns a job_id at once; check it with floor_model_status. The sheet must be open on the canvas with its scale set AND confirmed (an unconfirmed scale is refused before any credits are used). Use on plan sheets only: an RCP, elevation, enlarged plan or detail sheet gets no floor. Nothing is proposed by this call. If the floor model cannot run (not set up, out of credits, busy, failed) it answers at once with fallback_reason and no rooms: tell the person in one line and trace the rooms from the wall lines (takeoff_method floor).",
+   "description": "Run the floor model on ONE floor or finish plan sheet: it finds every floor room and outlines it on the wall faces, with door openings sealed. A page already run returns at once; a new dense sheet can take several minutes, so it returns a job_id at once; check it with floor_model_status. The sheet must be open on the canvas with its scale set AND confirmed (an unconfirmed scale is refused before any credits are used). Use on plan sheets only: an RCP, elevation, enlarged plan or detail sheet gets no floor. Nothing is proposed by this call. If the floor model cannot run (not set up, out of credits, busy, failed) it answers at once with fallback_reason and no rooms: tell the person in one line and trace the rooms from the wall lines (takeoff_method floor).",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
@@ -3570,7 +3570,7 @@
   },
   {
    "available": true,
-   "description": "Kentucky AI's door detector on ONE plan sheet (the company's Kentucky AI models, billed per sheet; no Plan Indexer needed). Finds swing doors, cased openings and some sliding/bifold/overhead doors from the page image, including scanned sheets, and places each as a pencil count suggestion under DR-CHECK labelled 'check'. Needs the sheet's scale. Use it to count doors when takeoff(doors) is unavailable or to catch doors with no tag; then look at an overlay and have the person accept or delete each.",
+   "description": "Run the AI door detector on ONE plan sheet (no Plan Indexer needed). Finds swing doors, cased openings and some sliding/bifold/overhead doors from the page image, including scanned sheets, and places each as a pencil count suggestion under DR-CHECK labelled 'check'. Needs the sheet's scale. Use it to count doors when takeoff(doors) is unavailable or to catch doors with no tag; then look at an overlay and have the person accept or delete each.",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
@@ -9478,7 +9478,7 @@
   },
   {
    "available": true,
-   "description": "Keep an attached company file as a reference document when some or all of it has no place in the library (customer markup rules, warranty terms, a union agreement, a supplier contract). what: what the data is; why: what setting is missing. Tells Kentucky AI what had no home (filename and your description, never the contents). Say plainly to the person what was imported and what was only kept.",
+   "description": "Keep an attached company file as a reference document when some or all of it has no place in the library (customer markup rules, warranty terms, a union agreement, a supplier contract). what: what the data is; why: what setting is missing. Records in the workspace intake log what had no home (filename and your description, never the contents). Say plainly to the person what was imported and what was only kept.",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
@@ -11930,7 +11930,3687 @@
    "source": "app",
    "stage": "handoff",
    "suite": null
+  },
+  {
+   "available": true,
+   "description": "Automatically detect building floor levels, elevations (\u00b10.00 ground datum), floor-to-floor heights, and sheet-to-floor mappings from section/elevation drawings, plan markings, and structural schedules. Preserves manual floor edits unless force=true.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "force": {
+      "description": "re-detect floors even when manual edits exist (default false)",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "bim_detect_levels",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Detect structural column grids across scaled plan sheets, build the canonical project grid lattice (anchored at Grid A-1 = (0,0)), and compute multi-sheet X/Y world-meter alignments. Preserves manual alignments unless force=true.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "force": {
+      "description": "re-align sheets even when manual alignments exist (default false)",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "bim_align_sheets",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Run the 1-click 2D CAD/PDF -> 3D BIM builder across Architectural (walls with door/window openings, slabs), Structural (rebar-linked columns, beams, tie beams, footings, slabs), and MEP (runs, risers, devices, engineering solve), syncing ifc/obstacles.json and running 3D clash detection. Preserves manual and reviewed elements.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "disciplines": {
+      "description": "disciplines to build (default ['architectural', 'structural', 'mep'])",
+      "items": {
+       "enum": [
+        "architectural",
+        "structural",
+        "mep"
+       ],
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "force_align": {
+      "description": "force re-alignment of sheets by structural grids (default false)",
+      "type": "boolean"
+     },
+     "force_levels": {
+      "description": "force re-detection of building levels (default false)",
+      "type": "boolean"
+     },
+     "sheet_ids": {
+      "description": "optional subset of sheet_ids to process",
+      "items": {
+       "maxLength": 200,
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "pencil",
+   "name": "bim_build_3d",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Export the unified multi-discipline IFC4 BIM model containing Architectural (IfcWall + IfcOpeningElement + IfcDoor/IfcWindow, IfcSlab), Structural (IfcColumn, IfcBeam, IfcFooting, IfcSlab with Pset_IBK_StructuralRebar), IfcGrid structural axes, and engineered MEP (IfcDistributionSystem + Pset_iSystem_*).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "disciplines": {
+      "description": "comma-separated disciplines to export (default 'architectural,structural,mep')",
+      "maxLength": 80,
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "kind": "binary",
+   "name": "bim_export_unified_ifc",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List the active and revised plan PDF files, page counts, voided status, and custom sheet names in this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_sheets",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete one, several, or all plan sheets/pages from the project. Resolves sheet keys ('Set.pdf#2'), filenames ('A101.pdf'), sheet numbers ('A101'), or custom sheet names. Whole files move to undoable removed files; partial multi-page PDF deletes remap remaining annotations cleanly. Refuses sheets carrying takeoff unless drop_takeoff=true.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "all": {
+      "description": "Set true to delete all active plan sheets/files in the project.",
+      "type": "boolean"
+     },
+     "base_rev": {
+      "description": "Optional canvas annotations revision guard.",
+      "type": "integer"
+     },
+     "drop_takeoff": {
+      "description": "Set true only when the user explicitly confirms deleting sheets that carry takeoff measurements.",
+      "type": "boolean"
+     },
+     "sheets": {
+      "description": "Sheet keys, filenames, sheet numbers, or sheet names to delete.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_sheets",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Set or clear the display name of a plan sheet on the canvas.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "New sheet display name (empty string clears custom name).",
+      "type": "string"
+     },
+     "sheet_id": {
+      "description": "Sheet key (e.g. 'Plan.pdf' or 'Plan.pdf#2').",
+      "type": "string"
+     }
+    },
+    "required": [
+     "sheet_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "rename_sheet",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Mark a sheet voided or un-voided (keeps drawn geometry greyed out and excludes voided counts from the estimate).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "reason": {
+      "description": "Optional reason for voiding.",
+      "type": "string"
+     },
+     "sheet_id": {
+      "description": "Sheet key to void or restore.",
+      "type": "string"
+     },
+     "void": {
+      "description": "True to void the sheet; false to un-void it.",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "sheet_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "void_sheet",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List voided sheets and excluded takeoff counts for this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_voided_sheets",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Check how many takeoff measurements exist on a source document before removing it.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "Exact source filename (e.g. 'A101.pdf').",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "check_document_removal",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Remove a source document from the project and return an undo restore token.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "Exact source filename to remove.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "remove_document",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Restore a previously removed document using its 32-hex restore token.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "token": {
+      "description": "Restore token returned by remove_document or delete_sheets.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "token"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "restore_document",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Undo an automatic split of a multi-part PDF bundle by its source SHA-256 digest.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "keep_as": {
+      "description": "Document role to keep ('plans' or 'spec').",
+      "type": "string"
+     },
+     "source_sha256": {
+      "description": "SHA-256 hex digest of the unsplit source document.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source_sha256"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "unsplit_document",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Rotate one or more pages of a plan PDF clockwise by 90, 180, or 270 degrees (creates a new revision and rotates takeoff geometry).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "angle": {
+      "description": "Clockwise rotation angle: 90, 180, or 270.",
+      "type": "integer"
+     },
+     "base_rev": {
+      "description": "Optional canvas annotations revision guard.",
+      "type": "integer"
+     },
+     "file": {
+      "description": "Plan PDF filename.",
+      "type": "string"
+     },
+     "pages": {
+      "description": "1-based page numbers to rotate.",
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "file",
+     "pages",
+     "angle"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "rotate_sheet_pages",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Reorder the pages of a multi-page plan PDF and remap all takeoff annotations onto the new order.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional canvas annotations revision guard.",
+      "type": "integer"
+     },
+     "file": {
+      "description": "Plan PDF filename.",
+      "type": "string"
+     },
+     "order": {
+      "description": "Complete permutation of 1-based page numbers in the desired new order.",
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "file",
+     "order"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "reorder_sheet_pages",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete specific pages inside a multi-page plan PDF and remap remaining annotations onto a new PDF revision.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional canvas annotations revision guard.",
+      "type": "integer"
+     },
+     "drop_takeoff": {
+      "description": "True to allow deleting pages that carry takeoff measurements.",
+      "type": "boolean"
+     },
+     "file": {
+      "description": "Plan PDF filename.",
+      "type": "string"
+     },
+     "pages": {
+      "description": "1-based page numbers to delete.",
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "file",
+     "pages"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_sheet_pages",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Extract selected pages of a plan PDF into a new standalone PDF file in the project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional canvas annotations revision guard.",
+      "type": "integer"
+     },
+     "file": {
+      "description": "Plan PDF filename.",
+      "type": "string"
+     },
+     "pages": {
+      "description": "1-based page numbers to extract.",
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "file",
+     "pages"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "extract_sheet_pages",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Merge additional project plan PDFs into a primary PDF and remap takeoff work onto the merged document.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional canvas annotations revision guard.",
+      "type": "integer"
+     },
+     "file": {
+      "description": "Primary plan PDF filename.",
+      "type": "string"
+     },
+     "files": {
+      "description": "Additional plan PDF filenames to append in order.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "file",
+     "files"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "merge_sheet_pdfs",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Insert pages from source_file into file after page insert_after (0 inserts before page 1).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional canvas annotations revision guard.",
+      "type": "integer"
+     },
+     "file": {
+      "description": "Target plan PDF filename.",
+      "type": "string"
+     },
+     "insert_after": {
+      "description": "1-based page number after which to insert (0 for beginning).",
+      "type": "integer"
+     },
+     "source_file": {
+      "description": "Source plan PDF filename to insert.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file",
+     "source_file"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "insert_sheet_pages",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Start or force-rebuild the local on-device plan index for this project's drawings.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "force": {
+      "description": "True to rebuild every page from scratch.",
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "rebuild_plan_index",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Re-read named plan PDF files in the plan index after clearing prior failures/cached pages.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "files": {
+      "description": "Specific filenames to re-read (empty = unread/failed files).",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "reread_plan_index",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Stop the active local plan index background job.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "stop_plan_index",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Re-run sheet-to-sheet addendum matching for an uploaded addendum.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "addendum_id": {
+      "description": "Addendum ID.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "addendum_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "rematch_addendum",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete an addendum record and unlink its sheet revision decisions.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "addendum_id": {
+      "description": "Addendum ID to delete.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "addendum_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_addendum",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Preview candidate slip-sheet pairs matching revised sheets to earlier sheets.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "files": {
+      "description": "Optional list of incoming filenames to match.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "preview_slip_sheet",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Apply approved slip-sheet pairs to carry existing takeoffs and markups onto new sheet revisions.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional canvas annotations revision guard.",
+      "type": "integer"
+     },
+     "pairs": {
+      "description": "List of {base, incoming, alignment?} pair objects.",
+      "items": {
+       "type": "object"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "pairs"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "apply_slip_sheet",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Update the project's bid status (intake, parsed, in_review, exported, submitted, won, lost) with an optional reason.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "reason": {
+      "description": "Optional status change note.",
+      "type": "string"
+     },
+     "status": {
+      "description": "Target project status.",
+      "enum": [
+       "intake",
+       "parsed",
+       "in_review",
+       "exported",
+       "submitted",
+       "won",
+       "lost"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "status"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_project_status",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Set or clear the project's bid due date.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "bid_due_date": {
+      "description": "Bid due date (YYYY-MM-DD or empty string to clear).",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_bid_date",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Assign the project owner to a person on the company roster (manager action).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "owner": {
+      "description": "Exact name of a user on the company roster.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "owner"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_project_owner",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Switch the project's takeoff mode between 'quick' and 'full'.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "mode": {
+      "description": "Takeoff mode: 'quick' or 'full'.",
+      "enum": [
+       "quick",
+       "full"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "mode"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_takeoff_mode",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Set or update the project site street address.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "address": {
+      "description": "Project site street address.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_project_address",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Update the general contractor name and/or email for this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "gc": {
+      "description": "General contractor company or contact name.",
+      "type": "string"
+     },
+     "gc_email": {
+      "description": "General contractor email address.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_gc_contact",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Mark the bid won/awarded with optional award total and award date.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "award_date": {
+      "description": "Optional award date (YYYY-MM-DD).",
+      "type": "string"
+     },
+     "award_total": {
+      "description": "Optional awarded dollar total.",
+      "type": "number"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "accept_bid",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Create a read-only external share link for this project's report.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "create_share_link",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read overall project readiness checks across documents, indexing, scale, takeoff, and estimate.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_project_readiness",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read the project's executive digest summarizing key metrics, status, and recent changes.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_project_digest",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List enabled work packages, suites, and permissions for this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_project_capabilities",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Update the project's active work packages (trade scopes) using base_version concurrency guard.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "active_work_package_id": {
+      "description": "ID of the active work package.",
+      "type": "string"
+     },
+     "base_version": {
+      "description": "Current work-packages version integer.",
+      "type": "integer"
+     },
+     "work_packages": {
+      "description": "List of work package objects.",
+      "items": {
+       "type": "object"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "work_packages",
+     "active_work_package_id",
+     "base_version"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_project_work_packages",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Open or close a trade suite (e.g. flooring, roofing, electrical, plumbing, concrete, mep) on this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "open": {
+      "description": "True to enable/open the suite; false to close it.",
+      "type": "boolean"
+     },
+     "suite_id": {
+      "description": "Suite identifier.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "suite_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "toggle_project_suite",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read per-project AI settings (parser, RFI, risk, scale_read, schedule_reader, parse_all_pages).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_project_ai_settings",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Update per-project AI feature toggles and parser options.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "parse_all_pages": {
+      "description": "Enable parsing all pages.",
+      "type": "boolean"
+     },
+     "parser": {
+      "description": "Parser mode identifier.",
+      "type": "string"
+     },
+     "rfi": {
+      "description": "Enable AI RFI assistance.",
+      "type": "boolean"
+     },
+     "risk": {
+      "description": "Enable AI risk analysis.",
+      "type": "boolean"
+     },
+     "scale_read": {
+      "description": "Enable automatic scale reading.",
+      "type": "boolean"
+     },
+     "schedule_reader": {
+      "description": "Enable AI schedule reader.",
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_project_ai_settings",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Remove a finish condition (by tag and optional trade) from the project takeoff schedule.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "tag": {
+      "description": "Condition finish tag to remove (e.g. 'CPT-01').",
+      "type": "string"
+     },
+     "trade": {
+      "description": "Optional trade id if ambiguous.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tag"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "remove_condition",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List detected overlapping measurements across canvas shapes and their review statuses.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_overlaps",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Mark a detected overlap pair as 'intentional' (with explanation note) or reopen it as 'open'.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "key": {
+      "description": "Overlap pair key from list_overlaps.",
+      "type": "string"
+     },
+     "note": {
+      "description": "Explanation note (required for 'intentional', at least 3 characters).",
+      "type": "string"
+     },
+     "status": {
+      "description": "Review status: 'intentional' or 'open'.",
+      "enum": [
+       "intentional",
+       "open"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "key",
+     "status"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "review_overlap",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Inspect available trades, sheets, and cost estimates for running AI takeoff.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_ai_takeoff_scope",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Start an automated AI takeoff run for a given trade and list of sheet keys.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "max_usd": {
+      "description": "Optional spend cap in USD.",
+      "type": "number"
+     },
+     "models_ok": {
+      "description": "True to permit configured AI vision models.",
+      "type": "boolean"
+     },
+     "read_again": {
+      "description": "True to force re-reading sheets.",
+      "type": "boolean"
+     },
+     "sheets": {
+      "description": "Sheet keys to run AI takeoff on.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "trade": {
+      "description": "Trade identifier (e.g. 'flooring', 'doors').",
+      "type": "string"
+     }
+    },
+    "required": [
+     "trade",
+     "sheets"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "start_ai_takeoff",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List recent AI takeoff runs and their statuses.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "description": "Maximum number of runs to return.",
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_ai_takeoff_runs",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Get progress, findings, and status of a specific AI takeoff run.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "run_id": {
+      "description": "AI takeoff run ID.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "run_id"
+    ],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_ai_takeoff_run",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Stop an in-progress AI takeoff run.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "run_id": {
+      "description": "AI takeoff run ID to stop.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "run_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "stop_ai_takeoff_run",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List saved canvas revisions and estimate backup snapshots for this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_canvas_revisions",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Restore the estimate model saved with canvas revision rev_id (creates an undoable snapshot first).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional estimate model revision guard.",
+      "type": "integer"
+     },
+     "locked_ok": {
+      "description": "True to confirm restoring onto a locked/submitted bid.",
+      "type": "boolean"
+     },
+     "rev_id": {
+      "description": "Canvas revision ID.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "rev_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "restore_canvas_revision",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete a saved canvas revision.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "rev_id": {
+      "description": "Canvas revision ID to delete.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "rev_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_canvas_revision",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List named historical bid snapshots for comparison or auditing.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_bid_snapshots",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Save a named snapshot of the current bid estimate.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "Snapshot label.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "save_bid_snapshot",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete a manually saved bid snapshot.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "snapshot_id": {
+      "description": "Snapshot ID to delete.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "snapshot_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_bid_snapshot",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Inspect line-level provenance showing who drew shapes, accepted drafts, and priced estimate lines.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_estimate_provenance",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Compare two estimate states (e.g. from_ref='bid' to='live', or snapshot IDs).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "from_ref": {
+      "description": "Baseline reference ('bid' or snapshot ID).",
+      "type": "string"
+     },
+     "to": {
+      "description": "Target reference ('live' or snapshot ID).",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_estimate_diff",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Set or adjust measurements (area_sf, perimeter_lf, wall_sf, joint_lf, count, volume_cy, params, substrate) on an estimate scope item.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "area_sf": {
+      "description": "Area in square feet.",
+      "type": "number"
+     },
+     "base_rev": {
+      "description": "Optional estimate model revision guard.",
+      "type": "integer"
+     },
+     "count": {
+      "description": "Item count.",
+      "type": "number"
+     },
+     "joint_lf": {
+      "description": "Joint length in linear feet.",
+      "type": "number"
+     },
+     "locked_ok": {
+      "description": "True to override a locked/submitted bid.",
+      "type": "boolean"
+     },
+     "params": {
+      "description": "Additional scope parameters dict.",
+      "type": "object"
+     },
+     "perimeter_lf": {
+      "description": "Perimeter in linear feet.",
+      "type": "number"
+     },
+     "scope_item_id": {
+      "description": "Target estimate scope item ID.",
+      "type": "string"
+     },
+     "substrate": {
+      "description": "Substrate type.",
+      "type": "string"
+     },
+     "volume_cy": {
+      "description": "Volume in cubic yards.",
+      "type": "number"
+     },
+     "wall_sf": {
+      "description": "Wall area in square feet.",
+      "type": "number"
+     }
+    },
+    "required": [
+     "scope_item_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_scope_measure",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Configure container/package rounding mode on the project estimate.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional estimate model revision guard.",
+      "type": "integer"
+     },
+     "locked_ok": {
+      "description": "True to override a locked/submitted bid.",
+      "type": "boolean"
+     },
+     "mode": {
+      "description": "Container rounding mode.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "mode"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_container_rounding",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Configure attic stock detection and extra material requirements on the project estimate.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional estimate model revision guard.",
+      "type": "integer"
+     },
+     "detect": {
+      "description": "True to auto-detect attic stock clauses.",
+      "type": "boolean"
+     },
+     "locked_ok": {
+      "description": "True to override a locked/submitted bid.",
+      "type": "boolean"
+     },
+     "requirements": {
+      "description": "Explicit attic stock requirement rules by material/category.",
+      "type": "object"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_attic_stock",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Re-freeze / reprice a frozen bid with a documented reason.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_number": {
+      "description": "Expected current bid freeze number for concurrency protection.",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "Reason for repricing the frozen bid.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "reprice_bid",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read project-level estimating rules and defaults.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_estimating_rules",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List logged estimator corrections on this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_corrections",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List recent project history changes since a time window (e.g. '7d', '24h').",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "since": {
+      "description": "Lookback window such as '7d' or '24h'.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_project_changes",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Check client-facing bid gate blockers before generating a proposal or acceptance link.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_client_readiness",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read the current proposal PDF/export layout configuration.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_proposal_layout",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Update proposal sections, detail level, or reset proposal layout to defaults.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "detail": {
+      "description": "Proposal detail level.",
+      "type": "string"
+     },
+     "reset": {
+      "description": "True to reset proposal layout to defaults.",
+      "type": "boolean"
+     },
+     "sections": {
+      "description": "Ordered proposal section IDs to include.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "save_proposal_layout",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Create a client bid-acceptance URL when all client-readiness checks pass.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "create_accept_link",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Export the Bill of Quantities Excel workbook (boq.xlsx).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "audit": {
+      "description": "True to include audit columns.",
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "binary",
+   "name": "export_boq",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Export room takeoff schedules as csv or xlsx.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "format": {
+      "description": "Export format: 'csv' or 'xlsx'.",
+      "enum": [
+       "csv",
+       "xlsx"
+      ],
+      "type": "string"
+     },
+     "include": {
+      "description": "Shape filter: 'accepted' or 'all'.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "format"
+    ],
+    "type": "object"
+   },
+   "kind": "binary",
+   "name": "export_rooms",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Export the executive bid summary in PDF or HTML format.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "format": {
+      "description": "Output format: 'pdf' or 'html'.",
+      "enum": [
+       "pdf",
+       "html"
+      ],
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "binary",
+   "name": "export_bid_summary",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read extracted and resolved structural rebar details for this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_rebar_details",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Save updated structural rebar settings and member schedules.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "members": {
+      "description": "List of rebar member entries.",
+      "items": {
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "settings": {
+      "description": "Global rebar calculation settings.",
+      "type": "object"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "save_rebar_details",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Extract structural rebar schedules/callouts from plan sheets.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "sheet_ids": {
+      "description": "Optional list of sheet keys to extract from.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "extract_rebar_details",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Auto-count rebar callout tags across plan sheets.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "sheet_ids": {
+      "description": "Optional list of sheet keys to scan.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "auto_count_rebar",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Sync resolved rebar quantities back to canvas conditions.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "sync_rebar_to_canvas",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read the project's unified 3D BIM model, levels, grids, sheet alignments, and elements.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_bim_model",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Save updates to the 3D BIM model (levels, grids, alignments, or elements).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "elements": {
+      "description": "3D BIM elements.",
+      "items": {
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "expected_rev": {
+      "description": "Optional BIM revision guard.",
+      "type": "integer"
+     },
+     "grids": {
+      "description": "Structural grid definitions.",
+      "type": "object"
+     },
+     "ground_index": {
+      "description": "Index of ground level.",
+      "type": "integer"
+     },
+     "levels": {
+      "description": "Building levels definitions.",
+      "items": {
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "manual_locked": {
+      "description": "Lock manual level elevations.",
+      "type": "boolean"
+     },
+     "sheet_alignments": {
+      "description": "Per-sheet alignment transforms.",
+      "type": "object"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "save_bim_model",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Manually set the 2D-to-3D alignment (origin, offset, reference points, rotation, floor_index) for a sheet.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "dx_m": {
+      "description": "X shift in meters.",
+      "type": "number"
+     },
+     "dy_m": {
+      "description": "Y shift in meters.",
+      "type": "number"
+     },
+     "floor_index": {
+      "description": "Target level index.",
+      "type": "integer"
+     },
+     "origin_x_px": {
+      "description": "Origin X in pixels.",
+      "type": "number"
+     },
+     "origin_y_px": {
+      "description": "Origin Y in pixels.",
+      "type": "number"
+     },
+     "p1_px": {
+      "description": "First pixel coordinate [x, y].",
+      "items": {
+       "type": "number"
+      },
+      "type": "array"
+     },
+     "p2_px": {
+      "description": "Second pixel coordinate [x, y].",
+      "items": {
+       "type": "number"
+      },
+      "type": "array"
+     },
+     "rotation_deg": {
+      "description": "Rotation angle in degrees.",
+      "type": "number"
+     },
+     "sheet_id": {
+      "description": "Sheet key to align.",
+      "type": "string"
+     },
+     "target1_m": {
+      "description": "First target world coordinate [x, y].",
+      "items": {
+       "type": "number"
+      },
+      "type": "array"
+     },
+     "target2_m": {
+      "description": "Second target world coordinate [x, y].",
+      "items": {
+       "type": "number"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "sheet_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_bim_sheet_alignment",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Patch attributes of a single 3D BIM element and resync clash obstacles.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "element_id": {
+      "description": "BIM element ID.",
+      "type": "string"
+     },
+     "patch": {
+      "description": "Fields to update on the BIM element.",
+      "type": "object"
+     }
+    },
+    "required": [
+     "element_id",
+     "patch"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "update_bim_element",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete a 3D BIM element.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "element_id": {
+      "description": "BIM element ID to delete.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "element_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_bim_element",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Accept pending 3D BIM proposals (optionally filtered by discipline or element IDs).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "discipline": {
+      "description": "Optional discipline filter.",
+      "type": "string"
+     },
+     "ids": {
+      "description": "Optional list of proposed element IDs to accept.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "accept_bim_proposals",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Orthogonalize/straighten MEP pipe/duct runs (or preview without saving when preview=true).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "allow_45": {
+      "description": "Permit 45-degree elbows/segments.",
+      "type": "boolean"
+     },
+     "edge_ids": {
+      "description": "Specific edge IDs to straighten.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "expected_rev": {
+      "description": "Optional MEP revision guard.",
+      "type": "integer"
+     },
+     "locked_services": {
+      "description": "Service names to keep fixed.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "preview": {
+      "description": "True to preview without committing.",
+      "type": "boolean"
+     },
+     "sheet_id": {
+      "description": "Target sheet key.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "mep_straighten_runs",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Automatically lay out MEP terminals/diffusers/fixtures inside a room.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_rev": {
+      "description": "Optional MEP revision guard.",
+      "type": "integer"
+     },
+     "room_id": {
+      "description": "Target MEP room ID.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "room_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "mep_auto_place_terminals",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Copy an MEP floor network onto another building floor.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_rev": {
+      "description": "Optional MEP revision guard.",
+      "type": "integer"
+     },
+     "from_floor": {
+      "description": "Source floor ID/name.",
+      "type": "string"
+     },
+     "to_floor": {
+      "description": "Destination floor ID/name.",
+      "type": "string"
+     },
+     "to_sheet_id": {
+      "description": "Optional destination sheet key.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from_floor",
+     "to_floor"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "mep_duplicate_floor",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "measure",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Export the MEP model in native MechX exchange format.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "binary",
+   "name": "mep_export_mechx",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List all change orders on this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_change_orders",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Create a new draft change order on a frozen bid project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "order": {
+      "description": "Change order fields: title, description, lines, client_request_id, etc.",
+      "type": "object"
+     }
+    },
+    "required": [
+     "order"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "create_change_order",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read full details of one change order.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "co_id": {
+      "description": "Change order ID (e.g. 'CO-001').",
+      "type": "string"
+     }
+    },
+    "required": [
+     "co_id"
+    ],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_change_order",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Edit a draft change order (must include current revision).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "co_id": {
+      "description": "Change order ID.",
+      "type": "string"
+     },
+     "patch": {
+      "description": "Update payload including revision, title, description, lines.",
+      "type": "object"
+     }
+    },
+    "required": [
+     "co_id",
+     "patch"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "update_change_order",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Transition a change order's status (requires current revision).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "co_id": {
+      "description": "Change order ID.",
+      "type": "string"
+     },
+     "revision": {
+      "description": "Current change order revision number.",
+      "type": "integer"
+     },
+     "status": {
+      "description": "Target status (e.g. 'submitted', 'approved', 'rejected').",
+      "type": "string"
+     }
+    },
+    "required": [
+     "co_id",
+     "status",
+     "revision"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_change_order_status",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List all purchase orders on this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_purchase_orders",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read one purchase order's lines, vendor, status, and dates.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "po_id": {
+      "description": "Purchase order ID.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "po_id"
+    ],
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_purchase_order",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Update editable fields on an open purchase order (notes, dates, or draft lines/vendor/ship-to).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "patch": {
+      "description": "Update fields and optional revision number.",
+      "type": "object"
+     },
+     "po_id": {
+      "description": "Purchase order ID.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "po_id",
+     "patch"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "update_purchase_order",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Transition a purchase order's status (sent, acknowledged, partially_received, received, cancelled).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "expected_date": {
+      "description": "Optional YYYY-MM-DD expected date.",
+      "type": "string"
+     },
+     "note": {
+      "description": "Optional transition note.",
+      "type": "string"
+     },
+     "po_id": {
+      "description": "Purchase order ID.",
+      "type": "string"
+     },
+     "revision": {
+      "description": "Optional current PO revision guard.",
+      "type": "integer"
+     },
+     "status": {
+      "description": "Target PO status.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "po_id",
+     "status"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_purchase_order_status",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Export project purchase orders in csv or xlsx format.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "format": {
+      "description": "Export format: 'csv' or 'xlsx'.",
+      "enum": [
+       "csv",
+       "xlsx"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "format"
+    ],
+    "type": "object"
+   },
+   "kind": "binary",
+   "name": "export_purchase_orders",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "handoff",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Answer or record a note on an open estimator decision/question.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional estimate model revision guard.",
+      "type": "integer"
+     },
+     "choice": {
+      "description": "Option key (e.g. 'A', 'B') or empty string to re-open.",
+      "type": "string"
+     },
+     "note": {
+      "description": "Decision note.",
+      "type": "string"
+     },
+     "qid": {
+      "description": "Decision/question ID.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "qid"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "answer_decision",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete/withdraw an estimator decision/question.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "qid": {
+      "description": "Decision/question ID to delete.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "qid"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_decision",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Promote an open decision/question into a linked draft RFI to GC/architect/owner.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional estimate model revision guard.",
+      "type": "integer"
+     },
+     "qid": {
+      "description": "Decision/question ID.",
+      "type": "string"
+     },
+     "recipient": {
+      "description": "Target recipient: 'gc', 'architect', or 'owner'.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "qid"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "promote_decision_to_rfi",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List project review issues (grouped by sheet, trade, or severity).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "group_by": {
+      "description": "Grouping: 'sheet', 'trade', or 'status'.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_issues",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Resolve, defer, add a note to, or update an issue.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "description": "Action to perform (e.g. 'set_status', 'note', 'edit').",
+      "type": "string"
+     },
+     "base_rev": {
+      "description": "Optional revision guard.",
+      "type": "integer"
+     },
+     "issue_id": {
+      "description": "Issue ID.",
+      "type": "string"
+     },
+     "note": {
+      "description": "Note text.",
+      "type": "string"
+     },
+     "reason": {
+      "description": "Reason for deferral/resolution.",
+      "type": "string"
+     },
+     "status": {
+      "description": "New issue status.",
+      "type": "string"
+     },
+     "text": {
+      "description": "Updated issue text.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "issue_id",
+     "action"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "update_issue",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Add a manual material line item directly to the project's materials list.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "category": {
+      "description": "Category.",
+      "type": "string"
+     },
+     "code": {
+      "description": "Product code / SKU.",
+      "type": "string"
+     },
+     "condition_tag": {
+      "description": "Linked finish tag.",
+      "type": "string"
+     },
+     "description": {
+      "description": "Description.",
+      "type": "string"
+     },
+     "locked_ok": {
+      "description": "True to allow modifying a locked bid.",
+      "type": "boolean"
+     },
+     "name": {
+      "description": "Material name.",
+      "type": "string"
+     },
+     "notes": {
+      "description": "Notes.",
+      "type": "string"
+     },
+     "price": {
+      "description": "Unit price.",
+      "type": "number"
+     },
+     "qty": {
+      "description": "Quantity.",
+      "type": "number"
+     },
+     "size": {
+      "description": "Size / dimension.",
+      "type": "string"
+     },
+     "spec": {
+      "description": "Spec section reference.",
+      "type": "string"
+     },
+     "unit": {
+      "description": "Unit of measure.",
+      "type": "string"
+     },
+     "vendor": {
+      "description": "Vendor name.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "add_project_material",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Update quantity, price, condition tag, or notes on a project material line item.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "condition_tag": {
+      "description": "Condition finish tag.",
+      "type": "string"
+     },
+     "locked_ok": {
+      "description": "True to allow modifying a locked bid.",
+      "type": "boolean"
+     },
+     "mat_id": {
+      "description": "Material ID.",
+      "type": "string"
+     },
+     "notes": {
+      "description": "Notes.",
+      "type": "string"
+     },
+     "price": {
+      "description": "Updated unit price.",
+      "type": "number"
+     },
+     "qty": {
+      "description": "Updated quantity.",
+      "type": "number"
+     }
+    },
+    "required": [
+     "mat_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "update_project_material",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete a material item from the project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "locked_ok": {
+      "description": "True to allow modifying a locked bid.",
+      "type": "boolean"
+     },
+     "mat_id": {
+      "description": "Material ID to delete.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "mat_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_project_material",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read GC, architect, owner, and vendor contacts associated with this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_project_contacts",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Apply a company project template's materials and conditions into this project.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "base_rev": {
+      "description": "Optional estimate model revision guard.",
+      "type": "integer"
+     },
+     "locked_ok": {
+      "description": "True to apply onto a locked/submitted bid.",
+      "type": "boolean"
+     },
+     "template_id": {
+      "description": "Project template ID.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "template_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "apply_project_template",
+   "require": null,
+   "scoped": true,
+   "service": null,
+   "source": "app",
+   "stage": "revise",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read the company-wide bid dashboard metrics and active project summaries.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_dashboard",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List all trade suites available in the software and whether each is enabled for the company.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_company_suites",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Replace the set of company-enabled trade suites (company admin action).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "on": {
+      "description": "Complete list of enabled suite IDs (e.g. ['flooring', 'mep']).",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "on"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "set_company_suites",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List the built-in trade catalog and the company's selected trades.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_trade_catalog",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List all saved company project templates.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_project_templates",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Save an existing project's materials and conditions as a reusable company template.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "Optional template name.",
+      "type": "string"
+     },
+     "source_project": {
+      "description": "Source project ID whose materials/conditions become the template.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source_project"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "save_project_template",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete a company project template (company admin action).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "template_id": {
+      "description": "Project template ID to delete.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "template_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_project_template",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List saved company reusable condition templates (optionally filtered by trade).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "trade": {
+      "description": "Optional trade filter.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_condition_library",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Save a reusable condition template into the company condition library.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "entry": {
+      "description": "Condition entry object (tag, trade, measure_kind, name, look, params, pricing, notes).",
+      "type": "object"
+     }
+    },
+    "required": [
+     "entry"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "save_condition_library_entry",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Update an existing condition entry in the company condition library.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "entry": {
+      "description": "Updated condition fields.",
+      "type": "object"
+     },
+     "entry_id": {
+      "description": "Condition library entry ID.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "entry_id",
+     "entry"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "update_condition_library_entry",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete a condition entry from the company condition library.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "entry_id": {
+      "description": "Condition library entry ID to delete.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "entry_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_condition_library_entry",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read the company costbook summary (materials, labor items, crews, and edit permissions).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "read_costbook",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Create or update an item in the company costbook (company admin action).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "entry": {
+      "description": "Costbook row payload.",
+      "type": "object"
+     },
+     "item_id": {
+      "description": "Item ID.",
+      "type": "string"
+     },
+     "kind": {
+      "description": "Costbook kind (e.g. 'items', 'labor', 'crews', 'equipment').",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "item_id",
+     "entry"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "update_costbook_entry",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete an entry from the company costbook (company admin action).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "item_id": {
+      "description": "Item ID to delete.",
+      "type": "string"
+     },
+     "kind": {
+      "description": "Costbook kind (e.g. 'items', 'labor').",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "item_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_costbook_entry",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Preview (apply=false) or apply (apply=true, company admin) a percentage price adjustment across costbook rows.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "all": {
+      "description": "Set true to adjust all rows when no ids/category filter is passed.",
+      "type": "boolean"
+     },
+     "apply": {
+      "description": "False to preview changes; true to commit changes (admin required).",
+      "type": "boolean"
+     },
+     "category": {
+      "description": "Optional category filter.",
+      "type": "string"
+     },
+     "ids": {
+      "description": "Optional list of specific row IDs to adjust.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "kind": {
+      "description": "Costbook kind (default 'items').",
+      "type": "string"
+     },
+     "pct": {
+      "description": "Percentage change (e.g. 5 for +5%, -3 for -3%).",
+      "type": "number"
+     }
+    },
+    "required": [
+     "pct"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "bulk_adjust_costbook",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "List all companies and people in the shared Contacts Directory.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "list_contacts_directory",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Add a person to the shared Contacts Directory.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "company_id": {
+      "description": "Associated company ID.",
+      "type": "string"
+     },
+     "email": {
+      "description": "Email address.",
+      "type": "string"
+     },
+     "name": {
+      "description": "Person's full name.",
+      "type": "string"
+     },
+     "phone": {
+      "description": "Phone number.",
+      "type": "string"
+     },
+     "role": {
+      "description": "Job title / role.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "add_contact_person",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Edit an existing person in the Contacts Directory.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "company_id": {
+      "description": "Associated company ID.",
+      "type": "string"
+     },
+     "email": {
+      "description": "Email address.",
+      "type": "string"
+     },
+     "name": {
+      "description": "Person's full name.",
+      "type": "string"
+     },
+     "person_id": {
+      "description": "Person ID.",
+      "type": "string"
+     },
+     "phone": {
+      "description": "Phone number.",
+      "type": "string"
+     },
+     "role": {
+      "description": "Job title / role.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "person_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "update_contact_person",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Delete a person from the Contacts Directory.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "person_id": {
+      "description": "Person ID to delete.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "person_id"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "delete_contact_person",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Update company-wide estimating defaults (markups, labor rates, proposal terms, company profile; company admin action).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "settings": {
+      "description": "Company settings key-value pairs to update.",
+      "type": "object"
+     }
+    },
+    "required": [
+     "settings"
+    ],
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "update_company_settings",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Read signed-in AI account status, discovered CLI/Vertex models, and per-job model assignments.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "fresh": {
+      "description": "True to re-probe local CLIs and available models.",
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_ai_provider_status",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Change the active default AI model or per-job model assignments (assistant, plan_reader, takeoff, etc.).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "job_models": {
+      "description": "Optional mapping of AI job id (e.g. 'assistant') to model ID.",
+      "type": "object"
+     },
+     "model": {
+      "description": "Global default model ID.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "configure_ai_provider",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Check Google Drive Cloud Backup schedule, latest snapshot status, and available backups.",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "read",
+   "name": "get_cloud_backup_status",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Configure Google Drive Cloud Backup schedule (enabled, nightly_hour, keep_count; company admin action).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "enabled": {
+      "description": "Enable or disable nightly cloud backup.",
+      "type": "boolean"
+     },
+     "keep_count": {
+      "description": "Number of backup archives to retain.",
+      "maximum": 365,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "nightly_hour": {
+      "description": "Local hour 0-23 for nightly backup run.",
+      "maximum": 23,
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "update_cloud_backup_settings",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
+  },
+  {
+   "available": true,
+   "description": "Start a manual Google Drive Cloud Backup archive immediately (company admin action).",
+   "input_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "kind": "write",
+   "name": "run_cloud_backup",
+   "require": null,
+   "scoped": false,
+   "service": null,
+   "source": "app",
+   "stage": "setup",
+   "suite": null
   }
  ],
- "total": 227
+ "total": 358
 }

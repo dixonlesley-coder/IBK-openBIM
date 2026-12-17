@@ -231,8 +231,8 @@ import { showNextStepCard, lockedCardClosed, closeLockedCard, dismissLockedCardE
 import { attachScheduleRooms } from "../lib/scheduleRooms.js";
 import CanvasDock from "../components/CanvasDock.jsx";
 import PaidFeatureLocked, { paidFeatureOf } from "../components/PaidFeatureLocked.jsx";
-import { usePaidFeatures, useAddedModels } from "../hooks/useKentuckyExtensions.js";
-import { canAddFeatures, hostedModelsReady, marketplacePath } from "../lib/kaAccess.js";
+import { useAiAccount, useAddedModels } from "../hooks/useAiAccount.js";
+import { canAddFeatures, hostedModelsReady, aiSettingsPath } from "../lib/aiAccess.js";
 import { freePlanReading, freePlanReadingAllowed, isPlanIndexerLocked, planContentAllowedNow, planContentKnown } from "../lib/planContentGate.js";
 import { notePlanIndexer, notePlanIndexerOnce } from "../components/PaidFeatureLocked.jsx";
 import { useTeamPresence } from "../hooks/useTeamPresence.js";
@@ -721,6 +721,16 @@ export default function TakeoffCanvas() {
   // the locked Plan Indexer card shown on this visit (doors' rule: once shown it is closed for the next visit, in the one
   // store lib/nextStepCard.js closeLockedCard keeps; this visit keeps it until it is closed)
   const lockedShownRef = useRef("");
+  // Reload annotations when plan indexing finishes so scales auto-set by AI Vision appear immediately.
+  const prevPlanIndexStateRef = useRef(planIndex?.state);
+  useEffect(() => {
+    const prev = prevPlanIndexStateRef.current;
+    prevPlanIndexStateRef.current = planIndex?.state;
+    if (prev && prev !== "ready" && planIndex?.state === "ready") {
+      autoScaleTriedRef.current.clear();
+      window.dispatchEvent(new CustomEvent("otp:assistant-wrote", { detail: { projectId: id } }));
+    }
+  }, [planIndex?.state, id]);
   // "Your drawings are ready" is news once per reading of a set, not on every open (e2e3 #33): the first time it
   // shows (or is hidden) for this set it is remembered in this browser
   const readyCardSeen = (key) => { try { return localStorage.getItem(`otp.readyCard.${id}`) === key; } catch { return false; } };
@@ -732,11 +742,11 @@ export default function TakeoffCanvas() {
   const [pageCount, setPageCount] = useState(1); // pages in the active PDF
   const [view, setView] = useState("canvas");    // "gallery" overlays the canvas (gallery-first on empty projects)
   const [schedulesOpen, setSchedulesOpen] = useState(false);
-  // A Kentucky AI paid feature an action on the canvas needed (402 paid_feature_locked, e.g. conditions from the
-  // documents): one card over the canvas says so, in place of a generic "failed" line.
+  const [schedulesTab, setSchedulesTab] = useState("schedules");
+  // An AI feature an action on the canvas needed (402, e.g. conditions from the documents): one card over the canvas
+  // says so, in place of a generic "failed" line.
   const [paidLock, setPaidLock] = useState(null);
-  // Schedules come from the Plan Indexer (a Kentucky AI paid feature): the tab always shows, and without the feature the
-  // panel shows PaidFeatureLocked instead of the tables (components/PlanSchedules.jsx).
+  // Schedules come from the local Plan Indexer: the tab shows when indexed, and without it shows PaidFeatureLocked.
   // the tool rail opens wide to show every tool by name (More tools, Mark up, Scale, Aids laid out); remembered per browser
   const hudQtyRef = useRef(null);
   const [selCtx, setSelCtx] = useState(null);   // {left, top} of the selection's right-click menu
@@ -976,7 +986,9 @@ export default function TakeoffCanvas() {
     if (locked) notePlanIndexerOnce("wall-sources", tx("Trim profiles named in the documents need the Plan Indexer. Pick them by hand."));
     return { mentions: [], error: true, locked };
   };
-  const [show3d, setShow3d] = useState(null);                // { sheetId } while the 3D view is open (components/View3D.jsx, lazy)
+  const [show3d, setShow3d] = useState(() => {               // { sheetId, mode? } while the 3D view is open (components/View3D.jsx, lazy)
+    try { return new URLSearchParams(window.location.search).get("bim") === "1" ? { sheetId: "", mode: "mep" } : null; } catch { return null; }
+  });
   const [planSkin3d, setPlanSkin3d] = useState(null);        // the open sheet's page raster for the 3D underlay
   const [upperSheet3d, setUpperSheet3d] = useState(null);     // the 3D view's "level above" sheet (stairs: two floors stacked)
   const [upperSkin3d, setUpperSkin3d] = useState(null);
@@ -1091,8 +1103,9 @@ export default function TakeoffCanvas() {
   const [pendingLen, setPendingLen] = useState("");
   // display unit system — internal math stays feet; the project's annotations
   // carry it (an EU planset is metric for the whole team), localStorage seeds new ones
-  const [units, setUnits] = useState(() => (localStorage.getItem("spline_units") === "metric" ? "metric" : "imperial"));
-  useEffect(() => { try { localStorage.setItem("spline_units", units); } catch { /* private mode */ } }, [units]);
+  const [units, setUnits] = useState(() => (localStorage.getItem("spline_units_v2") === "imperial" ? "imperial" : "metric"));
+  const [unitsExplicit, setUnitsExplicit] = useState(() => localStorage.getItem("spline_units_v2") === "imperial");
+  useEffect(() => { try { localStorage.setItem("spline_units_v2", units); localStorage.setItem("spline_units", units); } catch { /* private mode */ } }, [units]);
   const [check, setCheck] = useState([]);             // Check tool: 0–2 stage-px points along a printed dimension
   const [checkStated, setCheckStated] = useState(""); // what the drawing says that dimension is
   const [scaleGuide, setScaleGuide] = useState(null); // ephemeral calibrated ruler {key, feet, px, label, at:[x,y]} — never persisted
@@ -1353,7 +1366,7 @@ export default function TakeoffCanvas() {
   const fillSensRef = useRef(fillSens);
   const readingModesRef = useRef({rooms: "off"});
   // the reading service's report is a Plan Indexer answer: without it the server says 402, which the browser logs on every canvas open
-  const readingAccount = usePaidFeatures();
+  const readingAccount = useAiAccount();
   useEffect(() => {
     if (!readingAccount.loaded || !readingAccount.plan_indexer) return undefined;
     let current = true;
@@ -1417,13 +1430,9 @@ export default function TakeoffCanvas() {
   const [exportingXlsx, setExportingXlsx] = useState(false); // Excel workbook build in flight
   const [exportingDxf, setExportingDxf] = useState(false);   // DXF (CAD) build in flight (#316)
   const [finalizing, setFinalizing] = useState(false);
-  // in-app AI (the final review) runs on Kentucky AI models: GET /api/ka/account features.hosted_models
-  const kaView = usePaidFeatures();
-  // Schedules read off the drawings come from the Plan Indexer, a setting the company picks in the Marketplace (or when it
-  // sets up a bid) — never a prompt on the canvas (owner 2026-11-21: "i dont want to upsell schedules"). Without it the
-  // Schedules button and panel are not shown; the person's own agent can still read a schedule off the sheet image.
-  // the Schedules tab is the Plan Indexer's: shown only when the company has it AND this set is indexed (or indexing);
-  // a project set up without the indexer has no Schedules tab and no upsell in its place
+  // in-app AI (the final review) runs via Google Gemini / Claude sign-in
+  const kaView = useAiAccount();
+  // Schedules read off the drawings come from the local Plan Indexer.
   const schedulesOn = !!kaView?.features?.plan_indexer && planIndex?.state !== "locked"
     && (planIndex?.state === "indexing" || (planIndex?.files_indexed || 0) > 0);
   const aiReady = hostedModelsReady(kaView);
@@ -2575,8 +2584,9 @@ export default function TakeoffCanvas() {
       setFillAids(fa);
       if (a.sheet_levels && typeof a.sheet_levels === "object") setSheetLevelsRaw(a.sheet_levels);
       if (a.sheet_names && typeof a.sheet_names === "object") setSheetNames(a.sheet_names);
-      if (a.units === "metric" || a.units === "imperial") setUnits(a.units);
-      else if (company.units_system === "metric") setUnits("metric");
+      if (a.units === "metric") { setUnits("metric"); setUnitsExplicit(!!a.units_explicit); }
+      else if (a.units === "imperial" && a.units_explicit) { setUnits("imperial"); setUnitsExplicit(true); }
+      else { setUnits(company.units_system === "imperial" ? "imperial" : "metric"); setUnitsExplicit(false); }
       setCompanyTrades(Array.isArray(company.trades_in_scope) ? company.trades_in_scope : []);
       // hydrate replaced the conditions the panel's transient view state (its
       // filter) described — bump the epoch and it clears in place (the active
@@ -2613,7 +2623,7 @@ export default function TakeoffCanvas() {
       setRfis(m?.rfis || []);
       setParsedRooms(m?.rooms || []);
       setParsedScopes(m?.scope_items || []);
-      setQuoteMetric(m?.units_system === "metric");
+      setQuoteMetric(m?.units_system !== "imperial");
       setParsedUnitTypes(m?.unit_types || []);
       setBidAlternates(m?.alternates || []);
     }).catch(() => { if (active) { setRfis([]); setParsedRooms([]); setParsedScopes([]); setParsedUnitTypes([]); setBidAlternates([]); } });
@@ -2643,7 +2653,7 @@ export default function TakeoffCanvas() {
   // Doors is a suite: picking the Doors & Windows trade on the bottom bar turns this on, picking another turns it off.
   const doorSuite = useDoorSuite(id, isDoorsPackage((capabilities?.work_packages || []).find(p => p.id === activeWorkPackageId)));
   // The suite screen (owner 2026-12-01: one screen every computer-vision model plugs into, components/CvSuite.jsx): the
-  // open-source Doors suite, free, and the company's Kentucky AI window and wall models, paid. The Doors & Windows
+  // open-source Doors suite and the Claude/Gemini vision window and wall models. The Doors & Windows
   // trade opens doors and windows, drywall / framing opens walls; one shows at a time (no floors model yet).
   const suitePackage = (capabilities?.work_packages || []).find(p => p.id === activeWorkPackageId);
   // a takeoff that read the plans with the company's model opens that suite whatever the trade picker says (otp:open-suite)
@@ -2658,9 +2668,9 @@ export default function TakeoffCanvas() {
   const suiteKind = suiteKinds.includes(suiteChoice) ? suiteChoice : suiteKinds[0] || null;
   const suiteLabelRef = useRef(sheetBaseLabel);     // the sheet number when the set prints one (nameOf, defined below)
   const cvSheetLabel = (k) => suiteLabelRef.current(k);
-  const cvDoors = useCvSuite({ projectId: id, kind: "doors", active: suiteKind === "doors" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel });
-  const cvWindows = useCvSuite({ projectId: id, kind: "windows", active: suiteKind === "windows" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel });
-  const cvWalls = useCvSuite({ projectId: id, kind: "walls", active: suiteKind === "walls" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel });
+  const cvDoors = useCvSuite({ projectId: id, kind: "doors", active: suiteKind === "doors" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel, units });
+  const cvWindows = useCvSuite({ projectId: id, kind: "windows", active: suiteKind === "windows" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel, units });
+  const cvWalls = useCvSuite({ projectId: id, kind: "walls", active: suiteKind === "walls" && view === "canvas", sheet: sheetKey, labelOf: cvSheetLabel, units });
   const cvSuite = { doors: cvDoors, windows: cvWindows, walls: cvWalls }[suiteKind] || null;
   const cvShownKinds = suiteKinds.filter((k) => ({ doors: cvDoors, windows: cvWindows, walls: cvWalls })[k]?.models);
   const [cvRefFocus, setCvRefFocus] = useState(null);
@@ -2686,9 +2696,26 @@ export default function TakeoffCanvas() {
   const suiteRan = !!suiteForced && !!cvSuite;
   const toggleSchedules = () => {
     if (cvPanelOn) { cvSuite.setPanel(false); return; }
-    if (schedulesOpen) { setSchedulesOpen(false); return; }
+    if (schedulesOpen && schedulesTab === "schedules") { setSchedulesOpen(false); return; }
     if (suiteRan) { cvSuite.setPanel(true); return; }
+    setSchedulesTab("schedules");
     setSchedulesOpen(true);
+  };
+  const openRebarPanel = () => {
+    if (cvPanelOn) cvSuite.setPanel(false);
+    if (schedulesOpen && schedulesTab === "rebar") { setSchedulesOpen(false); return; }
+    setSchedulesTab("rebar");
+    setView("canvas");
+    setSchedulesOpen(true);
+  };
+  const handleRebarConditionsSynced = async () => {
+    const server = await api.getAnnotations(id);
+    serverRevRef.current = Number.isInteger(server?.rev) ? server.rev : serverRevRef.current;
+    adoptCanvasDocumentRef.current?.(server, true);
+    serverBaseRef.current = snapshotDoc(new Map(), server);
+    serverDocRef.current = server;
+    intentDocRef.current = server;
+    knownShapeIdsRef.current = learnDocIds(new Set(), server);
   };
   // A model's review is easy to lose once closed (Michael 2026-12-04): what it still waits on shows as a count on Run
   // models, its menu reopens the review where it was left (answers are saved on the project), and closing it with
@@ -3562,6 +3589,7 @@ export default function TakeoffCanvas() {
       : conditions;
     return stampPayloadEpoch({
       units,
+      ...(unitsExplicit ? { units_explicit: true } : {}),
       // Counts need source identity but no scale. Merely opening a source sheet
       // registers its key; never invent units_per_px to make count proposals work.
       sheets: [...new Set([...Object.keys(scales), ...Object.keys(sheetCalibrations), ...JSON.parse(openSheetRegistrationKey)])].map((sheet_id) => (
@@ -3856,7 +3884,7 @@ export default function TakeoffCanvas() {
   const actionLocks=useActionLocks(id,canvasSyncRef,!!syncSeed?.collab);
   // ── presence & awareness (stream A): roster, smooth cursors, follow with notice, spotlight, identity colours,
   // the author lens and cursor chat. Awareness is ephemeral; nothing here enters the durable op log.
-  // Kentucky AI Teams: a project shared with the team gets its roster, cursors and Follow through the Teams relay (same shape)
+  // Teams: a project shared with the team gets its roster, cursors and Follow through the Teams relay (same shape)
   // only in a hosted workspace (lib/hostedWorkspace.js): the desktop app offers no Teams; the Teams code itself is kept
   const hostedWorkspace=useHostedWorkspace();
   const teamPresence=useTeamPresence(id,hostedWorkspace&&!syncSeed?.collab);
@@ -4167,11 +4195,19 @@ export default function TakeoffCanvas() {
       } catch { if (force) forceDue = true; /* a poll that fails is a poll that retries in two seconds */ }
       finally { inFlight = false; }
     };
+    const refreshSheetsNow = () => {
+      api.canvasSheets(id).then((sh) => {
+        if (stopped || !sh) return;
+        for (const x of sh.sheets || []) if (x.sha256) shaByFileRef.current.set(x.name, x.sha256);
+        for (const x of sh.sheets || []) if (x.pages > 0) pagesByFileRef.current.set(x.name, x.pages);
+        setSheets(sh.sheets || []); setPageRevisions(sh.page_revisions || {}); setVoidedMap(sh.voided || {});
+      }).catch(() => {});
+    };
     const onAssistantWrote = (e) => {
       if (e.detail?.projectId && e.detail.projectId !== id) return;
       forceDue = true;
       clearTimeout(wroteTimer);
-      wroteTimer = setTimeout(tick, 300);   // a burst of tool results is one fetch
+      wroteTimer = setTimeout(() => { tick(); refreshSheetsNow(); }, 300);   // a burst of tool results is one fetch
       Promise.resolve(refreshCapsRef.current?.()).catch(() => {});   // a new work package (e.g. "Plumbing") joins the switcher
     };
     const t = setInterval(tick, LIVE_POLL_MS);
@@ -6107,11 +6143,35 @@ export default function TakeoffCanvas() {
   // auto-applied — the human still clicks "use", and the guide bar shows.
   async function readScaleWithAi() {
     const key = focusPanel.key;
-    setAiScaleBusy(key);   // the printed scale note is a free read; the AI read of the title block is hosted_models
+    setAiScaleBusy(key);
     try {
-      // First the sheet itself: the scale printed under the PLAN view (never a detail's), read off the text and the
-      // plan index and checked against the dimension strings, rotated or not (backend plan_scale.py; no model call).
-      // Live 2026-10-19: the title-block snapshot alone missed USDA A1.1 (sideways note) and Restaurant A110 (three notes).
+      // First run full-sheet AI Vision auto-scale so ambiguous/SHX/metric scales set immediately.
+      try {
+        const autoRes = await api.autoScales(id, true, [key], true);
+        const applied = (autoRes?.applied || [])[0];
+        if (applied) {
+          window.dispatchEvent(new CustomEvent("otp:assistant-wrote", { detail: { projectId: id } }));
+          toast.success(applied.said || tx("Scale set to {{label}}", { label: applied.label }), { key: `auto-scale-${key}`, duration: 9000 });
+          setScaleCard(null);
+          return;
+        }
+        const asked = (autoRes?.ask || [])[0];
+        if (asked?.reason === "nts") {
+          setCommitMsg(NTS_WARNING, { tone: "warn" });
+          return;
+        }
+        if (asked && ((asked.views || []).length || (asked.choices || []).length)) {
+          const reload = () => window.dispatchEvent(new CustomEvent("otp:assistant-wrote", { detail: { projectId: id } }));
+          await confirmDialog({
+            title: tx("Choose scale for {{sheet}}", { sheet: asked.sheet || nameOf(key).full }),
+            body: <ScaleAskList projectId={id} ask={[asked]} onSet={reload} />,
+            confirmLabel: tx("Done"),
+            cancelLabel: tx("Later"),
+          });
+          return;
+        }
+      } catch (e) { if (isPlanIndexerLocked(e)) throw e; }
+
       let det = null;
       try {
         const planned = await api.planScale(id, key);
@@ -6130,10 +6190,7 @@ export default function TakeoffCanvas() {
         if (det) break;
       }
       if (det) {
-        setDetectedScales((d) => ({ ...d, [key]: { ...det, ai: true } }));
-        // capture v4: the suggestion is SHOWN — open a pending scale-read
-        // lifecycle entry for this sheet (rides buildPayload as scale_reads)
-        setScaleReads((m) => ({ ...m, [key]: { sheet_id: key, proposed_label: det.label, proposed_upp: det.upp, shown_ts: new Date().toISOString(), resolution: "pending" } }));
+        applySheetScale(key, det.upp, "ai_read", det.label, true);
       }
       else setCommitMsg(tx("AI couldn't read a scale off {{labelFor}} — calibrate against a known dimension instead.", { labelFor: labelFor(panelByKey(key)) }));
     } catch (e) {
@@ -9797,7 +9854,7 @@ export default function TakeoffCanvas() {
         res = await api.parseScheduleImage(id, { image_b64: png.b64, width: png.width, height: png.height }, sheetKey);
       } catch (e) {
         if (e.status === 409 && e.detail?.needs_enable) { setCommitMsg(tx("Turn the Schedule reader on under AI features.")); return; }
-        if (e.status === 503) { setCommitMsg(kaView.signed_in ? tx("The schedule reader needs Kentucky AI models on your account.") : tx("The schedule reader needs AI: sign in to Kentucky AI to use AI features.")); return; }
+        if (e.status === 503) { setCommitMsg(kaView.signed_in ? tx("The schedule reader needs a Google Cloud project or Claude sign-in.") : tx("The schedule reader needs AI: sign in with Google or Claude in Settings › Account & AI.")); return; }
         setCommitMsg(tx("Couldn't reach the schedule reader — try again in a moment."));
         return;
       }
@@ -10639,6 +10696,20 @@ export default function TakeoffCanvas() {
       setExporting(false);
     }
   }
+  // Standardized Contractor BOQ (.xlsx) — SUMMARY cover (with 2 editable Gross Margin
+  // cells) + one worksheet per discipline sectioned by Area + optional Measurement_Audit tab.
+  async function exportBoq(audit = false) {
+    setExportingXlsx(true); setCommitMsg("");
+    try {
+      const payload = buildPayload();
+      await saveAnnotations(payload);
+      await api.exportBoq(id, { audit });
+    } catch (e) {
+      setCommitMsg(tx("Excel export failed: {{v1}}", { v1: e.message || e }));
+    } finally {
+      setExportingXlsx(false);
+    }
+  }
   // Excel workbook — Summary / By sheet / Materials / Shapes tabs, same numbers
   // as the Takeoffs panel (lib/totals.js). Client-built (lib/xlsx.js, lazy-loaded
   // with fflate at click time); no server round-trip.
@@ -10772,7 +10843,7 @@ export default function TakeoffCanvas() {
   // Final parse — the end-of-workflow pass: read the docs and generate ASTM findings against
   // the finished conditions/takeoffs/RFIs. Forces the full engine set on. Commit first.
   async function finalParse() {
-    if (!(await confirmDialog({ title: tx("Run the final review?"), body: tx("The AI reads every document again and checks your current conditions, takeoffs and RFIs against the standards and warranty requirements. It runs on Kentucky AI models."), confirmLabel: tx("Run final review") }))) return;
+    if (!(await confirmDialog({ title: tx("Run the final review?"), body: tx("The AI reads every document again and checks your current conditions, takeoffs and RFIs against the standards and warranty requirements."), confirmLabel: tx("Run final review") }))) return;
     setFinalizing(true); setCommitMsg("");
     api.finalParse(id).then(() => {
       setCommitMsg(tx("Final review started — findings appear on the project page when it finishes."));
@@ -11133,6 +11204,10 @@ export default function TakeoffCanvas() {
     if (!sheetDims[key]?.w) { setCommitMsg(tx("The sheet is still loading — try 3D again in a moment.")); return; }
     setShow3d({ sheetId: key });
   };
+  const open3dBim = () => {
+    const key = focusPanel?.key && !isStitchKey(focusPanel.key) ? focusPanel.key : "";
+    setShow3d({ sheetId: key, mode: "mep" });
+  };
   // a sheet's page raster for a 3D underlay (the open sheet, or the level above it)
   const rasterSheet3d = useCallback(async (sheetKey) => {
     const { file, page } = parseSheetKey(sheetKey);
@@ -11153,7 +11228,7 @@ export default function TakeoffCanvas() {
     return () => { dead = true; };
   }, [show3d, upperSheet3d, rasterSheet3d]);
   useEffect(() => {
-    if (!show3d) { setPlanSkin3d(null); return undefined; }
+    if (!show3d || !show3d.sheetId) { setPlanSkin3d(null); return undefined; }
     let dead = false;
     (async () => {
       try {
@@ -14001,16 +14076,20 @@ export default function TakeoffCanvas() {
       title: focusDet.multi ? tx("This sheet shows several scales — details are often larger. Check against a known dimension.") : tx("A guide bar shows on the sheet so you can sanity-check it"),
       onHover: (on) => { if (on) showScaleGuide(focusPanel.key, focusDet.upp, focusDet.label); else if (!scales[focusPanel.key]) { clearTimeout(scaleGuideTimerRef.current); setScaleGuide(null); } },
       onSelect: () => applySheetScale(focusPanel.key, focusDet.upp, focusDet.ai ? "ai_read" : "detected", focusDet.label, focusDet.ai) }] : []),
-    ...(!focusDet && !unitsPerPx && scaleReadOn && status === "ready" ? [{ id: "ai-scale", icon: "target", label: aiScaleBusy === focusPanel.key ? tx("Reading the title block…") : tx("Read the scale with AI"),
-      disabled: aiScaleBusy === focusPanel.key, title: tx("Sends one snapshot of the title block to the AI reader; you confirm what it reads."), onSelect: readScaleWithAi }] : []),
+    ...(!readOnly && !unitsPerPx && (scaleReadOn || aiReady) && status === "ready" ? [{ id: "ai-scale", icon: "target", label: aiScaleBusy === focusPanel.key ? tx("Reading scale with AI Vision…") : tx("Auto-set scale with AI Vision"),
+      disabled: aiScaleBusy === focusPanel.key, title: tx("Parse the sheet with AI Vision and set its scale automatically."), onSelect: readScaleWithAi }] : []),
     ...(scaleMismatch ? [{ note: tx("The plan notes {{label}}; this sheet is set to {{scaleText}}. Check a known dimension (K) before tracing.", { label: focusDet.label, scaleText }) }] : []),
     ...((scaleOrigins[focusPanel.key]?.views || []).length ? [{ note: tx("Each view is at its own printed scale: {{list}}. A measurement uses the scale of the view it is drawn in.", {
       list: scaleOrigins[focusPanel.key].views.map((v) => `${v.title || tx("view")} ${v.label}`).join("; ") }) }] : []),
-    ...(scales[focusPanel.key] > 0 && scaleOrigins[focusPanel.key]?.via === "auto_printed" && !(scaleOrigins[focusPanel.key]?.views || []).length
-      ? [{ note: tx("Set automatically: {{label}} read from {{where}}{{single}}. Choosing a scale here or calibrating makes it yours.", {
-          label: scaleOrigins[focusPanel.key]?.selected_label || scaleText,
-          where: scaleOrigins[focusPanel.key]?.auto_read?.view_title ? tx("the view title {{title}}", { title: scaleOrigins[focusPanel.key].auto_read.view_title }) : tx("the sheet's scale note"),
-          single: scaleOrigins[focusPanel.key]?.auto_read?.single_source ? tx(" (single source: no dimension checked it)") : "" }) }] : []),
+    ...(scales[focusPanel.key] > 0 && (scaleOrigins[focusPanel.key]?.via === "auto_printed" || scaleOrigins[focusPanel.key]?.via === "auto_vision") && !(scaleOrigins[focusPanel.key]?.views || []).length
+      ? [{ note: scaleOrigins[focusPanel.key]?.via === "auto_vision"
+          ? tx("Set automatically by AI Vision: {{label}} read from {{where}}. Choosing a scale here or calibrating makes it yours.", {
+              label: scaleOrigins[focusPanel.key]?.selected_label || scaleText,
+              where: scaleOrigins[focusPanel.key]?.auto_read?.where || scaleOrigins[focusPanel.key]?.auto_read?.view_title || tx("the sheet image") })
+          : tx("Set automatically: {{label}} read from {{where}}{{single}}. Choosing a scale here or calibrating makes it yours.", {
+              label: scaleOrigins[focusPanel.key]?.selected_label || scaleText,
+              where: scaleOrigins[focusPanel.key]?.auto_read?.view_title ? tx("the view title {{title}}", { title: scaleOrigins[focusPanel.key].auto_read.view_title }) : tx("the sheet's scale note"),
+              single: scaleOrigins[focusPanel.key]?.auto_read?.single_source ? tx(" (single source: no dimension checked it)") : "" }) }] : []),
     ...(scales[focusPanel.key] > 0 && scaleOrigins[focusPanel.key]?.confirmed === true && scaleOrigins[focusPanel.key]?.via === "mcp/agent"
       ? [{ note: tx("The agent confirmed this scale, not a person. Check it against a known dimension (K); choosing a scale here makes it yours.") }] : []),
     ...(scales[focusPanel.key] > 0 && scaleOrigins[focusPanel.key]?.confirmed === false ? [{ id: "confirm-agent", icon: "warning",
@@ -14028,8 +14107,8 @@ export default function TakeoffCanvas() {
         </select>
       </label>) },
     { id: "calibrate", icon: "calibrate", label: tx("Calibrate from a known length"), shortcut: "⇧K", active: tool === "calibrate", disabled: readOnly, onSelect: armCalibrate },
-    { id: "confirm-printed", icon: "check", label: autoScaleBusy ? tx("Reading the printed scales…") : tx("Confirm all printed scales"), disabled: readOnly || autoScaleBusy,
-      title: tx("Every sheet with no confirmed scale gets the scale printed on it, where the sheet leaves no doubt (one plan scale, checked against its dimensions where it has any). Sheets that print several scales, none, or NTS are listed for you to pick. A scale already confirmed is never changed."),
+    { id: "confirm-printed", icon: "check", label: autoScaleBusy ? tx("Auto-setting scales with AI Vision…") : tx("Auto-set all scales with AI Vision"), disabled: readOnly || autoScaleBusy,
+      title: tx("Every sheet with no confirmed scale is parsed (using AI Vision when signed in, and printed scale notes/dimensions) and set automatically where unambiguous. Sheets with multiple views, no scale, or NTS are listed for you to pick. A scale already confirmed is never changed."),
       onSelect: confirmPrintedScales },
     { id: "check", icon: "check", label: tx("Check a dimension"), shortcut: "K", active: tool === "check", onSelect: () => setTool("check") },
     { id: "viewport", icon: "regionScale", label: tx("Viewport scale — box a detail"), active: tool === "viewport",
@@ -14038,8 +14117,8 @@ export default function TakeoffCanvas() {
     { id: "units", custom: (
       <div className="cv-menu-row cv-menu-field" role="group" aria-label={tx("Units")}>{tx("Units")}
         <span className="ot-seg cv-units-seg">
-          <button type="button" aria-pressed={units !== "metric"} onClick={() => setUnits("imperial")}>{tx("ft · SF")}</button>
-          <button type="button" aria-pressed={units === "metric"} onClick={() => setUnits("metric")}>{tx("m · m²")}</button>
+          <button type="button" aria-pressed={units === "metric"} onClick={() => { setUnitsExplicit(true); setUnits("metric"); }}>{tx("m · m²")}</button>
+          <button type="button" aria-pressed={units !== "metric"} onClick={() => { setUnitsExplicit(true); setUnits("imperial"); }}>{tx("ft · SF")}</button>
         </span>
       </div>) },
     ...(resolveCalibration(calibrationFor(focusPanel.key)).status === "unsupported" ? [{ note: tx("This scale needs straight geometry: whole-sheet tools are unavailable here; counts still work.") }] : []),
@@ -14234,7 +14313,7 @@ export default function TakeoffCanvas() {
         </CanvasRoster>}
         {markupDraft && (tool === "cloud" || tool === "callout" || tool === "dimension") && <span style={{ fontSize: "var(--fs-xs)", color: "var(--cobalt)" }}>{tx("click the")}{" "}{tool === "cloud" ? tx("opposite corner") : tool === "dimension" ? tx("other end") : tx("label spot")}…</span>}
         {/* Suggested by OpenTakeoff — job-wide Keep all + Review sheet by sheet (Full only: Quick has no review steps) */}
-        {/* Run models: the Kentucky AI drawing models (floors, walls, doors, windows) one click from the plan, no Assistant */}
+        {/* Run models: the AI vision drawing models (walls, doors, windows) one click from the plan, no Assistant */}
         {!quick && !readOnly && sheetKey && <RunModelsButton projectId={id} sheetId={sheetKey} reviews={cvReviews} onReview={reopenReview} />}
         {!quick && !readOnly && sheetKey && <AiTakeoffLauncher projectId={id} sheetId={sheetKey} readOnly={readOnly} />}
         {!quick && !readOnly && <SuggestionsBar summary={suggestSum} jobSummary={jobSuggestSum} herePlan={herePlan} currentKeys={groupKeys} sheetLabel={sheetLabel} condRows={suggestCondRows}
@@ -14284,7 +14363,9 @@ export default function TakeoffCanvas() {
             ...(view === "canvas" ? [] : panelTools.filter(p => p.annotate).map(p => ({ id: p.label, icon: p.icon, label: p.label, count: p.count, checked: !!p.on, onSelect: p.click }))),
             { section: "Export" },
             { id: "marked", icon: "document", label: exporting ? tx("Exporting…") : tx("Export marked set (PDF)"), disabled: exporting, onSelect: exportMarkedSet },
-            { id: "xlsx", icon: "takeoffs", label: exportingXlsx ? tx("Exporting…") : tx("Export Excel (.xlsx)"), disabled: exportingXlsx, onSelect: exportExcel },
+            { id: "boq", icon: "takeoffs", label: exportingXlsx ? tx("Exporting…") : tx("Export BOQ (Excel)"), disabled: exportingXlsx, onSelect: () => exportBoq(false) },
+            { id: "boq-audit", icon: "takeoffs", label: exportingXlsx ? tx("Exporting…") : tx("Export BOQ + Audit (Excel)"), disabled: exportingXlsx, onSelect: () => exportBoq(true) },
+            { id: "xlsx", icon: "audit", label: exportingXlsx ? tx("Exporting…") : tx("Export flat takeoff (.xlsx)"), disabled: exportingXlsx, onSelect: exportExcel },
             { id: "csv", icon: "audit", label: tx("Export CSV"), onSelect: exportCsv },
             { id: "json", icon: "database", label: tx("Export report (JSON)"), onSelect: exportJson },
             { id: "dxf", icon: "area", label: exportingDxf ? tx("Exporting…") : tx("Export DXF (CAD)"), disabled: exportingDxf,
@@ -14311,7 +14392,7 @@ export default function TakeoffCanvas() {
             { id: "counter", label: tx("Live counter"), checked: showCounter, stayOpen: true, onSelect: () => setShowCounter(v => !v) },
             { id: "focus", icon: "focus", label: focusMode ? tx("Leave focus mode") : tx("Focus mode"), shortcut: "F", onSelect: focusAction },
             { id: "shortcuts", icon: "keyboard", label: tx("Keyboard shortcuts"), shortcut: "?", onSelect: () => setKeysOpen(true) },
-            { id: "final", icon: "risk", label: finalizing ? tx("Final review — running…") : tx("Final review"), disabled: finalizing || !aiReady, title: !aiReady ? (kaView.signed_in ? tx("Add Kentucky AI models in the Marketplace first") : tx("Sign in to Kentucky AI to use AI features")) : tx("End of the takeoff: an AI review of the finished conditions, takeoffs and RFIs against the standards and warranty requirements"), onSelect: finalParse },
+            { id: "final", icon: "risk", label: finalizing ? tx("Final review — running…") : tx("Final review"), disabled: finalizing || !aiReady, title: !aiReady ? (kaView.signed_in ? tx("Select a Google Cloud project in Settings › Account & AI first") : tx("Sign in with Google or Claude in Settings › Account & AI")) : tx("End of the takeoff: an AI review of the finished conditions, takeoffs and RFIs against the standards and warranty requirements"), onSelect: finalParse },
             { section: "Drawing style" },
             { id: "drawstyle", custom: drawStyleRow },
             { id: "hatchstrength", custom: hatchStrengthRow },
@@ -14414,6 +14495,12 @@ export default function TakeoffCanvas() {
             )}
             {!sheetGroup.length && lastGroup.length >= 2 && (
               <button type="button" onClick={regroup} className="ot-btn ot-btn-sm" title={tx("Side-by-side again with the same {{length}} sheets — each keeps its own scale, takeoffs and markups", { length: lastGroup.length })}>{tx("Regroup (")}{lastGroup.length})</button>
+            )}
+            {openTabs.length > 0 && !quick && (
+              <button type="button" className="ot-btn ot-btn-sm" data-rebar-toggle aria-pressed={schedulesOpen && schedulesTab === "rebar"}
+                onClick={openRebarPanel}
+                title={tx("Rebar & Structural — extract beam/column/footing/slab steel factors (kg/m, kg/m²) and sync to takeoff")}>
+                <Icon name="layers" size={14} />{tx("Rebar")}</button>
             )}
           </span>
         </div>
@@ -15022,7 +15109,7 @@ export default function TakeoffCanvas() {
                   onUndo={() => runCanvasHistory(false)} onRedo={() => runCanvasHistory(true)} onUndoTo={undoTo} onMenuOpenChange={menuOpenChange} />
                 {railWide && (() => {
                   const groups = trayGroups({ moreItems, markupItems, scaleItems, aidsItems, gate: { planIndexer: !!kaView?.features?.plan_indexer, isAdmin: canAddFeatures(kaView),
-                    addUrl: marketplacePath("plan_indexer"), ownerName: kaView?.account?.owner_name || "", open: (url) => window.location.assign(url), notify: setCommitMsg } });
+                    addUrl: aiSettingsPath("plan_indexer"), ownerName: kaView?.account?.owner_name || "", open: (url) => window.location.assign(url), notify: setCommitMsg } });
                   return (
                     <div className="cv-pal-pop" id="cv-tool-tray" role="region" aria-label={tx("More tools")}>
                       <ToolPalette groups={groups} short onPicked={(it) => { if (!it.stayOpen) setRailWide(false); }} />
@@ -15144,7 +15231,7 @@ export default function TakeoffCanvas() {
           <ChangeTints projectId={id} enabled={!!syncSeed?.collab && view === "canvas"} sheetKey={focusKey || sheetKey} panels={panels} transform={tf} />
           <CanvasQualityLayer ref={qaLayerRef} projectId={id} panels={panels} transform={tf} shapes={shapes} conditions={conditions}
             me={authUser?.user_id || ""} collab={!!syncSeed?.collab} canEdit={!readOnly} onTrim={trimOverlap} onReviewChange={setQaReviewOpen} />
-          {tool === "runpick" && <RunPickPanel pick={netPick} liking={netLiking} condTag={aCond?.finish_tag} conditions={conditions} activeCond={activeCond}
+          {tool === "runpick" && <RunPickPanel pick={netPick} liking={netLiking} condTag={aCond?.finish_tag} conditions={conditions} activeCond={activeCond} units={units}
             onAcceptBySystem={() => acceptNetPick(null, true)}
             onToggle={(nid) => setNetPick((t) => t && { ...t, items: t.items.map((it) => it.id === nid ? { ...it, on: !it.on } : it) })}
             onFocus={setNetFocus} onLike={likeThis} onAccept={acceptNetPick} onClear={() => { setNetPick(null); setNetFocus(null); }} />}
@@ -15186,7 +15273,7 @@ export default function TakeoffCanvas() {
             const desiredLeft=right+300<(box?.clientWidth||900)?right:roomLeft>8?roomLeft:right;
             const left=Math.max(8,Math.min(desiredLeft,(box?.clientWidth||900)-312));
             const top=Math.max(8,Math.min(anchor[1]*tf.scale+tf.y+20,(box?.clientHeight||600)-210));
-            return <ManualPreviewCard left={left} top={top} tag={aCond?.finish_tag} area={area} evidence={evidence} message={preview.message}
+            return <ManualPreviewCard left={left} top={top} tag={aCond?.finish_tag} area={area} evidence={evidence} message={preview.message} units={units}
               staged={!!staged} canCorrect={tool==="oneclick"} canUndo={!!proposal?.regions?.at(-1)?.manualCorrection||!!aidHistoryRef.current.length}
               onCorrect={armManualCorrection} onUndo={undoManualCorrection}
               onTraceBoundary={()=>{setProposal(null);setManualPreview(null);manualPreviewRef.current=null;setTool("area");setCommitMsg(tx("Trace the room boundary with Area; click its corners, then Enter. The selected condition stays active."));}}/>;
@@ -16411,6 +16498,11 @@ export default function TakeoffCanvas() {
                 style={{ width: 34, height: 34, borderRadius: "var(--cv-r, 0)", border: `1px solid ${show3d ? "var(--cobalt)" : "var(--ink-faint)"}`, background: show3d ? "var(--cobalt)" : "var(--paper-bright)", color: show3d ? "#fff" : "var(--ink)", cursor: "pointer", fontSize: 11, fontWeight: 700 }}>3D</button>
             )}
             {!quick && (
+              <button type="button" name="view-3d-bim" aria-label={tx("3D BIM")} aria-pressed={show3d?.mode === "mep"} onClick={open3dBim}
+                title={tx("3D BIM — interactive multi-storey Architectural, Structural & MEP 3D model")}
+                style={{ minWidth: 52, height: 34, padding: "0 8px", borderRadius: "var(--cv-r, 0)", border: `1px solid ${show3d?.mode === "mep" ? "var(--cobalt)" : "var(--ink-faint)"}`, background: show3d?.mode === "mep" ? "var(--cobalt)" : "var(--paper-bright)", color: show3d?.mode === "mep" ? "var(--accent-contrast)" : "var(--ink)", cursor: "pointer", fontSize: 11, fontWeight: 700, whiteSpace: "nowrap" }}>{tx("3D BIM")}</button>
+            )}
+            {!quick && (
               <button type="button" name="mep-mode" aria-label={tx("MEP engineering mode")} aria-pressed={mepMode} onClick={() => setMepMode((v) => !v)}
                 title={tx("MEP Engineering 2D Mode — draw pipes/ducts, risers, inspect pressure heatmap & push BOM")}
                 style={{ width: 38, height: 34, borderRadius: "var(--cv-r, 0)", border: `1px solid ${mepMode ? "var(--cobalt)" : "var(--ink-faint)"}`, background: mepMode ? "var(--cobalt)" : "var(--paper-bright)", color: mepMode ? "var(--accent-contrast)" : "var(--ink)", cursor: "pointer", fontSize: 11, fontWeight: 700 }}>{tx("MEP")}</button>
@@ -17075,7 +17167,7 @@ export default function TakeoffCanvas() {
            docks its Doors suite panel (doorsSuitePanel.css .ds-panel: a flex column at the canvas's right edge) */}
        {view === "canvas" && cvSuite && <CvSuiteDock suite={cvSuite} sheet={sheetKey}
          switcher={<>{schedulesOn && suiteKind !== "doors" && <button type="button" className="cv-chip" data-testid="suite-to-schedules"
-           onClick={() => { cvSuite.setPanel(false); setSchedulesOpen(true); }}>{tx("All schedules")}</button>}
+           onClick={() => { cvSuite.setPanel(false); setSchedulesTab("schedules"); setSchedulesOpen(true); }}>{tx("All schedules")}</button>}
            <SuiteSwitcher kinds={cvShownKinds} value={suiteKind} onChange={setSuiteChoice} /></>}
          canvas={{
            onFocus: (f) => { decisionZoomedRef.current = ""; setDecisionFocus(f); },
@@ -17169,12 +17261,14 @@ export default function TakeoffCanvas() {
           />
         )}
         <PlanSchedules projectId={id} index={planIndex} doorSuite={doorSuite}
-          modelResults={suiteRan ? { label: cvSuite.view?.title || tx("Model results"), open: () => { setSchedulesOpen(false); cvSuite.setPanel(true); } } : null} open={schedulesOn && schedulesOpen && view === "canvas"} labelOf={sheetBaseLabel}
+          modelResults={suiteRan ? { label: cvSuite.view?.title || tx("Model results"), open: () => { setSchedulesOpen(false); cvSuite.setPanel(true); } } : null}
+          open={(schedulesOn || schedulesTab === "rebar") && schedulesOpen && view === "canvas"} labelOf={sheetBaseLabel}
+          tab={schedulesTab} onTabChange={setSchedulesTab} activeSheetId={sheetKey} onConditionsSynced={handleRebarConditionsSynced}
           sheetTitleOf={(k) => { const n = nameOf(k); return n.number && n.title ? `${n.number} · ${n.title}` : n.full; }}
           takeoff={scheduleTakeoff} onImportRows={rows => { setImportRows(rows); setImportExtra(null); }} onFloatingChange={setSchedulesFloating}
           trades={personTrades({ packages: capabilities?.work_packages, company: companyTrades })}
           onClose={() => setSchedulesOpen(false)} onFocus={f => { decisionZoomedRef.current = ""; setDecisionFocus(f); setView("canvas"); if (window.innerWidth < 760) setSchedulesOpen(false); }} />
-        {view === "canvas" && !cvSuite?.open && <DrawnDoorsPanel doors={doorSuite} labelOf={sheetBaseLabel}
+        {view === "canvas" && !cvSuite?.open && <DrawnDoorsPanel doors={doorSuite} labelOf={sheetBaseLabel} units={units}
           onFocus={f => { decisionZoomedRef.current = ""; setDecisionFocus(f); }} />}
         {/* Read page text / Read picture text: the open-source on-device OCR on a scan or a sheet's pictures, free */}
         <OcrReadControl projectId={id} sheetKey={sheetKey} active={view === "canvas" && openTabs.length > 0 && !!sheetKey}
@@ -17390,13 +17484,14 @@ export default function TakeoffCanvas() {
             overlayOn={tileOverlayOn} onToggleOverlay={setTileOverlayOn} />
         </ErrorBoundary>
       )}
-      {show3d && sheetDims[show3d.sheetId]?.w > 0 && uppFor(show3d.sheetId) > 0 && (
-        <Lazy3D projectId={id} initialMode={mepMode ? "mep" : undefined} shapes={shapes} conditions={conditions} sheetId={show3d.sheetId}
-          sheet={{ widthPx: sheetDims[show3d.sheetId].w, heightPx: sheetDims[show3d.sheetId].h, upp: uppFor(show3d.sheetId) }}
-          sheetLabel={sheetBaseLabel(show3d.sheetId)} projectName={wallSources?.projectName || ""}
-          scaleLabel={STANDARD_SCALES.find((x) => Math.abs(x.upp - uppFor(show3d.sheetId)) < 1e-9)?.label || ""}
+      {show3d && (show3d.mode === "mep" || (sheetDims[show3d.sheetId]?.w > 0 && uppFor(show3d.sheetId) > 0)) && (
+        <Lazy3D projectId={id} initialMode={show3d.mode || (mepMode ? "mep" : undefined)} units={units} shapes={shapes} conditions={conditions} sheetId={show3d.sheetId}
+          sheet={{ widthPx: sheetDims[show3d.sheetId]?.w || 0, heightPx: sheetDims[show3d.sheetId]?.h || 0, upp: (show3d.sheetId && uppFor(show3d.sheetId)) || 0 }}
+          sheetLabel={show3d.sheetId ? sheetBaseLabel(show3d.sheetId) : ""} projectName={wallSources?.projectName || ""}
+          scaleLabel={show3d.sheetId && uppFor(show3d.sheetId) > 0 ? (STANDARD_SCALES.find((x) => Math.abs(x.upp - uppFor(show3d.sheetId)) < 1e-9)?.label || "") : ""}
           wallModel={wallModel} rollPlan={flooringOn ? rollPlan : null} membranePlan={flooringOn ? membranePlan : null} tileLayout={flooringOn ? tileLayout3dSheet : null /* specialist roll lanes, membranes and tile require Flooring; saved generic wall faces remain available */ /* the tile job's laid pieces on this sheet (lib/tile/tileJob.js tileLayout3d → spline.tile_layout.v1) */}
-          planSkin={planSkin3d?.sheetId === show3d.sheetId ? planSkin3d : null} hiddenConds={hiddenConds}
+          planSkin={show3d.sheetId && planSkin3d?.sheetId === show3d.sheetId ? planSkin3d : null} hiddenConds={hiddenConds}
+          onMepModelSaved={(saved) => { if (saved?.model) mep.mutateMechx(saved.model, { pushUndo: false, persist: false, rev: saved.rev }); }}
           initialSelectedId={selectedIds.length === 1 ? selectedIds[0] : null}
           onSelectShape={(sid) => { if (shapes.some((x) => x.id === sid)) setSelectedIds([sid]); }}
           onFail={(msg) => setCommitMsg(tx("The 3D view could not load ({{msg}}) — reload the page.", { msg }))}

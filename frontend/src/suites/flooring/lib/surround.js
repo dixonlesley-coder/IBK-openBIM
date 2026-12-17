@@ -1,7 +1,7 @@
 // SHOWER / TUB SURROUND BUILDER — the guided editor for a wet wall, writing INTO the shared wall
 // model (lib/wallModel.js), never a parallel one.
 //
-// Based on the Tread shower prototype (Kentucky-ai/tread, branch tread-standalone-app @8fc808c):
+// Based on the Tread shower prototype (upstream Tread, branch tread-standalone-app @8fc808c):
 // its surfaces.js shower / tub / backsplash spec (back run + left/right returns, tiled band
 // height and base, niches, curbs, benches, pony walls with per-end states), SurfaceWizard.jsx's
 // guided steps, and schluterSystem.js's Kerdi bill of materials (lib/showerParts.js). What

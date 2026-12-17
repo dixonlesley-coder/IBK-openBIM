@@ -1,7 +1,7 @@
 // Sync with Google Drive / OneDrive — the open-source app's cloud project sync (OpenTakeoff "browse your Google Drive
 // projects" and "sync through your Microsoft 365 library"), opened from the canvas's More menu. Free for every
 // account: the browser signs in to the person's own Drive or document library and talks to it directly; nothing goes
-// through this app's server or Kentucky AI. The engine is lib/cloud/projectSync.js (the open-source layout and merge).
+// through this app's server. The engine is lib/cloud/projectSync.js (the open-source layout and merge).
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { configureGoogle, isGoogleConfigured, signIn as googleSignIn, getAccessToken, getUser as googleUser } from "../lib/cloud/googleAuth.js";
@@ -113,7 +113,7 @@ export default function CloudSyncDialog({ projectId, projectName = "", hooks, on
     <div className="ot-overlay" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <section role="dialog" aria-modal="true" aria-label={tx("Sync with Google Drive or OneDrive")} className="ot-dialog cloud-sync" data-cloud-sync>
         <header><strong>{tx("Sync with Google Drive / OneDrive")}</strong><button type="button" onClick={onClose} aria-label={tx("Close")}>✕</button></header>
-        <p className="cs-hint"><Tx k={"Keep this project in a folder on your own Google Drive or Microsoft 365 library: its plan PDFs and its takeoff (<0/>, the open-source app's layout). Another computer — this app or the open-source app — syncs the same folder; edits on both sides merge. Your browser signs in and talks to the drive directly; nothing passes through Kentucky AI."} c={[<code>.opentakeoff/annotations.json</code> /* i18n-ignore: a file name */]} /></p>
+        <p className="cs-hint"><Tx k={"Keep this project in a folder on your own Google Drive or Microsoft 365 library: its plan PDFs and its takeoff (<0/>, the open-source app's layout). Another computer — this app or the open-source app — syncs the same folder; edits on both sides merge. Your browser signs in and talks to the drive directly."} c={[<code>.opentakeoff/annotations.json</code> /* i18n-ignore: a file name */]} /></p>
         {!cfg && <p className="cs-hint">{tx("Checking this computer's settings…")}</p>}
         {cfg && !providers.slice(0, 2).some((p) => p[2]) && <p className="cs-off" data-cloud-off><Tx k={"Google Drive and Microsoft 365 sync are off on this computer: no Google or Microsoft app is configured. Whoever installs the app sets <0/> (a Google OAuth web client) or <1/> and <2/> (a Microsoft Entra app and a document library) — the same settings as the open-source app's build."} c={[<code>OTP_GOOGLE_CLIENT_ID</code>, <code>OTP_MSAL_CLIENT_ID</code>, <code>OTP_GRAPH_DRIVE_ID</code>] /* i18n-ignore: setting names */} /></p>}
         {providers.filter((p) => p[2]).map(([id, label]) => (

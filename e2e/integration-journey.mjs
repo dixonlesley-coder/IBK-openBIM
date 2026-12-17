@@ -5,9 +5,7 @@
 //
 //   Part A (no account): company setup → cost library import → conditions → a project with its plan → scale →
 //   manual takeoff with every tool, snapping and Symbol Sweep → estimate → proposal → exports.
-//   Part B (OTP_E2E_SIGNED_IN=1): the same app signed in to Kentucky AI with the Plan Indexer stubbed on (the account
-//   routes answered in the browser, the index answered by the recorded stand-in on the server): index, schedules,
-//   Assistant answers.
+//   Part B (OTP_E2E_SIGNED_IN=1): the same app with /api/ai/account signed in and Plan Indexer active.
 //
 //   python e2e/integration-plan.py /tmp/A101.pdf
 //   (start the server and run this script as e2e/README.md "The local token" describes: OTP_LOCAL_TOKEN on the server, NODE_OPTIONS="--import ./e2e/lib/local_token.mjs" on the script)
@@ -30,7 +28,7 @@ assert(pdf && fs.existsSync(pdf), "Set OTP_E2E_PDF to the plan from e2e/integrat
 const evidence = process.env.OTP_E2E_EVIDENCE || path.join(here, "evidence", "integration-journey");
 fs.mkdirSync(evidence, { recursive: true });
 const only = (process.env.OTP_E2E_ONLY || "").split(",").filter(Boolean);
-const signedIn = process.env.OTP_E2E_SIGNED_IN === "1";   // part B: KENTUCKY_AI_URL points the app at the fake platform
+const signedIn = process.env.OTP_E2E_SIGNED_IN === "1";
 
 const browser = await chromium.launch(process.env.OTP_CHROMIUM_PATH ? { executablePath: process.env.OTP_CHROMIUM_PATH } : {});
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
@@ -110,28 +108,11 @@ async function waitAnn(predicate, what) {
 const rail = (label) => page.locator("[data-tool-rail]").getByRole("button", { name: label, exact: true });
 
 try {
-  // ═════════ Part B starts signed in: the welcome dialog's Sign in, the platform's authorize page, back to the app ═════════
-  if (signedIn) await step("B00-sign-in-with-kentucky-ai", async () => {
+  if (signedIn) await step("B00-ai-account-check", async () => {
     await page.goto(base + "/", { waitUntil: "networkidle" });
-    // sign-in happens inside the app, in the portal pane (an iframe in a browser): no system-browser window opens
-    const popups = [];
-    const onPage = (p) => popups.push(p);
-    context.on("page", onPage);
-    await page.getByRole("dialog").getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.getByTestId("mk-frame").waitFor();
-    await page.frameLocator('[data-testid="mk-frame"]').locator("#continue").click();
-    await page.getByTestId("account-chip").filter({ hasText: /\S/ }).first().waitFor({ timeout: 30000 });
-    for (const end = Date.now() + 30000; !(await api("get", "/ka/account")).signed_in;) {
-      assert(Date.now() < end, "signed in from the pane"); await page.waitForTimeout(300);
-    }
-    context.off("page", onPage);
-    assert.equal(popups.length, 0, "no system-browser window opened");
-    const acct = await api("get", "/ka/account");
-    assert.equal(acct.signed_in, true);
-    assert.equal(acct.features.plan_indexer, true, "the company has the Plan Indexer");
-    assert.equal(acct.features.hosted_models, true, "and Kentucky AI models for the Assistant");
-    await page.getByTestId("account-chip").filter({ hasText: acct.account.company }).first().waitFor().catch(() => {});
-    return { company: acct.account.company, features: acct.features };
+    const acct = await api("get", "/ai/account");
+    assert.equal(acct.features.plan_indexer, true, "the workspace has the local Plan Indexer");
+    return { features: acct.features };
   });
 
   // ═════════ Part A: a new company with no account (part B: the same, signed in) ═════════

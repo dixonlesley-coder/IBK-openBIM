@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff (see THIRD-PARTY-NOTICES.md).
 // Match-line stitching — the pure math and hydrate gates. Ported from
 // OpenTakeoff's lib/stitches.ts (#161/#200), de-typed for this app's JS lib.
 //

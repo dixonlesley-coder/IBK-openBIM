@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright 2026 Kentucky AI and the OpenTakeoff contributors. Ported from Kentucky-ai/opentakeoff (7e3986b);
+// Copyright 2026 OpenTakeoff contributors. Ported from upstream OpenTakeoff (7e3986b);
 // see THIRD-PARTY-NOTICES.md.
-// Ported verbatim (types stripped) from the open-source app, Kentucky-ai/opentakeoff web/src/lib/suiteMath.ts at
+// Ported verbatim (types stripped) from the open-source app, upstream OpenTakeoff web/src/lib/suiteMath.ts at
 // 7e3986b. The backend twin is backend/suites/trade_math.py; both replay the same known answers
 // (backend/tests/fixtures/oss_trade_math_known_answers.json; scripts/test_trade_suites.mjs). Change all three together.
 //

@@ -1,6 +1,6 @@
 // The shower / tub SURROUND BUILDER (lib/surround.js) writing into the shared wall model
 // (lib/wallModel.js), and its Schluter parts list (lib/showerParts.js). Based on the
-// Tread prototype (Kentucky-ai/tread tread-standalone-app @8fc808c). Hand-built geometry only — no client
+// Tread prototype (upstream Tread tread-standalone-app @8fc808c). Hand-built geometry only — no client
 // data in the repo. The cross-checks against Tread are its own demo shower (scope 06: 58.8" back,
 // two 36" returns, 84" tall, 36" pan, 4.5×6 curb, 14×24×3.5 niche, 24" triangular bench), whose
 // numbers its surfaceMetrics / showerSystemParts produce once the bench fix is in.

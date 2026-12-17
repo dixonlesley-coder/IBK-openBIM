@@ -2462,7 +2462,7 @@ def assemble(raw: dict[str, Any], project_id: str, project_name: str, pdfs: list
     defaults = settings.get_settings()
     model = WorksheetModel(project_id=project_id, project_name=project_name,
                            currency=previous.currency if previous else defaults.get("currency") or "",
-                           units_system=previous.units_system if previous else defaults.get("units_system") or "imperial")
+                           units_system=previous.units_system if previous else defaults.get("units_system") or "metric")
     model.source_inputs = [SourceInput(path=p["name"], kind=p["kind"], sha256=p["sha256"]) for p in pdfs]
     model.parse_meta = ParseMeta(extract_model=claude.extract_model())
     _g = raw.get("general")

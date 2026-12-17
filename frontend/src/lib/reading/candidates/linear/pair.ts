@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/linear/pair.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Double-line duct pairing (#linear-takeoff WP4.1) — MINIMAL slice only.
 // Full WP4 (lock-step following of both edges, fitting geometry from pair
 // shapes, centreline emission, drawn_width_px per segment) is NOT built

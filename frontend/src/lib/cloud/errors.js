@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
+// Copied from upstream OpenTakeoff (web/src/lib, AGPL-3.0): Google Drive / Microsoft 365 project sync (lib/cloud/projectSync.js).
 // MSAL failure → one readable sentence naming the STAGE that broke (#315).
 // Pure and dependency-free so it is unit-tested without MSAL, and so the
 // sign-in surface never shows a bare AADSTS code to an estimator.

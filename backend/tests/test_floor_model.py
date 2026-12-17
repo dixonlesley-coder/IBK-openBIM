@@ -24,12 +24,14 @@ def fc(*polys, source="room"):
                           "properties": {"index": i, "area_sf": 50.0, "source": source}} for i, p in enumerate(polys)]}
 
 
-def _hosted(monkeypatch, token="fictional-account-token"):
-    """Kentucky AI hosted models on the signed-in account: the floor model's only path."""
-    import claude
-    monkeypatch.setattr(floor_model, "mode", lambda: "gateway")
-    monkeypatch.setattr(claude, "hosted_url", lambda: "https://floor.test")
-    monkeypatch.setattr(claude, "hosted_token", lambda: token)
+def _hosted(monkeypatch, ready=True):
+    """AI vision room detection via ai_features.vision_available."""
+    import ai_features
+    monkeypatch.setattr(ai_features, "vision_available", lambda: ready)
+    monkeypatch.setattr(floor_model, "mode", lambda: "vision" if ready else "off")
+    monkeypatch.setitem(floor_model._AVAILABLE, "ok", None)
+    monkeypatch.setitem(floor_model._AVAILABLE, "until", 0.0)
+    monkeypatch.setitem(floor_model._ABSENT, "until", 0.0)
 
 
 class _WatchedStatus(dict):
@@ -84,7 +86,7 @@ def test_the_floor_model_tools_wait_for_the_service(monkeypatch):
     names = jobs | {"floor_model_start", "floor_takeoff"}
     assert not any(agent_tools._service_ready(agent_tools.BY_NAME[n]) for n in names)
     assert not any(agent_tools.BY_NAME[n].get("suite") for n in names)              # room detection is never suite-gated
-    monkeypatch.setattr(floor_model, "mode", lambda: "gateway")
+    monkeypatch.setattr(floor_model, "mode", lambda: "vision")
     assert all(agent_tools._service_ready(agent_tools.BY_NAME[n]) for n in names)
 
 
@@ -222,35 +224,39 @@ def test_a_click_on_the_sheet_frame_face_is_not_a_room(env):
     assert out["found"] is False and out["candidate_count"] == 0 and "frame" in out["message"]
 
 
-def test_client_sends_one_page_key_header_and_maps_errors(tmp_path, monkeypatch):
-    _hosted(monkeypatch, "fictional-token-abc")
+def test_vision_room_detection_runs_job_and_clicks_rooms(tmp_path, monkeypatch):
+    import time
+    import ai_features
+    _hosted(monkeypatch, True)
     doc = fitz.open()
     for _ in range(3):
-        doc.new_page(width=200, height=300)
+        p = doc.new_page(width=200, height=300)
+        p.insert_text((40, 60), "ROOM 101", fontsize=10)
     doc.save(tmp_path / "set.pdf")
     doc.close()
-    seen = {}
 
-    def handler(request: httpx.Request):
-        seen["auth"] = request.headers["authorization"]
-        path = request.url.path.removeprefix("/floor-rooms")
-        if path == "/jobs":
-            body = request.read()
-            seen["body"] = body
-            seen["ppf"] = request.url.params.get("ppf")
-            return httpx.Response(202, json={"id": "sh_9", "status": "queued", "position": 0})
-        if path == "/jobs/sh_9":
-            seen["frame"] = request.url.params.get("frame")
-            return httpx.Response(429, json={"error": {"code": "rate_limited", "message": "limit 50 sheets per hour reached", "retry_after_s": 120}})
-        return httpx.Response(404)
+    calls = []
 
-    t = httpx.MockTransport(handler)
-    assert floor_model.start(tmp_path / "set.pdf", 2, 9.0, transport=t)["id"] == "sh_9"
-    assert seen["auth"] == "Bearer fictional-token-abc" and seen["ppf"] == "9.000000"
-    assert fitz.open(stream=seen["body"], filetype="pdf").page_count == 1
-    with pytest.raises(floor_model.FloorModelError, match="try again in 120"):
-        floor_model.status("sh_9", transport=t)
-    assert seen["frame"] == "visual_norm"
+    def fake_vision(feature, png, mime, prompt, **kw):
+        calls.append((feature, mime, len(png), prompt))
+        return {"rooms": [{"name": "Office", "label": "101", "polygon_norm": [[0.1, 0.1], [0.4, 0.1], [0.4, 0.3], [0.1, 0.3]], "confidence": 0.94}]}
+
+    monkeypatch.setattr(ai_features, "vision_json", fake_vision)
+    started = floor_model.start(tmp_path / "set.pdf", 2, 9.0)
+    jid = started["id"]
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        st = floor_model.status(jid)
+        if st["status"] in ("done", "failed"):
+            break
+        time.sleep(0.02)
+    assert st["status"] == "done", st
+    assert len(calls) == 1 and calls[0][0] == "rooms" and "101" in calls[0][3]
+    assert len(st["rooms"]["features"]) == 1
+    hit = floor_model.click(jid, 0.2, 0.2)
+    assert hit["source"] == "room" and hit["feature"]["properties"]["label"] == "101"
+    miss = floor_model.click(jid, 0.9, 0.9)
+    assert miss == {"source": None, "feature": None}
 
 
 def test_holes_cannot_be_typed_into_a_direct_proposal(env):
@@ -407,52 +413,33 @@ def test_start_answers_at_once_with_a_reason_and_never_runs_the_detector(env, mo
     assert "propose_floor_from_walls" in out["message"] and "trace_open_area" in out["message"]
 
 
-def test_gateway_mode_holds_no_floor_key_and_meters_the_sheet(tmp_path, monkeypatch):
+def test_vision_mode_meters_and_reports_health(tmp_path, monkeypatch):
+    import ai_features
     import ai_log
-    monkeypatch.setattr(floor_model, "mode", lambda: "gateway")
-    monkeypatch.setattr(__import__("claude"), "hosted_url", lambda: str("https://ai.example.test").rstrip("/")); monkeypatch.setattr(__import__("claude"), "hosted_enabled", lambda: True)
-    monkeypatch.setattr(__import__("claude"), "hosted_token", lambda: "ctl-token")
+    _hosted(monkeypatch, True)
     monkeypatch.setattr(ai_log, "LOG_PATH", tmp_path / "ai_calls.jsonl")
+    monkeypatch.setattr(ai_features, "vision_json", lambda *a, **k: {"rooms": []})
     doc = fitz.open()
     doc.new_page(width=200, height=300)
     doc.save(tmp_path / "one.pdf")
     doc.close()
-    seen = []
-
-    def handler(request: httpx.Request):
-        seen.append(request)
-        if request.url.path == "/floor-rooms/jobs":
-            return httpx.Response(202, json={"id": "sh_2", "status": "queued", "deduplicated": False, "position": 0,
-                                             "charge": "measured when the job ends", "reserved_credits": 6.0})
-        if request.url.path.rstrip("/") == "/floor-rooms":
-            return httpx.Response(200, json={"configured": True, "ok": True, "model": "it33b-2026-10-15", "typical_sheet_credits": 1.73})
-        return httpx.Response(404)
-
-    t = httpx.MockTransport(handler)
-    assert floor_model.mode() == "gateway" and floor_model.configured()
-    out = floor_model.start(tmp_path / "one.pdf", 0, 6.75, transport=t, project_id="p1")
-    assert out["reserved_credits"] == 6.0
-    r = seen[0]
-    assert str(r.url).startswith("https://ai.example.test/floor-rooms/jobs") and r.url.params["ppf"] == "6.750000"
-    assert r.headers["authorization"] == "Bearer ctl-token" and r.headers["content-type"] == "application/pdf"
-    assert r.read().startswith(b"%PDF") and "k33" not in json.dumps(dict(r.headers))
-    assert ai_log.read_recent(days=1) == []                     # nothing is charged until the job ends
-    ann = {floor_model.JOBS_KEY: {"sh_2": {"created": 0}}}
-    st = {"status": "done", "charged_usd": 0.2388, "charged_credits": 1.9104, "created": 100.0, "started": 104.5,
-          "finished": 141.5, "seconds": 36.8}
+    assert floor_model.mode() == "vision" and floor_model.configured()
+    out = floor_model.start(tmp_path / "one.pdf", 0, 6.75, project_id="p1")
+    assert out["id"].startswith("vis_")
+    ann = {floor_model.JOBS_KEY: {out["id"]: {"created": 0}}}
+    st = {"status": "done", "charged_usd": 0.2388, "created": 100.0, "started": 104.5, "finished": 141.5, "seconds": 36.8}
     assert floor_model.timing(st) == {"model_s": 36.8, "queue_s": 4.5, "wall_s": 41.5}
-    assert floor_model.charged(ann, "sh_2", st, "p1") is True
-    assert floor_model.charged(ann, "sh_2", st, "p1") is False  # status polled again: logged once
+    assert floor_model.charged(ann, out["id"], st, "p1") is True
+    assert floor_model.charged(ann, out["id"], st, "p1") is False
     [rec] = ai_log.read_recent(days=1)
-    assert rec["kind"] == "floor_model" and rec["usd"] == 0.2388 and ai_log.record_cost(rec) == 0.2388
-    assert rec["latency_ms"] == 36800                           # the model's own run time, not 0
-    assert floor_model.health(transport=t)["status"] == "on"
+    assert rec["kind"] == "floor_model" and rec["usd"] == 0.2388 and rec["latency_ms"] == 36800
+    assert floor_model.health()["status"] == "on"
 
 
 def test_health_reports_off_with_the_fallback(monkeypatch):
     monkeypatch.setattr(floor_model, "mode", lambda: "off")
     h = floor_model.health()
-    assert h["mode"] == "off" and h["status"] == "off" and "traced from the wall lines" in h["reason"]
+    assert h["mode"] == "off" and h["status"] == "off" and "wall lines" in h["reason"]
 
 
 def test_progress_events_until_done(env, monkeypatch):
@@ -951,28 +938,17 @@ def test_a_closet_sized_untagged_piece_is_proposed_and_a_sliver_is_not(monkeypat
     assert main.CLOSET_MIN_SF == 4.0 and main.CLOSET_MIN_WIDTH_FT == 2.0 and main.UNTAGGED_MIN_SF == 20.0
 
 
-def test_available_probes_once_and_a_down_model_offers_no_model_tools(monkeypatch):
-    """2026-11-08: the floor model's host was taken out while the gateway stayed configured; every floor takeoff spent
-    10 s on a 502. available() asks the model, caches the answer, and a down model takes the model tools away."""
-    import httpx
+def test_available_respects_signed_out_and_mark_down(monkeypatch):
     import agent_tools
-    monkeypatch.delenv("OTP_FLOOR_MODEL_ASSUME_UP", raising=False)
-    _hosted(monkeypatch)
+    _hosted(monkeypatch, False)
     monkeypatch.setattr(floor_model, "_AVAILABLE", {"ok": None, "until": 0.0})
-    hits = []
-
-    def down(request):
-        hits.append(request.url.path)
-        return httpx.Response(502, json={"detail": "bad gateway"})
-    t = httpx.MockTransport(down)
-    assert floor_model.available(t) is False and floor_model.available(t) is False
-    assert [h.rstrip("/") for h in hits] == ["/floor-rooms"]                                          # cached: one probe
+    assert floor_model.available() is False
     assert not agent_tools._service_ready(agent_tools.BY_NAME["floor_takeoff"])
-    monkeypatch.setattr(floor_model, "_AVAILABLE", {"ok": None, "until": 0.0})
-    up = httpx.MockTransport(lambda r: httpx.Response(200, json={"ok": True, "model": "it38"}))
-    assert floor_model.available(up) is True
-    floor_model.mark_down()                                                # a failed start counts at once
-    assert floor_model.available(up) is False
+    _hosted(monkeypatch, True)
+    assert floor_model.available() is True
+    assert agent_tools._service_ready(agent_tools.BY_NAME["floor_takeoff"])
+    floor_model.mark_down()
+    assert floor_model.available() is False
 
 
 def test_a_fragment_inside_a_room_is_dropped_and_reported_as_dropped(env):

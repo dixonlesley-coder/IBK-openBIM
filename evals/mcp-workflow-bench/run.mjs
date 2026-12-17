@@ -149,8 +149,8 @@ export async function runBench({ out, sets = shippedSets(), strict = true }) {
   if (existsSync(out)) throw new Error(`${out} already exists; choose a new --out directory`);
   mkdirSync(out, { recursive: true });
   const started = Date.now();
-  const app = await harness.startLocalApp({ env: { OTP_REQUIRE_SIGN_IN: "0" } });   // a developer checkout, as the stdio e2e: no Kentucky AI account asked for
-  const summary = { bench: "opentakeoff-premium mcp-workflow-bench", sets, modes: {}, pass: true, failures: [], accuracy_notes: [], strict };
+  const app = await harness.startLocalApp({ env: { OTP_REQUIRE_SIGN_IN: "0" } });
+  const summary = { bench: "ibk-openbim mcp-workflow-bench", sets, modes: {}, pass: true, failures: [], accuracy_notes: [], strict };
   try {
     await app.person("POST", "/api/mcp/connect");
     for (const staged of [true, false]) {

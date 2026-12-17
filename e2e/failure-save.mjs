@@ -23,7 +23,7 @@ try {
   await call('put', `/api/projects/${pid}/canvas/annotations`, { conditions: [condition], shapes: [], sheets: [{ sheet_id: 'A101.pdf', units_per_px: 1 }], sheet_tabs: ['A101.pdf'], units: 'imperial', base_rev: 0 });
   const page = await context.newPage();
   await page.goto(`${base}/projects/${pid}/canvas`);
-  const firstRun = page.getByTestId('first-run');   // the free app asks once about a Kentucky AI account
+  const firstRun = page.getByTestId('first-run');   // the app asks once about an optional AI account
   if (await firstRun.waitFor({ timeout: 4000 }).then(() => true, () => false)) {
     await firstRun.getByRole('button', { name: 'Continue without an account' }).click();
     await firstRun.waitFor({ state: 'detached' });

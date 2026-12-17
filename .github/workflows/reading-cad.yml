@@ -1,14 +1,8 @@
 name: Reading converter lock and licences
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  push:
-    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: reading-cad-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   locked-converter:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false

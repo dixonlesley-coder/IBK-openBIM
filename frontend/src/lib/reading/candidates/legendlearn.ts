@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/legendlearn.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Auto-learn a job's OWN legend (accuracy-hardening plan Phase 1, pivoted
 // from hand-digitizing a fixed shape library after an explicit ask: "are we
 // learning new symbols as we go, or scanning the legend once and reusing

@@ -9,7 +9,6 @@
 use crate::launcher::{self, Backend, LaunchSpec};
 use crate::lock::WorkspaceLock;
 use crate::paths::{DesktopPaths, Runtime, Settings};
-use crate::portal;
 use crate::secrets::{self, FileStore, KeySource, KeychainStore, Secrets};
 use crate::workspace;
 use std::path::PathBuf;
@@ -22,8 +21,7 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, Url, Web
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
-/// The app's webview. It is a child of the window [`FRAME`] (not a single-webview window): the Kentucky AI portal pane is a
-/// second child over its content area, and only a plain window lays children out by position on every OS.
+/// The app's webview, placed as a child of [`FRAME`].
 const WINDOW: &str = "main";
 const FRAME: &str = "main-window";
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -62,23 +60,9 @@ struct Desktop {
     port: Arc<AtomicU16>,
     /// Linux: downloads (by URL) that are app PDFs to open in the default viewer when they finish.
     views: Mutex<std::collections::HashMap<String, PathBuf>>,
-    /// The Kentucky AI portal pane (a child webview over the page's content area).
-    portal: Mutex<PortalPane>,
     #[cfg(feature = "updater")]
     updates: updater::State,
 }
-
-/// What the portal pane is showing now.
-#[derive(Default)]
-struct PortalPane {
-    url: Option<String>,
-    /// Where the pane was last put and whether it is showing: a repeated box from the page changes nothing (moving or
-    /// re-showing a WKWebView/WebView2 that is already there repaints it, which flickered the portal).
-    placed: Option<portal::Rect>,
-    shown: bool,
-}
-
-const PORTAL_PANE: &str = "portal";
 
 /// The bundled splash page, with a state in the fragment (`#starting`, `#moving`, `#error=…&log=…`).
 fn splash_url(fragment: &str) -> Url {
@@ -115,7 +99,7 @@ fn show_splash(app: &AppHandle, fragment: &str) {
 }
 
 fn show_error(app: &AppHandle, message: &str, log: Option<&PathBuf>, detail: &str) {
-    eprintln!("[opentakeoff] {message}");
+    eprintln!("[ibk-openbim] {message}");
     show_splash(app, &error_fragment(message, log, detail));
 }
 
@@ -150,7 +134,7 @@ fn write_log(logs: &std::path::Path, message: &str) {
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = writeln!(f, "[{secs}] {message}");
     }
-    eprintln!("[opentakeoff] {message}");
+    eprintln!("[ibk-openbim] {message}");
 }
 
 /// Everything needed to start the server, gathered under the state lock (keychain, folders, workspace lock).
@@ -166,7 +150,10 @@ fn prepare(app: &AppHandle) -> Result<LaunchSpec, (String, Option<PathBuf>, Stri
     // behind.
     if inner.runtime.is_none() {
         let resources = app.path().resource_dir().ok().map(|r| r.join("resources"));
-        inner.runtime = Some(Runtime::resolve(resources.as_deref()).map_err(|e| (e, None, String::new()))?);
+        inner.runtime = Some(
+            Runtime::resolve_with_overlay(resources.as_deref(), Some(&paths.runtime_dir))
+                .map_err(|e| (e, None, String::new()))?,
+        );
     }
     if inner.secrets.is_none() {
         let key_file = FileStore::new(paths.settings_file.with_file_name("secrets.env"));
@@ -188,10 +175,16 @@ fn prepare(app: &AppHandle) -> Result<LaunchSpec, (String, Option<PathBuf>, Stri
     if inner.lock.is_none() {
         inner.lock = Some(WorkspaceLock::acquire(&paths.workspace).map_err(|e| (e.to_string(), None, String::new()))?);
     }
-    #[cfg_attr(not(feature = "updater"), allow(unused_mut))]
     let mut spec = LaunchSpec::new(inner.runtime.clone().unwrap(), &paths, inner.secrets.clone().unwrap());
+    let effective_version = spec
+        .runtime
+        .active_version
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| app.package_info().version.to_string());
+    spec.extra_env.push(("OTP_APP_VERSION".into(), effective_version));
     // Builds that check for updates keep an anonymous install ID (made on the first launch, deleted when the person
-    // turns "Help improve OpenTakeoff" off) in the settings file; the page's Settings reaches it through the server.
+    // turns "Help improve IBK-openBIM" off) in the settings file; the page's Settings reaches it through the server.
     #[cfg(feature = "updater")]
     {
         let mut settings = Settings::load(&paths.settings_file);
@@ -265,7 +258,7 @@ fn download_kind(url: &Url, suggested: &std::path::Path, port: u16, linux: bool)
 
 /// Where app PDFs opened for viewing go (Linux): a per-user temp folder, cleaned by the OS.
 fn view_folder() -> PathBuf {
-    std::env::temp_dir().join("OpenTakeoff-view")
+    std::env::temp_dir().join("IBK-openBIM-view")
 }
 
 /// Close a popup that only existed to deliver a download (a PDF link opened with target=_blank).
@@ -302,7 +295,7 @@ fn announce_download(app: &AppHandle, path: Option<PathBuf>) {
             move || reveal_path(&app, target.as_deref())
         };
         let mut note = notify_rust::Notification::new();
-        note.summary("Download complete").body(&body).appname("OpenTakeoff").action("default", "Show in folder");
+        note.summary("Download complete").body(&body).appname("IBK-openBIM").action("default", "Show in folder");
         #[cfg(windows)]
         note.app_id(&app.config().identifier); // the AUMID the installer registers
         match note.show() {
@@ -335,7 +328,7 @@ fn reveal_path(app: &AppHandle, target: Option<&std::path::Path>) {
     if !revealed {
         let folder = if target.is_file() { target.parent().unwrap_or(target) } else { target };
         if let Err(e) = app.opener().open_path(folder.display().to_string(), None::<&str>) {
-            eprintln!("[opentakeoff] could not show {}: {e}", folder.display());
+            eprintln!("[ibk-openbim] could not show {}: {e}", folder.display());
         }
     }
 }
@@ -372,7 +365,7 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: DownloadEvent<'
             } else if let Some(file) = path.clone().or(viewing.clone()).filter(|_| viewing.is_some()) {
                 if let Err(e) = app.opener().open_path(file.display().to_string(), None::<&str>) {
                     // No PDF viewer: keep the file and say where it is.
-                    eprintln!("[opentakeoff] no viewer for {}: {e}", file.display());
+                    eprintln!("[ibk-openbim] no viewer for {}: {e}", file.display());
                     announce_download(app, Some(file));
                 }
             } else {
@@ -387,6 +380,74 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: DownloadEvent<'
 const POPUP_PREFIX: &str = "popup-";
 static POPUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+fn install_downloaded_update(app: AppHandle) {
+    let Some(paths) = current_paths(&app).or_else(|| DesktopPaths::for_current_user().ok()) else {
+        log_line(&app, "install-downloaded-update: could not resolve desktop paths");
+        return;
+    };
+    let (pending, file) = match crate::updates::resolve_pending_installer(&paths.cache) {
+        Ok(found) => found,
+        Err(e) => {
+            log_line(&app, &format!("install-downloaded-update refused: {e}"));
+            app.dialog()
+                .message(format!("Could not install the downloaded update: {e}"))
+                .kind(MessageDialogKind::Error)
+                .show(|_| {});
+            return;
+        }
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let ext = file.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+        if matches!(ext.as_deref(), Some("exe") | Some("msi")) {
+            log_line(&app, &format!("installing downloaded update {}: flushing the page, stopping the server", pending.version));
+            if let Some(w) = window(&app) {
+                let _ = w.eval(crate::updates::FLUSH_JS);
+            }
+            for (label, w) in app.webview_windows() {
+                if label.starts_with(POPUP_PREFIX) {
+                    let _ = w.close();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1500));
+            show_splash(&app, "updating");
+            if let Ok(mut inner) = app.state::<Desktop>().inner.lock() {
+                inner.shutting_down = true;
+            }
+            stop(&app);
+            let spawn_result = if ext.as_deref() == Some("msi") {
+                std::process::Command::new("msiexec").arg("/i").arg(&file).spawn()
+            } else {
+                std::process::Command::new(&file).spawn()
+            };
+            match spawn_result {
+                Ok(_) => {
+                    log_line(&app, &format!("spawned installer for update {}; exiting", pending.version));
+                    app.exit(0);
+                }
+                Err(e) => {
+                    log_line(&app, &format!("failed to start installer {}: {e}", file.display()));
+                    app.dialog()
+                        .message(format!("Could not start the installer: {e}"))
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                    if let Ok(mut inner) = app.state::<Desktop>().inner.lock() {
+                        inner.shutting_down = false;
+                    }
+                    show_splash(&app, "starting");
+                    start(&app);
+                }
+            }
+            return;
+        }
+    }
+    log_line(&app, &format!("opening downloaded update {} ({})", pending.version, file.display()));
+    if let Err(e) = app.opener().open_path(file.display().to_string(), None::<&str>) {
+        log_line(&app, &format!("could not open {}, revealing in folder: {e}", file.display()));
+        reveal_path(&app, Some(&file));
+    }
+}
+
 /// The same guards and handlers for the main window and every popup: navigation stays on the app (other sites go
 /// to the browser), new windows follow [`new_window_policy`], downloads go through [`on_download`].
 macro_rules! wire {
@@ -398,17 +459,27 @@ macro_rules! wire {
     let dl_app = app.clone();
     builder
         .on_navigation(move |url| {
+            if url.path() == crate::updates::CHECK_UPDATES_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
+                #[cfg(feature = "updater")]
+                updater::check_in_background(nav_app.clone(), false);
+                return false;
+            }
             #[cfg(feature = "updater")]
             if url.path() == crate::updates::APPLY_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
                 updater::apply_in_background(nav_app.clone());
                 return false;
             }
-            if url.path() == portal::COMMAND_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
-                if let Some(command) = portal::parse_command(url, &portal_platform()) {
-                    let app = nav_app.clone();
-                    std::thread::spawn(move || portal_command(&app, command));
+            if url.path() == crate::updates::INSTALL_DOWNLOADED_PATH && is_app_url(url, nav_port.load(Ordering::SeqCst)) {
+                #[cfg(feature = "updater")]
+                if updater::is_ready(&nav_app) {
+                    updater::apply_in_background(nav_app.clone());
+                    return false;
                 }
-                return false; // a command, never a page
+                std::thread::spawn({
+                    let app = nav_app.clone();
+                    move || install_downloaded_update(app)
+                });
+                return false;
             }
             if is_app_url(url, nav_port.load(Ordering::SeqCst)) {
                 return true;
@@ -440,16 +511,16 @@ fn new_window_response(app: &AppHandle, port: u16, url: Url, features: tauri::we
                     app
                 )
                 .window_features(features)
-                .title("OpenTakeoff")
+                .title("IBK-openBIM")
                 .inner_size(1100.0, 800.0)
                 .on_document_title_changed(|window, title| {
-                    let _ = window.set_title(if title.trim().is_empty() { "OpenTakeoff" } else { &title });
+                    let _ = window.set_title(if title.trim().is_empty() { "IBK-openBIM" } else { &title });
                 })
                 .build();
                 match built {
                     Ok(window) => NewWindowResponse::Create { window },
                     Err(e) => {
-                        eprintln!("[opentakeoff] popup failed ({e}); using the webview default");
+                        eprintln!("[ibk-openbim] popup failed ({e}); using the webview default");
                         NewWindowResponse::Allow
                     }
                 }
@@ -464,23 +535,129 @@ fn new_window_response(app: &AppHandle, port: u16, url: Url, features: tauri::we
 
 /// Start everything needed to show the app. Errors are shown on the splash page. The state lock is not held while
 /// the server boots, so the menu stays responsive.
+///
+/// If a newly promoted delta overlay fails to start the backend, it is recorded in `failed_versions.json`,
+/// rolled back to the previous known-good version (or bundled resources), and immediately retried once.
 fn start(app: &AppHandle) {
     let state = app.state::<Desktop>();
-    let result = prepare(app).and_then(|spec| {
-        let mut backend = Backend::start(&spec)
-            .map_err(|e| (e.to_string(), Some(e.log_path().to_path_buf()), e.tail().to_string()))?;
-        let mut inner = state.inner.lock().unwrap();
-        if inner.shutting_down {
-            backend.stop(STOP_GRACE); // Quit arrived while the server was booting
-            return Err(("OpenTakeoff is quitting".to_string(), None, String::new()));
+
+    // Apply any pending shell_bin update staged before the user closed the previous session.
+    if let Ok(paths) = DesktopPaths::for_current_user() {
+        let resources = app.path().resource_dir().ok().map(|r| r.join("resources"));
+        let (build_info_ver, _) = resources
+            .as_deref()
+            .map(crate::patch_updater::bundled_layer_hashes)
+            .unwrap_or_default();
+        let bundled_ver = build_info_ver.unwrap_or_else(|| app.package_info().version.to_string());
+        crate::patch_updater::prune_stale_overlays(&paths.runtime_dir, &bundled_ver);
+
+        if crate::patch_updater::pending_shell_bin_swap(&paths.runtime_dir).is_some() {
+            show_splash(app, "patching");
+            match crate::patch_updater::promote_staged(&paths.runtime_dir) {
+                Ok(Some(mut active)) if active.shell_bin_changed => {
+                    let ver = active.version.clone();
+                    match crate::patch_updater::swap_and_relaunch(&paths.runtime_dir, &mut active, || {
+                        tauri_plugin_single_instance::destroy(app);
+                    }) {
+                        Ok(()) => {
+                            write_log(&paths.logs, &format!("applied pending shell_bin update {ver} on launch; relaunching"));
+                            app.exit(0);
+                            return;
+                        }
+                        Err(e) => {
+                            write_log(&paths.logs, &format!("pending shell_bin swap for {ver} failed ({e}); rolling back"));
+                            let _ = crate::patch_updater::rollback_active(&paths.runtime_dir, &ver);
+                            show_splash(app, "starting");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    write_log(&paths.logs, &format!("could not promote pending staged update on launch: {e}"));
+                }
+            }
         }
-        // OTP_DESKTOP_START_PATH: open the window at this page instead of "/" (tests and screenshots; a path of the app only)
-        let start = std::env::var("OTP_DESKTOP_START_PATH").ok().filter(|p| p.starts_with('/') && !p.starts_with("//")).unwrap_or_else(|| "/".into());
-        let url = launcher::session_url(backend.port(), &spec.secrets.local_token, &start);
-        state.port.store(backend.port(), Ordering::SeqCst);
-        inner.backend = Some(backend);
-        Ok(url)
-    });
+    }
+
+    let mut rollbacks_remaining = 2u8;
+    let result = loop {
+        let spec = match prepare(app) {
+            Ok(s) => s,
+            Err(err) => break Err(err),
+        };
+        let active_ver = spec.runtime.active_version.clone();
+        match Backend::start(&spec) {
+            Ok(mut backend) => {
+                let paths_snapshot = current_paths(app);
+                let effective_ver = active_ver
+                    .clone()
+                    .unwrap_or_else(|| app.package_info().version.to_string());
+                if let Some(paths) = &paths_snapshot {
+                    if active_ver.is_some() {
+                        let _ = crate::patch_updater::mark_active_verified(&paths.runtime_dir);
+                        let removed = crate::patch_updater::gc_unused_layers(&paths.runtime_dir);
+                        if removed > 0 {
+                            write_log(&paths.logs, &format!("cleaned up {removed} unused delta layer(s)"));
+                        }
+                    }
+                    crate::patch_updater::reconcile_status_after_boot(&paths.cache, &effective_ver);
+                }
+                let mut inner = state.inner.lock().unwrap();
+                if inner.shutting_down {
+                    backend.stop(STOP_GRACE); // Quit arrived while the server was booting
+                    break Err(("IBK-openBIM is quitting".to_string(), None, String::new()));
+                }
+                // OTP_DESKTOP_START_PATH: open the window at this page instead of "/" (tests and screenshots; a path of the app only)
+                let start_path = std::env::var("OTP_DESKTOP_START_PATH")
+                    .ok()
+                    .filter(|p| p.starts_with('/') && !p.starts_with("//"))
+                    .unwrap_or_else(|| "/".into());
+                let url = launcher::session_url(backend.port(), &spec.secrets.local_token, &start_path);
+                state.port.store(backend.port(), Ordering::SeqCst);
+                inner.backend = Some(backend);
+                break Ok(url);
+            }
+            Err(e) => {
+                if rollbacks_remaining > 0 {
+                    if let (Some(failed_ver), Some(paths)) = (active_ver, current_paths(app)) {
+                        rollbacks_remaining -= 1;
+                        let target_desc = match crate::patch_updater::rollback_active(&paths.runtime_dir, &failed_ver) {
+                            Ok(report) => match report.restored_version {
+                                Some(prev) => format!("previous version {prev}"),
+                                None => format!("bundled version {}", app.package_info().version),
+                            },
+                            Err(rb_err) => {
+                                write_log(&paths.logs, &format!("rollback of {failed_ver} encountered an error: {rb_err}"));
+                                format!("bundled version {}", app.package_info().version)
+                            }
+                        };
+                        write_log(
+                            &paths.logs,
+                            &format!("delta release {failed_ver} failed to start ({e}); rolled back to {target_desc} and retrying"),
+                        );
+                        let fallback_ver = crate::patch_updater::read_active(&paths.runtime_dir)
+                            .map(|a| a.version)
+                            .unwrap_or_else(|| app.package_info().version.to_string());
+                        let _ = crate::patch_updater::write_patch_status(
+                            &paths.cache,
+                            &crate::patch_updater::PatchStatus::error(
+                                &fallback_ver,
+                                Some(failed_ver),
+                                "delta",
+                                format!("Rolled back failed update: {e}"),
+                                None,
+                            ),
+                        );
+                        if let Ok(mut inner) = state.inner.lock() {
+                            inner.runtime = None;
+                        }
+                        continue;
+                    }
+                }
+                break Err((e.to_string(), Some(e.log_path().to_path_buf()), e.tail().to_string()));
+            }
+        }
+    };
     match result {
         Ok(url) => {
             if let (Some(w), Ok(url)) = (window(app), Url::parse(&url)) {
@@ -488,256 +665,10 @@ fn start(app: &AppHandle) {
             }
             let notice = state.inner.lock().ok().and_then(|mut i| i.key_notice.take());
             if let Some(text) = notice {
-                app.dialog().message(text).title("OpenTakeoff").show(|_| {});
+                app.dialog().message(text).title("IBK-openBIM").show(|_| {});
             }
         }
         Err((message, log, detail)) => show_error(app, &message, log.as_ref(), &detail),
-    }
-}
-
-/// The platform the pane may show (`KENTUCKY_AI_URL`, else production).
-fn portal_platform() -> Url {
-    portal::platform_origin(std::env::var("KENTUCKY_AI_URL").ok().as_deref())
-}
-
-/// Tell the page about the pane (`otp:portal` event): `loaded` (with the address), `external` (a link went to the
-/// system browser) or `signed-in-return` (the app's OAuth callback loaded in the pane).
-fn portal_notify(app: &AppHandle, state: &str, url: &str) {
-    if let Some(w) = window(app) {
-        let detail = serde_json::json!({ "state": state, "url": url });
-        let _ = w.eval(format!("window.dispatchEvent(new CustomEvent('otp:portal',{{detail:{detail}}}))"));
-    }
-}
-
-fn portal_webview(app: &AppHandle) -> Option<tauri::Webview> {
-    app.get_webview(PORTAL_PANE)
-}
-
-/// The app webview's size in logical pixels (the frame the pane is placed in), for [`portal::in_view`].
-#[cfg(not(target_os = "linux"))]
-fn app_view_size(app: &AppHandle) -> Option<(f64, f64)> {
-    let scale = main_window(app)?.scale_factor().ok()?;
-    let size: LogicalSize<f64> = window(app)?.size().ok()?.to_logical(scale);
-    Some((size.width, size.height))
-}
-
-/// The page's box in the app webview's frame: on macOS the page can sit below the top of its webview (portal::in_view).
-fn pane_rect(app: &AppHandle, rect: portal::Rect, viewport: Option<portal::Viewport>) -> portal::Rect {
-    #[cfg(not(target_os = "linux"))]
-    {
-        portal::in_view(rect, viewport, app_view_size(app))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // the pane is a GTK overlay child of the app's own webview widget: the page's coordinates are the overlay's
-        let _ = (app, viewport);
-        rect
-    }
-}
-
-/// Hand the pane's proof (portal::valid_proof) to the platform before the pane opens the app's one-time sign-in link: a
-/// cookie for the platform's sign-in-link path only, HttpOnly, two minutes (the platform also clears it when it reads it).
-/// The pane and the app's webview share one cookie store, so it is set through whichever exists. A failure only means the
-/// platform asks "Continue as ...?" as it does in a browser.
-fn set_proof_cookie(app: &AppHandle, proof: &str) {
-    use tauri::webview::cookie::{time::Duration as CookieAge, Cookie, SameSite};
-    let platform = portal_platform();
-    let Some(host) = platform.host_str().map(str::to_owned) else { return };
-    let cookie = Cookie::build((portal::PROOF_COOKIE, proof.to_owned()))
-        .domain(host)
-        .path(portal::SIGN_IN_LINK_PATH)
-        .http_only(true)
-        .secure(platform.scheme() == "https")
-        .same_site(SameSite::Lax)
-        .max_age(CookieAge::seconds(120))
-        .build();
-    let view = portal_webview(app).or_else(|| window(app));
-    if let Some(Err(e)) = view.map(|v| v.set_cookie(cookie)) {
-        log_line(app, &format!("portal: the sign-in proof could not be handed to the pane: {e}"));
-    }
-}
-
-/// Put the pane over `rect` (in the app webview's frame: pane_rect) and show it.
-fn place_pane(app: &AppHandle, view: &Webview, rect: portal::Rect) {
-    #[cfg(target_os = "linux")]
-    {
-        // Tauri ignores a child webview's position here: the pane is an overlay child of the app's webview.
-        use gtk::prelude::Cast;
-        let _ = app;
-        let _ = view.with_webview(move |pane| {
-            let pane_widget: gtk::Widget = pane.inner().upcast();
-            crate::portal_gtk::place(&pane_widget, rect.x, rect.y, rect.w, rect.h);
-        });
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let (moved, hidden) = match app.state::<Desktop>().portal.lock() {
-            Ok(mut p) => {
-                let moved = p.placed.map_or(true, |was| !same_rect(was, rect));
-                let hidden = !p.shown;
-                p.placed = Some(rect);
-                p.shown = true;
-                (moved, hidden)
-            }
-            Err(_) => (true, true),
-        };
-        if moved {
-            let _ = view.set_position(LogicalPosition::new(rect.x, rect.y));
-            let _ = view.set_size(LogicalSize::new(rect.w, rect.h));
-        }
-        if hidden {
-            let _ = view.show();
-        }
-    }
-}
-
-/// The same box to within half a CSS pixel (layout rounding is not a move).
-#[cfg(not(target_os = "linux"))]
-fn same_rect(a: portal::Rect, b: portal::Rect) -> bool {
-    (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5 && (a.w - b.w).abs() < 0.5 && (a.h - b.h).abs() < 0.5
-}
-
-/// Hide the pane (leaving the Marketplace, a dialog over it); the next place_pane shows it again.
-fn hide_pane(app: &AppHandle, view: &Webview) {
-    if let Ok(mut p) = app.state::<Desktop>().portal.lock() {
-        p.shown = false;
-    }
-    let _ = view.hide();
-}
-
-#[cfg(target_os = "linux")]
-fn overlay_pane(app: &AppHandle, view: &Webview) {
-    use gtk::prelude::Cast;
-    let Some(app_view) = window(app) else { return };
-    let pane = view.clone();
-    let _ = app_view.with_webview(move |app_widget| {
-        crate::portal_gtk::remember_app(&app_widget.inner().upcast::<gtk::Widget>());
-        let _ = pane.with_webview(move |pane_widget| {
-            crate::portal_gtk::overlay_remembered(&pane_widget.inner().upcast::<gtk::Widget>());
-        });
-    });
-}
-
-fn portal_command(app: &AppHandle, command: portal::Command) {
-    use tauri::{LogicalPosition, LogicalSize};
-    let state = app.state::<Desktop>();
-    match command {
-        portal::Command::Show { url, rect, viewport, load, proof } => {
-            let rect = pane_rect(app, rect, viewport);
-            let (pos, size) = (LogicalPosition::new(rect.x, rect.y), LogicalSize::new(rect.w, rect.h));
-            // the app minted this link: its proof goes to the platform with the pane's first request (set_proof_cookie)
-            let proof = proof.filter(|_| load || portal_webview(app).is_none());
-            if let Some(proof) = proof.as_deref() {
-                set_proof_cookie(app, proof);
-            }
-            if let Some(view) = portal_webview(app) {
-                place_pane(app, &view, rect);
-                // Only a page that asked for a fresh navigation moves the pane: the pane may have been moved on by
-                // the person (the portal's own links), and a position update must not pull it back.
-                if load {
-                    if let Ok(target) = Url::parse(&url) {
-                        let _ = view.navigate(target);
-                    }
-                }
-                return;
-            }
-            let Some(win) = main_window(app) else { return };
-            let Ok(target) = Url::parse(&url) else { return };
-            let (nav_app, nav_port) = (app.clone(), state.port.clone());
-            let (load_app, new_app, dl_app) = (app.clone(), app.clone(), app.clone());
-            let builder = tauri::webview::WebviewBuilder::new(PORTAL_PANE, WebviewUrl::External(target))
-                .on_navigation(move |to| {
-                    let platform = portal_platform();
-                    let current = nav_app.state::<Desktop>().portal.lock().ok().and_then(|p| p.url.clone()).and_then(|u| Url::parse(&u).ok());
-                    match portal::navigation(to, &platform, nav_port.load(Ordering::SeqCst), current.as_ref()) {
-                        portal::Nav::Allow => {
-                            // Only the portal's own pages are "where the pane is": a frame inside the card form (Stripe,
-                            // the issuer's 3-D Secure page) must not replace it, or the billing context would be lost.
-                            if to.origin() == platform.origin() {
-                                if let Ok(mut p) = nav_app.state::<Desktop>().portal.lock() {
-                                    p.url = Some(to.to_string());
-                                }
-                            }
-                            true
-                        }
-                        portal::Nav::External => {
-                            log_line(&nav_app, &format!("portal: {} opens in the system browser", to.host_str().unwrap_or("a link")));
-                            let _ = nav_app.opener().open_url(to.as_str(), None::<&str>);
-                            portal_notify(&nav_app, "external", to.as_str());
-                            false
-                        }
-                        portal::Nav::Deny => false,
-                    }
-                })
-                .on_new_window(move |to, _| {
-                    // target=_blank in the portal (Stripe, docs): the system browser, never a second window
-                    if matches!(to.scheme(), "http" | "https" | "mailto") {
-                        let _ = new_app.opener().open_url(to.as_str(), None::<&str>);
-                        portal_notify(&new_app, "external", to.as_str());
-                    }
-                    NewWindowResponse::Deny
-                })
-                // invoice PDFs and other downloads from the portal: the Downloads folder, like the app's own
-                .on_download(move |webview, event| on_download(&dl_app, &webview, event))
-                .on_page_load(move |_, payload| {
-                    if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
-                        let to = payload.url().to_string();
-                        if payload.url().origin() == portal_platform().origin() {
-                            if let Ok(mut p) = load_app.state::<Desktop>().portal.lock() {
-                                p.url = Some(to.clone());
-                            }
-                        }
-                        let back = payload.url().path() == portal::CALLBACK_PATH && payload.url().host_str() == Some("127.0.0.1");
-                        portal_notify(&load_app, if back { "signed-in-return" } else { "loaded" }, &to);
-                    }
-                });
-            match win.add_child(builder, pos, size) {
-                Err(e) => {
-                    log_line(app, &format!("the portal pane could not be created: {e}"));
-                    portal_notify(app, "error", &e.to_string());
-                }
-                Ok(view) => {
-                    #[cfg(target_os = "linux")]
-                    overlay_pane(app, &view);
-                    if let Ok(mut p) = state.portal.lock() {
-                        (p.placed, p.shown) = (None, false); // a new pane: put it in place and show it
-                    }
-                    place_pane(app, &view, rect);
-                    if let Ok(mut p) = state.portal.lock() {
-                        p.url = Some(url);
-                    }
-                }
-            }
-        }
-        portal::Command::Bounds(rect, viewport) => {
-            let rect = pane_rect(app, rect, viewport);
-            if let Some(view) = portal_webview(app) {
-                place_pane(app, &view, rect); // also brings the pane back after a dialog hid it
-            }
-        }
-        portal::Command::Hide => {
-            if let Some(view) = portal_webview(app) {
-                hide_pane(app, &view);
-            }
-        }
-        portal::Command::Back => {
-            if let Some(view) = portal_webview(app) {
-                let _ = view.eval("history.back()");
-            }
-        }
-        portal::Command::Reload => {
-            if let Some(view) = portal_webview(app) {
-                let _ = view.reload();
-            }
-        }
-        portal::Command::External => {
-            let current = state.portal.lock().ok().and_then(|p| p.url.clone());
-            if let Some(url) = current {
-                // the normal portal, not the pane's app mode (portal::browser_url)
-                let url = url::Url::parse(&url).map(|u| portal::browser_url(&u).to_string()).unwrap_or(url);
-                let _ = app.opener().open_url(url, None::<&str>);
-            }
-        }
     }
 }
 
@@ -779,7 +710,7 @@ fn watch_server(app: AppHandle) {
         let Some(mut backend) = dead else { continue };
         let log = backend.log_path().to_path_buf();
         backend.stop(STOP_GRACE); // sweeps whatever the dead server left running
-        log_line(&app, "the OpenTakeoff server stopped unexpectedly");
+        log_line(&app, "the IBK-openBIM server stopped unexpectedly");
         if budget.allow_restart(std::time::Instant::now()) {
             show_splash(&app, "starting");
             start(&app);
@@ -787,7 +718,7 @@ fn watch_server(app: AppHandle) {
             let tail = launcher::log_tail(&log, 40);
             show_error(
                 &app,
-                "The OpenTakeoff server keeps stopping. Your plans and projects are safe on this computer.",
+                "The IBK-openBIM server keeps stopping. Your plans and projects are safe on this computer.",
                 Some(&log),
                 &tail,
             );
@@ -826,7 +757,7 @@ fn open_in_browser(app: &AppHandle) {
             }
         }
         None => {
-            app.dialog().message("The OpenTakeoff server is not running.").kind(MessageDialogKind::Warning).show(|_| {});
+            app.dialog().message("The IBK-openBIM server is not running.").kind(MessageDialogKind::Warning).show(|_| {});
         }
     }
 }
@@ -859,7 +790,7 @@ fn move_workspace(app: AppHandle) {
             app.state::<Desktop>().inner.lock().unwrap().busy = false;
         };
         let Some(paths) = current_paths(&app) else { return finish(&app) };
-        let Some(picked) = app.dialog().file().set_title("Move the OpenTakeoff workspace to…").blocking_pick_folder() else {
+        let Some(picked) = app.dialog().file().set_title("Move the IBK-openBIM workspace to…").blocking_pick_folder() else {
             return finish(&app);
         };
         let Ok(picked) = picked.into_path() else { return finish(&app) };
@@ -871,7 +802,7 @@ fn move_workspace(app: AppHandle) {
         let confirmed = app
             .dialog()
             .message(format!(
-                "Move the workspace\n\nfrom {}\nto {}\n\nOpenTakeoff restarts its server while the files move.",
+                "Move the workspace\n\nfrom {}\nto {}\n\nIBK-openBIM restarts its server while the files move.",
                 paths.workspace.display(),
                 target.display()
             ))
@@ -899,7 +830,7 @@ fn move_workspace(app: AppHandle) {
             }
             Err(e) => {
                 app.dialog()
-                    .message(format!("The workspace was not moved: {e}\nOpenTakeoff keeps using {}.", paths.workspace.display()))
+                    .message(format!("The workspace was not moved: {e}\nIBK-openBIM keeps using {}.", paths.workspace.display()))
                     .kind(MessageDialogKind::Error)
                     .blocking_show();
             }
@@ -925,7 +856,7 @@ fn quit(app: &AppHandle) {
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let app_menu = Submenu::with_items(
         app,
-        "OpenTakeoff",
+        "IBK-openBIM",
         true,
         &[
             &MenuItem::with_id(app, MENU_OPEN_BROWSER, "Open in browser", true, Some("CmdOrCtrl+Shift+B"))?,
@@ -934,7 +865,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &MenuItem::with_id(app, MENU_MOVE_WORKSPACE, "Move workspace…", true, None::<&str>)?,
             &MenuItem::with_id(app, MENU_SHOW_LOGS, "Show logs folder", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, MENU_QUIT, "Quit OpenTakeoff", true, Some("CmdOrCtrl+Q"))?,
+            &MenuItem::with_id(app, MENU_QUIT, "Quit IBK-openBIM", true, Some("CmdOrCtrl+Q"))?,
         ],
     )?;
     #[cfg(feature = "updater")]
@@ -978,6 +909,7 @@ fn on_menu(app: &AppHandle, id: &str) {
 }
 
 pub fn run() {
+    let _ = crate::patch_updater::cleanup_old_shell_binary();
     let port = Arc::new(AtomicU16::new(0));
     let builder = tauri::Builder::default()
         // Must be the first plugin: a second launch focuses this window and exits.
@@ -998,7 +930,6 @@ pub fn run() {
             inner: Mutex::new(Inner::default()),
             port: port.clone(),
             views: Mutex::default(),
-            portal: Mutex::new(PortalPane::default()),
             #[cfg(feature = "updater")]
             updates: updater::State::default(),
         })
@@ -1009,13 +940,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let _ = notify_rust::set_application(&handle.config().identifier);
             let window = tauri::window::WindowBuilder::new(&handle, FRAME)
-                .title("OpenTakeoff")
+                .title("IBK-openBIM")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(960.0, 600.0);
-            // macOS: a content view that starts below the title bar. Tauri's default (`Visible`) runs it under the title
-            // bar, so the app webview was 28 pt taller than the page (WebKit insets the page) and the portal pane, placed
-            // from the webview's top, covered the page's bar by that much. `Transparent` looks the same with nothing under
-            // it; portal::in_view still corrects any inset that remains.
+            // macOS: a content view that starts below the title bar (WebKit insets the page otherwise).
             #[cfg(target_os = "macos")]
             let window = window.title_bar_style(tauri::TitleBarStyle::Transparent);
             let window = window.build()?;
@@ -1025,7 +953,7 @@ pub fn run() {
                 &handle
             );
             window.add_child(app_view, LogicalPosition::new(0.0, 0.0), size)?;
-            log_line(&handle, &format!("OpenTakeoff {} starting", handle.package_info().version));
+            log_line(&handle, &format!("IBK-openBIM {} starting", handle.package_info().version));
             #[cfg(feature = "updater")]
             updater::spawn_loop(handle.clone());
             let watcher = handle.clone();
@@ -1034,7 +962,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building the OpenTakeoff app");
+        .expect("error while building the IBK-openBIM app");
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
@@ -1046,37 +974,111 @@ pub fn run() {
     });
 }
 
-/// In-app updates (feature `updater`): check at start and every 6 hours, download in the background, then show
-/// "Update available — Restart to update" (banner in the page, menu item, notification). Nothing restarts until
-/// the person chooses to: then the page leaves the canvas (flushing a pending save), the server stops cleanly,
-/// the update is installed and the app restarts.
+/// In-app updates (feature `updater`): check at start and every 6 hours, stream only changed delta layers
+/// directly to disk (`patch-manifest.json` + Ed25519 `.sig`), verify SHA-256, stage atomically, and notify
+/// the UI (`patch-status.json` + JS events + menu + notification). Falls back safely to Tauri's full updater
+/// when a release does not publish a delta manifest. Never auto-restarts mid-work.
 #[cfg(feature = "updater")]
 mod updater {
     use super::*;
+    use crate::patch_updater::{self, PatchManifest, PatchStatus, StagedPatch};
     use crate::updates::{self, Channel};
+    use std::collections::BTreeMap;
     use tauri::menu::{CheckMenuItem, IsMenuItem};
     use tauri_plugin_updater::{Update, UpdaterExt};
 
-    pub struct Ready {
-        update: Update,
-        bytes: Vec<u8>,
+    pub enum Ready {
+        Delta(StagedPatch),
+        LegacyTauri { update: Update, bytes: Vec<u8> },
+    }
+
+    impl Ready {
+        fn version(&self) -> &str {
+            match self {
+                Ready::Delta(staged) => &staged.release.version,
+                Ready::LegacyTauri { update, .. } => &update.version,
+            }
+        }
+
+        fn patch_mode(&self) -> &'static str {
+            match self {
+                Ready::Delta(_) => "delta",
+                Ready::LegacyTauri { .. } => "full",
+            }
+        }
+
+        fn total_bytes(&self) -> u64 {
+            match self {
+                Ready::Delta(staged) => staged.release.total_download_bytes,
+                Ready::LegacyTauri { bytes, .. } => bytes.len() as u64,
+            }
+        }
+
+        fn changed_layers(&self) -> &[String] {
+            match self {
+                Ready::Delta(staged) => &staged.release.changed_layers,
+                Ready::LegacyTauri { .. } => &[],
+            }
+        }
     }
 
     #[derive(Default)]
     pub struct State {
         ready: Mutex<Option<Ready>>,
+        last_status: Mutex<Option<PatchStatus>>,
         apply_item: Mutex<Option<MenuItem<tauri::Wry>>>,
         beta_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
         checking: std::sync::atomic::AtomicBool,
         applying: std::sync::atomic::AtomicBool,
     }
 
+    pub fn is_ready(app: &AppHandle) -> bool {
+        if app.state::<Desktop>().updates.ready.lock().map(|r| r.is_some()).unwrap_or(false) {
+            return true;
+        }
+        if let Some(paths) = resolved_paths(app) {
+            if let Some(staged) = patch_updater::read_staged(&paths.runtime_dir) {
+                return !patch_updater::is_version_failed(&paths.runtime_dir, &staged.version)
+                    && patch_updater::validate_release_layers(&paths.runtime_dir, &staged).is_ok();
+            }
+        }
+        false
+    }
+
+    fn resolved_paths(app: &AppHandle) -> Option<DesktopPaths> {
+        current_paths(app).or_else(|| DesktopPaths::for_current_user().ok())
+    }
+
     fn settings_file(app: &AppHandle) -> Option<PathBuf> {
-        current_paths(app).map(|p| p.settings_file).or_else(|| DesktopPaths::for_current_user().ok().map(|p| p.settings_file))
+        resolved_paths(app).map(|p| p.settings_file)
     }
 
     fn beta_enabled(app: &AppHandle) -> bool {
         settings_file(app).map(|f| Settings::load(&f).beta_updates).unwrap_or(false)
+    }
+
+    fn effective_current_version(app: &AppHandle) -> String {
+        app.state::<Desktop>()
+            .inner
+            .lock()
+            .ok()
+            .and_then(|i| i.runtime.as_ref().and_then(|r| r.active_version.clone()))
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| app.package_info().version.to_string())
+    }
+
+    fn publish_status(app: &AppHandle, cache_dir: Option<&std::path::Path>, status: &PatchStatus) {
+        if let Some(cache) = cache_dir {
+            let _ = patch_updater::write_patch_status(cache, status);
+        }
+        if let Ok(mut slot) = app.state::<Desktop>().updates.last_status.lock() {
+            *slot = Some(status.clone());
+        }
+        if let Some(w) = window(app) {
+            if w.url().map(|u| u.scheme() == "http").unwrap_or(false) {
+                let _ = w.eval(updates::state_event_js(status));
+            }
+        }
     }
 
     pub fn menu_items(app: &AppHandle) -> tauri::Result<Vec<Box<dyn IsMenuItem<tauri::Wry>>>> {
@@ -1123,7 +1125,7 @@ mod updater {
     pub fn spawn_loop(app: AppHandle) {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(
-                std::env::var("OTP_UPDATE_FIRST_CHECK_S").ok().and_then(|v| v.parse().ok()).unwrap_or(30),
+                std::env::var("OTP_UPDATE_FIRST_CHECK_S").ok().and_then(|v| v.parse().ok()).unwrap_or(3),
             ));
             loop {
                 check(&app, false);
@@ -1143,6 +1145,183 @@ mod updater {
         }
     }
 
+    enum DeltaCheckResult {
+        Handled,
+        FallbackToLegacy,
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_delta_check(
+        app: &AppHandle,
+        manual: bool,
+        pk: &str,
+        cur_ver: &str,
+        repo: &str,
+        base: Option<&str>,
+        platform_base: Option<&str>,
+        beta_updates: bool,
+        paths: &DesktopPaths,
+    ) -> DeltaCheckResult {
+        let client = match patch_updater::net::build_http_client(&format!("IBK-openBIM/{cur_ver}")) {
+            Ok(c) => c,
+            Err(e) => {
+                log_line(app, &format!("delta updater HTTP client init failed: {e}; trying legacy updater"));
+                return DeltaCheckResult::FallbackToLegacy;
+            }
+        };
+        let target_platform = patch_updater::current_platform();
+        let mut manifests: Vec<(Channel, PatchManifest)> = Vec::new();
+        let mut not_available = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+
+        for &channel in updates::channels(beta_updates) {
+            let m_url = updates::patch_manifest_url(channel, repo, base);
+            let s_url = updates::patch_manifest_sig_url(channel, repo, base);
+            match tauri::async_runtime::block_on(patch_updater::net::fetch_verified_manifest(
+                &client,
+                &m_url,
+                &s_url,
+                pk,
+                target_platform,
+            )) {
+                patch_updater::net::FetchManifestOutcome::Found(m) => manifests.push((channel, m)),
+                patch_updater::net::FetchManifestOutcome::NotAvailable(reason) => {
+                    log_line(app, &format!("delta manifest unavailable ({}): {reason}", channel.slug()));
+                    not_available += 1;
+                }
+                patch_updater::net::FetchManifestOutcome::Error(err) => {
+                    log_line(app, &format!("delta manifest check ({}) error: {err}", channel.slug()));
+                    errors.push(err);
+                }
+            }
+        }
+
+        if manifests.is_empty() {
+            if not_available > 0 && errors.is_empty() {
+                return DeltaCheckResult::FallbackToLegacy;
+            }
+            if !errors.is_empty() && not_available == 0 {
+                let err_msg = errors.join("; ");
+                let status = PatchStatus::error(cur_ver, None, "delta", &err_msg, None);
+                publish_status(app, Some(&paths.cache), &status);
+                tell(
+                    app,
+                    manual,
+                    &format!("Could not check for updates ({err_msg}); IBK-openBIM {cur_ver} keeps running."),
+                );
+                return DeltaCheckResult::Handled;
+            }
+            return DeltaCheckResult::FallbackToLegacy;
+        }
+
+        let best_ver = updates::newest(manifests.iter().map(|(_, m)| m.version.as_str())).map(str::to_owned);
+        let Some((channel, manifest)) = best_ver.and_then(|v| manifests.into_iter().find(|(_, m)| m.version == v)) else {
+            return DeltaCheckResult::FallbackToLegacy;
+        };
+
+        let release_url = manifest
+            .release_url
+            .clone()
+            .or_else(|| Some(format!("https://github.com/{repo}/releases/tag/v{}", patch_updater::normalize_version(&manifest.version))));
+
+        if !patch_updater::is_newer_version(&manifest.version, cur_ver) {
+            let status = PatchStatus::up_to_date(
+                cur_ver,
+                Some(manifest.version.clone()),
+                manifest.notes.clone(),
+                release_url,
+                "delta",
+            );
+            publish_status(app, Some(&paths.cache), &status);
+            tell(app, manual, &updates::no_update_message(cur_ver, &[]));
+            return DeltaCheckResult::Handled;
+        }
+
+        if patch_updater::is_version_failed(&paths.runtime_dir, &manifest.version) {
+            let msg = format!(
+                "Skipping IBK-openBIM {} because it previously failed to start and was rolled back.",
+                manifest.version
+            );
+            let status = PatchStatus::error(cur_ver, Some(manifest.version.clone()), "delta", &msg, release_url);
+            publish_status(app, Some(&paths.cache), &status);
+            tell(app, manual, &msg);
+            return DeltaCheckResult::Handled;
+        }
+
+        let resources = app.path().resource_dir().ok().map(|r| r.join("resources"));
+        let (build_info_ver, bundled_hashes) = resources
+            .as_deref()
+            .map(patch_updater::bundled_layer_hashes)
+            .unwrap_or_else(|| (None, BTreeMap::new()));
+        let bundled_ver = build_info_ver.unwrap_or_else(|| app.package_info().version.to_string());
+        patch_updater::prune_stale_overlays(&paths.runtime_dir, &bundled_ver);
+        let active = patch_updater::read_active(&paths.runtime_dir)
+            .filter(|a| !patch_updater::is_older_than_bundled(&a.version, &bundled_ver));
+        let exe_sha = std::env::current_exe().ok().and_then(|p| patch_updater::sha256_file(&p).ok());
+        let diff = patch_updater::diff_layers(&manifest, &bundled_hashes, active.as_ref(), exe_sha.as_deref());
+
+        let changed_names: Vec<String> = diff.changed.iter().map(|(n, _)| n.clone()).collect();
+        log_line(
+            app,
+            &format!(
+                "delta update {} available ({:?}): {} layer(s) changed ({:?}), {} bytes to download",
+                manifest.version, channel, changed_names.len(), changed_names, diff.total_download_bytes
+            ),
+        );
+
+        let mut manifest_with_url = manifest;
+        if manifest_with_url.release_url.is_none() {
+            manifest_with_url.release_url = release_url.clone();
+        }
+
+        let staged = match tauri::async_runtime::block_on(patch_updater::net::download_and_stage_manifest(
+            &client,
+            &manifest_with_url,
+            &diff,
+            &paths.runtime_dir,
+            &paths.cache,
+            cur_ver,
+            base,
+            platform_base,
+            |st| publish_status(app, None, st),
+        )) {
+            Ok(s) => s,
+            Err(e) => {
+                let err_status = PatchStatus::error(
+                    cur_ver,
+                    Some(manifest_with_url.version.clone()),
+                    "delta",
+                    &e,
+                    release_url,
+                );
+                publish_status(app, Some(&paths.cache), &err_status);
+                tell(app, manual, &format!("Delta update {} failed: {e}", manifest_with_url.version));
+                return DeltaCheckResult::Handled;
+            }
+        };
+
+        let ver = staged.release.version.clone();
+        let ready = Ready::Delta(staged);
+        let ready_version = ready.version().to_string();
+        let patch_mode = ready.patch_mode();
+        let total_bytes = ready.total_bytes();
+        let layers = ready.changed_layers().to_vec();
+        *app.state::<Desktop>().updates.ready.lock().unwrap() = Some(ready);
+        log_line(
+            app,
+            &format!("delta update {ver} verified and staged ({total_bytes} bytes); waiting for Restart to update"),
+        );
+        announce(app, &ready_version, patch_mode, total_bytes, &layers);
+        if manual {
+            tell(
+                app,
+                true,
+                &format!("IBK-openBIM {ver} is ready. Choose Restart to update when convenient (or it applies on next launch)."),
+            );
+        }
+        DeltaCheckResult::Handled
+    }
+
     fn check(app: &AppHandle, manual: bool) {
         let state = app.state::<Desktop>();
         if state.updates.checking.swap(true, Ordering::SeqCst) {
@@ -1156,15 +1335,54 @@ mod updater {
         }
         let _done = Done(&state.updates.checking);
 
-        if !updates::pubkey_configured(&pubkey(app)) {
+        let pk = pubkey(app);
+        if !updates::pubkey_configured(&pk) {
             return tell(app, manual, "Updates are not set up in this build (no updater key).");
         }
         if let Some(ready) = state.updates.ready.lock().unwrap().as_ref() {
-            return tell(app, manual, &format!("OpenTakeoff {} is ready: choose Restart to update.", ready.update.version));
+            let ver = ready.version().to_string();
+            return tell(app, manual, &format!("IBK-openBIM {ver} is ready: choose Restart to update."));
         }
+
+        let cur_ver = effective_current_version(app);
+        let paths = resolved_paths(app);
+        let cache_dir = paths.as_ref().map(|p| p.cache.as_path());
+
+        // If a valid staged delta release is already waiting on disk, surface it immediately without re-downloading.
+        if let Some(p) = &paths {
+            if let Some(staged) = patch_updater::read_staged(&p.runtime_dir) {
+                if patch_updater::is_newer_version(&staged.version, &cur_ver)
+                    && !patch_updater::is_version_failed(&p.runtime_dir, &staged.version)
+                    && patch_updater::validate_release_layers(&p.runtime_dir, &staged).is_ok()
+                {
+                    let status = PatchStatus::ready(
+                        &cur_ver,
+                        &staged.version,
+                        "delta",
+                        staged.changed_layers.clone(),
+                        staged.total_download_bytes,
+                        &staged.notes,
+                        staged.release_url.clone(),
+                    );
+                    publish_status(app, cache_dir, &status);
+                    let ver = staged.version.clone();
+                    let bytes = staged.total_download_bytes;
+                    let layers = staged.changed_layers.clone();
+                    *state.updates.ready.lock().unwrap() = Some(Ready::Delta(StagedPatch { release: staged, status }));
+                    announce(app, &ver, "delta", bytes, &layers);
+                    return tell(app, manual, &format!("IBK-openBIM {ver} is ready: choose Restart to update."));
+                }
+            }
+        }
+
+        publish_status(app, cache_dir, &PatchStatus::checking(&cur_ver));
+
         let base = std::env::var("OTP_UPDATE_BASE_URL").ok();
-        let repo = option_env!("OTP_UPDATE_REPO").unwrap_or(updates::DEFAULT_REPO);
-        // Anonymous install count: the platform is asked first (with the install ID) at most once a day and only
+        let repo = std::env::var("OTP_UPDATE_REPO")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| option_env!("OTP_UPDATE_REPO").unwrap_or(updates::DEFAULT_REPO).to_string());
+        // Anonymous install count: the update server is asked first (with the install ID) at most once a day and only
         // while the person allows it; GitHub is the fallback and never gets the ID.
         let file = settings_file(app);
         let mut settings = file.as_ref().map(|f| Settings::load(f)).unwrap_or_default();
@@ -1173,15 +1391,37 @@ mod updater {
                 let _ = settings.save(f);
             }
         }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let platform = updates::platform_base(std::env::var("OTP_UPDATE_PLATFORM_URL").ok().as_deref(), base.as_deref());
+
+        // 1. Try signed delta patch manifest first.
+        if let Some(p) = &paths {
+            if matches!(
+                try_delta_check(
+                    app,
+                    manual,
+                    &pk,
+                    &cur_ver,
+                    &repo,
+                    base.as_deref(),
+                    platform.as_deref(),
+                    settings.beta_updates,
+                    p,
+                ),
+                DeltaCheckResult::Handled
+            ) {
+                return;
+            }
+        }
+
+        // 2. Fallback to Tauri's full updater (`latest.json` / `beta.json`) when no delta manifest is published.
+        let now = patch_updater::now_unix_secs();
         let platform_due = updates::platform_due(settings.last_platform_check, now);
         let mut platform_answered = false;
         let mut offers: Vec<(Channel, Update)> = Vec::new();
         let mut failed: Vec<&'static str> = Vec::new();
         for &channel in updates::channels(settings.beta_updates) {
             let mut found: Option<Result<Option<Update>, String>> = None;
-            for endpoint in updates::endpoints(channel, repo, base.as_deref(), platform.as_deref(), settings.id_to_send(), platform_due) {
+            for endpoint in updates::endpoints(channel, &repo, base.as_deref(), platform.as_deref(), settings.id_to_send(), platform_due) {
                 let answer = endpoint
                     .url
                     .parse()
@@ -1200,7 +1440,7 @@ mod updater {
                         break;
                     }
                     Err(e) if endpoint.platform => {
-                        log_line(app, &format!("update check ({}) via the platform failed: {e}; trying GitHub", channel.manifest_name()));
+                        log_line(app, &format!("update check ({}) via the update server failed: {e}; trying GitHub", channel.manifest_name()));
                     }
                     Err(e) => found = Some(Err(e)),
                 }
@@ -1208,7 +1448,7 @@ mod updater {
             match found {
                 Some(Ok(Some(mut update))) => {
                     // The updater sends its request headers on the download as well. The install ID is for the
-                    // platform's manifest only: never to the host that serves the installer.
+                    // update server's manifest only: never to the host that serves the installer.
                     update.headers.remove(updates::INSTALL_HEADER);
                     offers.push((channel, update));
                 }
@@ -1232,42 +1472,95 @@ mod updater {
         }
         let best = updates::newest(offers.iter().map(|(_, u)| u.version.as_str())).map(str::to_owned);
         let Some((channel, update)) = best.and_then(|v| offers.into_iter().find(|(_, u)| u.version == v)) else {
-            // Never say "up to date" when a channel could not be checked.
-            return tell(app, manual, &updates::no_update_message(&app.package_info().version.to_string(), &failed));
-        };
-        log_line(app, &format!("update {} available ({:?}); downloading", update.version, channel));
-        let bytes = match tauri::async_runtime::block_on(update.download(|_, _| {}, || {})) {
-            Ok(bytes) => bytes,
-            Err(e) => return tell(app, manual, &format!("The update {} could not be downloaded: {e}", update.version)),
+            if failed.is_empty() {
+                publish_status(app, cache_dir, &PatchStatus::up_to_date(&cur_ver, Some(cur_ver.clone()), String::new(), None, "full"));
+            } else {
+                publish_status(
+                    app,
+                    cache_dir,
+                    &PatchStatus::error(&cur_ver, None, "full", format!("{} unreachable", failed.join(", ")), None),
+                );
+            }
+            return tell(app, manual, &updates::no_update_message(&cur_ver, &failed));
         };
         let version = update.version.clone();
-        *state.updates.ready.lock().unwrap() = Some(Ready { update, bytes });
-        log_line(app, &format!("update {version} downloaded and verified; waiting for Restart to update"));
-        announce(app, &version);
+        let notes = update.body.clone().unwrap_or_default();
+        let release_url = Some(format!(
+            "https://github.com/{repo}/releases/tag/v{}",
+            patch_updater::normalize_version(&version)
+        ));
+        log_line(app, &format!("full update {version} available ({channel:?}); downloading"));
+        let mut downloaded_bytes = 0u64;
+        let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
+        let bytes = match tauri::async_runtime::block_on(update.download(
+            |chunk_len, content_len| {
+                downloaded_bytes = downloaded_bytes.saturating_add(chunk_len as u64);
+                if last_emit.elapsed() >= Duration::from_millis(250) {
+                    last_emit = std::time::Instant::now();
+                    let st = PatchStatus::downloading(
+                        &cur_ver,
+                        &version,
+                        "full",
+                        Vec::new(),
+                        downloaded_bytes,
+                        content_len.unwrap_or(0),
+                        &notes,
+                        release_url.clone(),
+                    );
+                    publish_status(app, cache_dir, &st);
+                }
+            },
+            || {},
+        )) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                publish_status(app, cache_dir, &PatchStatus::error(&cur_ver, Some(version.clone()), "full", e.to_string(), release_url));
+                return tell(app, manual, &format!("The update {version} could not be downloaded: {e}"));
+            }
+        };
+        let total = bytes.len() as u64;
+        let ready_status = PatchStatus::ready(&cur_ver, &version, "full", Vec::new(), total, &notes, release_url);
+        publish_status(app, cache_dir, &ready_status);
+        *state.updates.ready.lock().unwrap() = Some(Ready::LegacyTauri { update, bytes });
+        log_line(app, &format!("full update {version} downloaded and verified; waiting for Restart to update"));
+        announce(app, &version, "full", total, &[]);
     }
 
-    fn announce(app: &AppHandle, version: &str) {
+    fn announce(app: &AppHandle, version: &str, patch_mode: &str, total_bytes: u64, changed_layers: &[String]) {
         let state = app.state::<Desktop>();
         if let Some(item) = state.updates.apply_item.lock().unwrap().as_ref() {
             let _ = item.set_text(format!("Restart to update to {version}"));
             let _ = item.set_enabled(true);
         }
         if let Some(w) = window(app) {
-            let _ = w.eval(updates::banner_js(version));
+            let _ = w.eval(updates::banner_js_with_details(version, patch_mode, total_bytes, changed_layers));
         }
         let mut note = notify_rust::Notification::new();
-        note.summary("Update available").body(&format!("OpenTakeoff {version} is ready. Restart to update when it suits you.")).appname("OpenTakeoff");
+        note.summary("Update available")
+            .body(&format!("IBK-openBIM {version} is ready. Restart to update when it suits you."))
+            .appname("IBK-openBIM");
         let _ = note.show();
     }
 
-    /// After a page loaded (in the app's webview or a popup): show the update banner when one is ready.
+    /// After a page loaded (in the app's webview or a popup): push unified status and banner when ready.
     pub fn show_banner_if_ready(app: &AppHandle, label: &str) {
         let Some(window) = app.get_webview(label) else { return };
-        let version = app.state::<Desktop>().updates.ready.lock().ok().and_then(|r| r.as_ref().map(|r| r.update.version.clone()));
-        if let (Some(version), Ok(url)) = (version, window.url()) {
-            if url.scheme() == "http" {
-                let _ = window.eval(updates::banner_js(&version));
+        let Ok(url) = window.url() else { return };
+        if url.scheme() != "http" {
+            return;
+        }
+        let updates_state = &app.state::<Desktop>().updates;
+        if let Ok(status_guard) = updates_state.last_status.lock() {
+            if let Some(st) = status_guard.as_ref() {
+                let _ = window.eval(updates::state_event_js(st));
             }
+        }
+        let ready_info = updates_state.ready.lock().ok().and_then(|r| {
+            r.as_ref()
+                .map(|r| (r.version().to_string(), r.patch_mode(), r.total_bytes(), r.changed_layers().to_vec()))
+        });
+        if let Some((version, mode, bytes, layers)) = ready_info {
+            let _ = window.eval(updates::banner_js_with_details(&version, mode, bytes, &layers));
         }
     }
 
@@ -1275,13 +1568,41 @@ mod updater {
         std::thread::spawn(move || apply(&app));
     }
 
+    fn recover_after_apply_error(app: &AppHandle, version: &str, err: &str) {
+        let state = app.state::<Desktop>();
+        log_line(app, &format!("update {version} failed to apply: {err}"));
+        app.dialog()
+            .message(format!("The update could not be applied: {err}\nIBK-openBIM keeps running the current version."))
+            .kind(MessageDialogKind::Error)
+            .blocking_show();
+        if let Ok(mut inner) = state.inner.lock() {
+            inner.shutting_down = false;
+            inner.runtime = None;
+        }
+        state.updates.applying.store(false, Ordering::SeqCst);
+        show_splash(app, "starting");
+        start(app);
+    }
+
     fn apply(app: &AppHandle) {
         let state = app.state::<Desktop>();
-        if state.updates.ready.lock().unwrap().is_none() || state.updates.applying.swap(true, Ordering::SeqCst) {
+        if !is_ready(app) || state.updates.applying.swap(true, Ordering::SeqCst) {
             return;
         }
-        let version = state.updates.ready.lock().unwrap().as_ref().map(|r| r.update.version.clone()).unwrap_or_default();
-        log_line(app, &format!("installing update {version}: flushing the page, stopping the server"));
+        let (version, is_delta) = {
+            let guard = state.updates.ready.lock().unwrap();
+            match guard.as_ref() {
+                Some(r) => (r.version().to_string(), matches!(r, Ready::Delta(_))),
+                None => match resolved_paths(app).and_then(|p| patch_updater::read_staged(&p.runtime_dir)) {
+                    Some(staged) => (staged.version, true),
+                    None => {
+                        state.updates.applying.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                },
+            }
+        };
+        log_line(app, &format!("applying update {version} (delta={is_delta}): flushing the page, stopping the server"));
         // 1. Leave the canvas inside the app: React unmounts it and flushes a pending save.
         if let Some(w) = window(app) {
             let _ = w.eval(updates::FLUSH_JS);
@@ -1291,33 +1612,63 @@ mod updater {
                 let _ = w.close();
             }
         }
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(if is_delta { 1500 } else { 2500 }));
         // 2. Stop the server gracefully (in-flight requests finish) and release the workspace.
-        show_splash(app, "updating");
+        show_splash(app, if is_delta { "patching" } else { "updating" });
         if let Ok(mut inner) = state.inner.lock() {
             inner.shutting_down = true;
         }
         stop(app);
-        // 3. Install (verifies the signature again), then restart into the new version.
-        let result = state.updates.ready.lock().unwrap().as_ref().map(|r| r.update.install(&r.bytes));
+
+        // 3. Activate staged delta overlay (with optional shell_bin self-swap) or install legacy Tauri update.
+        if is_delta {
+            let Some(paths) = resolved_paths(app) else {
+                return recover_after_apply_error(app, &version, "could not resolve desktop runtime directory");
+            };
+            let promoted = match patch_updater::promote_staged(&paths.runtime_dir) {
+                Ok(Some(active)) => active,
+                Ok(None) => {
+                    // Already promoted (e.g. from an earlier trigger) — verify active.json matches.
+                    match patch_updater::read_active(&paths.runtime_dir) {
+                        Some(active) => active,
+                        None => return recover_after_apply_error(app, &version, "staged update metadata missing"),
+                    }
+                }
+                Err(e) => return recover_after_apply_error(app, &version, &e),
+            };
+
+            if promoted.shell_bin_changed {
+                let mut active = promoted;
+                match patch_updater::swap_and_relaunch(&paths.runtime_dir, &mut active, || {
+                    tauri_plugin_single_instance::destroy(app);
+                }) {
+                    Ok(()) => {
+                        log_line(app, &format!("delta update {version} swapped shell binary; exiting into updated app"));
+                        app.exit(0);
+                    }
+                    Err(e) => {
+                        let _ = patch_updater::rollback_active(&paths.runtime_dir, &version);
+                        recover_after_apply_error(app, &version, &e);
+                    }
+                }
+                return;
+            }
+
+            log_line(app, &format!("delta update {version} promoted to active.json; restarting"));
+            app.request_restart();
+            return;
+        }
+
+        let result = state.updates.ready.lock().unwrap().as_ref().map(|r| match r {
+            Ready::LegacyTauri { update, bytes } => update.install(bytes).map_err(|e| e.to_string()),
+            Ready::Delta(_) => Ok(()),
+        });
         match result {
             Some(Ok(())) => {
                 log_line(app, &format!("update {version} installed; restarting"));
                 app.request_restart();
             }
-            Some(Err(e)) => {
-                log_line(app, &format!("update {version} failed to install: {e}"));
-                app.dialog()
-                    .message(format!("The update could not be installed: {e}\nOpenTakeoff keeps running the current version."))
-                    .kind(MessageDialogKind::Error)
-                    .blocking_show();
-                if let Ok(mut inner) = state.inner.lock() {
-                    inner.shutting_down = false;
-                }
-                state.updates.applying.store(false, Ordering::SeqCst);
-                show_splash(app, "starting");
-                start(app);
-            }
+            Some(Err(e)) => recover_after_apply_error(app, &version, &e),
             None => state.updates.applying.store(false, Ordering::SeqCst),
         }
     }

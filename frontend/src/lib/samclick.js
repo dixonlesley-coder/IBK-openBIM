@@ -11,10 +11,11 @@ import {
   samStartLevel, samWindow, seedComponent, maskToWindowRing,
   SAM_BASE_SPAN_PT, SAM_GROW, SAM_MAX_TRIES, SAM_MODEL_PX,
 } from "./samcore.js";
-// direct file path (not the package specifier): ort-web's exports map hides
-// dist/*.wasm, and the "bundle" build only inlines the JS loader — the wasm
-// binary itself must ship from OUR origin (no CDN reach)
-import wasmUrl from "../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.wasm?url";
+// Resolve the ORT WASM binary lazily at runtime from our own origin instead of a static
+// `?url` import so Vite never bundles the 28 MB WASM into backend/static/assets/.
+const ORT_WASM_URL = "/api/os-models/ort/ort-wasm-simd-threaded.jsep.wasm";
+const MISSING_ORT_WASM_MSG =
+  "Local ONNX WASM runtime is not installed in this build. Use Claude or Gemini Vision (or standard flood-fill click) instead.";
 import { authedFetch } from "../authToken.js";
 
 let _ready = null;          // Promise<{ort, session}> — one decoder per tab
@@ -24,10 +25,14 @@ const EMBED_CACHE_MAX = 6;
 async function ensureSession() {
   if (_ready) return _ready;
   _ready = (async () => {
+    const wasmProbe = await authedFetch(ORT_WASM_URL, { method: "HEAD" }).catch(() => null);
+    if (!wasmProbe || (!wasmProbe.ok && wasmProbe.status !== 405)) {
+      throw new Error(MISSING_ORT_WASM_MSG);
+    }
     const ort = await import("onnxruntime-web");
     // the bundle build inlines the JS loader; only the .wasm binary needs a
-    // URL, and Vite's ?url import pins it to our own origin (no CDN)
-    ort.env.wasm.wasmPaths = { wasm: wasmUrl };
+    // runtime URL served from our own origin (no CDN, no static bundle bloat)
+    ort.env.wasm.wasmPaths = { wasm: ORT_WASM_URL };
     ort.env.wasm.numThreads = 1;   // no COOP/COEP headers → no SAB; be explicit
     const res = await authedFetch("/api/sam/decoder.onnx");
     if (!res.ok) throw new Error(`decoder fetch ${res.status}`);
@@ -36,7 +41,15 @@ async function ensureSession() {
     try {
       session = await ort.InferenceSession.create(buf, { executionProviders: ["webgpu", "wasm"] });
     } catch {
-      session = await ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
+      try {
+        session = await ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/wasm|magic|fetch|404|compile/i.test(msg)) {
+          throw new Error(`${MISSING_ORT_WASM_MSG} (${msg})`);
+        }
+        throw err;
+      }
     }
     return { ort, session };
   })();

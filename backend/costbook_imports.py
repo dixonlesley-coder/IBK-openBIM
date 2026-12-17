@@ -649,10 +649,9 @@ _HOSTED_DOWN: dict[str, float] = {}
 def document_read(data, suffix):
     """The read of a price-list document, cached by content (the wizard reads a file more than once: options, columns,
     every re-check). A digital PDF is read here from its text layer (price_documents.py, a bounded process). A scan or
-    a photo goes to Kentucky AI's free hosted price-list reader (price_list_reader.py), which reads it exactly as this
-    app read it before the Plan Indexer's readers left it; when that cannot answer (signed out, offline, today's limit)
+    a photo goes to the AI vision price-list reader (price_list_reader.py); when that cannot answer (signed out or offline)
     it is read on this computer by the open-source OCR (os_ocr.py) and marked ``offline``: accuracy may be lower, and
-    the next read tries Kentucky AI again."""
+    the next read tries AI vision again when signed in."""
     import hashlib
     import tempfile
     digest = hashlib.sha256(data).hexdigest()
@@ -763,10 +762,10 @@ def _document(data, suffix, sheet, max_rows):
     return table
 
 
-SCAN_UNREAD = ("This is a scan, and it couldn't be read: Kentucky AI's price-list reader could not be reached and text "
-               'recognition could not run on this computer. Try again when online, or ask for the spreadsheet.')
-OFFLINE_NOTE = ('Read offline on this computer (Kentucky AI\'s price-list reader could not be reached): accuracy may be '
-                'lower. Sign in, or try again when online, for the full reading.')
+SCAN_UNREAD = ("This is a scan, and it couldn't be read: sign in with Google or Claude in Settings → Account & AI "
+               'for AI scan reading, or ask the vendor for the spreadsheet.')
+OFFLINE_NOTE = ('Read offline on this computer (AI vision reader unavailable): accuracy may be '
+                'lower. Sign in with Google or Claude in Settings → Account & AI for AI-assisted reading.')
 
 
 def _priced_rows(sheet):

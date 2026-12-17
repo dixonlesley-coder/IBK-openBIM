@@ -21,15 +21,42 @@ import hashlib
 import io
 import logging
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import page_tools
-import pdf_page_tools
 import store
 from deps import current_user, is_read_only, require_auth
+
+if TYPE_CHECKING:
+    import pdf_page_tools
+else:
+    class _LazyPdfPageTools:
+        __slots__ = ("_mod",)
+
+        def __init__(self) -> None:
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import pdf_page_tools as _ppt
+
+                object.__setattr__(self, "_mod", _ppt)
+                if globals().get("pdf_page_tools") is self:
+                    globals()["pdf_page_tools"] = _ppt
+                mod = _ppt
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+        def __setattr__(self, attr: str, value: Any) -> None:
+            setattr(self._load(), attr, value)
+
+    pdf_page_tools = _LazyPdfPageTools()
 
 log = logging.getLogger("otp.page_tools")
 router = APIRouter()
@@ -338,3 +365,231 @@ def align_stitch(project_id: str, stitch_id: str, body: AlignBody, request: Requ
                               anchor=body.anchor.model_dump() if body.anchor else None,
                               moving=body.moving.model_dump() if body.moving else None,
                               nudge=body.nudge.model_dump() if body.nudge else None)
+
+
+class DeleteSheetsBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    sheets: list[str] = Field(default_factory=list, max_length=2000)
+    all: bool = False
+    drop_takeoff: bool = False
+    base_rev: int | None = None
+
+
+@router.post("/api/projects/{project_id}/canvas/sheets/delete")
+def delete_sheets(project_id: str, body: DeleteSheetsBody, request: Request, _: None = Depends(require_auth)) -> dict:
+    """Delete one, several, or all plan sheets by key, filename, sheet number, or custom sheet name.
+
+    Single-page files or whole multi-page PDFs (when every page is selected or ``all=True``) are removed
+    through ``main.remove_document`` (leaving a restore token). Partial page deletions inside a multi-page
+    PDF delegate to ``page_tool(op="delete")`` so remaining annotations remap cleanly.
+    """
+    import main
+    import plan_index
+    from project_access import can_access
+
+    user = current_user(request)
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(404, detail="project not found")
+    if is_read_only(user) or not can_access(project_id, user, "edit"):
+        raise HTTPException(403, detail="project editing permission required")
+
+    record = store.get_project(project_id) or {}
+    ann = main._read_annotations(project_id)
+    cur_rev = body.base_rev
+    if cur_rev is not None and int(ann.get("rev") or 0) != cur_rev:
+        raise HTTPException(409, detail={"code": "annotations_changed", "current_rev": ann.get("rev", 0),
+                                         "message": "The takeoff changed since this page view loaded; reload and try again."})
+
+    saved = [r for r in (record.get("source_files") or []) if isinstance(r, dict)]
+    project_dir = store.PROJECTS_DIR / project_id
+    src_dir = project_dir / "source"
+    sheet_names_map = ann.get("sheet_names") if isinstance(ann.get("sheet_names"), dict) else {}
+
+    active_files: dict[str, dict[str, Any]] = {}
+    alias_to_refs: dict[str, list[tuple[str, int]]] = {}
+    stem_to_files: dict[str, list[str]] = {}
+
+    def _add_alias(alias: str, target: tuple[str, int]) -> None:
+        key = alias.strip().lower()
+        if not key:
+            return
+        bucket = alias_to_refs.setdefault(key, [])
+        if target not in bucket:
+            bucket.append(target)
+
+    for entry in saved:
+        fname = Path(str(entry.get("name") or "")).name
+        if not fname or entry.get("kind") == "attachment" or entry.get("superseded_by"):
+            continue
+        is_pdf = fname.lower().endswith(".pdf")
+        if is_pdf:
+            total = int(entry.get("pages") or 0)
+            if total <= 0:
+                try:
+                    total = pdf_page_tools.page_count(_read_bytes(project_id, fname))
+                except HTTPException:
+                    continue
+        else:
+            if not (src_dir / fname).exists():
+                continue
+            total = 1
+
+        active_files[fname] = {"is_pdf": is_pdf, "total": total, "sha": str(entry.get("sha256") or "")}
+        stem_to_files.setdefault(Path(fname).stem.lower(), []).append(fname)
+
+        indexed_pages = []
+        if is_pdf and entry.get("sha256"):
+            try:
+                indexed_pages = plan_index._pages_for(project_dir, str(entry["sha256"])) or []
+            except Exception:  # noqa: BLE001
+                indexed_pages = []
+        idx_by_page = {int(p.get("page") or 0): p for p in indexed_pages if isinstance(p, dict) and p.get("page")}
+
+        for p in range(1, total + 1):
+            skey = page_tools.sheet_key(fname, p)
+            _add_alias(skey, (fname, p))
+            _add_alias(f"{fname}#{p}", (fname, p))
+            if total == 1:
+                _add_alias(fname, (fname, p))
+            cname = sheet_names_map.get(skey) or sheet_names_map.get(f"{fname}#{p}") or ""
+            if isinstance(cname, str) and cname.strip():
+                _add_alias(cname, (fname, p))
+            ip = idx_by_page.get(p) or {}
+            for field in ("sheet_no", "sheet_number", "sheet_name", "title", "label"):
+                val = ip.get(field)
+                if isinstance(val, str) and val.strip():
+                    _add_alias(val, (fname, p))
+
+    by_file: dict[str, set[int]] = {}
+    unmatched: list[str] = []
+
+    if body.all:
+        for fname, info in active_files.items():
+            by_file[fname] = set(range(1, info["total"] + 1))
+    else:
+        for raw_target in body.sheets:
+            target = str(raw_target or "").strip()
+            if not target:
+                continue
+            low = target.lower()
+            matched_file = next((fn for fn in active_files if fn.lower() == low), None)
+            if matched_file is not None:
+                by_file.setdefault(matched_file, set()).update(range(1, active_files[matched_file]["total"] + 1))
+                continue
+            refs = alias_to_refs.get(low)
+            if refs:
+                for fn, pg in refs:
+                    by_file.setdefault(fn, set()).add(pg)
+                continue
+            stems = stem_to_files.get(low) or []
+            if len(stems) == 1:
+                fn = stems[0]
+                by_file.setdefault(fn, set()).update(range(1, active_files[fn]["total"] + 1))
+                continue
+            unmatched.append(target)
+
+    if not by_file:
+        msg = "No active sheets in this project matched." if body.all else f"Could not find matching sheet(s): {', '.join(unmatched or body.sheets)}"
+        raise HTTPException(404, detail={"code": "sheets_not_found", "unmatched": unmatched, "message": msg})
+
+    whole_files: list[str] = []
+    partial_files: list[tuple[str, list[int]]] = []
+    for fname, pages in by_file.items():
+        info = active_files[fname]
+        if (not info["is_pdf"]) or len(pages) >= info["total"]:
+            whole_files.append(fname)
+        else:
+            partial_files.append((fname, sorted(pages)))
+
+    if not body.drop_takeoff:
+        for fname in whole_files:
+            cnt = main._file_takeoffs(project_id, fname)
+            if cnt > 0:
+                raise HTTPException(
+                    409,
+                    detail={
+                        "code": "page_has_takeoff",
+                        "file": fname,
+                        "takeoffs": cnt,
+                        "message": f"{fname} carries {cnt} takeoff item{'s' if cnt != 1 else ''}; pass drop_takeoff=true to remove it anyway.",
+                    },
+                )
+
+    deleted_sheets: list[str] = []
+    removed_files: list[str] = []
+    edited_files: list[dict[str, Any]] = []
+    restore_tokens: list[dict[str, str]] = []
+
+    for fname in whole_files:
+        total = active_files[fname]["total"]
+        res = main.remove_document(project_id, fname, request)
+        removed_files.append(fname)
+        if res.get("token"):
+            restore_tokens.append({"file": fname, "token": str(res["token"])})
+        for p in range(1, total + 1):
+            deleted_sheets.append(page_tools.sheet_key(fname, p))
+
+    if body.all:
+        for _ in range(100):
+            rec_now = store.get_project(project_id) or {}
+            remaining: list[tuple[str, int]] = []
+            for entry in rec_now.get("source_files") or []:
+                if not isinstance(entry, dict):
+                    continue
+                fname = Path(str(entry.get("name") or "")).name
+                if not fname or entry.get("kind") == "attachment" or entry.get("superseded_by"):
+                    continue
+                if fname.lower().endswith(".pdf"):
+                    total = int(entry.get("pages") or 0)
+                    if total <= 0:
+                        try:
+                            total = pdf_page_tools.page_count(_read_bytes(project_id, fname))
+                        except HTTPException:
+                            total = 1
+                else:
+                    total = 1
+                remaining.append((fname, max(1, total)))
+            if not remaining:
+                break
+            if not body.drop_takeoff:
+                for fname, _total in remaining:
+                    cnt = main._file_takeoffs(project_id, fname)
+                    if cnt > 0:
+                        raise HTTPException(
+                            409,
+                            detail={
+                                "code": "page_has_takeoff",
+                                "file": fname,
+                                "takeoffs": cnt,
+                                "message": f"{fname} carries {cnt} takeoff item{'s' if cnt != 1 else ''}; pass drop_takeoff=true to remove it anyway.",
+                            },
+                        )
+            for fname, total in remaining:
+                res = main.remove_document(project_id, fname, request)
+                removed_files.append(fname)
+                if res.get("token"):
+                    restore_tokens.append({"file": fname, "token": str(res["token"])})
+                for p in range(1, total + 1):
+                    deleted_sheets.append(page_tools.sheet_key(fname, p))
+
+    for fname, pages in partial_files:
+        res = page_tool(
+            project_id,
+            PageToolBody(op="delete", file=fname, pages=pages, drop_takeoff=body.drop_takeoff, base_rev=cur_rev),
+            request,
+        )
+        if res.get("rev") is not None:
+            cur_rev = int(res["rev"])
+        edited_files.append({"file": fname, "new_file": res.get("new_file"), "deleted_pages": pages, "rev": res.get("rev")})
+        for p in pages:
+            deleted_sheets.append(page_tools.sheet_key(fname, p))
+
+    return {
+        "ok": True,
+        "deleted_sheets": deleted_sheets,
+        "removed_files": removed_files,
+        "edited_files": edited_files,
+        "restore_tokens": restore_tokens,
+        "unmatched": unmatched,
+        "rev": cur_rev,
+    }

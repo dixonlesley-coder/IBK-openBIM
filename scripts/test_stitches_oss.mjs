@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff (see THIRD-PARTY-NOTICES.md).
 // Ported from OpenTakeoff web/test/stitches.test.ts (phase 5). Run: node scripts/test_stitches_oss.mjs
 // Match-line stitching math + hydrate gates (lib/stitches.ts, #161 phase 1).
 // The load-bearing contracts: the sanitize gate can never let a malformed

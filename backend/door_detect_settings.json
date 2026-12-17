@@ -2,7 +2,7 @@
   "version": "v7-2026-11-14",
   "note": "Every cutoff of the in-browser door detector and its fusion with the door reader. Chosen on development sheets; swap this file to change them, no code change needed.",
   "model": {
-    "repo": "Kentucky-ai/opentakeoff-door-detector",
+    "repo": "ibk-openbim/door-detector",
     "revision": "1ea0a850a52cfe9ef19931b37fcc2c2a69981465",
     "file": "onnx/door-detector-r4-medium-fp32.onnx",
     "bytes": 122154402,

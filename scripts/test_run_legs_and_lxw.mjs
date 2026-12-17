@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright 2026 Kentucky AI and the OpenTakeoff contributors. Ported from Kentucky-ai/opentakeoff (7e3986b);
+// Copyright 2026 OpenTakeoff contributors. Ported from upstream OpenTakeoff (7e3986b);
 // see THIRD-PARTY-NOTICES.md.
 // Drop / rise legs on linear runs and the L × W readout on areas, ported from the open-source app (web/test/
 // shapeMetrics.test.ts "linear rise/drop" and web/test/geometry.test.ts "minAreaRect", 7e3986b), plus Premium's own case:

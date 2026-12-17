@@ -9,20 +9,17 @@ import { plural } from '../lib/vocabulary.js';
 import { ReadinessChecks } from './ReadinessPanel.jsx';
 import { StatusMark } from './set/index.js';
 import { AddFeatureAction } from './PaidFeatureLocked.jsx';
-import { usePaidFeatures } from '../hooks/useKentuckyExtensions.js';
+import { useAiAccount } from '../hooks/useAiAccount.js';
 import { tx } from "../i18n/index.js";
 import { Tx } from "../i18n/Tx.jsx";
 
-// The Estimate's "Before you bid" block (fix round F1, 2026-10-31). It used to grade the bid on its own — a green
-// READY TO SEND and "Saved-state checks: CLEAR" while the title block said 7 of 10 with 4 lines unreviewed and no terms.
-// Now its checklist IS the workspace's one readiness list (lib/projectWorkspace.js readinessChecks, the same items as the
-// title block, the drawer, Overview, Proposal › Send and the pre-download dialog), each open item with the action that
-// fixes it. Below it, the two things only this block holds: the optional AI source review (its findings, each decided
-// with a note) and the estimator's own sign-off. "Review with AI" is a quiet action that says why it is off when the
-// Kentucky AI account has no hosted models.
+// The Estimate's "Before you bid" block (fix round F1, 2026-10-31). Its checklist IS the workspace's one readiness list
+// (lib/projectWorkspace.js readinessChecks), each open item with the action that fixes it. Below it, the two things only
+// this block holds: the optional AI source review (its findings, each decided with a note) and the estimator's own
+// sign-off. "Review with AI" says why it is off when Google / Claude sign-in is not ready yet.
 export default function EstimateReview({ projectId, revision, canEdit, checks = [], onCheck, onOpenReadiness, aiReady = false, showChecks = true }) {
   const { user } = useAuth();
-  const kaIn = usePaidFeatures().signed_in;
+  const kaIn = useAiAccount().signed_in;
   const [data, setData] = useState(null), [error, setError] = useState(''), [reload, setReload] = useState(0), [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState({});
   const [checked, setChecked] = useState(false), [basis, setBasis] = useState(''), [signWhy, setSignWhy] = useState('');
@@ -61,7 +58,7 @@ export default function EstimateReview({ projectId, revision, canEdit, checks = 
   const sum = readinessSummary(checks);
   const writer = canEdit && !['owner', 'reviewer', 'viewer'].includes(user?.role);
   const openFindings = review ? review.findings.filter(f => f.status === 'open').length : 0;
-  const aiWhy = !aiReady ? (kaIn ? tx("Add Kentucky AI models first") : tx("Sign in to Kentucky AI to use AI features")) : !writer ? tx("Your role can read this estimate, not ask for a review") : '';
+  const aiWhy = !aiReady ? (kaIn ? tx("Select a Google Cloud project first") : tx("Sign in with Google to use Gemini & Claude")) : !writer ? tx("Your role can read this estimate, not ask for a review") : '';
   const askAi = () => askEstimatingAssistant("Do a read-only pre-bid review. Check the estimate for scope omissions, conflicting requirements, missing supporting materials, assembly choices and inclusions/exclusions. Read the current records and the source documents, and save each concern with its citation for me to review. Say what you checked and what you didn't. Don't change quantities, prices or scope.", { record_kind: 'estimate_review' });
   return <div className="er" id="estimate-review" ref={target} aria-label={tx("Before you bid")}>
     {/* the one readiness list, from the same model as the title block (Proposal › Send lists it above this block) */}
@@ -99,9 +96,8 @@ export default function EstimateReview({ projectId, revision, canEdit, checks = 
             </div>}
           </li>)}</ul>
         </>}
-        {/* never a greyed-out review button: without Kentucky AI models the block says how to add them; a read-only role sees nothing to press */}
         <div className="er-actions">
-          {!aiReady ? <span className="er-note">{kaIn ? tx("Needs Kentucky AI models") : tx("Sign in to Kentucky AI to use AI features")} · <AddFeatureAction feature="hosted_models" className="ot-btn ot-btn-sm" /></span>
+          {!aiReady ? <span className="er-note">{kaIn ? tx("Needs a Google Cloud project") : tx("Sign in with Google to use Gemini & Claude")} · <AddFeatureAction feature="hosted_models" className="ot-btn ot-btn-sm" /></span>
             : writer ? <button type="button" className="ot-btn ot-btn-sm" title={tx("Ask the assistant for a read-only review")} onClick={askAi}><Icon name="assistant" size={14} />{review ? tx("Run the AI review again") : tx("Review with AI")}</button>
             : <span className="er-note">{aiWhy}.</span>}
         </div>

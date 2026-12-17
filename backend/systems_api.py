@@ -13,14 +13,41 @@ import os
 import math
 import re
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-import linear_networks as ln
 import store
+
+if TYPE_CHECKING:
+    import linear_networks as ln
+else:
+    class _LazyLinearNetworks:
+        __slots__ = ("_mod",)
+
+        def __init__(self) -> None:
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import linear_networks as _ln
+
+                object.__setattr__(self, "_mod", _ln)
+                if globals().get("ln") is self:
+                    globals()["ln"] = _ln
+                mod = _ln
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+        def __setattr__(self, attr: str, value: Any) -> None:
+            setattr(self._load(), attr, value)
+
+    ln = _LazyLinearNetworks()
 
 router = APIRouter()
 MAX_LISTED = 60

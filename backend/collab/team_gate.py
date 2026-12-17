@@ -1,13 +1,11 @@
-"""The Team plan's server code (collab.team): present in Kentucky AI's private build, absent from the open-source one.
+"""The Team server code (collab.team): optional multi-user workspace store, absent from the single-user build.
 
-collab.team holds the Postgres multi-user workspace store and every feature built on it (live updates, presence,
-members, comments, notifications, sheet claims and locks, history, proposals, QA review, durable jobs, the Team
-upgrade). The single-user desktop app never needs it: it runs in files mode (OTP_COLLAB_STORE=files, collab.config),
-and reaches a hosted Team only through the relay client (teams_api, teams_sync).
+collab.team holds the Postgres multi-user workspace store and multi-user server features (live updates, presence,
+members, comments, notifications, sheet claims and locks, history, proposals, QA review, durable jobs). The single-user
+app runs in files mode (OTP_COLLAB_STORE=files, collab.config) and reaches an optional Teams relay via teams_api/teams_sync.
 
-Public code reaches a Team module only through ``team(name)``, on a code path that runs when the store is dual or
-postgres or a Team-only route is hit. In the open-source build that raises ``TeamUnavailable``: a 404 that names the
-paid plan, never an ImportError.
+Code reaches a Team module only through ``team(name)``, on a code path that runs when the store is dual or postgres or a
+Team-only route is hit. In the single-user build that raises ``TeamUnavailable`` (404), never an ImportError.
 """
 from __future__ import annotations
 
@@ -16,9 +14,8 @@ import importlib
 
 from fastapi import HTTPException
 
-PACKAGE = "collab.team"   # public-build: optional (absent from the open-source build)
-MESSAGE = ("Team is a paid plan: shared multi-user workspaces run on Kentucky AI's servers. "
-           "This build of OpenTakeoff is the single-user app.")
+PACKAGE = "collab.team"
+MESSAGE = "Shared multi-user Postgres workspaces are not enabled in this single-user build."
 
 
 class TeamUnavailable(HTTPException):
@@ -28,7 +25,7 @@ class TeamUnavailable(HTTPException):
 
 @functools.lru_cache(maxsize=1)
 def available() -> bool:
-    """True in a build that carries the Team server code (Kentucky AI's private build). Asked on every request
+    """True in a build that carries the multi-user Team server code. Asked on every request
     (collab.config.mode), so the answer is kept: the build does not change while the app runs."""
     try:
         importlib.import_module(PACKAGE)

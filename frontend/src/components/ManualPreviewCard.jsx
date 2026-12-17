@@ -2,15 +2,17 @@ import React from 'react';
 import { tx } from "../i18n/index.js";
 import { Tx } from "../i18n/Tx.jsx";
 
-export default function ManualPreviewCard({left,top,tag,area,message,evidence,staged,canCorrect,canUndo,onCorrect,onUndo,onTraceBoundary}) {
+export default function ManualPreviewCard({left,top,tag,area,message,evidence,staged,canCorrect,canUndo,onCorrect,onUndo,onTraceBoundary,units='metric'}) {
+  const metric = units === 'metric';
+  const M2_PER_SF = 0.09290304;
   return <div data-manual-assistance role="status" aria-live="polite"
     onPointerDown={e=>e.stopPropagation()} onPointerMove={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}
     style={{position:'absolute',left,top,width:280,zIndex:9,padding:'10px 12px',background:'var(--paper-bright)',color:'var(--ink)',
       border:`1px solid ${evidence?.mismatch?'var(--c-warning)':'var(--cobalt)'}`,boxShadow:'var(--shadow-1)',fontSize:12,lineHeight:1.45,cursor:'default',pointerEvents:'none'}}>
     {evidence?.label&&<div style={{fontWeight:700}}>{evidence.label}</div>}
-    {area!=null&&<div style={{fontWeight:700,fontFamily:'var(--f-mono)'}}>{area.toFixed(2)} SF {tag?`· ${tag}`:''}</div>}
+    {area!=null&&<div style={{fontWeight:700,fontFamily:'var(--f-mono)'}}>{metric ? `${(area * M2_PER_SF).toFixed(2)} m²` : `${area.toFixed(2)} SF`} {tag?`· ${tag}`:''}</div>}
     {evidence?.printedSf!=null&&<div data-area-comparison style={{color:evidence.mismatch?'#a06508':'var(--ink-soft)'}}>
-      {evidence.referenceSource||tx("Nearby plan label")}: {evidence.printedSf}{" "}{tx("SF · measured")}{" "}{evidence.difference>=0?'+':''}{evidence.difference.toFixed(1)}%
+      {evidence.referenceSource||tx("Nearby plan label")}: {metric ? `${(evidence.printedSf * M2_PER_SF).toFixed(2)} m² · ${tx("measured")}` : `${evidence.printedSf} ${tx("SF · measured")}`}{" "}{evidence.difference>=0?'+':''}{evidence.difference.toFixed(1)}%
       {evidence.mismatch&&" " + tx("— check the boundary and scale")}
     </div>}
     {evidence?.spansRooms&&<div data-boundary-warning style={{color:'#a06508'}}><Tx k={"Boundary includes <0/> room labels — close a gap or trace the boundary."} c={[evidence.roomCount]} /></div>}

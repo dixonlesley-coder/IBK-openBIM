@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib/reportColumns.js, AGPL-3.0) for the Report tab (components/ReportTab.jsx).
+// Copied from OpenTakeoff (upstream OpenTakeoff web/src/lib/reportColumns.js, AGPL-3.0) for the Report tab (components/ReportTab.jsx).
 // Column selection for the report table + CSV export: shared value getters,
 // per-target column profiles, and a single visibility pref for both.
 //

@@ -48,7 +48,7 @@ impl fmt::Display for SecretError {
         match self {
             SecretError::Store(e) => write!(
                 f,
-                "the system keychain is not available ({e}). OpenTakeoff keeps its secrets there and never in files; \
+                "the system keychain is not available ({e}). IBK-openBIM keeps its secrets there and never in files; \
                  on Linux, install and unlock a Secret Service keyring (GNOME Keyring or KWallet)"
             ),
             SecretError::Invalid(name) => write!(

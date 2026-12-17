@@ -1,4 +1,4 @@
-// Copied from OpenTakeoff (Kentucky-ai/opentakeoff web/src/lib/conditionColumns.js, AGPL-3.0) for the Report tab (components/ReportTab.jsx).
+// Copied from OpenTakeoff (upstream OpenTakeoff web/src/lib/conditionColumns.js, AGPL-3.0) for the Report tab (components/ReportTab.jsx).
 // Custom condition columns (issue #33) — a project-level vocabulary persisted
 // as the `condition_columns` payload key: [{ id: "col-…", name, values: [string] }].
 // Per-condition assignment lives on c.attrs = { [colId]: value }, keyed by

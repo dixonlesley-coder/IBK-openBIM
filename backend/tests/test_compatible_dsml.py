@@ -1,10 +1,8 @@
-"""Kentucky AI's client (the app's every AI call) reads DeepSeek's own tool-call markup as tool calls, as the OpenRouter
-adapter does. Platform verification 2026-11-30: on DeepSeek V4.1 Flash Fast through Kentucky AI, 4 answers in 63 were
-the raw markup (`<｜DSML｜ calls>` ...) shown to the person, and no tool ran."""
-import json
-
+"""OpenAICompatibleClient reads DeepSeek's own tool-call markup as tool calls, as the OpenRouter adapter does."""
 import httpx
-from openai import OpenAI
+import pytest
+
+OpenAI = pytest.importorskip("openai").OpenAI
 
 from agent_runtime.openai_compatible_provider import OpenAICompatibleClient
 from tests.test_openrouter_provider import LIVE_DSML, chunk, encoded
@@ -16,9 +14,9 @@ def stream_of(parts, finish="stop"):
     def respond(request):
         body = encoded([chunk(MODEL, {"content": p}) for p in parts] + [chunk(MODEL, finish=finish)])
         return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
-    c = OpenAICompatibleClient(base_url="https://fixture.kentucky.invalid/api/ka/v1", model=MODEL, key="fixture",
-                               service="Kentucky AI", provider="kentucky")
-    c.sdk = OpenAI(api_key="fixture", base_url="https://fixture.kentucky.invalid/api/ka/v1", max_retries=0,
+    c = OpenAICompatibleClient(base_url="https://fixture.ai.invalid/v1", model=MODEL, key="fixture",
+                               service="AI Gateway", provider="openai_compatible")
+    c.sdk = OpenAI(api_key="fixture", base_url="https://fixture.ai.invalid/v1", max_retries=0,
                    http_client=httpx.Client(transport=httpx.MockTransport(respond)))
     with c.messages.stream(model=MODEL, max_tokens=64, system="s", messages=[{"role": "user", "content": "Rows?"}]) as st:
         shown = "".join(st.text_stream)
@@ -56,9 +54,9 @@ def test_a_rate_limited_call_waits_and_asks_again(monkeypatch):
             return httpx.Response(429, json={"error": {"message": "limit 60/min", "type": "rate_limit_error"}})
         body = encoded([chunk(MODEL, {"content": "OK"}), chunk(MODEL, finish="stop")])
         return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
-    c = OpenAICompatibleClient(base_url="https://fixture.kentucky.invalid/api/ka/v1", model=MODEL, key="fixture",
-                               service="Kentucky AI", provider="kentucky")
-    c.sdk = OpenAI(api_key="fixture", base_url="https://fixture.kentucky.invalid/api/ka/v1", max_retries=0,
+    c = OpenAICompatibleClient(base_url="https://fixture.ai.invalid/v1", model=MODEL, key="fixture",
+                               service="AI Gateway", provider="openai_compatible")
+    c.sdk = OpenAI(api_key="fixture", base_url="https://fixture.ai.invalid/v1", max_retries=0,
                    http_client=httpx.Client(transport=httpx.MockTransport(respond)))
     with c.messages.stream(model=MODEL, max_tokens=64, system="s", messages=[{"role": "user", "content": "x"}]) as st:
         assert "".join(st.text_stream) == "OK"
@@ -68,13 +66,13 @@ def test_a_rate_limited_call_waits_and_asks_again(monkeypatch):
 def test_a_spending_limit_refusal_keeps_the_platforms_words():
     import chat_runtime
     msg = ("This would go over your monthly limit of $10.00: $9.99 is already used or set aside this month, and this "
-           "needs up to $0.05. Raise the limit on the Billing page to go ahead.")
+           "needs up to $0.05. Raise the limit to go ahead.")
 
     def respond(request):
         return httpx.Response(402, json={"error": {"message": msg, "type": "payment_required", "code": "spend_limit"}})
-    c = OpenAICompatibleClient(base_url="https://fixture.kentucky.invalid/api/ka/v1", model=MODEL, key="fixture",
-                               service="Kentucky AI", provider="kentucky")
-    c.sdk = OpenAI(api_key="fixture", base_url="https://fixture.kentucky.invalid/api/ka/v1", max_retries=0,
+    c = OpenAICompatibleClient(base_url="https://fixture.ai.invalid/v1", model=MODEL, key="fixture",
+                               service="AI Gateway", provider="openai_compatible")
+    c.sdk = OpenAI(api_key="fixture", base_url="https://fixture.ai.invalid/v1", max_retries=0,
                    http_client=httpx.Client(transport=httpx.MockTransport(respond)))
     try:
         with c.messages.stream(model=MODEL, max_tokens=64, system="s", messages=[{"role": "user", "content": "x"}]):

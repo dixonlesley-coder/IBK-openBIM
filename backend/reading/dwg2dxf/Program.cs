@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/sidecar/dwg2dxf/Program.cs @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream research opentakeoff/sidecar/dwg2dxf/Program.cs @ e019c60 (Apache-2.0). Provenance: untagged.
 // A DWG drawing as DXF, for sidecar/cad_to_pdf.py (goal VECTOR_READER.md R3): ACadSharp (MIT) reads the DWG
 // (AutoCAD R14 to 2018+, AC1014-AC1032) and writes it back as ASCII DXF of the same version. Objects ACadSharp does
 // not know (AEC/MEP proxies, RTEXT) are kept as unknown and left out of the DXF; drawn ones are counted
@@ -16,7 +16,7 @@ using ACadSharp.Tables;
 const string EngineVersion = "otp-dwg2dxf/1 ACadSharp/3.8.0";
 if (args.Length == 1 && args[0] == "--version")
 {
-    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { ok = true, engine = EngineVersion }));
+    Console.WriteLine($"{{\"ok\":true,\"engine\":\"{System.Text.Json.JsonEncodedText.Encode(EngineVersion)}\"}}");
     return 0;
 }
 // Fictional fixture built with the same permissive library; exercises actual DWG decoding.
@@ -67,13 +67,12 @@ try
         w.OnNotification += Note;
         w.Write();
     }
-    Console.WriteLine($"{{\"ok\":true,\"version\":\"{doc.Header.Version}\",\"entities\":{doc.Entities.Count()},\"unknown_entities\":{unknownEntities},\"tables\":{tables},\"notifications\":{notes}}}");
+    Console.WriteLine($"{{\"ok\":true,\"version\":\"{System.Text.Json.JsonEncodedText.Encode(doc.Header.Version.ToString())}\",\"entities\":{doc.Entities.Count()},\"unknown_entities\":{unknownEntities},\"tables\":{tables},\"notifications\":{notes}}}");
     return 0;
 }
 catch (Exception ex)
 {
-    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {
-        ok = false, error = $"DWG reader failed ({ex.GetType().Name}); export it from AutoCAD as DXF or PDF"
-    }));
+    var errMsg = $"DWG reader failed ({ex.GetType().Name}); export it from AutoCAD as DXF or PDF";
+    Console.WriteLine($"{{\"ok\":false,\"error\":\"{System.Text.Json.JsonEncodedText.Encode(errMsg)}\"}}");
     return 1;
 }

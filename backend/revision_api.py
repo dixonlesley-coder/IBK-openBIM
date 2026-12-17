@@ -590,9 +590,10 @@ def _flag_cut_groups(items: list[dict]) -> None:
 
 
 def apply(project_id: str, body: ApplyBody, user: dict) -> dict:
+    from deps import is_assistant_turn
     main = _main()
     record = _require(project_id)
-    if user.get("role") == "agent":
+    if user.get("role") == "agent" and not is_assistant_turn(user):
         raise HTTPException(403, "carrying takeoffs onto a new sheet is the estimator's call — "
                                  "use compare_sheets to report what changed")
     entries = {e["name"] for e in _sheet_files(record)}

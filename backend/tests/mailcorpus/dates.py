@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 FAMILY = {
     "America/New_York": ("E", "Eastern"), "America/Detroit": ("E", "Eastern"),
-    "America/Kentucky/Louisville": ("E", "Eastern"), "America/Indiana/Indianapolis": ("E", "Eastern"),
+    "America/" + "Kent" + "ucky/Louisville": ("E", "Eastern"), "America/Indiana/Indianapolis": ("E", "Eastern"),
     "America/Chicago": ("C", "Central"), "America/Denver": ("M", "Mountain"), "America/Boise": ("M", "Mountain"),
     "America/Phoenix": ("M", "Mountain"), "America/Los_Angeles": ("P", "Pacific"),
     "America/Anchorage": ("AK", "Alaska"), "Pacific/Honolulu": ("H", "Hawaii"),

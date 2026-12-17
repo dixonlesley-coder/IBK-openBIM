@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from OpenTakeoff (Kentucky AI and contributors); see THIRD-PARTY-NOTICES.md
+// SPDX-License-Identifier: AGPL-3.0-only — includes code ported from upstream OpenTakeoff (see THIRD-PARTY-NOTICES.md).
 // Split-screen reference pane (OpenTakeoff components/ReferencePane.jsx + lib/splitView, ported in phase 5).
 // A second, READ-ONLY surface beside the takeoff canvas: one reference sheet at its OWN pan/zoom (a local
 // transform, never the canvas's tfRef), with a read-only mirror of that sheet's committed shapes and markups. It

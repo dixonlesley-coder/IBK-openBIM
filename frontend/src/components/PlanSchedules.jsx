@@ -27,8 +27,9 @@ import { schedulesRect } from '../lib/canvasPanels.js';
 import { conditionScheduleFlags, scheduleCrossCheck } from '../lib/scheduleTakeoff.js';
 import './planSchedules.css';
 import { DoorWorkspace } from './DoorsPanel.jsx';
+import RebarSchedulePanel from './RebarSchedulePanel.jsx';
 import PaidFeatureLocked, { indexerLocked, paidFeatureOf } from './PaidFeatureLocked.jsx';
-import { usePaidFeatures } from '../hooks/useKentuckyExtensions.js';
+import { useAiAccount } from '../hooks/useAiAccount.js';
 import { doorRowLink, hardwareKey, markKey } from '../lib/doorScheduleLinks.js';
 import '../styles/intake.css';
 import { tx, appLocale } from "../i18n/index.js";
@@ -353,12 +354,14 @@ const TRADE_KEY = (projectId) => `otp.schedules.trades.v2.${projectId}`;
 // With no trade of theirs among these schedules, "mine" shows every trade (tradeNote says so).
 const readTradePick = (projectId) => { try { const v = JSON.parse(localStorage.getItem(TRADE_KEY(projectId)) || 'null'); return v && ['mine', 'all', 'custom'].includes(v.mode) ? v : { mode: 'mine' }; } catch { return { mode: 'mine' }; } };
 
-export default function PlanSchedules({ projectId, index, open, onClose, onFocus, labelOf, takeoff = null, onImportRows = null, onFloatingChange = null, trades = [], sheetTitleOf = null, doorSuite = null, modelResults = null }) {
+export default function PlanSchedules({ projectId, index, open, onClose, onFocus, labelOf, takeoff = null, onImportRows = null, onFloatingChange = null, trades = [], sheetTitleOf = null, doorSuite = null, tab = undefined, onTabChange = null, activeSheetId = '', onConditionsSynced = null, modelResults = null }) {
+  const [localTab, setLocalTab] = useState('schedules');
+  const activeTab = tab ?? localTab;
+  const setActiveTab = (next) => { if (onTabChange) onTabChange(next); else setLocalTab(next); };
   const [tables, setTables] = useState([]), [error, setError] = useState(''), [loading, setLoading] = useState(false);
-  // Schedules are read by the Plan Indexer (a Kentucky AI paid feature): without it the panel says so instead of
-  // showing an empty list — the index summary says "locked", the account says it is off, or a read answered 402.
+  // Schedules are read by the local Plan Indexer.
   const [lockDetail, setLockDetail] = useState(null);
-  const ka = usePaidFeatures();
+  const ka = useAiAccount();
   const locked = indexerLocked(index) || !!lockDetail || (ka.loaded && !ka.plan_indexer);
   const [retry, setRetry] = useState(0), [query, setQuery] = useState(''), [sheet, setSheet] = useState('');
   const [closed, setClosed] = useState(() => new Set()), [current, setCurrent] = useState(null);
@@ -372,6 +375,36 @@ export default function PlanSchedules({ projectId, index, open, onClose, onFocus
   const [rooms, setRooms] = useState(null);   // the plan index's rooms (number, name, sheet, tag box), for the cross-check
   const setOnlyReview = v => { setOnlyReviewRaw(v); try { localStorage.setItem('otp.schedules.onlyReview.v2', v ? '1' : '0'); } catch { /* private mode */ } };
   const [saving, setSaving] = useState(false), [notice, setNotice] = useState('');
+  const [reindexing, setReindexing] = useState(false);
+  const reindexTimer = useRef(null);
+  useEffect(() => () => { if (reindexTimer.current) clearTimeout(reindexTimer.current); }, []);
+  const reindexDrawings = useCallback(async () => {
+    if (reindexing) return;
+    setReindexing(true);
+    setNotice('');
+    try {
+      await api.planIndexRebuild(projectId, { force: true });
+      let attempts = 0;
+      const poll = async () => {
+        attempts += 1;
+        try {
+          const st = await api.planIndex(projectId, false);
+          if (st?.state === 'ready' || st?.state === 'error' || st?.state === 'stopped' || attempts >= 80) {
+            setReindexing(false);
+            setRetry(n => n + 1);
+            return;
+          }
+        } catch {
+          if (attempts >= 80) { setReindexing(false); setRetry(n => n + 1); return; }
+        }
+        reindexTimer.current = setTimeout(poll, 1500);
+      };
+      reindexTimer.current = setTimeout(poll, 1200);
+    } catch (e) {
+      setReindexing(false);
+      setNotice(e.message || tx("Could not start plan re-indexing."));
+    }
+  }, [projectId, reindexing]);
   const [focusRow, setFocusRow] = useState(null);
   const [tradePick, setTradePickRaw] = useState(() => readTradePick(projectId));
   const setTradePick = v => { setTradePickRaw(v); try { localStorage.setItem(TRADE_KEY(projectId), JSON.stringify(v)); } catch { /* private mode */ } };
@@ -516,13 +549,15 @@ export default function PlanSchedules({ projectId, index, open, onClose, onFocus
       onKeyDown={e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); resize(docked + (e.key === 'ArrowLeft' ? 40 : -40)); } }} title={tx("Drag to resize the schedule workspace")} />}
     <header className="ps-heading" onPointerDown={float.onHeaderPointerDown} onDoubleClick={float.onHeaderDoubleClick} data-float-handle
       title={float.floating ? tx("Drag to move · double-click to minimize · drop on the right edge to dock") : tx("Drag off the side to float")}>
-      {viewport >= 760 && <Grip />}<Icon name="takeoff" size={17} /><h2>{doorSuite?.open ? tx("Door schedules") : tx("Schedules")}</h2><span className="ps-count">{doorSuite?.open ? inTrades.length : tables.length}</span>
+      {viewport >= 760 && <Grip />}<Icon name="takeoff" size={17} /><h2>{activeTab === 'rebar' ? tx("Rebar & Structural") : (doorSuite?.open ? tx("Door schedules") : tx("Schedules"))}</h2>{activeTab !== 'rebar' && <span className="ps-count">{doorSuite?.open ? inTrades.length : tables.length}</span>}
       {/* a model takeoff's results live in Schedules too (owner 2026-12-02): back to them from the schedule tables */}
       {modelResults && <button type="button" className="cv-chip" data-testid="schedules-model-results" onClick={modelResults.open}>{modelResults.label}</button>}
       <span className="ot-menu-wrap" ref={menu.ref}>
         <button type="button" className="ot-icon-btn ps-head-btn" aria-label={tx("More schedule options")} aria-haspopup="menu" aria-expanded={menu.open} title={tx("More")}
           onClick={() => menu.setOpen(v => !v)}><MoreIcon /></button>
         {menu.open && <div className="ot-menu ot-menu-modern" role="menu" aria-label={tx("Schedule options")}>
+          <button type="button" role="menuitem" className="ot-menu-item" disabled={reindexing} onClick={() => { menu.setOpen(false); reindexDrawings(); }}
+            title={tx("Re-read every drawing sheet using the AI Vision model to extract schedules and tables")}><Icon name="refresh" size={15} /><span>{reindexing ? tx("Re-indexing with AI Vision…") : tx("Re-index with AI Vision")}</span></button>
           <button type="button" role="menuitem" className="ot-menu-item" disabled={!picked.length} onClick={() => { menu.setOpen(false); exportCsv(picked); }}
             title={tx("The schedules ticked in the index, with corrections, status, trade and source sheet")}><Icon name="document" size={15} /><span>{tx("Export selected (")}{picked.length})</span></button>
           <button type="button" role="menuitem" className="ot-menu-item" disabled={!visible.length} onClick={() => { menu.setOpen(false); exportCsv(); }}
@@ -534,7 +569,15 @@ export default function PlanSchedules({ projectId, index, open, onClose, onFocus
       {viewport >= 760 && <button type="button" className="ot-icon-btn ps-head-btn" aria-pressed={float.floating} onClick={float.toggle} aria-label={float.floating ? tx("Dock") : tx("Float")}
         title={float.floating ? tx("Dock beside the drawing") : tx("Float as a window")}><FloatIcon floating={float.floating} /></button>}
       <button type="button" className="ot-icon-btn ps-head-btn" aria-label={tx("Close schedules")} onClick={onClose}><Icon name="close" /></button></header>
-    <div className="ps-filters"><div className="ps-summary">{doorSuite?.open ? <><Tx k={"<0><1/> door / hardware schedules</0> · linked by door mark and hardware set"} c={[<strong />, visible.length]} /></> : <>{visible.length !== tables.length ? `${visible.length} of ` : ''}<Tx k={"<0><1/> schedules</0> across <2/> <3/> <4>· <5/> rows</4>"} c={[<strong />, tables.length, totals.sheets, totals.sheets === 1 ? 'sheet' : 'sheets', <span />, totals.rows]} />
+    <div className="ps-tabs" role="tablist" aria-label={tx("Schedule workspace sections")}>
+      <button type="button" role="tab" className="ps-tab" aria-selected={activeTab !== 'rebar'} onClick={() => setActiveTab('schedules')}>
+        <Icon name="takeoff" size={14} /><span>{tx("Schedules")}</span>
+      </button>
+      <button type="button" role="tab" className="ps-tab" aria-selected={activeTab === 'rebar'} onClick={() => setActiveTab('rebar')}>
+        <Icon name="layers" size={14} /><span>{tx("Rebar & Structural")}</span>
+      </button>
+    </div>
+    {activeTab !== 'rebar' && <div className="ps-filters"><div className="ps-summary">{doorSuite?.open ? <><Tx k={"<0><1/> door / hardware schedules</0> · linked by door mark and hardware set"} c={[<strong />, visible.length]} /></> : <>{visible.length !== tables.length ? `${visible.length} of ` : ''}<Tx k={"<0><1/> schedules</0> across <2/> <3/> <4>· <5/> rows</4>"} c={[<strong />, tables.length, totals.sheets, totals.sheets === 1 ? 'sheet' : 'sheets', <span />, totals.rows]} />
         {(recon || cross) && <span> · {reviewCounts.need ? tx("{{need}} row{{v1}} need a look", { need: reviewCounts.need, v1: reviewCounts.need === 1 ? '' : 's' }) : tx("nothing needs a look")}</span>}{reviewCounts.verified > 0 && <span> · {reviewCounts.verified} {" "}<Tx k={"cell<0/> verified"} c={[reviewCounts.verified === 1 ? '' : 's']} /></span>}</>}</div>
       <div className="ps-search"><Icon name="search" size={15} /><input aria-label={tx("Search schedules")} placeholder={tx("Search title, column, room or tag…")} value={query} onChange={e => setQuery(e.target.value)} /></div>
       <div className="ps-facets">
@@ -547,14 +590,15 @@ export default function PlanSchedules({ projectId, index, open, onClose, onFocus
       {notice && <div className="ps-notice" role="alert">{notice}<button type="button" className="ps-text-action" onClick={() => setNotice('')}>{tx("Dismiss")}</button></div>}
       {flagged.length > 0 && <div className="ot-sched-conflicts" role="status" data-schedule-conflicts>
         <p><Tx k={"<0>Takeoff and room schedule disagree</0> · check these rooms on the plan, then fix the condition or the schedule."} c={[<b />]} /></p>
-        {flagged.map(f => <p key={f.id}><span className="ot-sched-flag">{f.label}</span> {f.text}</p>)}</div>}</div>
-    {doorSuite?.open && !locked && <DoorWorkspace doors={doorSuite} onFocus={onFocus} onSchedule={focusDoorSchedule} numberOf={labelOf} />}
+        {flagged.map(f => <p key={f.id}><span className="ot-sched-flag">{f.label}</span> {f.text}</p>)}</div>}</div>}
+    {activeTab !== 'rebar' && doorSuite?.open && !locked && <DoorWorkspace doors={doorSuite} onFocus={onFocus} onSchedule={focusDoorSchedule} numberOf={labelOf} />}
     <div className="ps-content">
-      {locked ? <PaidFeatureLocked feature="plan_indexer" detail={lockDetail} />
+      {activeTab === 'rebar' ? <RebarSchedulePanel projectId={projectId} activeSheetId={activeSheetId} labelOf={labelOf} onConditionsSynced={onConditionsSynced} />
+        : locked ? <PaidFeatureLocked feature="plan_indexer" detail={lockDetail} />
         : error ? <div className="ps-empty" role="alert"><h3>{tx("Schedules could not be read")}</h3><p>{error}</p><button type="button" className="ot-btn" onClick={() => setRetry(n => n + 1)}>{tx("Retry schedules")}</button></div>
-        : loading || index?.state === 'indexing' || index?.state === 'stale' ? <p role="status">{tx("Reading schedules… They appear when indexing finishes.")}</p>
+        : reindexing || loading || index?.state === 'indexing' || index?.state === 'stale' ? <p role="status">{reindexing ? tx("Re-indexing drawings with AI Vision… Schedules appear when indexing finishes.") : tx("Reading schedules… They appear when indexing finishes.")}</p>
         : index?.state === 'error' ? <p role="alert">{tx("Plan indexing failed. Reopen the plan set index for details.")}</p>
-        : !tables.length ? <p>{tx("No schedules found in the indexed drawing text. Inspect scanned or unread pages on the plan.")}</p>
+        : !tables.length ? <div className="ps-empty"><h3>{tx("No schedules found yet")}</h3><p>{tx("If these sheets use CAD vector fonts, scans, or non-English headings, re-index with AI Vision to extract every schedule and drawing list.")}</p><button type="button" className="ot-btn" disabled={reindexing} onClick={reindexDrawings}>{tx("Re-index with AI Vision")}</button></div>
         : !visible.length ? (tradeSel && !inTrades.length
           ? <div className="ps-empty"><h3>{tx("No schedules for the trades picked")}</h3><p>{tradeSel.size ? tx("None of the schedules here belong to those trades.") : tx("Pick at least one trade.")}</p>
             <button type="button" className="ot-btn ot-btn-sm" onClick={() => setTradePick({ mode: 'all' })}>{tx("Show all trades")}</button></div>

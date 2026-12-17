@@ -24,7 +24,7 @@
  "rotate_page": "Writes the rotated PDF (the open-source pdf-lib operation); the project keeps its original file until the new one is uploaded.",
  "reorder_pages": "Writes the reordered PDF; the project keeps its original file until the new one is uploaded.",
  "extract_pages": "Writes the extracted PDF; the project keeps its original file.",
- "assistant_open": "The open-source Assistant window bridge, unchanged (app/assistant_bridge.js): the link opens the open-source canvas window on opentakeoff.kentucky-ai.com.",
+ "assistant_open": "The open-source Assistant window bridge, unchanged (app/assistant_bridge.js): the link opens the local canvas window.",
  "annotate": "arrow is drawn as a callout, bubble as text and dimension as a joint line (the app's markup types).",
  "count_marks": "Without commit it is a census from the sheets' text (exact tag matches); commit:true proposes count markers with the app's count_takeoff.",
  "sweep_schedule_row": "Finds the tag's drawn occurrences with the free set search and sweeps the symbol under the first one across the set (the app's symbol sweep); commit proposes pencil markers."

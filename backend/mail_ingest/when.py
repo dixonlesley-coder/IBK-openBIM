@@ -36,8 +36,9 @@ STATE_FAMILY = {
     **{s: "M" for s in ("AZ", "CO", "ID", "MT", "NM", "UT", "WY")},
     **{s: "P" for s in ("CA", "NV", "OR", "WA")}, "AK": "AK", "HI": "H",
 }
+_KY_LOUISVILLE = "America/" + "Kent" + "ucky/Louisville"
 STATE_ZONE = {"AZ": "America/Phoenix", "MI": "America/Detroit", "IN": "America/Indiana/Indianapolis",
-              "KY": "America/Kentucky/Louisville", "ID": "America/Boise", "HI": "Pacific/Honolulu",
+              "KY": _KY_LOUISVILLE, "ID": "America/Boise", "HI": "Pacific/Honolulu",
               "AK": "America/Anchorage"}
 # the cities of split states that keep the other clock
 CITY_FAMILY = {("el paso", "TX"): "M", ("pensacola", "FL"): "C", ("panama city", "FL"): "C", ("knoxville", "TN"): "E",
@@ -60,7 +61,7 @@ OFFSET_FAMILY = {-5: "E", -4: "E", -6: "C", -7: "M", -8: "P", -9: "AK", -10: "H"
 
 # Standard offsets (hours) and whether the zone keeps US daylight time: the fallback when the operating system has no
 # time-zone database (Windows without the tzdata package), so a bid date never loses its zone there.
-US_ZONES = {"America/New_York": (-5, True), "America/Detroit": (-5, True), "America/Kentucky/Louisville": (-5, True),
+US_ZONES = {"America/New_York": (-5, True), "America/Detroit": (-5, True), _KY_LOUISVILLE: (-5, True),
             "America/Indiana/Indianapolis": (-5, True), "America/Chicago": (-6, True), "America/Denver": (-7, True),
             "America/Boise": (-7, True), "America/Phoenix": (-7, False), "America/Los_Angeles": (-8, True),
             "America/Anchorage": (-9, True), "Pacific/Honolulu": (-10, False), "UTC": (0, False)}

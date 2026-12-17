@@ -1,5 +1,6 @@
 // Layer-Scoped Collapsible MEP Inspector + Promoted ResultCards + Push BOM to Estimate Modal.
 import { useMemo, useState } from "react";
+import { api } from "../../api.js";
 import { tx } from "../../i18n/index.js";
 import {
   DISCIPLINES,
@@ -83,6 +84,9 @@ export default function MepInspector({
   const [pushCurrency, setPushCurrency] = useState(currency === "USD" ? "USD" : "IDR");
   const [autoPlaceBusyId, setAutoPlaceBusyId] = useState("");
   const [autoPlaceErr, setAutoPlaceErr] = useState("");
+  const [bimBusy, setBimBusy] = useState(false);
+  const [bimMsg, setBimMsg] = useState("");
+  const [bimErr, setBimErr] = useState("");
 
   const water = solve?.water || solve?.result?.water_solve || {};
   const tanksRes = solve?.result?.tanks_and_reserve || {};
@@ -222,6 +226,48 @@ export default function MepInspector({
       setPushErr(e.message);
     } finally {
       setPushBusy(false);
+    }
+  }
+
+  async function handleBuildBim() {
+    if (!projectId) return;
+    setBimBusy(true);
+    setBimErr("");
+    setBimMsg("");
+    try {
+      const res = await api.bimBuild3d(projectId, {
+        disciplines: ["architectural", "structural", "mep"],
+      });
+      const fresh = await mepApi.getModel(projectId).catch(() => null);
+      if (fresh?.model) {
+        onMutateMechx?.(fresh.model, { pushUndo: false, persist: false, rev: fresh.rev });
+      }
+      await onSolve?.();
+      const s = res?.summary || {};
+      const countOf = (v) => {
+        if (typeof v === "number" && Number.isFinite(v)) return v;
+        if (v && typeof v === "object") {
+          if (typeof v.total === "number" && Number.isFinite(v.total)) return v.total;
+          if (typeof v.count === "number" && Number.isFinite(v.count)) return v.count;
+          if (typeof v.elements === "number" && Number.isFinite(v.elements)) return v.elements;
+          if (typeof v.edges === "number" && Number.isFinite(v.edges)) {
+            return v.edges || (typeof v.nodes === "number" && Number.isFinite(v.nodes) ? v.nodes : 0);
+          }
+          if (typeof v.nodes === "number" && Number.isFinite(v.nodes)) return v.nodes;
+        }
+        return 0;
+      };
+      setBimMsg(
+        tx("3D BIM built ({{arch}} arch, {{struct}} struct, {{mep}} MEP).", {
+          arch: countOf(s.architectural),
+          struct: countOf(s.structural),
+          mep: countOf(s.mep),
+        }),
+      );
+    } catch (e) {
+      setBimErr(e.message);
+    } finally {
+      setBimBusy(false);
     }
   }
 
@@ -730,13 +776,26 @@ export default function MepInspector({
             </div>
           </DisclosureSection>
 
-          {/* Actions: Seed & Push BOM */}
+          {/* Actions: Seed, Build 3D BIM & Push BOM */}
           <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: "auto", paddingTop: 8 }}>
-            {pushErr && <div className="mep-badge mep-badge-danger">{pushErr}</div>}
-            <button type="button" className="ot-btn ot-btn-sm" disabled={busy} onClick={onSeedFromTakeoff}>
-              {tx("Seed from Takeoff")}
-            </button>
-            <button type="button" className="ot-btn ot-btn-primary ot-btn-sm" disabled={pushBusy} onClick={openPushPreview}>
+            {(pushErr || bimErr) && <div className="mep-badge mep-badge-danger">{pushErr || bimErr}</div>}
+            {bimMsg && !bimErr && <div className="mep-badge mep-badge-ok">{bimMsg}</div>}
+            <div style={{ display: "flex", gap: 6 }}>
+              <button type="button" className="ot-btn ot-btn-sm" style={{ flex: 1 }} disabled={busy || bimBusy} onClick={onSeedFromTakeoff}>
+                {tx("Seed from Takeoff")}
+              </button>
+              <button
+                type="button"
+                className="ot-btn ot-btn-sm"
+                style={{ flex: 1 }}
+                disabled={busy || bimBusy}
+                onClick={handleBuildBim}
+                title={tx("Build 3D BIM model (Architectural, Structural & MEP)")}
+              >
+                {bimBusy ? tx("Building…") : tx("Build 3D BIM")}
+              </button>
+            </div>
+            <button type="button" className="ot-btn ot-btn-primary ot-btn-sm" disabled={pushBusy || bimBusy} onClick={openPushPreview}>
               {pushBusy ? tx("Preparing BOM…") : tx("Push BOM to Estimate")}
             </button>
           </div>

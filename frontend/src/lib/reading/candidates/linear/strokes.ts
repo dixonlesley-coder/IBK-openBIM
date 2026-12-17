@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/linear/strokes.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Stroke classification — Stage 1 of the trace engine (WP3.1,
 // opentakeoff-corpus/goals/LINEAR_TAKEOFF.md, plan §6.2). Pure: no React, no
 // DOM, no pdf.js. Takes a sheet's already-extracted `VectorGeometry` fields

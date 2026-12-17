@@ -82,6 +82,32 @@ def _share_malloc_arenas() -> None:
         pass
 
 
+def _dotnet_gc_heap_hard_limit_hex(limit_bytes: int) -> str:
+    """Return hex MiB-bounded CoreCLR GC heap limit (without 0x prefix).
+
+    Default 1536 MiB sidecar budget allows up to 1024 MiB of managed heap for
+    unpacked multi-MB DWG files while scaling cleanly for smaller test limits.
+    """
+    cap = min((limit_bytes * 3) // 4, 1024 * 1024 * 1024)
+    return hex(max(1, cap))[2:]
+
+
+def _exec_native(executable: str, args: list[str]) -> None:
+    """Run a native sidecar executable synchronously on Windows and via execv on POSIX.
+
+    Windows MSVCRT _execv() spawns asynchronously and exits the parent wrapper with code 0
+    (and mis-quotes paths containing spaces), causing launch.py to kill the Job Object and fail
+    with ReadingSidecarError("dwg", "protocol").
+    """
+    if os.name == "nt":
+        import subprocess
+        proc = subprocess.run([executable, *args], check=False)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        raise SystemExit(proc.returncode)
+    os.execv(executable, [executable, *args])
+
+
 def main() -> None:
     guard_parent()
     _share_malloc_arenas()
@@ -123,10 +149,10 @@ def main() -> None:
     os.environ["OPENCV_FOR_THREADS_NUM"] = "1"   # cv2 is imported before ocr_runtime's setNumThreads(1)
     if options.executable:
         # CoreCLR otherwise reserves a host-sized heap, exceeding the address-space cap.
-        os.environ["DOTNET_GCHeapHardLimit"] = hex(min(limit // 4, 256 * 1024 * 1024))[2:]
+        os.environ["DOTNET_GCHeapHardLimit"] = _dotnet_gc_heap_hard_limit_hex(limit)
         os.environ["DOTNET_gcServer"] = "0"
         os.environ["DOTNET_PROCESSOR_COUNT"] = "1"
-        os.execv(options.executable, [options.executable, *options.args])
+        _exec_native(options.executable, options.args)
     sys.argv = [options.module, *options.args]
     runpy.run_module(options.module, run_name="__main__")
 

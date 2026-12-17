@@ -1,6 +1,6 @@
-# OpenTakeoff desktop app (Tauri shell)
+# IBK-openBIM desktop app (Tauri shell)
 
-The desktop app is Premium running on the person's own computer: a small Rust shell (Tauri 2) starts the backend
+The desktop app is IBK-openBIM running on the person's own computer: a small Rust shell (Tauri 2) starts the backend
 as a single-user local server (`OTP_LOCAL=1`, see `backend/local_mode.py` and `docs/LOCAL_APP_PACKAGING.md`) and
 shows it in a window. Windows, macOS and Linux; no hosting.
 
@@ -16,7 +16,7 @@ desktop/
     src/workspace.rs      "Move workspace…"
     src/shell.rs          the Tauri app: window, menu, single instance, start-up, error screen, quit
     src/bin/otp_launcher.rs  headless launcher (smoke tests, troubleshooting)
-    tauri.conf.json       app + bundle config (.msi/.exe, .dmg/.app, AppImage/.deb), updater (disabled)
+    tauri.conf.json       app + bundle config (.msi/.exe, .dmg/.app, AppImage/.deb), updater
     tauri.bundle.conf.json   adds the assembled resources (used for installer builds)
   python/otp_desktop_entry.py   runs backend/local_server.py unchanged + a stdin "stop" for graceful shutdown
   splash/               loading and error screen (bundled; no IPC)
@@ -29,14 +29,14 @@ desktop/
 1. **Single instance.** A second launch focuses the running window and exits (`tauri-plugin-single-instance`).
 2. **Secrets.** `SPLINE_SESSION_SECRET`, `OTP_SECRET_KEY` and `OTP_LOCAL_TOKEN` are created once per install (32
    random bytes each, hex) and kept in the OS keychain under the service `OpenTakeoff` (macOS Keychain, Windows
-   Credential Manager, Secret Service on Linux). Never logged; `Debug` output is redacted. Linux without a Secret
+   Credential Manager, Secret Service on Linux; preserved across upgrades so saved credentials stay readable). Never logged; `Debug` output is redacted. Linux without a Secret
    Service still runs: the same secrets go in a key file in the config folder (`~/.config/OpenTakeoff/secrets.env`,
    mode 600, folder 700), with a one-time notice ("No system keyring found — your sign-in key is stored in a
    protected file on this computer."). When a keyring appears the values move into it and the file is removed (a
    value the keyring already has wins). If neither can be used the app stops with an explanation. All checks run
    before any workspace folder is created. `desktop/scripts/test-no-keyring.sh` tests this. An existing
    `OTP_SECRET_KEY` that is too short is an error, never replaced (it encrypts stored AI keys).
-3. **Folders.**
+3. **Folders.** (Kept under `OpenTakeoff` so existing user projects and workspaces are preserved on upgrade.)
 
    | | Windows | macOS | Linux |
    |---|---|---|---|
@@ -77,29 +77,14 @@ desktop/
    it in `desktop.log`, sweeps what it left, and starts it again (the window reloads; the workspace is untouched). A
    server that dies four times within five minutes is not restarted: the error screen shows its log instead.
    `desktop/scripts/test-server-crash.sh` tests this on Linux.
-9. **The Kentucky AI portal in the window.** *Marketplace* (and every Add, Manage, Billing, Models and sign-in link) shows
-   the real Kentucky AI portal inside the window, in a pane over the content area; the sidebar stays and a slim bar gives
-   Back, Reload and Open in browser. There is no marketplace UI of our own (`frontend/src/pages/Marketplace.jsx` is the pane).
-   The app's page is a child webview of a plain window, and the pane is a second child webview that the page places by
-   navigating to `/__otp_desktop/portal?op=show|bounds|hide|back|reload|external` (the same cancelled-navigation channel as the
-   update banner; the page has no IPC). `src/portal.rs` holds the rules (unit-tested): the portal origin (`KENTUCKY_AI_URL`)
-   stays in the pane, the app's own `/auth/callback` is allowed (one login signs the app and the portal in), every other
-   http(s) link (Stripe checkout, billing portal, docs, Google or Microsoft sign-in, which refuse embedded browsers)
-   opens in the system browser with a "Finish in your browser, then come back" note, and anything else is refused. On Linux
-   Tauri lays child webviews out in a vertical box and ignores their position, so `src/portal_gtk.rs` puts the app and the
-   pane in a `gtk::Overlay` and places the pane with margins. In a browser the pane is an iframe (the local server's CSP allows
-   the portal origin as a frame source, and its OAuth callback to be framed by the app); a portal that refuses framing
-   gets an "Open the portal" button. `desktop/scripts/test-portal-pane.sh` and `e2e/account-marketplace.mjs` test both.
-   `OTP_DESKTOP_START_PATH=/marketplace?intent=signin` opens the window at a page of the app (tests, screenshots).
-10. **Errors.** If the keychain, the lock or the server fails, the window shows what happened, the backend log path
+9. **Errors.** If the keychain, the lock or the server fails, the window shows what happened, the backend log path
    and the last lines of the log.
 
 Screenshots from the Linux build: the [app after start-up](docs/app-loaded-linux.png) (signed in as the local seat),
 [company settings](docs/company-settings-linux.png), the [menu](docs/menu-linux.png) and the
 [error screen](docs/error-screen-linux.png), the [download notification](docs/download-notification-linux.png)
 and its [dialog fallback](docs/download-complete-linux.png), the [update banner](docs/update-available-linux.png), the app
-[after the update](docs/after-update-linux.png) and the [update menu items](docs/menu-updates-linux.png). `docs/first-run-linux-billing-404.png` shows the earlier billing-gate failure
-that the local-mode backend fix (a2efd66) removed.
+[after the update](docs/after-update-linux.png) and the [update menu items](docs/menu-updates-linux.png). `docs/first-run-linux-billing-404.png` shows an earlier start-up error snapshot kept for reference.
 
 ## Development (`cargo tauri dev`)
 
@@ -199,36 +184,19 @@ Supported systems: Windows 10/11 x64, macOS 14 (Sonoma) or later (Apple silicon 
 Installed apps find the runtime in `<resource dir>/resources/`; without it they fall back to the development
 checkout, so a plain `cargo build` binary still works on a developer machine.
 
-### What OpenTakeoff sends
+### Updates and optional install ID
 
-The desktop app checks for updates about once a day. It asks the Kentucky AI platform first and GitHub as the fallback, and it sends
-this, and nothing else, so we can count how many installs are in use:
+The desktop app checks GitHub Releases for updates about once a day (and every 6 hours while running). Nothing from
+your plans, projects, estimates or prices is ever sent, and GitHub never receives any install ID.
 
-- an **anonymous install ID**: a random UUID made on first launch, kept in the app's settings file (`desktop.json` in
-  the app's config folder). It is not tied to your account, your company, your workspace or anything you made;
-- the **app version**, your **operating system and CPU architecture**, and the **update channel** (stable or beta) —
-  these are part of the update request itself, as for any updater.
-
-With the same choice on, the app also sends a few anonymous **product events** so we can see which steps people reach:
-`first_launch`, `signed_in`, `project_created`, `plan_set_indexed`, `first_takeoff`, `estimate_exported` and
-`assistant_used`. Each is just the event's name and the day (first launch and first takeoff once per install, the others
-at most once a day), with the same install ID and, when you are signed in, the app's usual Kentucky AI token (so the
-platform counts the account and company that token already belongs to). They are queued in `app-events.json` next to
-`desktop.json` and sent in batches; while offline they wait (up to 7 days) and go with the next batch.
-
-Nothing from your plans, projects, estimates or prices is sent: no project or file names, no text. GitHub never receives
-the ID (it is not sent on the installer download either).
-
-**Turn it off:** *Settings → Account & AI → What OpenTakeoff sends* (also offered once on first run). Turning it off
-deletes the ID and the queue of unsent events, no event is sent from then on, and the app asks GitHub only for updates. Updates work the same either way. A browser or server install of
-OpenTakeoff has no update check and sends nothing.
+If `OTP_UPDATE_PLATFORM_URL` is explicitly configured for a self-hosted update mirror, the shell can send an
+anonymous random UUID (`install_id` in `desktop.json`) to that update server at most once a day unless turned off
+in *Settings → Account & AI*. Turning it off deletes the ID from `desktop.json` and the app checks GitHub only.
+A browser or server install of IBK-openBIM has no desktop update check and sends nothing.
 
 How it works: `src-tauri/src/updates.rs` (`endpoints`, `platform_due`) and `shell.rs` (`check`); the choice and the ID live in
 `desktop.json` (`send_install_id`, `install_id`, `usage_notice_seen`, `last_platform_check`) and the page reaches them through
-`backend/desktop_usage_api.py`; the product events are `backend/app_events.py` (`POST {platform}/api/ka/v1/app/events`,
-header `X-OT-Install`). The platform URL is `https://app.kentucky-ai.com/api/ka/v1/updates/{stable|beta}.json?target=…&arch=…&version=…`
-with the header `X-OT-Install`. `desktop/scripts/test-update-channels.sh` tests it (header sent when on, absent when off, GitHub
-fallback when the platform is down, ID persisted across launches and deleted on opt-out).
+`backend/desktop_usage_api.py`. `desktop/scripts/test-update-channels.sh` tests update channel selection and fallback.
 
 ### Releases and updates
 

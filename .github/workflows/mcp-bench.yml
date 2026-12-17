@@ -16,7 +16,6 @@ on:
       - 'backend/scale_warn.py'
       - 'backend/agent_runtime/**'
       - 'backend/agent_core/**'
-      - 'backend/kentucky_ai.py'
 
 permissions:
   contents: read

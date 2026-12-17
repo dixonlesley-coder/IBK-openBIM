@@ -1,10 +1,38 @@
 """Project-authorized floor processing; starting a sheet is explicit paid work."""
+from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 from deps import current_user, is_read_only
 from project_access import can_access
-import floor_model_cache as floor_model
 import store
+
+if TYPE_CHECKING:
+    import floor_model_cache as floor_model
+else:
+    class _LazyFloorModelCache:
+        __slots__ = ("_mod",)
+
+        def __init__(self) -> None:
+            object.__setattr__(self, "_mod", None)
+
+        def _load(self):
+            mod = object.__getattribute__(self, "_mod")
+            if mod is None:
+                import floor_model_cache as _fm
+
+                object.__setattr__(self, "_mod", _fm)
+                if globals().get("floor_model") is self:
+                    globals()["floor_model"] = _fm
+                mod = _fm
+            return mod
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._load(), attr)
+
+        def __setattr__(self, attr: str, value: Any) -> None:
+            setattr(self._load(), attr, value)
+
+    floor_model = _LazyFloorModelCache()
 
 router=APIRouter(prefix='/api/projects/{project_id}/floor-model',tags=['floor-model'])
 

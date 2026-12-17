@@ -1,4 +1,4 @@
-// OpenTakeoff brand marks — the same "OT-01" identity as kentucky-ai.com: the orange
+// OpenTakeoff brand marks — the "OT-01" identity: the cyan
 // scanline OT mark (a plan-view silhouette cut by horizontal scan rows), the Inter Tight
 // wordmark, and Space Mono designation tags. Colours come from tokens (--mark follows the
 // theme: safety orange on dark, a deeper orange on paper) except the favicon tile, which

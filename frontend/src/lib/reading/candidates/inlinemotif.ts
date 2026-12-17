@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/inlinemotif.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // Inline motif matching (accuracy-hardening plan Phase 4) — anchoring a small,
 // recognizable motif that is structurally EMBEDDED within a longer duct run
 // (a tapered hatched register/grille transition), never marqueed as its own

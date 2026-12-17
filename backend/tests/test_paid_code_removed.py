@@ -1,6 +1,5 @@
-"""The Plan Indexer's own code stays out of this repository: the app reaches it only through its API
-(plan_indexer_client, served_reading; kentucky_ai.call). scripts/check_paid_code.py is the CI guard; this runs it, and
-shows it catches a removed path coming back and an import of one."""
+"""Removed legacy proprietary modules stay out of this repository. scripts/check_paid_code.py
+is the CI guard; this runs it, and shows it catches a removed path coming back and an import of one."""
 import importlib.util
 import subprocess
 from pathlib import Path

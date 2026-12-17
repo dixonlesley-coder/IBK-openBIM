@@ -1,4 +1,4 @@
-// Ported from Kentucky AI research opentakeoff/web/src/lib/linear/exemplar.ts @ e019c60 (Apache-2.0, (c) Kentucky AI). Provenance: untagged.
+// Ported from upstream OpenTakeoff (Apache-2.0; see THIRD-PARTY-NOTICES.md and NOTICE).
 // "Trace lines like this one" (plans/03-research/04-general-linear-takeoff-
 // research.md §8). Pure, React-free, DOM-free; shared by the canvas Trace tool
 // and MCP trace_run.

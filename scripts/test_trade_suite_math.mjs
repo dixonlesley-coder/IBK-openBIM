@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright 2026 Kentucky AI and the OpenTakeoff contributors. Ported from Kentucky-ai/opentakeoff (7e3986b);
+// Copyright 2026 OpenTakeoff contributors. Ported from upstream OpenTakeoff (7e3986b);
 // see THIRD-PARTY-NOTICES.md.
 // Ported from the open-source app (web/test/suiteMath.test.ts at 7e3986b; its registry tests stay there: Premium's
 // suites are backend/suites/registry.py). Every expected number is worked by hand in the comment beside it.

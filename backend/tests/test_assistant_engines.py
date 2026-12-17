@@ -530,12 +530,10 @@ def test_precise_preserves_tag_word_box_beside_duct_dimension(ws, monkeypatch):
 @pytest.mark.plan_reading_locked
 def test_symbol_sweep_from_a_seed_is_free_with_no_plan_indexer_and_no_account(ws, monkeypatch):
     """Owner rule: Symbol Sweep is a manual tool. Counting a symbol from the user's seed reads only the sheet's vector
-    linework (geometry), so it works with no Plan Indexer and no Kentucky AI sign-in at all."""
-    import kentucky_ai
+    linework (geometry), so it works with no Plan Indexer and no AI sign-in at all."""
     import plan_reading
-    monkeypatch.setattr(kentucky_ai, "me", lambda force=False: {
-        "signed_in": False, "account": None, "features": {n: False for n in kentucky_ai.FEATURES}, "teams": None,
-        "error": None})
+    monkeypatch.delenv("OTP_PLAN_READING_GRANTED", raising=False)
+    monkeypatch.setenv("OTP_LOCAL_PLAN_INDEXER", "0")
     plan_reading.forget()
     assert plan_reading.allowed() is False
     r = ws.post(SWEEP, headers=HDR, json={"sheet_id": SHEET, "seed": {"rect": _rect(*SYMBOLS[0])}})
@@ -544,17 +542,16 @@ def test_symbol_sweep_from_a_seed_is_free_with_no_plan_indexer_and_no_account(ws
 
 
 def test_signed_out_the_manual_sweep_counts_without_label_masking_never_402(ws, monkeypatch):
-    """Electrical trade check 2026-11-21: signed out of Kentucky AI, the agent's symbol_sweep (a manual tool, free)
-    answered 402 paid_feature_locked, because its label masking reads the sheet text through served_reading, which
-    requires the Plan Indexer. A manual tool is never locked: it counts without masking and says so."""
-    import kentucky_ai
+    """Symbol sweep is a manual tool: when plan reading is locked, it counts without label masking instead of 402."""
+    import ai_features
+    import plan_reading
     import served_reading
     from reading import tools
 
-    def locked(feature, *a, **k):
-        raise kentucky_ai.PaidFeatureLocked(feature, signed_in=False)
+    def locked(*a, **k):
+        raise ai_features.AiSignInRequired(feature="plan_indexer")
     monkeypatch.setattr(served_reading, "STANDIN", None)
-    monkeypatch.setattr(kentucky_ai, "require", locked)
+    monkeypatch.setattr(plan_reading, "require", locked)
     monkeypatch.setattr(main, "_reading_context", lambda pid: {})
     monkeypatch.setattr(tools, "indexed_sheet_text", lambda *a, **kw: None)
     r = ws.post(SWEEP, headers=HDR, json={"sheet_id": SHEET, "seed": {"rect": _rect(*SYMBOLS[0])}})
@@ -568,15 +565,15 @@ def test_signed_out_the_manual_sweep_counts_without_label_masking_never_402(ws, 
 
 @pytest.fixture
 def signed_out(monkeypatch):
-    """No Kentucky AI account and no stand-in reader: every served_reading call is refused as the app refuses it."""
-    import kentucky_ai
+    import ai_features
+    import plan_reading
     import served_reading
     from reading import tools
 
-    def locked(feature, *a, **k):
-        raise kentucky_ai.PaidFeatureLocked(feature, signed_in=False)
+    def locked(*a, **k):
+        raise ai_features.AiSignInRequired(feature="plan_indexer")
     monkeypatch.setattr(served_reading, "STANDIN", None)
-    monkeypatch.setattr(kentucky_ai, "require", locked)
+    monkeypatch.setattr(plan_reading, "require", locked)
     monkeypatch.setattr(main, "_reading_context", lambda pid: {})
     monkeypatch.setattr(tools, "indexed_sheet_text", lambda *a, **kw: None)
 

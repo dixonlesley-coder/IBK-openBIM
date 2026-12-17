@@ -89,14 +89,26 @@ class ServerPlatform(Platform):
         by = ("agent" if o.get("actor") == "agent" or o.get("via") == "mcp/agent" else "assistant" if o.get("actor") == "assistant"
               else "person") if o.get("confirmed", True) is not False else None
         printed = bool(o.get("printed")) or o.get("via") in ("verified_read", "printed_unconfirmed")
-        auto = o.get("auto_read") if o.get("via") == "auto_printed" and isinstance(o.get("auto_read"), dict) else None
+        import auto_scale
+        auto_vias = (auto_scale.VIA, auto_scale.VIA_VISION, getattr(auto_scale, "VIA_CAD", "auto_cad"), getattr(auto_scale, "VIA_CAD_VISION", "auto_cad_vision"))
+        auto = o.get("auto_read") if o.get("via") in auto_vias and isinstance(o.get("auto_read"), dict) else None
         if auto:
-            import auto_scale
+            is_cad = o.get("via") in ("auto_cad", "auto_cad_vision") or bool(o.get("cad_geometry"))
+            is_vision = o.get("via") in (auto_scale.VIA_VISION, "auto_cad_vision") or bool(o.get("ai_vision"))
+            origin_label = (
+                getattr(auto_scale, "ORIGIN_CAD_VISION_SAID", "auto (CAD + AI Vision)") if (is_cad and is_vision)
+                else getattr(auto_scale, "ORIGIN_CAD_SAID", "auto (CAD geometry)") if is_cad
+                else auto_scale.ORIGIN_VISION_SAID if is_vision
+                else auto_scale.ORIGIN_SAID
+            )
             return {"label": o.get("selected_label"), "confirmed": True, "confirmed_by": "assistant", "printed": True,
-                    "auto": True, "origin": auto_scale.ORIGIN_SAID, "view_title": auto.get("view_title") or "",
+                    "auto": True, "origin": origin_label,
+                    "view_title": auto.get("view_title") or "",
                     "single_source": bool(auto.get("single_source")),
                     "auto_said": auto_scale.said(o.get("selected_label") or "", auto.get("sheet") or sheet,
-                                                 {"title": auto.get("view_title"), "single_source": auto.get("single_source"),
+                                                 {"title": auto.get("view_title"), "where": auto.get("where"),
+                                                  "ai_vision": is_vision, "cad_geometry": is_cad,
+                                                  "single_source": auto.get("single_source"),
                                                   "agree": next((w for w in str(auto.get("why") or "").split("; ")
                                                                  if "dimension lines agree" in w), "")}),
                     "why": auto.get("why") or ""}

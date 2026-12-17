@@ -1,6 +1,6 @@
-"""A local stand-in for the Kentucky AI Teams relay, speaking the protocol teams_sync.Link / teams_api speak.
+"""A local stand-in for an optional self-hosted Teams relay, speaking the protocol teams_sync.Link / teams_api speak.
 
-WebSocket ``/v1/live?project=ID`` (Authorization: Bearer, X-KA-Member): welcome, hello{since}, ops (numbered per project, delivered to
+WebSocket ``/v1/live?project=ID`` (Authorization: Bearer, X-OTP-Member): welcome, hello{since}, ops (numbered per project, delivered to
 everyone including the sender, de-duplicated by batch id), presence and signal (to the others, never stored), snapshot. HTTP on the same
 port: ``GET /v1/projects``, ``POST /v1/blobs/{project}?name=``, ``GET /v1/blobs/{project}/{id}``.
 
@@ -76,7 +76,7 @@ class FakeRelay:
     def _auth(self, headers):
         auth = headers.get("Authorization", "")
         token = auth[7:] if auth.startswith("Bearer ") else ""
-        member = (headers.get("X-KA-Member") or "").lower()
+        member = (headers.get("X-OTP-Member") or "").lower()
         if token not in self.tokens:
             return "unauthorized", member
         if not self.teams_paid or (self.storage or {}).get("state") == "read_only":   # read-only: no live editing
@@ -130,7 +130,7 @@ class FakeRelay:
         q = parse_qs(urlparse(ws.request.path).query)
         project = (q.get("project") or [""])[0]
         err, member = self._auth(ws.request.headers)
-        name = ws.request.headers.get("X-KA-Member-Name") or member
+        name = ws.request.headers.get("X-OTP-Member-Name") or member
         self.connects.append({"project": project, "member": member, "token": ws.request.headers.get("Authorization", "")[7:], "err": err})
         if err:
             self._send(ws, {"t": "error", "code": err, "message": f"relay refused: {err}"})

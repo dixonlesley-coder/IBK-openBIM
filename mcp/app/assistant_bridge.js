@@ -1,15 +1,15 @@
-// The Assistant window bridge of the open-source OpenTakeoff MCP server (Kentucky-ai/opentakeoff mcp/src/assistantBridge.ts @
+// The Assistant window bridge of the open-source OpenTakeoff MCP server (upstream mcp/src/assistantBridge.ts @
 // 2950ae40, AGPL-3.0), compiled to JavaScript unchanged: assistant_open / assistant_listen / assistant_say (oscompat.js).
-// It lets the person talk to their own AI from the OpenTakeoff canvas window over a private link on 127.0.0.1.
+// It lets the person talk to their own AI from the IBK-openBIM canvas window over a private link on 127.0.0.1.
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
-const ASSISTANT_APP_URL = "https://opentakeoff.kentucky-ai.com/";
+const ASSISTANT_APP_URL = "http://127.0.0.1/";
 const PORTS = [47615, 47616, 47617, 47618, 47619];
 const IDLE_SLEEP_MS = 10 * 60 * 1e3;
 const LISTEN_DEFAULT_S = 45;
 const LISTEN_MAX_S = 240;
 const MAX_TEXT = 2e4;
-const DEFAULT_ORIGINS = ["https://opentakeoff.kentucky-ai.com"];
+const DEFAULT_ORIGINS = [];
 function originAllowed(origin, extra = []) {
   if (!origin) return false;
   if (DEFAULT_ORIGINS.includes(origin) || extra.includes(origin)) return true;

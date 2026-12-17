@@ -10,16 +10,25 @@ LIBRARIES = {
     "rapidocr_onnxruntime": "rapidocr_onnxruntime", "ezdxf": "ezdxf", "fonttools": "fontTools",
     "shapely": "shapely", "numpy": "numpy",
 }
+OPTIONAL_LIBRARIES = frozenset({"rapidocr_onnxruntime"})
 
 
 def main():
     libraries = {}
     for distribution, module in LIBRARIES.items():
+        is_optional = distribution in OPTIONAL_LIBRARIES
         try:
             importlib.import_module(module)
-            libraries[distribution] = {"imports_ok": True, "version": importlib.metadata.version(distribution)}
+            entry = {"imports_ok": True, "version": importlib.metadata.version(distribution)}
+            if is_optional:
+                entry["optional"] = True
+            libraries[distribution] = entry
         except Exception as error:
-            libraries[distribution] = {"imports_ok": False, "error": type(error).__name__}
+            entry = {"imports_ok": False, "error": type(error).__name__}
+            if is_optional:
+                entry["optional"] = True
+                entry["status"] = "optional_not_installed"
+            libraries[distribution] = entry
     readers = {}
     for name, module in {
         "visible": "backend.reading.sidecar.visible_pdf",   # public-build: optional
@@ -36,10 +45,10 @@ def main():
             readers[name] = True
         except Exception:
             readers[name] = False
-    # the app runs no OCR engine of its own: a scanned price list is read by Kentucky AI's price-list reader, or offline
-    # by the open-source app's OCR (backend/os_ocr.py, in Node)
+    # on-device OCR uses backend/os_ocr.py in Node when AI vision is unavailable
     models = {"status": "not_installed"}
-    print(json.dumps({"python": sys.executable, "libraries": libraries, "readers": readers, "ocr_models": models}))
+    ok = all(info.get("imports_ok", False) for name, info in libraries.items() if name not in OPTIONAL_LIBRARIES)
+    print(json.dumps({"ok": ok, "python": sys.executable, "libraries": libraries, "readers": readers, "ocr_models": models}))
 
 
 if __name__ == "__main__":

@@ -97,5 +97,5 @@ const cases = {
   plumbingRollup: plumbing.map((inp) => ({ inp, out: m.plumbingRollup(inp) })),
 };
 const out = resolve(here, "../../backend/tests/fixtures/oss_trade_math_known_answers.json");
-writeFileSync(out, JSON.stringify({ source: "Kentucky-ai/opentakeoff web/src/lib/suiteMath.ts", cases }, null, 1) + "\n");
+writeFileSync(out, JSON.stringify({ source: "upstream OpenTakeoff web/src/lib/suiteMath.ts", cases }, null, 1) + "\n");
 console.log("wrote", out);

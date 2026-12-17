@@ -1,6 +1,9 @@
 # opentakeoff-mcp changelog
 
-## Unreleased
+## 1.4.0
+
+- Rebranded to IBK-openBIM; removed external marketplace tool polling and credentials.
+- Added Google Antigravity MCP connector and Windows verbatim path support.
 
 ## 1.0.2 (2026-12-05)
 
@@ -36,7 +39,7 @@
 
 ## 1.0.0
 
-- Works with the OpenTakeoff desktop app (projects, pencil proposals, the person's review) instead of a browser session.
+- Works with the IBK-openBIM desktop app (projects, pencil proposals, the person's review) instead of a browser session.
 - The 0.9 tool names keep working: each runs its 1.0 tool with the arguments translated (sheet → sheet_id, image px →
   verts_norm, finish tag → condition, path → save_to) or answers with the 1.0 tool to use. MIGRATION.md has the table.
   `OPENTAKEOFF_LEGACY_TOOLS=0` hides them. Voice (assistant_listen) is gone.
@@ -44,7 +47,7 @@
 ## 0.10.0
 
 - The server is the app's own agent: it lists the in-app Assistant's tools (`GET /api/mcp/tools`) and runs each one
-  through the Assistant's tool runner, with the same guards, staged tools, Kentucky AI catalogue tools and
+  through the Assistant's tool runner, with the same guards, staged tools, and
   `takeoff://` resources. Follows the open-source `opentakeoff-mcp` 0.9.113.
 - Removed the legacy direct-REST server (`mcp/server.js`, `OPENTAKEOFF_MCP_LEGACY=1`, `npm run start:legacy`,
   `test:legacy` and `smoke`). Its checks that still apply (schema-invalid arguments are refused naming the field;
