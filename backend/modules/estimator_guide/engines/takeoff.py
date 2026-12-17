@@ -1453,9 +1453,14 @@ def run_takeoff(model: WorksheetModel, scenario: str | None = None) -> Worksheet
         if (getattr(m, "count", None) or 0) > 0 or getattr(m, "source", "") not in ("canvas", "manual", "takeoff"):
             return False
         found = [(f, u) for f, u in _MEASURED_UNITS if (getattr(m, f, None) or 0) > 0]
-        if any(f == "wall_sf" for f, _ in found) and not (getattr(m, "area_sf", None) or 0) > 0:
-            # wall-surface runs carry their run length too; the surface is what is bought (beta.2 2026-11-21: FRP-1's
-            # 193 SF wall read "Needs quantity" with a blank unit because its 9 runs' LF made it two measures)
+        wall_val = getattr(m, "wall_sf", None) or 0
+        area_val = getattr(m, "area_sf", None) or 0
+        if wall_val > 0 and (
+            not area_val > 0
+            or abs(float(area_val) - float(wall_val)) <= max(1e-4, 1e-6 * float(wall_val))
+        ):
+            # wall-surface runs carry their run length and mirrored area_sf too (main.py sets both area_sf and wall_sf);
+            # the surface is what is bought (beta.2 2026-11-21 & QA Wave A 2026-12-15)
             found = [(f, u) for f, u in found if f == "wall_sf"]
         outline = getattr(m, "outline_lf", None) or 0
         if outline > 0 and (getattr(m, "area_sf", None) or 0) > 0 and abs((m.perimeter_lf or 0) - outline) < 1e-6:
@@ -1466,7 +1471,7 @@ def run_takeoff(model: WorksheetModel, scenario: str | None = None) -> Worksheet
         field, unit = found[0]
         qty = float(getattr(m, field))
         counter[0] += 1
-        label = finish_label or si.finish_tag or "Measured item"
+        label = finish_label or getattr(si, "description", "") or si.finish_tag or "Measured item"
         lines.append(EstimateLine(
             id=f"EL-{counter[0]:04d}", scope_item_ref=si.id, finish_tag=si.finish_tag,
             flooring_type=_ft(si.flooring_type), recipe="_measured", item=label,

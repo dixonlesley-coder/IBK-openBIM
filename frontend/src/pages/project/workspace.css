@@ -923,6 +923,28 @@ button.ph-fig:focus-visible { outline: 2px solid var(--set-accent); outline-offs
 .ph-stage-act { display: flex; align-items: center; gap: 8px; flex-shrink: 0; padding-bottom: 6px; }
 .ph-stage-act .ew-context-action { margin: 0; }
 .ph-status { font-size: 13px; color: var(--ink-muted); }
+.ot-more-menu { max-height: min(440px, calc(100dvh - 80px)); overflow-y: auto; overscroll-behavior: contain; }
+@media (max-width: 1440px) and (min-width: 721px) {
+  .ph-bar { gap: 8px 12px; margin-top: 10px; min-height: 40px; }
+  .ph-tabs { gap: 1px; }
+  .ph-tab { height: 40px; padding: 0 8px; gap: 5px; font-size: 13px; }
+  .ph-tab[data-active]::after { left: 8px; right: 8px; }
+  .ph-tabs-sep { margin: 10px 4px; }
+  .ph-stage-act { gap: 6px; padding-bottom: 4px; }
+  .ph-stage-act .ot-btn { min-height: 32px; height: 32px; padding: 0 10px; font-size: 13px; }
+}
+@media (max-width: 1360px) and (min-width: 721px) {
+  .ph-tabs { flex-wrap: wrap; overflow-x: visible; row-gap: 0; }
+  .ph-tab { height: 38px; padding: 0 7px; font-size: 12.5px; }
+  .ph-tab[data-active]::after { bottom: 0; }
+  .ph-tabs-sep { height: 16px; align-self: center; margin: 0 3px; }
+}
+@media (max-height: 780px) and (min-width: 721px) {
+  .ph { padding-top: 10px; }
+  .ph-bar { margin-top: 8px; }
+  .pw-main { padding-top: 12px; padding-bottom: 48px; }
+  .eg-start { margin: 8px 0; padding: 10px 12px; }
+}
 @media (max-width: 1180px) {
   .ph-top { flex-direction: column; gap: 12px; }
   .ph-figs { width: 100%; }

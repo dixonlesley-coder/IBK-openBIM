@@ -75,9 +75,42 @@ export function handScaleLabel(upp) {
 // Inverse of sheetKey (page 1 = bare file name; pages 2+ = "name#page"): split on
 // the LAST '#' and only when the tail is numeric — file names may contain '#'.
 export function parseSheetKey(key) {
-  const i = key.lastIndexOf("#");
-  if (i > 0 && /^\d+$/.test(key.slice(i + 1))) return { file: key.slice(0, i), page: parseInt(key.slice(i + 1), 10) };
-  return { file: key, page: 1 };
+  const s = String(key || "");
+  const i = s.lastIndexOf("#");
+  if (i > 0 && /^\d+$/.test(s.slice(i + 1))) return { file: s.slice(0, i), page: parseInt(s.slice(i + 1), 10) };
+  return { file: s, page: 1 };
+}
+
+export function isCadSheet(fileOrKey) {
+  if (!fileOrKey) return false;
+  if (typeof fileOrKey === "object") {
+    if (fileOrKey.format === "cad" || fileOrKey.isCad) return true;
+    const candidate = fileOrKey.sheet_id || fileOrKey.name || fileOrKey.file || fileOrKey.key || "";
+    return isCadSheet(candidate);
+  }
+  const { file } = parseSheetKey(String(fileOrKey));
+  return /\.cad$/i.test(file.trim());
+}
+
+export function stripSheetExtension(file) {
+  return String(file || "").replace(/\.(pdf|cad)$/i, "");
+}
+
+export function plainLabel(key) {
+  const { file, page } = parseSheetKey(key);
+  const base = stripSheetExtension(file);
+  return page > 1 ? `${base} · ${page}` : base;
+}
+
+export function sheetLabel(key, { labels = {}, indexed = {}, pageRevs = {}, sheetNames = {} } = {}) {
+  const k = String(key || "");
+  if (!k) return "";
+  if (sheetNames[k]) return String(sheetNames[k]);
+  if (labels[k]) return String(labels[k]);
+  if (pageRevs[k]?.sheet_no) return String(pageRevs[k].sheet_no);
+  if (indexed[k]?.sheet_no) return String(indexed[k].sheet_no);
+  if (indexed[k]?.named_from_file && indexed[k].title) return String(indexed[k].title);
+  return plainLabel(k);
 }
 
 // The older reader's floor on a sheet number's glyph height (1.2-3.7 % of the

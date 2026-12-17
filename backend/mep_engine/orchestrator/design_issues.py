@@ -2041,8 +2041,24 @@ def collect_design_issues(
             )
 
     # ── 3c. Sheet->floor pile-up (warning) ──────────────────────────────────
+    _non_plan_re = re.compile(
+        r"\b(?:SECTIONS?|POTONGAN|ELEVATIONS?|TAMPAK|DETAILS?|SCHEDULES?|DAFTAR|LEGENDS?|COVERS?|NOTES|INDEX)\b",
+        re.I,
+    )
+    _explicit_plan_re = re.compile(
+        r"\b(?:FLOOR\s+PLAN|DENAH\s+(?:LANTAI|LT|PONDASI|BALOK|KOLOM|ATAP|ROOF))\b",
+        re.I,
+    )
+    drawn_mep_sids: set[str] = (
+        {n.sheet_id for n in net.nodes}
+        | {r.sheet_id for r in doc.rooms}
+        | {g.sheet_id for g in doc.grid_lines}
+    )
     sheets_by_floor: dict[int, list[Sheet]] = {}
     for s in sheets:
+        blob_s = f"{s.name} {s.id}"
+        if s.id not in drawn_mep_sids and _non_plan_re.search(blob_s) and not _explicit_plan_re.search(s.name):
+            continue
         fl = _sheet_floor_for(sheets, sheet_floors, s.id, level_count)
         sheets_by_floor.setdefault(fl, []).append(s)
     for fl_idx, fl_sheets in sheets_by_floor.items():

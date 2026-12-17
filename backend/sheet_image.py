@@ -272,6 +272,163 @@ def _block_text(blocks, rect) -> str:
     return text if len(text) <= HIT_TEXT_CHARS else text[:HIT_TEXT_CHARS - 1].rstrip() + "…"
 
 
+def _is_cad_path(path: Path) -> bool:
+    return path.suffix.lower() == ".cad"
+
+
+_MTEXT_INLINE_RE = re.compile(r"\\(?:[A-Za-z][^;]*;|[\\{}~])")
+
+
+def _cad_clean_text(raw: Any) -> str:
+    s = str(raw or "")
+    s = s.replace("\\P", "\n").replace("\\p", "\n")
+    s = s.replace("%%c", "Ø").replace("%%C", "Ø").replace("%%d", "°").replace("%%D", "°").replace("%%p", "±").replace("%%P", "±")
+    s = _MTEXT_INLINE_RE.sub("", s)
+    s = s.replace("{", "").replace("}", "")
+    return s
+
+
+def _cad_load_scene_and_meta(source_dir: Path, sheet_key: str) -> tuple[dict, dict]:
+    import cad_scene
+
+    fname, page_no = _parse_key(sheet_key)
+    manifest = cad_scene.read_cad_manifest(source_dir, Path(fname).name)
+    pages = int(manifest.get("pages") or len(manifest.get("sheets") or []))
+    if page_no < 0 or page_no >= pages:
+        raise IndexError(f"page {page_no + 1} of {pages} in {fname}")
+    scene = cad_scene.load_cad_scene(source_dir, sheet_key)
+    return scene, manifest
+
+
+def cad_scene_words_and_lines(scene: dict) -> tuple[list[tuple], list[dict], list[tuple], float, float]:
+    """Extract visual-point words, normalized lines, and blocks from a native ibk-cad-scene/1 scene."""
+    import cad_scene
+
+    frame = scene.get("frame") or scene.get("extents") or {"minX": 0.0, "minY": 0.0, "maxX": 100.0, "maxY": 100.0}
+    fx0, fy0 = float(frame["minX"]), float(frame["minY"])
+    fw = max(1e-9, float(frame["maxX"]) - fx0)
+    fh = max(1e-9, float(frame["maxY"]) - fy0)
+    vp = scene.get("viewport") or {}
+    W = max(1.0, float(vp.get("logical_w") or 2400.0) / _CANVAS_PX_PER_PT)
+    H = max(1.0, float(vp.get("logical_h") or 1695.0) / _CANVAS_PX_PER_PT)
+
+    layer_map = {str(l["name"]): l for l in (scene.get("layers") or []) if isinstance(l, dict) and l.get("name")}
+    blocks = scene.get("blocks") or {}
+    words: list[tuple] = []
+    lines_out: list[dict] = []
+    blocks_out: list[tuple] = []
+    blk_counter = 0
+
+    def _emit_text(txt_raw: Any, wx: float, wy: float, h_world: float, layer_name: str) -> None:
+        nonlocal blk_counter
+        cleaned = _cad_clean_text(txt_raw)
+        split_lines = [re.sub(r"\s+", " ", ln).strip() for ln in cleaned.splitlines() if re.sub(r"\s+", " ", ln).strip()]
+        if not split_lines:
+            return
+        nx = (float(wx) - fx0) / fw
+        ny = 1.0 - (float(wy) - fy0) / fh
+        th_pt = max(4.0, min(72.0, (float(h_world or (fh * 0.012)) / fh) * H))
+        blk_idx = blk_counter
+        blk_counter += 1
+        bx0_all, by0_all, bx1_all, by1_all = W, H, 0.0, 0.0
+        for li, line_str in enumerate(split_lines):
+            y1 = max(0.0, min(H, ny * H + li * (th_pt * 1.25)))
+            y0 = max(0.0, min(H, y1 - th_pt))
+            if y1 <= y0:
+                y1 = min(H, y0 + 2.0)
+            x_cur = max(0.0, min(W, nx * W))
+            lx0 = x_cur
+            for tok in line_str.split(" "):
+                if not tok:
+                    continue
+                ww = max(2.0, len(tok) * th_pt * 0.58)
+                x1 = min(W, x_cur + ww)
+                if x1 <= x_cur:
+                    x1 = min(W, x_cur + 2.0)
+                words.append((round(x_cur, 3), round(y0, 3), round(x1, 3), round(y1, 3), tok, blk_idx, li))
+                x_cur = min(W, x1 + th_pt * 0.35)
+            lx1 = max(lx0 + 2.0, x_cur - th_pt * 0.35)
+            bx0_all, by0_all = min(bx0_all, lx0), min(by0_all, y0)
+            bx1_all, by1_all = max(bx1_all, lx1), max(by1_all, y1)
+            lines_out.append({
+                "text": line_str,
+                "bbox": [round(lx0 / W, 6), round(y0 / H, 6), round(lx1 / W, 6), round(y1 / H, 6)],
+                "layer": layer_name,
+            })
+        blocks_out.append((bx0_all, by0_all, bx1_all, by1_all, "\n".join(split_lines) + "\n", blk_idx, 0))
+
+    def _walk(ent: dict, *, depth: int = 0, parent_layer: str | None = None) -> None:
+        lay_name = str(ent.get("layer") or "0")
+        if lay_name == "0" and parent_layer:
+            lay_name = parent_layer
+        lay = layer_map.get(lay_name)
+        if lay is not None and (not lay.get("on", True) or lay.get("frozen", False)):
+            return
+        et = ent.get("type")
+        if et in ("TEXT", "MTEXT"):
+            _emit_text(ent.get("text"), float(ent.get("x") or 0.0), float(ent.get("y") or 0.0), float(ent.get("height") or fh * 0.012), lay_name)
+        elif et == "DIMENSION":
+            tpos = ent.get("textPos")
+            if not (isinstance(tpos, (list, tuple)) and len(tpos) >= 2):
+                p1, p2 = ent.get("p1") or [0.0, 0.0], ent.get("p2") or [0.0, 0.0]
+                tpos = [0.5 * (float(p1[0]) + float(p2[0])), 0.5 * (float(p1[1]) + float(p2[1]))]
+            ov = str(ent.get("textOverride") or "").strip()
+            lbl = ov if ov else f"{round(float(ent.get('measured') or 0.0), 3):g}"
+            _emit_text(lbl, float(tpos[0]), float(tpos[1]), fh * 0.012, lay_name)
+        elif et == "INSERT":
+            attribs = ent.get("attribs")
+            blk = blocks.get(str(ent.get("block") or ""))
+            mat = None
+            attdefs: dict[str, dict] = {}
+            if isinstance(blk, dict):
+                base = blk.get("base") or [0.0, 0.0]
+                ox, oy = float(base[0]), float(base[1])
+                sx, sy = float(ent.get("sx") or 1.0), float(ent.get("sy") or 1.0)
+                rot = math.radians(float(ent.get("rotation") or 0.0))
+                ca, sa = math.cos(rot), math.sin(rot)
+                m_a, m_b = ca * sx, sa * sx
+                m_c, m_d = -sa * sy, ca * sy
+                m_tx = float(ent.get("x") or 0.0) - (m_a * ox + m_c * oy)
+                m_ty = float(ent.get("y") or 0.0) - (m_b * ox + m_d * oy)
+                mat = (m_a, m_b, m_c, m_d, m_tx, m_ty)
+                for ce in blk.get("entities") or []:
+                    if isinstance(ce, dict) and ce.get("type") == "ATTDEF":
+                        tk = str(ce.get("tag") or ce.get("prompt") or "").strip().upper()
+                        if tk and tk not in attdefs:
+                            attdefs[tk] = ce
+
+            if isinstance(attribs, dict):
+                ix, iy = float(ent.get("x") or 0.0), float(ent.get("y") or 0.0)
+                for ak, av in attribs.items():
+                    s_av = str(av or "").strip()
+                    if not s_av:
+                        continue
+                    ax, ay, ah, alay = ix, iy, fh * 0.012, lay_name
+                    ad = attdefs.get(str(ak).strip().upper())
+                    if ad is not None and mat is not None:
+                        lx = float(ad.get("x") or 0.0)
+                        ly = float(ad.get("y") or 0.0)
+                        ax = mat[0] * lx + mat[2] * ly + mat[4]
+                        ay = mat[1] * lx + mat[3] * ly + mat[5]
+                        ah = float(ad.get("height") or ah)
+                        ad_lay = str(ad.get("layer") or "0")
+                        if ad_lay and ad_lay != "0":
+                            alay = ad_lay
+                    _emit_text(s_av, ax, ay, ah, alay)
+            elif isinstance(attribs, list):
+                for att in attribs:
+                    if isinstance(att, dict) and str(att.get("text") or "").strip():
+                        _emit_text(str(att["text"]), float(att.get("x") or ent.get("x") or 0.0), float(att.get("y") or ent.get("y") or 0.0), float(att.get("height") or fh * 0.012), lay_name)
+            if depth < 5 and isinstance(blk, dict) and mat is not None:
+                for ce in blk.get("entities") or []:
+                    _walk(cad_scene._transform_entity(ce, mat), depth=depth + 1, parent_layer=lay_name)
+
+    for ent in scene.get("entities") or []:
+        if isinstance(ent, dict):
+            _walk(ent)
+    return words, lines_out, blocks_out, W, H
+
+
 def search_sheet_text(source_dir: Path, sheet_key: str, q: str, limit: int = 200) -> dict:
     """Deterministic text-layer search, the locate half of AI-first takeoff: every match of ``q`` (text layer and SHX
     labels) with its normalized visual bbox and centre, ready to seed trace_room. The Plan Indexer's page-text
@@ -284,6 +441,20 @@ def search_sheet_text(source_dir: Path, sheet_key: str, q: str, limit: int = 200
     needle = (q or "").strip()
     if not needle:
         raise ValueError("q required — search the text layer for a label, room number, or note")
+    if _is_cad_path(path):
+        scene, _manifest = _cad_load_scene_and_meta(source_dir, sheet_key)
+        _words, lines, _blocks, _W, _H = cad_scene_words_and_lines(scene)
+        low = needle.lower()
+        hits = []
+        for ln in lines:
+            if low in ln["text"].lower():
+                bx = ln["bbox"]
+                hits.append({
+                    "bbox_norm": bx,
+                    "center_norm": [round((bx[0] + bx[2]) * 0.5, 6), round((bx[1] + bx[3]) * 0.5, 6)],
+                    "text": ln["text"],
+                })
+        return {"count": len(hits), "hits": hits[:max(1, int(limit))], "page": page_no + 1, "q": q, "reader": "cad_scene", "sheet": sheet_key}
     if page_no >= sheet_page_count(path):
         raise IndexError(f"page {page_no + 1} of {sheet_page_count(path)} in {fname}")
     got = served_reading.search_sheet_text(path, page_no, needle, limit)
@@ -305,6 +476,8 @@ def _blocks_file(path: Path) -> Path:
 
 def blocks_ready(path: Path, page_no: int) -> bool:
     """The page's blocks are at hand without opening the PDF (in memory or kept beside the index)."""
+    if _is_cad_path(path):
+        return path.is_file()
     try:
         st = path.stat()
         return (str(path), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, page_no) in _BLOCKS \
@@ -316,6 +489,14 @@ def blocks_ready(path: Path, page_no: int) -> bool:
 def _page_blocks(path: Path, page_no: int):
     """The page's get_text("blocks") as a tuple of tuples (the Plan Indexer's page_blocks), or None past the last
     page."""
+    if _is_cad_path(path):
+        skey = path.name if page_no <= 0 else f"{path.name}#{page_no + 1}"
+        try:
+            scene, _m = _cad_load_scene_and_meta(path.parent, skey)
+        except IndexError:
+            return None
+        _words, _lines, blks, _W, _H = cad_scene_words_and_lines(scene)
+        return tuple(blks)
     import served_reading
     st = path.stat()
     key = (str(path), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, page_no)
@@ -397,34 +578,46 @@ def legend_properties(source_dir: Path, sheet_key: str, tag: str) -> list[dict]:
     want = (tag or "").strip().upper()
     if not want or not path.exists():
         return []
-    doc = pdfdoc.open_pdf(path)
-    try:
-        if page_no >= doc.page_count:
+    if _is_cad_path(path):
+        try:
+            scene, _m = _cad_load_scene_and_meta(source_dir, sheet_key)
+        except (FileNotFoundError, IndexError):
             return []
-        page = doc[page_no]
-        W, H = page.rect.width, page.rect.height
+        _w, _l, raw_blks, W, H = cad_scene_words_and_lines(scene)
         blocks = []
-        for b in _page_blocks(path, page_no) or ():
+        for b in raw_blks:
             lines = [ln.strip() for ln in str(b[4]).splitlines() if ln.strip()]
             if lines:
                 blocks.append((b[0] / W, b[1] / H, b[2] / W, b[3] / H, lines))
-        own = next((b for b in blocks if b[4][0].upper() == want and len(b[4]) > 1), None)
-        if own is None:
-            return []
-        x0, y0 = own[0], own[1]
-        edge = 0.008      # the next finish (code + description, letters-only codes like SC included) on the code's left edge
-        below = [b[1] for b in blocks if b is not own and len(b[4]) > 1 and abs(b[0] - x0) < edge and b[1] > y0 + 0.002]
-        y_end = min(below) if below else 1.0
-        rows = []
-        for b in sorted(blocks, key=lambda b: b[1]):
-            # a property block: label + value, indented under the code (not on its edge), above the next finish
-            if b is own or len(b[4]) < 2 or not (y0 < b[1] < y_end) or not (x0 + edge <= b[0] <= x0 + 0.06):
-                continue
-            rows.append({"label": b[4][0].rstrip(":").strip(), "value": " ".join(b[4][1:])[:240],
-                         "bbox_norm": [round(v, 6) for v in b[:4]]})
-        return rows
-    finally:
-        doc.close()
+    else:
+        doc = pdfdoc.open_pdf(path)
+        try:
+            if page_no >= doc.page_count:
+                return []
+            page = doc[page_no]
+            W, H = page.rect.width, page.rect.height
+            blocks = []
+            for b in _page_blocks(path, page_no) or ():
+                lines = [ln.strip() for ln in str(b[4]).splitlines() if ln.strip()]
+                if lines:
+                    blocks.append((b[0] / W, b[1] / H, b[2] / W, b[3] / H, lines))
+        finally:
+            doc.close()
+    own = next((b for b in blocks if b[4][0].upper() == want and len(b[4]) > 1), None)
+    if own is None:
+        return []
+    x0, y0 = own[0], own[1]
+    edge = 0.008      # the next finish (code + description, letters-only codes like SC included) on the code's left edge
+    below = [b[1] for b in blocks if b is not own and len(b[4]) > 1 and abs(b[0] - x0) < edge and b[1] > y0 + 0.002]
+    y_end = min(below) if below else 1.0
+    rows = []
+    for b in sorted(blocks, key=lambda b: b[1]):
+        # a property block: label + value, indented under the code (not on its edge), above the next finish
+        if b is own or len(b[4]) < 2 or not (y0 < b[1] < y_end) or not (x0 + edge <= b[0] <= x0 + 0.06):
+            continue
+        rows.append({"label": b[4][0].rstrip(":").strip(), "value": " ".join(b[4][1:])[:240],
+                     "bbox_norm": [round(v, 6) for v in b[:4]]})
+    return rows
 
 
 _TAG_STRIP = "()[]{},.;:*\"'"
@@ -441,6 +634,27 @@ def find_tags(source_dir: Path, sheet_key: str, marks: list[str], max_line_words
     path = source_dir / Path(fname).name
     if not path.exists():
         raise FileNotFoundError(f"source sheet missing: {fname}")
+    if _is_cad_path(path):
+        scene, _m = _cad_load_scene_and_meta(source_dir, sheet_key)
+        words, _lines, _blks, W, H = cad_scene_words_and_lines(scene)
+        want = {str(m).strip().upper(): str(m) for m in marks if str(m).strip()}
+        found: dict = {str(m): [] for m in marks}
+        in_notes: dict = {}
+        by_line: dict[tuple[int, int], list[tuple]] = {}
+        for wd in words:
+            by_line.setdefault((wd[5], wd[6]), []).append(wd)
+        for line_words in by_line.values():
+            toks = [w for w in line_words if str(w[4]).strip(_TAG_STRIP).upper()]
+            for w in toks:
+                mark = want.get(str(w[4]).strip(_TAG_STRIP).upper())
+                if mark is None:
+                    continue
+                if len(toks) <= max(1, int(max_line_words)):
+                    box = [round(w[0] / W, 6), round(w[1] / H, 6), round(w[2] / W, 6), round(w[3] / H, 6)]
+                    found[mark].append({"bbox_norm": box, "center_norm": [round((box[0] + box[2]) * 0.5, 6), round((box[1] + box[3]) * 0.5, 6)]})
+                else:
+                    in_notes[mark] = in_notes.get(mark, 0) + 1
+        return {"marks": found, "in_notes": in_notes, "views": [], "reader": "cad_scene", "sheet": sheet_key}
     got = served_reading.find_tags(path, page_no, marks, max_line_words=max_line_words, linework=linework)
     return {**got, "sheet": sheet_key}
 
@@ -463,6 +677,34 @@ def extract_sheet_text(source_dir: Path, sheet_key: str, *, crop=None,
     path = source_dir / Path(fname).name
     if not path.exists():
         raise FileNotFoundError(f"source sheet missing: {fname}")
+    if _is_cad_path(path):
+        scene, manifest = _cad_load_scene_and_meta(source_dir, sheet_key)
+        _words, raw_lines, _blks, W, H = cad_scene_words_and_lines(scene)
+        cx0, cy0, cx1, cy1 = _clamp_crop(crop)
+        needle = (q or "").strip().lower()
+        kept = []
+        for ln in raw_lines:
+            bx = ln["bbox"]
+            mx, my = (bx[0] + bx[2]) * 0.5, (bx[1] + bx[3]) * 0.5
+            if not (cx0 <= mx <= cx1 and cy0 <= my <= cy1):
+                continue
+            if needle and needle not in ln["text"].lower():
+                continue
+            kept.append({"text": ln["text"], "bbox": bx})
+        cap = max(1, int(max_lines or MAX_TEXT_LINES))
+        pages = int(manifest.get("pages") or len(manifest.get("sheets") or []))
+        return {
+            "crop": [cx0, cy0, cx1, cy1],
+            "line_count": len(kept),
+            "lines": kept[:cap],
+            "page": page_no + 1,
+            "page_pt": [round(W, 2), round(H, 2)],
+            "pages": pages,
+            "rotation": 0,
+            "truncated": len(kept) > cap,
+            "reader": "cad_scene",
+            "sheet": sheet_key,
+        }
     if page_no >= sheet_page_count(path):
         raise IndexError(f"page {page_no + 1} of {sheet_page_count(path)} in {fname}")
     got = served_reading.extract_sheet_text(path, page_no, crop=list(crop) if crop is not None else None, q=q,
@@ -472,6 +714,10 @@ def extract_sheet_text(source_dir: Path, sheet_key: str, *, crop=None,
 
 def sheet_page_count(path: Path) -> int:
     """Pages in the file (geometry, free)."""
+    if _is_cad_path(path):
+        import cad_scene
+        manifest = cad_scene.read_cad_manifest(path.parent, path.name)
+        return int(manifest.get("pages") or len(manifest.get("sheets") or []))
     with pdfdoc.open_pdf(path) as doc:
         return doc.page_count
 
@@ -496,6 +742,24 @@ def sheet_page_pt(source_dir: Path, sheet_key: str) -> tuple[float, float, int]:
     path = source_dir / Path(fname).name
     if not path.exists():
         raise FileNotFoundError(f"source sheet missing: {fname}")
+    if _is_cad_path(path):
+        import cad_scene
+
+        manifest = cad_scene.read_cad_manifest(source_dir, Path(fname).name)
+        m_sheets = manifest.get("sheets") or []
+        pages = int(manifest.get("pages") or len(m_sheets))
+        if page_no < 0 or page_no >= pages:
+            raise IndexError(f"page {page_no + 1} of {pages} in {fname}")
+        row = m_sheets[page_no] if page_no < len(m_sheets) else {}
+        vp = (row.get("viewport") if isinstance(row, dict) else None) or {}
+        lw = vp.get("logical_w") or (row.get("logical_w") if isinstance(row, dict) else None)
+        lh = vp.get("logical_h") or (row.get("logical_h") if isinstance(row, dict) else None)
+        if not (lw and lh):
+            sc = cad_scene.load_cad_scene(source_dir, sheet_key)
+            sc_vp = sc.get("viewport") or {}
+            lw = sc_vp.get("logical_w") or 2400.0
+            lh = sc_vp.get("logical_h") or 1695.0
+        return round(float(lw) / _CANVAS_PX_PER_PT, 6), round(float(lh) / _CANVAS_PX_PER_PT, 6), 0
     st = path.stat()
     return _sheet_page_pt_cached(str(path), page_no, st.st_mtime_ns, st.st_size)
 
@@ -521,6 +785,209 @@ def _sheet_page_pt_cached(path_str: str, page_no: int, mtime_ns: int, size: int)
     return float(page.rect.width), float(page.rect.height), int(page.rotation or 0)
 
 
+def _cad_page_vectors(source_dir: Path, sheet_key: str, *, include_luminance: bool = False) -> dict:
+    """Build a `_page_vectors`-compatible segment structure directly from a native `.cad` scene."""
+    import cad_scene
+
+    scene, manifest = _cad_load_scene_and_meta(source_dir, sheet_key)
+    pages = int(manifest.get("pages") or len(manifest.get("sheets") or []))
+    _fname, page_no = _parse_key(sheet_key)
+    frame = scene.get("frame") or scene.get("extents") or {"minX": 0.0, "minY": 0.0, "maxX": 100.0, "maxY": 100.0}
+    fx0, fy0 = float(frame["minX"]), float(frame["minY"])
+    fw = max(1e-9, float(frame["maxX"]) - fx0)
+    fh = max(1e-9, float(frame["maxY"]) - fy0)
+    vp = scene.get("viewport") or {}
+    W = max(1.0, float(vp.get("logical_w") or 2400.0) / _CANVAS_PX_PER_PT)
+    H = max(1.0, float(vp.get("logical_h") or 1695.0) / _CANVAS_PX_PER_PT)
+
+    def to_norm(wx: float, wy: float) -> tuple[float, float]:
+        return ((float(wx) - fx0) / fw, 1.0 - (float(wy) - fy0) / fh)
+
+    layer_map = {str(l["name"]): l for l in (scene.get("layers") or []) if isinstance(l, dict) and l.get("name")}
+    blocks = scene.get("blocks") or {}
+    layer_names: list[str] = []
+    layer_idx: dict[str, int] = {}
+
+    def _li(nm: str) -> int:
+        if not nm:
+            return -1
+        idx = layer_idx.get(nm)
+        if idx is None:
+            idx = layer_idx[nm] = len(layer_names)
+            layer_names.append(nm)
+        return idx
+
+    segs: list[float] = []
+    flags: list[int] = []
+    widths: list[float] = []
+    luminance: list[int] = []
+    seg_layers: list[int] = []
+    seg_drawing: list[int] = []
+    drawing_closed: dict[int, bool] = {}
+    drawing_filled: dict[int, bool] = {}
+    drawing_fill: dict[int, dict] = {}
+    draw_k = 0
+
+    def _emit(a: tuple[float, float], b: tuple[float, float], fl: int, lw_pt: float, li: int, dk: int) -> None:
+        if abs(a[0] - b[0]) < 1e-8 and abs(a[1] - b[1]) < 1e-8:
+            return
+        segs.extend((round(a[0], 6), round(a[1], 6), round(b[0], 6), round(b[1], 6)))
+        flags.append(fl)
+        widths.append(lw_pt)
+        seg_layers.append(li)
+        seg_drawing.append(dk)
+        luminance.append(24)
+
+    def _walk(ent: dict, *, depth: int = 0, parent_layer: str | None = None) -> None:
+        nonlocal draw_k
+        lay_name = str(ent.get("layer") or "0")
+        if lay_name == "0" and parent_layer:
+            lay_name = parent_layer
+        lay = layer_map.get(lay_name)
+        if lay is not None and (not lay.get("on", True) or lay.get("frozen", False)):
+            return
+        et = ent.get("type")
+        li = _li(lay_name)
+        lw_mm = float(ent.get("lineweight_mm") or (lay.get("lineweight_mm") if lay else 0.25) or 0.25)
+        lw_pt = round(max(0.15, lw_mm * (72.0 / 25.4)), 3)
+
+        if et == "LINE":
+            dk = draw_k
+            draw_k += 1
+            drawing_closed[dk] = False
+            drawing_filled[dk] = False
+            _emit(to_norm(ent["x1"], ent["y1"]), to_norm(ent["x2"], ent["y2"]), 0, lw_pt, li, dk)
+        elif et == "LWPOLYLINE":
+            pts = cad_scene._sample_lwpoly_pts(ent.get("pts") or [], bool(ent.get("closed")))
+            if len(pts) >= 2:
+                dk = draw_k
+                draw_k += 1
+                closed = bool(ent.get("closed"))
+                drawing_closed[dk] = closed
+                drawing_filled[dk] = False
+                npts = [to_norm(x, y) for x, y in pts]
+                if closed:
+                    npts.append(npts[0])
+                for a, b in zip(npts, npts[1:]):
+                    _emit(a, b, 0, lw_pt, li, dk)
+        elif et == "CIRCLE":
+            cx, cy, r = float(ent["cx"]), float(ent["cy"]), abs(float(ent["r"]))
+            dk = draw_k
+            draw_k += 1
+            drawing_closed[dk] = True
+            drawing_filled[dk] = False
+            steps = 24
+            pts = [to_norm(cx + r * math.cos(2 * math.pi * i / steps), cy + r * math.sin(2 * math.pi * i / steps)) for i in range(steps + 1)]
+            for a, b in zip(pts, pts[1:]):
+                _emit(a, b, SEG_CURVE, lw_pt, li, dk)
+        elif et == "ARC":
+            pts = cad_scene._sample_arc_pts(float(ent["cx"]), float(ent["cy"]), abs(float(ent["r"])), float(ent["startAngle"]), float(ent["endAngle"]))
+            if len(pts) >= 2:
+                dk = draw_k
+                draw_k += 1
+                drawing_closed[dk] = False
+                drawing_filled[dk] = False
+                npts = [to_norm(x, y) for x, y in pts]
+                for a, b in zip(npts, npts[1:]):
+                    _emit(a, b, SEG_CURVE, lw_pt, li, dk)
+        elif et == "ELLIPSE":
+            pts = cad_scene._sample_ellipse_pts(
+                float(ent["cx"]), float(ent["cy"]), float(ent["mx"]), float(ent["my"]),
+                float(ent["ratio"]), float(ent["startParam"]), float(ent["endParam"]),
+            )
+            if len(pts) >= 2:
+                dk = draw_k
+                draw_k += 1
+                drawing_closed[dk] = False
+                drawing_filled[dk] = False
+                npts = [to_norm(x, y) for x, y in pts]
+                for a, b in zip(npts, npts[1:]):
+                    _emit(a, b, SEG_CURVE, lw_pt, li, dk)
+        elif et == "SPLINE":
+            pts = ent.get("sampled") or ent.get("controlPts") or []
+            if len(pts) >= 2:
+                dk = draw_k
+                draw_k += 1
+                closed = bool(ent.get("closed"))
+                drawing_closed[dk] = closed
+                drawing_filled[dk] = False
+                npts = [to_norm(float(p[0]), float(p[1])) for p in pts]
+                if closed:
+                    npts.append(npts[0])
+                for a, b in zip(npts, npts[1:]):
+                    _emit(a, b, SEG_CURVE, lw_pt, li, dk)
+        elif et == "WALL":
+            polys, _ctr = cad_scene._wall_boundary_polygons(ent)
+            for poly in polys:
+                if len(poly) >= 3:
+                    dk = draw_k
+                    draw_k += 1
+                    drawing_closed[dk] = True
+                    drawing_filled[dk] = True
+                    drawing_fill[dk] = {"fill_rgb": (0.2, 0.2, 0.2), "fill_opacity": 1.0}
+                    npts = [to_norm(x, y) for x, y in poly]
+                    npts.append(npts[0])
+                    for a, b in zip(npts, npts[1:]):
+                        _emit(a, b, 0, lw_pt, li, dk)
+        elif et == "HATCH" and ent.get("solid"):
+            for loop in ent.get("loops") or []:
+                pts = cad_scene._sample_lwpoly_pts(loop, True)
+                if len(pts) >= 3:
+                    dk = draw_k
+                    draw_k += 1
+                    drawing_closed[dk] = True
+                    drawing_filled[dk] = True
+                    drawing_fill[dk] = {"fill_rgb": (0.2, 0.2, 0.2), "fill_opacity": 1.0}
+                    npts = [to_norm(x, y) for x, y in pts]
+                    npts.append(npts[0])
+                    for a, b in zip(npts, npts[1:]):
+                        _emit(a, b, SEG_FILLONLY, 0.0, li, dk)
+        elif et == "INSERT" and depth < 5:
+            blk = blocks.get(str(ent.get("block") or ""))
+            if isinstance(blk, dict):
+                base = blk.get("base") or [0.0, 0.0]
+                ox, oy = float(base[0]), float(base[1])
+                sx, sy = float(ent.get("sx") or 1.0), float(ent.get("sy") or 1.0)
+                rot = math.radians(float(ent.get("rotation") or 0.0))
+                ca, sa = math.cos(rot), math.sin(rot)
+                m_a, m_b = ca * sx, sa * sx
+                m_c, m_d = -sa * sy, ca * sy
+                m_tx = float(ent.get("x") or 0.0) - (m_a * ox + m_c * oy)
+                m_ty = float(ent.get("y") or 0.0) - (m_b * ox + m_d * oy)
+                mat = (m_a, m_b, m_c, m_d, m_tx, m_ty)
+                for ce in blk.get("entities") or []:
+                    _walk(cad_scene._transform_entity(ce, mat), depth=depth + 1, parent_layer=lay_name)
+
+    for ent in scene.get("entities") or []:
+        if isinstance(ent, dict):
+            _walk(ent)
+
+    pv = {
+        "W": W,
+        "H": H,
+        "rotation": 0,
+        "pages": pages,
+        "page": page_no + 1,
+        "segs": segs,
+        "flags": flags,
+        "widths": widths,
+        "lum": luminance,
+        "seg_layers": seg_layers,
+        "seg_drawing": seg_drawing,
+        "drawing_closed": drawing_closed,
+        "drawing_filled": drawing_filled,
+        "drawing_fill": drawing_fill,
+        "layer_names": layer_names,
+        "walked": True,
+        "drawing_layer": [layer_names[seg_layers[i]] if 0 <= seg_layers[i] < len(layer_names) else None for i in range(len(seg_drawing))],
+        "image_frac": 0.0,
+    }
+    pv["_seg_boxes"] = _seg_boxes(pv)
+    if not include_luminance:
+        pv.pop("lum", None)
+    return pv
+
+
 def _page_vectors(source_dir: Path, sheet_key: str, *, include_luminance: bool = False, image_frac: bool = True):
     """ONE full drawing+OCG walk per page, cached — every emitted-quality
     segment (rounded, zero-length dropped, all crops' superset) with flags,
@@ -533,6 +1000,8 @@ def _page_vectors(source_dir: Path, sheet_key: str, *, include_luminance: bool =
     path = source_dir / Path(fname).name
     if not path.exists():
         raise FileNotFoundError(f"source sheet missing: {fname}")
+    if _is_cad_path(path):
+        return _cad_page_vectors(source_dir, sheet_key, include_luminance=include_luminance)
     key = (str(path), page_no, path.stat().st_mtime_ns, pdfdoc.engine_name())
     with _PARSE_LOCKS_GUARD:
         lock = _PARSE_LOCKS.setdefault(key, threading.Lock())
@@ -755,7 +1224,12 @@ def extract_sheet_ink(source_dir: Path, sheet_key: str) -> dict:
     # sheet_words), kept at word grain (a room tag is one word; a schedule row is not). The ink itself is geometry.
     import served_reading
     fname, page_no = _parse_key(sheet_key)
-    words, W, H = served_reading.sheet_words(source_dir / Path(fname).name, page_no)
+    src_path = source_dir / Path(fname).name
+    if _is_cad_path(src_path):
+        scene, _m = _cad_load_scene_and_meta(source_dir, sheet_key)
+        words, _l, _b, W, H = cad_scene_words_and_lines(scene)
+    else:
+        words, W, H = served_reading.sheet_words(src_path, page_no)
     texts: list[dict] = []
     for x0, y0, x1, y1, word, *_ in words:
         if not str(word).strip():
@@ -1059,7 +1533,7 @@ def render_sheet_image(source_dir: Path, sheet_key: str, *, crop=None,
                        px: int = DEFAULT_PX, ann: dict | None = None,
                        grid_ppf: float | None = None) -> tuple[bytes, dict]:
     """(png_bytes, meta) for one source page. Raises FileNotFoundError when the
-    source PDF is missing and IndexError when the page is out of range — the
+    source sheet is missing and IndexError when the page is out of range — the
     endpoint maps both to 404s."""
     fname, page_no = _parse_key(sheet_key)
     path = source_dir / Path(fname).name
@@ -1067,6 +1541,47 @@ def render_sheet_image(source_dir: Path, sheet_key: str, *, crop=None,
         raise FileNotFoundError(f"source sheet missing: {fname}")
     px = max(MIN_PX, min(MAX_PX, int(px or DEFAULT_PX)))
     x0, y0, x1, y1 = _clamp_crop(crop)
+    if _is_cad_path(path):
+        import io
+        from PIL import Image
+        import cad_scene
+
+        scene, manifest = _cad_load_scene_and_meta(source_dir, sheet_key)
+        total = int(manifest.get("pages") or len(manifest.get("sheets") or []))
+        vp = scene.get("viewport") or {}
+        W = max(1.0, float(vp.get("logical_w") or 2400.0) / _CANVAS_PX_PER_PT)
+        H = max(1.0, float(vp.get("logical_h") or 1695.0) / _CANVAS_PX_PER_PT)
+        png_bytes = cad_scene.render_cad_scene_image(
+            scene,
+            width=px,
+            dark=False,
+            crop=(x0, y0, x1, y1),
+            fmt="PNG",
+            overlay_ann=ann,
+            grid_ppf=grid_ppf,
+        )
+        with Image.open(io.BytesIO(png_bytes)) as im:
+            img_w, img_h = im.size
+        clip_w, clip_h = (x1 - x0) * W, (y1 - y0) * H
+        zoom = px / max(clip_w, clip_h, 1.0)
+        meta = {
+            "sheet": sheet_key,
+            "page": page_no + 1,
+            "pages": total,
+            "page_pt": [round(W, 2), round(H, 2)],
+            "rotation": 0,
+            "crop": [x0, y0, x1, y1],
+            "img_px": [int(img_w), int(img_h)],
+            "overlay": ann is not None,
+            "grid_ppf": grid_ppf or 0,
+            "text_legibility": {
+                "reference_font_pt": 8,
+                "reference_text_height_px": round(8 * zoom, 2),
+                "small_text_risk": 8 * zoom < 12,
+                "instruction": "This reference-size estimate does not certify legibility. Prefer native text/cells. For raster dimensions use a tight crop, compare every digit and retain uncertainty if unclear; an overview is not verified dimension evidence.",
+            },
+        }
+        return png_bytes, meta
     if ann is not None or grid_ppf:
         # drawn on: a one-page copy, so the edit rewrites one page, not the whole set
         data, total = _one_page_pdf(path, page_no)

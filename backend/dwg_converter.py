@@ -38,19 +38,27 @@ class DwgConvertStatus(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class DwgConvertResult:
-    """Result of a DWG -> DXF conversion."""
+    """Result of a DWG <-> DXF conversion."""
 
     status: DwgConvertStatus
     dxf_path: str | None = None
     message: str | None = None
+    dwg_path: str | None = None
+    out_path: str | None = None
 
     @property
     def is_ok(self) -> bool:
-        return self.status == DwgConvertStatus.ok and bool(self.dxf_path)
+        return self.status == DwgConvertStatus.ok and bool(self.out_path or self.dxf_path or self.dwg_path)
 
     @classmethod
     def ok(cls, dxf_path: str | Path) -> DwgConvertResult:
-        return cls(status=DwgConvertStatus.ok, dxf_path=str(dxf_path), message=None)
+        p = str(dxf_path)
+        return cls(status=DwgConvertStatus.ok, dxf_path=p, message=None, dwg_path=None, out_path=p)
+
+    @classmethod
+    def ok_dwg(cls, dwg_path: str | Path) -> DwgConvertResult:
+        p = str(dwg_path)
+        return cls(status=DwgConvertStatus.ok, dxf_path=None, message=None, dwg_path=p, out_path=p)
 
     @classmethod
     def not_found(cls, message: str) -> DwgConvertResult:
@@ -77,6 +85,13 @@ def _join_path(a: str, b: str, *, is_windows: bool | None = None) -> str:
 def _dwg_stem(filename: str) -> str:
     base = filename.replace("\\", "/").rsplit("/", 1)[-1]
     if base.lower().endswith(".dwg") and len(base) > 4:
+        return base[:-4]
+    return base
+
+
+def _dxf_stem(filename: str) -> str:
+    base = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    if base.lower().endswith(".dxf") and len(base) > 4:
         return base[:-4]
     return base
 
@@ -213,6 +228,25 @@ class OdaDwgConverter:
             "*.DWG",
         ]
 
+    @classmethod
+    def oda_dxf_to_dwg_args(
+        cls,
+        in_dir: str | Path,
+        out_dir: str | Path,
+        version: str | None = None,
+    ) -> list[str]:
+        """Positional argument list expected by ODA File Converter for DXF -> DWG."""
+        ver = (version or cls.OUTPUT_VERSION).strip() or cls.OUTPUT_VERSION
+        return [
+            str(in_dir),
+            str(out_dir),
+            ver,
+            "DWG",
+            "0",  # recurse off
+            "1",  # audit on
+            "*.DXF",
+        ]
+
     def to_dxf(self, dwg_path: str | Path, out_dir: str | Path) -> DwgConvertResult:
         """Convert ``dwg_path`` into a DXF written under ``out_dir``."""
         src = Path(dwg_path)
@@ -257,6 +291,11 @@ class OdaDwgConverter:
                 )
 
             produced = real_out / f"{stem}.dxf"
+            if not produced.is_file() and real_out.is_dir():
+                produced = next(
+                    (p for p in real_out.iterdir() if p.is_file() and p.suffix.lower() == ".dxf"),
+                    produced,
+                )
             if proc.returncode == 0 and produced.is_file():
                 raw = produced.read_bytes()
                 digest = hashlib.sha256(raw).hexdigest()
@@ -275,6 +314,80 @@ class OdaDwgConverter:
             )
         except Exception as exc:  # noqa: BLE001
             return DwgConvertResult.failed(f"DWG conversion failed: {exc}")
+
+    def to_dwg(
+        self,
+        dxf_path: str | Path,
+        out_dir: str | Path,
+        *,
+        version: str = "ACAD2018",
+    ) -> DwgConvertResult:
+        """Convert ``dxf_path`` into a DWG written under ``out_dir``."""
+        src = Path(dxf_path)
+        if not src.is_file():
+            return DwgConvertResult.failed(f"DXF file not found: {src}")
+
+        app_dir = os.environ.get("OTP_APP_DIR") or str(Path(__file__).resolve().parent.parent)
+        binary = self.binary_override or self.resolve_binary(app_dir=app_dir)
+        if not binary:
+            return DwgConvertResult.not_found(
+                f"DWG converter not found ({self.exe_name()}). Install the ODA File Converter, "
+                "set ODA_CONVERTER, or export your drawing as DXF."
+            )
+
+        out_root = Path(out_dir)
+        out_root.mkdir(parents=True, exist_ok=True)
+        stamp = hashlib.sha256(str(src).encode("utf-8")).hexdigest()[:8]
+        in_dir = out_root / f"in_dxf_{stamp}"
+        real_out = out_root / f"out_dwg_{stamp}"
+
+        try:
+            for d in (in_dir, real_out):
+                if d.exists():
+                    shutil.rmtree(d)
+                d.mkdir(parents=True, exist_ok=True)
+
+            stem = _dxf_stem(src.name)
+            shutil.copy2(src, in_dir / f"{stem}.dxf")
+
+            cmd = [binary, *self.oda_dxf_to_dwg_args(in_dir, real_out, version=version)]
+            runner = self._runner or subprocess.run
+            try:
+                proc = runner(cmd, capture_output=True, text=True, timeout=self.timeout_s)
+            except FileNotFoundError as exc:
+                return DwgConvertResult.not_found(
+                    f"DWG converter not found ({binary}). Install the ODA File Converter "
+                    f"or export your drawing as DXF. ({exc})"
+                )
+            except subprocess.TimeoutExpired:
+                return DwgConvertResult.failed(
+                    f"DXF to DWG conversion timed out after {self.timeout_s:.0f}s."
+                )
+
+            produced = real_out / f"{stem}.dwg"
+            if not produced.is_file() and real_out.is_dir():
+                produced = next(
+                    (p for p in real_out.iterdir() if p.is_file() and p.suffix.lower() == ".dwg"),
+                    produced,
+                )
+            if proc.returncode == 0 and produced.is_file():
+                raw = produced.read_bytes()
+                digest = hashlib.sha256(raw).hexdigest()
+                keep_dir = out_root / f"dwg_{digest}_{len(raw)}"
+                keep_dir.mkdir(parents=True, exist_ok=True)
+                kept = keep_dir / f"{stem}.dwg"
+                if not kept.is_file() or kept.stat().st_size != len(raw):
+                    tmp = kept.with_name(f"{kept.name}.tmp")
+                    tmp.write_bytes(raw)
+                    tmp.replace(kept)
+                return DwgConvertResult.ok_dwg(kept)
+
+            stderr_txt = (getattr(proc, "stderr", None) or "").strip()
+            return DwgConvertResult.failed(
+                f"DXF to DWG conversion produced no DWG (exit {proc.returncode}). {stderr_txt}".strip()
+            )
+        except Exception as exc:  # noqa: BLE001
+            return DwgConvertResult.failed(f"DXF to DWG conversion failed: {exc}")
 
 
 def convert_dwg_to_dxf(
@@ -318,4 +431,46 @@ def convert_dwg_bytes(
             "engine": "oda-file-converter",
             "output_version": conv.OUTPUT_VERSION,
             "dxf_bytes": len(dxf_bytes),
+        }
+
+
+def convert_dxf_to_dwg(
+    dxf_path: str | Path,
+    out_dir: str | Path | None = None,
+    *,
+    version: str = "ACAD2018",
+    converter: OdaDwgConverter | None = None,
+) -> DwgConvertResult:
+    """Convert a ``.dxf`` file on disk to a ``.dwg`` file using ``OdaDwgConverter``."""
+    conv = converter or OdaDwgConverter()
+    if out_dir is None:
+        with tempfile.TemporaryDirectory(prefix="otp-oda-dwg-") as td:
+            return conv.to_dwg(dxf_path, td, version=version)
+    return conv.to_dwg(dxf_path, out_dir, version=version)
+
+
+def convert_dxf_to_dwg_bytes(
+    data: bytes,
+    *,
+    filename: str = "drawing.dxf",
+    version: str = "ACAD2018",
+    converter: OdaDwgConverter | None = None,
+) -> tuple[bytes, dict]:
+    """Convert raw ``.dxf`` bytes -> ``(dwg_bytes, report)``, raising ``ValueError`` on failure."""
+    conv = converter or OdaDwgConverter()
+    stem = _dxf_stem(filename or "drawing.dxf")
+    with tempfile.TemporaryDirectory(prefix="otp-oda-dwg-bytes-") as td:
+        td_path = Path(td)
+        src = td_path / f"{stem}.dxf"
+        src.write_bytes(data)
+        res = conv.to_dwg(src, td_path / "work", version=version)
+        out_p = res.out_path or res.dwg_path
+        if not res.is_ok or not out_p:
+            raise ValueError(res.message or "DXF to DWG conversion failed")
+        dwg_bytes = Path(out_p).read_bytes()
+        return dwg_bytes, {
+            "ok": True,
+            "engine": "oda-file-converter",
+            "output_version": version,
+            "dwg_bytes": len(dwg_bytes),
         }

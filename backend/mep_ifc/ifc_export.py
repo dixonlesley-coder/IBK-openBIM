@@ -233,6 +233,23 @@ def _add_pset(ifc: ifcopenshell.file, product: Any, name: str, props: Mapping[st
     ifcopenshell.api.run("pset.edit_pset", ifc, pset=pset, properties=clean)
 
 
+def _add_qto(ifc: ifcopenshell.file, product: Any, name: str, props: Mapping[str, Any]) -> None:
+    clean: dict[str, float] = {}
+    for k, v in props.items():
+        if v is None or isinstance(v, bool):
+            continue
+        try:
+            fv = float(v)
+            if math.isfinite(fv):
+                clean[str(k)] = fv
+        except (TypeError, ValueError):
+            continue
+    if not clean:
+        return
+    qto = ifcopenshell.api.run("pset.add_qto", ifc, product=product, name=name)
+    ifcopenshell.api.run("pset.edit_qto", ifc, qto=qto, properties=clean)
+
+
 def _assign_extruded_cylinder(
     ifc: ifcopenshell.file,
     body_ctx: Any,
@@ -328,6 +345,17 @@ def _ifc_class_for_component(comp: NodeComponent | None, service_hint: ServiceTy
     return "IfcPipeFitting", (0.12, 0.12, 0.12)
 
 
+def _close_ring_2d(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    ring: list[tuple[float, float]] = []
+    for x, y in pts:
+        fx, fy = float(x), float(y)
+        if not ring or math.hypot(fx - ring[-1][0], fy - ring[-1][1]) > 1e-6:
+            ring.append((fx, fy))
+    if len(ring) >= 3 and math.hypot(ring[0][0] - ring[-1][0], ring[0][1] - ring[-1][1]) > 1e-6:
+        ring.append(ring[0])
+    return ring
+
+
 def _assign_extruded_polygon(
     ifc: ifcopenshell.file,
     body_ctx: Any,
@@ -335,16 +363,29 @@ def _assign_extruded_polygon(
     points_2d: list[tuple[float, float]],
     depth_m: float,
     matrix_4x4: np.ndarray,
+    *,
+    holes_2d: list[list[tuple[float, float]]] | None = None,
+    min_depth: float = 0.01,
 ) -> None:
     if len(points_2d) < 3:
         return
-    d = max(0.01, float(depth_m))
-    ring = list(points_2d)
-    if math.hypot(ring[0][0] - ring[-1][0], ring[0][1] - ring[-1][1]) > 1e-6:
-        ring.append(ring[0])
-    cpts = [ifc.createIfcCartesianPoint((float(x), float(y))) for x, y in ring]
+    d = max(float(min_depth), float(depth_m))
+    ring = _close_ring_2d(points_2d)
+    if len(ring) < 4:
+        return
+    cpts = [ifc.createIfcCartesianPoint(pt) for pt in ring]
     poly = ifc.createIfcPolyline(cpts)
-    prof = ifc.createIfcArbitraryClosedProfileDef("AREA", None, poly)
+    void_pls = []
+    for hole in holes_2d or []:
+        if len(hole) < 3:
+            continue
+        hring = _close_ring_2d(hole)
+        if len(hring) >= 4:
+            void_pls.append(ifc.createIfcPolyline([ifc.createIfcCartesianPoint(pt) for pt in hring]))
+    if void_pls:
+        prof = ifc.createIfcArbitraryProfileDefWithVoids("AREA", None, poly, void_pls)
+    else:
+        prof = ifc.createIfcArbitraryClosedProfileDef("AREA", None, poly)
     pos3d = ifc.createIfcAxis2Placement3D(ifc.createIfcCartesianPoint((0.0, 0.0, 0.0)))
     solid = ifc.createIfcExtrudedAreaSolid(
         prof, pos3d, ifc.createIfcDirection((0.0, 0.0, 1.0)), d
@@ -942,6 +983,292 @@ def export_mep_ifc(
     return ifc_bytes
 
 
+def _covering_predefined_type(category: str, subtype: str, surface: str) -> str:
+    cat = str(category or "").strip().lower()
+    sub = str(subtype or "").strip().lower()
+    surf = str(surface or "").strip().lower()
+    if cat.startswith("floor") or sub == "floor":
+        return "FLOORING"
+    if cat == "ceiling" or sub == "ceiling" or surf == "ceiling":
+        return "CEILING"
+    if cat == "skirting" or sub == "skirting":
+        return "SKIRTINGBOARD"
+    if cat == "waterproofing" or sub == "waterproofing":
+        return "MEMBRANE"
+    if cat.startswith("wall") or sub in ("wall_band", "wall", "wall_panel", "wall_paint", "wall_ceramic") or surf == "wall":
+        return "CLADDING"
+    if surf == "floor":
+        return "FLOORING"
+    return "NOTDEFINED"
+
+
+def _xy_from_pt(pt: Any) -> tuple[float, float] | None:
+    if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+        return float(pt[0]), float(pt[1])
+    if isinstance(pt, Mapping) and ("x" in pt or "x_m" in pt) and ("y" in pt or "y_m" in pt):
+        return float(pt.get("x_m", pt.get("x")) or 0.0), float(pt.get("y_m", pt.get("y")) or 0.0)
+    return None
+
+
+def _shoelace_area_2d(pts: list[tuple[float, float]]) -> float:
+    if len(pts) < 3:
+        return 0.0
+    s = 0.0
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        s += x1 * y2 - x2 * y1
+    return abs(s) * 0.5
+
+
+def _emit_covering_element(
+    ifc: ifcopenshell.file,
+    body_ctx: Any,
+    st_ent: Any,
+    el: Mapping[str, Any],
+    origin: IfcOriginTransform,
+    elev_m: float,
+) -> Any | None:
+    category = str(el.get("category") or "").strip().lower()
+    subtype = str(el.get("subtype") or "").strip().lower()
+    surface = str(el.get("surface") or "").strip().lower()
+    mat_code = str(el.get("material_code") or el.get("code") or "").strip()
+    mat_name = str(el.get("material_name") or el.get("name") or mat_code or "Finish Covering").strip()
+    room = str(el.get("room") or "").strip()
+    source_sheet = str(el.get("source_sheet") or "").strip()
+    face = str(el.get("face") or "").strip()
+    color_hex = str(el.get("color_hex") or "").strip()
+    ename = str(el.get("name") or (f"{mat_code} - {room}".strip(" -") if mat_code else mat_name) or el.get("id") or "Covering").strip()
+
+    z_from = float(el.get("z_from_m") if el.get("z_from_m") is not None else (el.get("z_offset_m") or 0.0))
+    z_bot = elev_m + z_from
+    z_to = float(el.get("z_to_m") if el.get("z_to_m") is not None else z_from)
+    thick_mm = float(el.get("thickness_mm") or 0.0)
+    thick_m = float(el.get("thickness_m") or (thick_mm / 1000.0 if thick_mm > 0 else 0.0))
+    if thick_m <= 0.0:
+        thick_m = 0.01
+    if thick_mm <= 0.0:
+        thick_mm = round(thick_m * 1000.0, 4)
+    geom_thick_m = max(0.004, thick_m)
+
+    area_m2 = float(el.get("area_m2") or 0.0)
+    gross_area_m2 = float(el.get("gross_area_m2") or area_m2)
+    length_m_prop = float(el.get("length_m") or 0.0)
+    volume_m3 = float(el.get("volume_m3") or 0.0)
+    raw_waste = el.get("waste_pct") if el.get("waste_pct") is not None else el.get("material_waste_pct")
+    waste_pct = max(0.0, float(raw_waste or 0.0))
+
+    poly_raw = el.get("polygon_m")
+    start_raw = el.get("start_m")
+    end_raw = el.get("end_m")
+    if start_raw is None and el.get("x1_m") is not None and el.get("y1_m") is not None:
+        start_raw = [el.get("x1_m"), el.get("y1_m")]
+    if end_raw is None and el.get("x2_m") is not None and el.get("y2_m") is not None:
+        end_raw = [el.get("x2_m"), el.get("y2_m")]
+
+    cov_ent = None
+    has_geom = False
+
+    # Case 1: Horizontal polygon covering (floor / ceiling / waterproofing)
+    if isinstance(poly_raw, list) and len(poly_raw) >= 3:
+        pts_world = []
+        for raw_pt in poly_raw:
+            xy = _xy_from_pt(raw_pt)
+            if xy is not None:
+                pts_world.append(origin.sheet_m_to_ifc_world((xy[0], xy[1], z_bot)))
+        if len(pts_world) >= 3:
+            pts_2d = [(float(p[0]), float(p[1])) for p in pts_world]
+            holes_2d: list[list[tuple[float, float]]] = []
+            for raw_h in el.get("holes_m") or []:
+                if not isinstance(raw_h, list) or len(raw_h) < 3:
+                    continue
+                h_pts = []
+                for hp in raw_h:
+                    hxy = _xy_from_pt(hp)
+                    if hxy is not None:
+                        hw = origin.sheet_m_to_ifc_world((hxy[0], hxy[1], z_bot))
+                        h_pts.append((float(hw[0]), float(hw[1])))
+                if len(h_pts) >= 3:
+                    holes_2d.append(h_pts)
+
+            if area_m2 <= 0.0:
+                hole_area = sum(_shoelace_area_2d(h) for h in holes_2d)
+                area_m2 = max(0.0, _shoelace_area_2d(pts_2d) - hole_area)
+                if gross_area_m2 <= 0.0:
+                    gross_area_m2 = area_m2
+
+            mat = np.eye(4, dtype=float)
+            mat[2, 3] = float(pts_world[0][2])
+            cov_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcCovering", name=ename)
+            _assign_extruded_polygon(
+                ifc,
+                body_ctx,
+                cov_ent,
+                pts_2d,
+                geom_thick_m,
+                mat,
+                holes_2d=holes_2d or None,
+                min_depth=0.004,
+            )
+            has_geom = True
+
+    # Case 2: Vertical wall-band / skirting linear covering
+    if not has_geom and start_raw is not None and end_raw is not None:
+        sxy = _xy_from_pt(start_raw)
+        exy = _xy_from_pt(end_raw)
+        if sxy is not None and exy is not None:
+            wa = np.asarray(origin.sheet_m_to_ifc_world((sxy[0], sxy[1], z_bot)), dtype=float)
+            wb = np.asarray(origin.sheet_m_to_ifc_world((exy[0], exy[1], z_bot)), dtype=float)
+            mat, seg_len = _wall_or_beam_basis(wa, wb)
+            if seg_len >= 1e-3:
+                if length_m_prop <= 0.0:
+                    length_m_prop = seg_len
+                if z_to <= z_from:
+                    z_to = z_from + max(0.05, float(el.get("height_m") or el.get("skirting_height_m") or 0.10))
+                band_h = max(0.02, z_to - z_from)
+
+                extrude_pos = True
+                n_raw = el.get("normal_m")
+                nxy = _xy_from_pt(n_raw) if n_raw is not None else None
+                if nxy is not None and math.hypot(nxy[0], nxy[1]) > 1e-6:
+                    o0 = origin.sheet_m_to_ifc_world((0.0, 0.0, 0.0))
+                    on = origin.sheet_m_to_ifc_world((nxy[0], nxy[1], 0.0))
+                    nv = np.array([float(on[0] - o0[0]), float(on[1] - o0[1])], dtype=float)
+                    extrude_pos = float(np.dot(nv, mat[:2, 1])) >= 0.0
+
+                from shapely.geometry import box as shapely_box
+                from shapely.ops import unary_union
+
+                wall_rect = shapely_box(0.0, 0.0, seg_len, band_h)
+                cuts = []
+                for op in el.get("openings") or []:
+                    if not isinstance(op, Mapping):
+                        continue
+                    u0 = max(0.0, float(op.get("offset_m") or 0.0))
+                    u1 = min(seg_len, u0 + max(0.0, float(op.get("width_m") or 0.0)))
+                    sill_m = float(op.get("sill_m") or 0.0)
+                    op_h = float(op.get("height_m") or 0.0)
+                    v0 = max(0.0, sill_m - z_from)
+                    v1 = min(band_h, (sill_m + op_h) - z_from)
+                    if u1 - u0 > 0.01 and v1 - v0 > 0.01:
+                        cuts.append(shapely_box(u0, v0, u1, v1))
+                rem = wall_rect.difference(unary_union(cuts)) if cuts else wall_rect
+                if rem.is_empty or rem.area < 1e-4:
+                    return None
+                if gross_area_m2 <= 0.0:
+                    gross_area_m2 = seg_len * band_h
+                if area_m2 <= 0.0:
+                    area_m2 = float(rem.area)
+
+                if rem.geom_type == "Polygon":
+                    polys = [rem]
+                elif hasattr(rem, "geoms"):
+                    polys = [g for g in rem.geoms if g.geom_type == "Polygon" and g.area >= 1e-4]
+                else:
+                    polys = [wall_rect]
+
+                pos_y = geom_thick_m if extrude_pos else 0.0
+                pos3d = ifc.createIfcAxis2Placement3D(
+                    ifc.createIfcCartesianPoint((0.0, float(pos_y), 0.0)),
+                    ifc.createIfcDirection((0.0, -1.0, 0.0)),
+                    ifc.createIfcDirection((1.0, 0.0, 0.0)),
+                )
+                solids = []
+                for poly in polys:
+                    ext_ring = _close_ring_2d([(float(x), float(y)) for x, y in poly.exterior.coords])
+                    if len(ext_ring) < 4:
+                        continue
+                    ext_pl = ifc.createIfcPolyline([ifc.createIfcCartesianPoint(pt) for pt in ext_ring])
+                    voids = []
+                    for interior in poly.interiors:
+                        in_ring = _close_ring_2d([(float(x), float(y)) for x, y in interior.coords])
+                        if len(in_ring) >= 4:
+                            voids.append(ifc.createIfcPolyline([ifc.createIfcCartesianPoint(pt) for pt in in_ring]))
+                    if voids:
+                        prof = ifc.createIfcArbitraryProfileDefWithVoids("AREA", None, ext_pl, voids)
+                    else:
+                        prof = ifc.createIfcArbitraryClosedProfileDef("AREA", None, ext_pl)
+                    solids.append(
+                        ifc.createIfcExtrudedAreaSolid(
+                            prof, pos3d, ifc.createIfcDirection((0.0, 0.0, 1.0)), geom_thick_m
+                        )
+                    )
+                if solids:
+                    cov_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcCovering", name=ename)
+                    rep = ifc.createIfcShapeRepresentation(body_ctx, "Body", "SweptSolid", solids)
+                    ifcopenshell.api.run("geometry.assign_representation", ifc, product=cov_ent, representation=rep)
+                    ifcopenshell.api.run("geometry.edit_object_placement", ifc, product=cov_ent, matrix=mat)
+                    has_geom = True
+
+    if not has_geom or cov_ent is None:
+        return None
+
+    predef = _covering_predefined_type(category, subtype, surface)
+    try:
+        cov_ent.PredefinedType = predef
+    except Exception:
+        pass
+    if mat_code:
+        try:
+            cov_ent.Tag = mat_code
+        except Exception:
+            pass
+    if category or subtype:
+        try:
+            cov_ent.ObjectType = category or subtype
+        except Exception:
+            pass
+
+    ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[cov_ent])
+
+    if volume_m3 <= 0.0 and area_m2 > 0.0:
+        volume_m3 = area_m2 * thick_m
+    if gross_area_m2 < area_m2:
+        gross_area_m2 = area_m2
+
+    _add_pset(
+        ifc,
+        cov_ent,
+        "Pset_CoveringCommon",
+        {
+            "Reference": mat_code or ename,
+            "Finish": mat_name,
+            "IsExternal": "exterior" in f"{room} {mat_name}".lower(),
+        },
+    )
+    _add_pset(
+        ifc,
+        cov_ent,
+        "IBK_FinishSpec",
+        {
+            "MaterialCode": mat_code,
+            "MaterialName": mat_name,
+            "Category": category or subtype,
+            "Subtype": subtype,
+            "Room": room,
+            "SourceSheet": source_sheet,
+            "Face": face,
+            "ColorHex": color_hex,
+            "ZFromM": round(z_from, 4),
+            "ZToM": round(z_to, 4),
+            "ThicknessMm": round(thick_mm, 4),
+            "WastePct": round(waste_pct, 4),
+        },
+    )
+    qto_props: dict[str, float] = {
+        "NetArea": round(area_m2, 4),
+        "GrossArea": round(gross_area_m2, 4),
+        "Width": round(thick_m, 6),
+        "Thickness": round(thick_m, 6),
+        "NetVolume": round(volume_m3, 6),
+    }
+    if length_m_prop > 0.0:
+        qto_props["Length"] = round(length_m_prop, 4)
+    _add_qto(ifc, cov_ent, "Qto_CoveringBaseQuantities", qto_props)
+    return cov_ent
+
+
 def export_unified_ifc(
     doc_or_mechx: ProjectDocument | Mapping[str, Any] | None = None,
     solve_result: Any | None = None,
@@ -1128,15 +1455,22 @@ def export_unified_ifc(
     for el in bim_elements:
         if not isinstance(el, Mapping):
             continue
-        kind = str(el.get("kind") or "").lower()
-        disc = str(el.get("discipline") or ("architectural" if kind == "wall" else "structural")).lower()
+        el_type = str(el.get("type") or "").lower()
+        kind = str(el.get("kind") or ("covering" if el_type == "covering" else "")).lower()
+        is_covering = (el_type == "covering") or (kind == "covering")
+        disc = str(el.get("discipline") or ("architectural" if (kind == "wall" or is_covering) else "structural")).lower()
         if disc not in disc_set:
             continue
 
         fl_idx = int(el.get("floor_index") or 0)
         st_ent = storey_for(fl_idx)
-        z_bot = elev_for(fl_idx) + float(el.get("z_offset_m") or 0.0)
+        elev_m = elev_for(fl_idx)
+        z_bot = elev_m + float(el.get("z_offset_m") or 0.0)
         ename = str(el.get("name") or el.get("code") or el.get("tag") or el.get("id") or kind)
+
+        if is_covering:
+            _emit_covering_element(ifc, body_ctx, st_ent, el, origin, elev_m)
+            continue
 
         if kind == "wall":
             wa = np.asarray(origin.sheet_m_to_ifc_world((float(el.get("x1_m") or 0.0), float(el.get("y1_m") or 0.0), z_bot)), dtype=float)
@@ -1164,7 +1498,8 @@ def export_unified_ifc(
                 op_kind = str(op.get("kind") or "door").lower()
                 op_off = max(0.0, float(op.get("offset_m") or 0.0))
                 op_w = max(0.15, min(float(op.get("width_m") or (0.9 if op_kind == "door" else 1.2)), length_m - 0.02))
-                op_sill = max(0.0, float(op.get("sill_m") or (0.0 if op_kind == "door" else 0.9)))
+                raw_sill = op.get("sill_m")
+                op_sill = max(0.0, float(raw_sill if raw_sill is not None else (0.0 if op_kind == "door" else 0.9)))
                 op_h = max(0.2, min(float(op.get("height_m") or (2.1 if op_kind == "door" else 1.2)), height_m - op_sill))
                 cx_along = min(length_m - op_w * 0.5, op_off + op_w * 0.5)
 

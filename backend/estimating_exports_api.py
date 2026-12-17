@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 
 import app_events
 import store
@@ -101,7 +101,12 @@ def export_rooms(project_id: str, format: Literal["csv", "xlsx"], include: Liter
 
 @router.get("/api/projects/{project_id}/exports/boq.xlsx")
 @app_events.counts_as("estimate_exported")
-def export_boq(project_id: str, audit: bool = False, _: None = Depends(require_auth)):
+def export_boq(
+    project_id: str,
+    audit: bool = False,
+    units: str | None = Query(None),
+    _: None = Depends(require_auth),
+):
     """Standardized Contractor BOQ (.xlsx): SUMMARY cover + per-discipline tabs sectioned by Area,
     with Material/Install split, editable Margin inputs ($C$8/$C$9), collapsed Base Cost columns (K:L),
     and optional Measurement_Audit traceability sheet."""
@@ -112,7 +117,10 @@ def export_boq(project_id: str, audit: bool = False, _: None = Depends(require_a
     record = store.get_project(project_id)
     if record is None:
         raise HTTPException(404, "project not found")
-    data = boq_export.build(project_id, include_audit=audit)
+    norm_units = str(units or "").strip().lower() or None
+    if norm_units is not None and norm_units not in ("metric", "imperial"):
+        raise HTTPException(422, "units must be 'metric' or 'imperial'")
+    data = boq_export.build(project_id, units=norm_units, include_audit=audit)
     content = boq_export.xlsx(data, include_audit=audit)
     name = _filename(record, "BOQ (with Audit)" if audit else "BOQ", "xlsx")
     empty = boq_export.empty_reason(data)

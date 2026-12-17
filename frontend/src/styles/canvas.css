@@ -267,7 +267,8 @@ body:has(.cv-launcher-dock) #otp-right-rail > :is(.ps-launcher, .as-launcher) { 
 /* docked bottom-right (the sheet's title-block corner), not top-centre where the dimension strings are: the "Check a
    dimension" card sat on the very string being clicked (drywall trade check 2026-11-21) */
 .cv-float-zone { position: absolute; bottom: 76px; right: 16px; align-items: flex-end; z-index: 44; display: flex; flex-direction: column; gap: var(--sp-2); pointer-events: none; }
-.cv-float-card { pointer-events: auto; width: min(420px, calc(100vw - 48px)); padding: var(--sp-3); background: var(--paper-bright); color: var(--ink);
+.cv-root:has(.cv-dock) .cv-float-zone { right: calc(92px + var(--cv-ref-right, 0px)); max-width: calc(100% - 108px); }
+.cv-float-card { pointer-events: auto; width: min(420px, calc(100vw - 48px)); max-width: 100%; padding: var(--sp-3); background: var(--paper-bright); color: var(--ink);
   border: 1px solid var(--ink-faint); border-radius: var(--cv-r-lg, 0); box-shadow: var(--shadow-pop); font: 400 var(--fs-s)/1.45 var(--f-body); }
 .cv-float-card p { margin: var(--sp-1) 0 var(--sp-2); color: var(--ink-soft); }
 .cv-float-head { display: flex; align-items: center; gap: var(--sp-2); }
@@ -795,8 +796,10 @@ body:has(.cv-dock) .ot-toast { border-left: 0 !important; box-shadow: inset 3px 
    dock, and above the card while one is open — nothing floats over anything else */
 .cv-root .rv-card { bottom: 72px !important; }
 body:has(.cv-dock) .ot-toaster { bottom: var(--cv-toast-bottom, calc(var(--status-h) + 76px)); }
+body[data-cad-dock="1"]:has(.cv-dock) .ot-toaster { bottom: var(--cv-toast-bottom, 152px); }
 /* the next-step card sits on the same line: a toast rises above it instead of covering it */
 body:has(.cv-dock):has([data-next-step]) .ot-toaster { bottom: calc(var(--cv-toast-bottom, calc(var(--status-h) + 76px)) + 84px); }
+body[data-cad-dock="1"]:has(.cv-dock):has([data-next-step]) .ot-toaster { bottom: calc(var(--cv-toast-bottom, 152px) + 84px); }
 /* the suggestion card never runs under the rail or past the review panel */
 .cv-root .rv-card { max-width: calc(100% - 28px); }
 /* the top bar's save status: its action is the ordinary teal one, its "waiting on you" said by a flag in the bar's ink */

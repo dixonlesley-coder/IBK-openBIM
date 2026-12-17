@@ -106,7 +106,38 @@ import { reconcileTransitions, linkedTransitionIds } from "../lib/derivedTransit
 import { mintTwin, variantTag, localCount, familyView,
   propagateRowPatch, propagateRowAdd, propagateRowRemove, rebaseChildren,
   markRowLocal, dropRowLocal, followFamily, splitFromFamily, promoteOnDelete } from "../lib/variants.js";
-import { RENDER_SCALE, MAX_GROUP, STANDARD_SCALES, parseSheetKey, scaleFromLabel } from "../lib/sheets.js";
+import { RENDER_SCALE, MAX_GROUP, STANDARD_SCALES, parseSheetKey, scaleFromLabel, isCadSheet, stripSheetExtension } from "../lib/sheets.js";
+import {
+  CadCommandEngine,
+  CadHistory,
+  CadSpatialIndex,
+  DEFAULT_OSNAP_MODES,
+  UNIT_METERS,
+  applyCadPatch,
+  buildLayerMap,
+  buildTakeoffShapeFromCadEntities,
+  compactCadPatch,
+  computeUnitsPerPx,
+  findEnclosedRoom,
+  formatCadArea,
+  formatCadLength,
+  makeCadId,
+  mergeCadPatches,
+  metersPerUnit,
+  normToWorld,
+  scaleEntity,
+  syncTakeoffShapeWithCadEntity,
+  worldToNorm,
+} from "../lib/cad/index.js";
+import CadViewport from "../components/cad/CadViewport.jsx";
+import CadRibbon from "../components/cad/CadRibbon.jsx";
+import CadCommandBar from "../components/cad/CadCommandBar.jsx";
+import CadLayerManager from "../components/cad/CadLayerManager.jsx";
+import CadPropertiesPanel from "../components/cad/CadPropertiesPanel.jsx";
+import CadFinishesPanel from "../components/cad/CadFinishesPanel.jsx";
+import CadExportDialog from "../components/cad/CadExportDialog.jsx";
+import NewCadSheetDialog from "../components/cad/NewCadSheetDialog.jsx";
+import "../components/cad/cad.css";
 import { reviewSubset, subsetBounds, subsetFrame as subsetFrame_ } from "../lib/reviewSubset.js";
 import { wordsToMarks, wordsToItems, wordsInRect, IMAGE_PX_TRANSFORM, scaleFromSuggestion, scaleFromIndexRow, indexedLabelsOf, scheduleTablesFromReply, planFromReconcileReply, mergePlans, wordsToTextRuns } from "../lib/servedPlanText.js";
 // NET ENGINE (OpenTakeoff #330/#334 port): One-Click on a vector sheet reads
@@ -284,7 +315,7 @@ import { recordForeign, stampEntry, teammateChanges, withoutShapes, skippedMessa
 import CanvasQualityLayer from "../components/CanvasQualityLayer.jsx";   // double-count guard + QA review (quantity QA)
 import { diffAnnotations, applyCanvasOps, sameCanvasValue } from "../lib/canvasOps.js";
 import { useAuth } from "../auth.jsx";
-import { createSaveGate } from "../lib/autosaveGate.js";
+import { createSaveGate, contentSig } from "../lib/autosaveGate.js";
 import { carryDerived } from "../lib/derivedSave.js";
 import { stampPayloadEpoch, payloadIsStale } from "../lib/payloadEpoch.js";
 import { READ_ONLY_HINT, READ_ONLY_SHAPE_COMMANDS, lockPanelHandlers, toolAllowedFor } from "../lib/readOnlySeat.js";
@@ -752,23 +783,52 @@ export default function TakeoffCanvas() {
   const [selCtx, setSelCtx] = useState(null);   // {left, top} of the selection's right-click menu
   // Toasts on the canvas sit above whatever occupies the bottom of the drawing under them — the dock, the suggestion
   // card, the Schedules drawer, a floating Assistant — so a notification never lands on a panel (owner, 2026-10-30).
+  const placeToastRef = useRef(null);
   useEffect(() => {
     const root = document.documentElement;
+    let raf = 0;
     const place = () => {
-      const w = window.innerWidth, h = window.innerHeight, band = [w / 2 - 290, w / 2 + 290];
+      const w = window.innerWidth, h = window.innerHeight;
+      const draw = document.querySelector("[data-draw-area]")?.getBoundingClientRect();
+      const center = draw && draw.width > 120 ? (draw.left + draw.right) / 2 : w / 2;
+      const maxW = draw && draw.width > 120 ? Math.max(260, Math.min(540, Math.round(draw.width - 32))) : Math.min(560, w - 32);
+      const band = [center - maxW / 2 - 8, center + maxW / 2 + 8];
       let top = h;
-      for (const el of document.querySelectorAll(".cv-float-tools .annotation-tool-row, .rv-card, .ps-panel.ps-floating, .as-panel.as-floating, .qq-chips, [data-bottom-bar]")) {
+      for (const el of document.querySelectorAll(".cv-float-tools .annotation-tool-row, .cv-float-tools .cv-pal-pop, .rv-card, .ps-panel.ps-floating, .as-panel.as-floating, .qq-chips, .qq-panel, .cad-command-dock, .cad-popover, .cad-cmd-suggest, [data-bottom-bar]")) {
         const r = el.getBoundingClientRect();
-        if (!r.width || r.bottom < h * 0.4 || r.right < band[0] || r.left > band[1]) continue;
+        if (!r.width || !r.height || r.bottom < h * 0.4) continue;
+        const isCadChrome = el.classList.contains("cad-command-dock") || el.classList.contains("cad-popover") || el.classList.contains("cad-cmd-suggest");
+        if (!isCadChrome && (r.right < band[0] || r.left > band[1])) continue;
         top = Math.min(top, r.top);
       }
-      const v = `${Math.max(40, Math.round(h - top + 10))}px`;
-      if (root.style.getPropertyValue("--cv-toast-bottom") !== v) root.style.setProperty("--cv-toast-bottom", v);
+      const vBottom = `${Math.min(Math.max(40, h - 140), Math.max(40, Math.round(h - top + 10)))}px`;
+      const vLeft = `${Math.round(center)}px`;
+      const vMaxW = `${maxW}px`;
+      if (root.style.getPropertyValue("--cv-toast-bottom") !== vBottom) root.style.setProperty("--cv-toast-bottom", vBottom);
+      if (root.style.getPropertyValue("--cv-toast-left") !== vLeft) root.style.setProperty("--cv-toast-left", vLeft);
+      if (root.style.getPropertyValue("--cv-toast-max-w") !== vMaxW) root.style.setProperty("--cv-toast-max-w", vMaxW);
+    };
+    placeToastRef.current = place;
+    const schedulePlace = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; place(); });
     };
     place();
-    const t = setInterval(place, 500);
-    window.addEventListener("resize", place);
-    return () => { clearInterval(t); window.removeEventListener("resize", place); root.style.removeProperty("--cv-toast-bottom"); };
+    const t = setInterval(place, 400);
+    const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(schedulePlace) : null;
+    const cvRoot = document.querySelector(".cv-root");
+    if (mo && cvRoot) mo.observe(cvRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class", "data-wide"] });
+    window.addEventListener("resize", schedulePlace);
+    return () => {
+      placeToastRef.current = null;
+      clearInterval(t);
+      if (raf) cancelAnimationFrame(raf);
+      mo?.disconnect();
+      window.removeEventListener("resize", schedulePlace);
+      root.style.removeProperty("--cv-toast-bottom");
+      root.style.removeProperty("--cv-toast-left");
+      root.style.removeProperty("--cv-toast-max-w");
+    };
   }, []);
   // Clicking the drawing hands the keyboard back to it: a text field elsewhere (the floating assistant's composer, a
   // search box) would otherwise keep focus and swallow Backspace / Escape meant for the shape being drawn.
@@ -1206,6 +1266,64 @@ export default function TakeoffCanvas() {
   // the drawn boundary of the in-progress trace: straight where it was clicked
   // straight, a true circular arc through every bow point (identity when none)
   const drawnPoly = () => (curveIdx.length ? flattenArcRing(poly, curveIdx, false) : poly);
+  // ── Native CAD Workspace State & Refs ──────────────────────────────────────
+  const [cadScenes, setCadScenes] = useState({});
+  const cadScenesRef = useRef({});
+  const cadHistoryMapRef = useRef(new Map());
+  const cadCmdEngineRef = useRef(null);
+  if (!cadCmdEngineRef.current) cadCmdEngineRef.current = new CadCommandEngine();
+  const [cadCmdState, setCadCmdState] = useState(() => cadCmdEngineRef.current.state);
+  const cadViewportRefs = useRef(new Map());
+  const cadCmdInputRef = useRef(null);
+  const [cadMode, setCadMode] = useState(() => {
+    try { const m = localStorage.getItem(`otp.cad.mode.${id}`); return m === "cad" || m === "takeoff" ? m : "takeoff"; } catch { return "takeoff"; }
+  }); // "takeoff" | "cad"
+  const [cadDarkMode, setCadDarkMode] = useState(() => {
+    try { const v = localStorage.getItem("otp.cad.dark"); return v == null ? true : v === "1"; } catch { return true; }
+  });
+  const [cadSelectedIds, setCadSelectedIds] = useState([]);
+  const [cadCurrentLayer, setCadCurrentLayer] = useState("0");
+  const [cadLayersOpen, setCadLayersOpen] = useState(false);
+  const [cadPropsOpen, setCadPropsOpen] = useState(false);
+  const [cadFinishesOpen, setCadFinishesOpen] = useState(false);
+  const [detailFinishes, setDetailFinishes] = useState(null);
+  const [detailFinishesBusy, setDetailFinishesBusy] = useState("");
+  const [detailFinishesError, setDetailFinishesError] = useState("");
+  const detailFinishesRef = useRef(null);
+  detailFinishesRef.current = detailFinishes;
+  const detailFinishesSigRef = useRef("");
+  const [cadCmdBarOpen, setCadCmdBarOpen] = useState(true);
+  const [cadExportOpen, setCadExportOpen] = useState(false);
+  const [cadNewOpen, setCadNewOpen] = useState(false);
+  const [cadNewBusy, setCadNewBusy] = useState(false);
+  const [cadNewError, setCadNewError] = useState("");
+  const [cadExportError, setCadExportError] = useState("");
+  const [cadCursorWorld, setCadCursorWorld] = useState(null);
+  const cadCursorFlushRef = useRef(0);
+  const [cadGridOn, setCadGridOn] = useState(true);
+  const [cadSnapOn, setCadSnapOn] = useState(false);
+  const [cadOrthoOn, setCadOrthoOn] = useState(false);
+  const [cadPolarOn, setCadPolarOn] = useState(true);
+  const [cadOsnapOn, setCadOsnapOn] = useState(true);
+  const [cadOsnapModes, setCadOsnapModes] = useState(() => [...DEFAULT_OSNAP_MODES]);
+  const [cadPickRoomActive, setCadPickRoomActive] = useState(false);
+  const [cadScaleWizard, setCadScaleWizard] = useState(null); // { kind: "verify2pt"|"detailRegion", key, pts: [], distInput: "", multInput: "2", labelInput: "Detail 1", error: "" }
+  const cadDeletedBindingsRef = useRef(new Map()); // entityId -> shape snapshot for Undo restore
+  const cadDraftActiveRef = useRef(false);
+  const cadActiveKeyRef = useRef("");
+  const cadPatchQueueRef = useRef(new Map()); // sheetKey -> promise chain
+  const cadQueuedPatchRef = useRef(new Map()); // sheetKey -> coalesced rawPatch waiting behind inflight PATCH
+  const cadInflightSheetsRef = useRef(new Set()); // sheetKeys with active PATCH /cad/sheet in flight
+  const cadPendingTypeRef = useRef(""); // buffered chars typed before command input takes focus
+  const cadCmdBarApiRef = useRef(null);
+  const cadServerSyncingRef = useRef(0);
+  const cadDeferredSaveTickRef = useRef(false);
+  const detailFinishesQueueRef = useRef(Promise.resolve());
+  const flushPendingAnnotationsSaveRef = useRef(null);
+  const persistCadPatchSerializedRef = useRef(null);
+  const cadConfirmedRevRef = useRef(new Map()); // sheetKey -> last server-confirmed rev
+  const cadSnapInitRef = useRef(new Set()); // sheetKeys initialized with OSNAP default
+  const cadIsolateSnapshotRef = useRef(new Map()); // sheetKey -> { layerName: wasOn }
   const [proposal, setProposal] = useState(null);  // One-Click selection under review: { key, regions: [{kind:'pos'|'neg', seed, poly, area_sf, perim_lf, proposed_ts}] } — panel-LOCAL px
   // AI-proposal rejection tombstones (capture v4): a machine proposal deleted or
   // discarded BEFORE review. Ride buildPayload as rejected_proposals (the backend
@@ -1840,6 +1958,7 @@ export default function TakeoffCanvas() {
   const saveGateRef = useRef(null);
   if (!saveGateRef.current) saveGateRef.current = createSaveGate();
   const saveDataRef = useRef(null);    // latest serialized annotations — flushed on unmount
+  const saveTimerRef = useRef(0);      // debounced autosave timer id — cancelled when flushed explicitly
   const leaveSendRef = useRef(null);   // () => the unsent conditions' fingerprints, for a send on navigate-away
   const ownAdvanceRef = useRef(null);   // {from, to}: the rev step our own last save made (see saveAnnotationsOnce)
   const inflightSaveRef = useRef(null); // {payload, promise} of the save in the air — the unmount flush waits for it
@@ -1953,6 +2072,11 @@ export default function TakeoffCanvas() {
     try {
       for (const k of ks) {
         const t = parseSheetKey(k);
+        if (isCadSheet(t.file)) {
+          const sc = cadScenesRef.current[k] || await api.getCadSheet(id, k);
+          dims[k] = { w: Number(sc?.viewport?.logical_w) || 1600, h: Number(sc?.viewport?.logical_h) || 1200 };
+          continue;
+        }
         const pdf = await docFor(t.file);
         const pg = await pdf.getPage(Math.min(Math.max(1, t.page), pdf.numPages || 1));
         const vp = pg.getViewport({ scale: RENDER_SCALE });
@@ -2215,7 +2339,7 @@ export default function TakeoffCanvas() {
     if (galleryLabels[k]) return galleryLabels[k];
     const t = parseSheetKey(k);
     if (t.file === active && pageLabels[t.page]) return pageLabels[t.page];
-    const base = t.file.replace(/\.pdf$/i, "");
+    const base = stripSheetExtension(t.file);
     return t.page > 1 ? `${base}-${t.page}` : base;
   };
   // Source-trace (◎) phase 2: the SOURCE sheet was opened this tick but its
@@ -2400,6 +2524,7 @@ export default function TakeoffCanvas() {
   const applyTf = useCallback(() => {
     const { x, y, scale } = tfRef.current;
     if (stageRef.current) stageRef.current.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+    for (const vp of cadViewportRefs.current.values()) vp?.renderFrame?.(tfRef.current);
   }, []);
   // Compositor-promote the stage layer for the DURATION OF A GESTURE only.
   // A permanently-promoted layer (will-change: transform in the JSX) freezes
@@ -2697,6 +2822,11 @@ export default function TakeoffCanvas() {
   const toggleSchedules = () => {
     if (cvPanelOn) { cvSuite.setPanel(false); return; }
     if (schedulesOpen && schedulesTab === "schedules") { setSchedulesOpen(false); return; }
+    if (typeof window !== "undefined" && window.innerWidth < 1600) {
+      setCadLayersOpen(false);
+      setCadPropsOpen(false);
+      setCadFinishesOpen(false);
+    }
     if (suiteRan) { cvSuite.setPanel(true); return; }
     setSchedulesTab("schedules");
     setSchedulesOpen(true);
@@ -2704,6 +2834,11 @@ export default function TakeoffCanvas() {
   const openRebarPanel = () => {
     if (cvPanelOn) cvSuite.setPanel(false);
     if (schedulesOpen && schedulesTab === "rebar") { setSchedulesOpen(false); return; }
+    if (typeof window !== "undefined" && window.innerWidth < 1600) {
+      setCadLayersOpen(false);
+      setCadPropsOpen(false);
+      setCadFinishesOpen(false);
+    }
     setSchedulesTab("rebar");
     setView("canvas");
     setSchedulesOpen(true);
@@ -3051,6 +3186,11 @@ export default function TakeoffCanvas() {
       for (const key of need) {
         try {
           const { file, page } = parseSheetKey(key);
+          if (isCadSheet(file)) {
+            const sc = cadScenesRef.current[key] || await api.getCadSheet(id, key);
+            if (sc?.viewport?.logical_w > 0) got[key] = { w: sc.viewport.logical_w, h: sc.viewport.logical_h || 1200 };
+            continue;
+          }
           const pdf = await docFor(file);
           const pg = await pdf.getPage(Math.min(Math.max(1, page || 1), pdf.numPages || 1));
           const vp = pg.getViewport({ scale: RENDER_SCALE });
@@ -3059,7 +3199,7 @@ export default function TakeoffCanvas() {
       }
       if (Object.keys(got).length) setSheetDims((d) => ({ ...d, ...got }));
     })();
-  }, [conditions, shapes, sheetDims, docFor]);
+  }, [conditions, shapes, sheetDims, docFor, id]);
 
   // Where a tile worker or the page's own pdf.js reads a source by range requests: the immutable,
   // sha-versioned URL. The session cookie authenticates it; the legacy local token rides along as a header. A single-page file
@@ -3106,6 +3246,7 @@ export default function TakeoffCanvas() {
     // render's fitToView runs. Re-arm it so ready frames the source again.
     decisionZoomedRef.current = "";
     setStatus("rendering"); setErr(""); clearPoly(); setCalib([]); setPendingLen(""); setCheck([]); setCheckStated(""); setScaleGuide(null); setSelectedIds([]); setProposal(null);
+    setCadSelectedIds([]); setCadPickRoomActive(false); setCadScaleWizard(null);
     for (const [, rt] of renderTasksRef.current) { try { rt.cancel(); } catch { /* done */ } }
     renderTasksRef.current.clear();
     // Per-sheet derived caches SURVIVE a sheet switch (lib/sheetcache.js LRU):
@@ -3132,6 +3273,34 @@ export default function TakeoffCanvas() {
     (async () => {
       const resolveSource = async (memberKey) => {
         const { file, page: pn } = parseSheetKey(memberKey);
+        if (isCadSheet(file)) {
+          const scene = await api.getCadSheet(id, memberKey);
+          if (stale()) return null;
+          if (scene?.rev != null) cadConfirmedRevRef.current.set(memberKey, scene.rev);
+          if (!cadSnapInitRef.current.has(memberKey)) {
+            cadSnapInitRef.current.add(memberKey);
+            setSnapOn(true);
+          }
+          const entry = sheets.find((x) => x.name === file);
+          const totalCadPages = entry?.pages || scene?.manifest?.pages || 1;
+          if (file === active) setPageCount(totalCadPages);
+          const lw = Number(scene?.viewport?.logical_w) || 1600;
+          const lh = Number(scene?.viewport?.logical_h) || 1200;
+          setCadScenes((prev) => {
+            const next = { ...prev, [memberKey]: scene };
+            cadScenesRef.current = next;
+            return next;
+          });
+          if (!cadHistoryMapRef.current.has(memberKey)) {
+            cadHistoryMapRef.current.set(memberKey, new CadHistory());
+          }
+          const upp = Number(scene?.viewport?.units_per_px)
+            || (scene?.frame && scene?.units ? computeUnitsPerPx(scene.frame, { logical_w: lw, logical_h: lh }, scene.units) : 0);
+          if (upp > 0 && scene?.units?.verified !== false) {
+            setScales((prev) => (prev[memberKey] > 0 ? prev : { ...prev, [memberKey]: upp }));
+          }
+          return { key: memberKey, file, pageNum: pn, isCad: true, cadScene: scene, rs: RENDER_SCALE, w: lw, h: lh, wf: lw, hf: lh };
+        }
         const pdf = await docFor(file); if (stale()) return null;
         if (file === active) setPageCount(pdf.numPages || 1);
         const pageNum = Math.min(Math.max(1, pn), pdf.numPages || 1);
@@ -3152,6 +3321,7 @@ export default function TakeoffCanvas() {
       for (const key of groupKeys) {
         if (stitchById[key] || isStitchKey(key)) continue;
         const { file } = parseSheetKey(key);
+        if (isCadSheet(file)) continue;
         if (pagesByFileRef.current.get(file) !== 1) getCompositor().preload(key, sourceFor(file), `${file}@${shaByFileRef.current.get(file) || ""}`);
       }
       for (const key of groupKeys) {
@@ -3161,7 +3331,7 @@ export default function TakeoffCanvas() {
           const dims = {};   // EXACT member dims — extent, seams and align math all read these
           for (const mem of st.members) {
             const s = await resolveSource(mem.key); if (stale()) return; if (!s) return;
-            pageObjsRef.current.set(mem.key, s.pageObj);
+            if (s.pageObj) pageObjsRef.current.set(mem.key, s.pageObj);
             dims[mem.key] = { w: s.wf, h: s.hf };
             sources.push({ ...s, drawKey: `${key}::${mem.key}`, dx: mem.dx, dy: mem.dy });
           }
@@ -3170,7 +3340,7 @@ export default function TakeoffCanvas() {
           metas.push({ key, file: key, stitch: st, dims, sources, rs: RENDER_SCALE, w: ext.w, h: ext.h });
         } else {
           const s = await resolveSource(key); if (stale()) return; if (!s) return;
-          pageObjsRef.current.set(key, s.pageObj);   // kept for getOperatorList/getTextContent + one-off render paths (raster mask, title-block snapshot, schedule marquee)
+          if (s.pageObj) pageObjsRef.current.set(key, s.pageObj);   // kept for getOperatorList/getTextContent + one-off render paths (raster mask, title-block snapshot, schedule marquee)
           metas.push({ ...s, sources: [{ ...s, drawKey: key, dx: 0, dy: 0 }] });
         }
       }
@@ -3183,7 +3353,7 @@ export default function TakeoffCanvas() {
       // base layer (a stitch contributes one canvas per member, positioned by
       // the drawPanels expansion). Sheets are independent pdf.js docs in the
       // pool, so there's no reason to serialize left-to-right.
-      await Promise.all(metas.flatMap((m) => m.sources.map(async (s) => {
+      await Promise.all(metas.flatMap((m) => m.sources.filter((s) => !s.isCad).map(async (s) => {
         getCompositor().openSheet(s.drawKey, s.pageNum, tileSourceFor(s.file), s.w, s.h, `${s.file}@${shaByFileRef.current.get(s.file) || ""}`);
         let canvas = panelCanvasRefs.current.get(s.drawKey);
         for (let t = 0; !canvas && t < 10; t++) {
@@ -3210,6 +3380,10 @@ export default function TakeoffCanvas() {
         if (det) setDetectedScales((d) => (d[setKey]?.label === det.label ? d : { ...d, [setKey]: det }));
       }).catch(() => {});
       await Promise.all(metas.map(async (m) => {
+        if (m.isCad) {
+          sheetStatsRef.current.set(m.key, { segCount: (m.cadScene?.entities || []).length, imageFrac: 0 });
+          return;
+        }
         // stitch (OT #161 port): merge the members' geometry into stitch space,
         // seam-clipped so hidden ink near the match line neither offers snap
         // targets nor walls off the one-click mask (lib/stitches.js).
@@ -3412,6 +3586,7 @@ export default function TakeoffCanvas() {
       // one crop per MEMBER, each clipped to its seam box (the wrapper div does
       // the clipping; the canvas positions relative to it via the x/y bases).
       for (const d of drawPanels) {
+        if (isCadSheet(d.drawKey)) continue;
         const cv = detailCanvasRefs.current.get(d.drawKey);
         if (!cv || !d.w) continue;
         const hide = () => { cv.style.display = "none"; detailKeysRef.current.delete(d.drawKey); };
@@ -3492,7 +3667,7 @@ export default function TakeoffCanvas() {
   const openSheetKeyRef = useRef(null);
   openSheetKeyRef.current = (raw) => {
     const key = String(raw || "").replace(/#1$/, "");   // page 1 is the bare file name here
-    if (!/\.pdf(#\d+)?$/i.test(key) || !sheets.some((s) => s.name === parseSheetKey(key).file)) return false;
+    if (!/\.(pdf|cad)(#\d+)?$/i.test(key) || !sheets.some((s) => s.name === parseSheetKey(key).file)) return false;
     if (!hydrated.current) openingSheetRef.current = key;
     tabInitRef.current = true;   // the restored-tab jump must not steal the deep link
     openSheets([key], false);
@@ -3500,7 +3675,7 @@ export default function TakeoffCanvas() {
   };
   useEffect(() => {
     const want = wantSheetRef.current || "";
-    if (!sheets.length || !/\.pdf(#\d+)?$/i.test(want)) return;
+    if (!sheets.length || !/\.(pdf|cad)(#\d+)?$/i.test(want)) return;
     wantSheetRef.current = "";
     openSheetKeyRef.current(want);
     if (wantCalibrateRef.current) { wantCalibrateRef.current = false; setTimeout(() => armCalibrateRef.current?.(), 0); }
@@ -3745,7 +3920,10 @@ export default function TakeoffCanvas() {
       }
       setScalesRaw(scales); setScaleOrigins(origins); setFillAids(aids); setSheetCalibrationsRaw(calibrations);
     }
-    if (unchanged("units") && next.units) setUnits(next.units);
+    if (unchanged("units")) {
+      if (next.units) setUnits(next.units);
+      if ("units_explicit" in next || force) setUnitsExplicit(!!next.units_explicit);
+    }
     if (unchanged("sheet_levels")) setSheetLevelsRaw(next.sheet_levels || {});
     if (unchanged("sheet_names")) setSheetNames(next.sheet_names || {});
     if (unchanged("shape_labels")) setShapeLabels(sanitizeShapeLabels(next.shape_labels));
@@ -4052,6 +4230,9 @@ export default function TakeoffCanvas() {
         const offConflict = sync.subscribe("conflict", () => finish("conflict"));
       });
     }
+    // If a server push/reload adopted a newer baseline while this save was waiting behind
+    // an earlier PUT, drop the stale payload so the autosave effect re-runs from current state.
+    if (payloadIsStale(payload, saveGateRef.current.epoch())) return "saving";
     // A payload built while this session's previous save was still in the air carries the rev
     // from before it; when nothing but that save moved the rev since, build on the rev it left
     // (it is our own write, and this payload already holds it) instead of drawing our own 409.
@@ -4073,7 +4254,27 @@ export default function TakeoffCanvas() {
       const server = await api.getAnnotations(id).catch(() => null);
       if (!server) return "error";
       const before = liveRef.current;
-      const merged = applyServerDoc(server);
+      const serverFinishShapes = new Set(
+        (server.shapes || []).filter((s) => s?.origin?.source === "detail_finishes").map((s) => s.id)
+      );
+      const serverFinishConds = new Set(
+        (server.conditions || []).filter((c) => c?.origin?.source === "detail_finishes").map((c) => c.id)
+      );
+      const goneFinishShapes = new Set(
+        (before?.shapes || [])
+          .filter((s) => s?.origin?.source === "detail_finishes" && !serverFinishShapes.has(s.id))
+          .map((s) => s.id)
+      );
+      const mergeHints = (serverFinishShapes.size || serverFinishConds.size || goneFinishShapes.size)
+        ? {
+            revived: {
+              ...(serverFinishShapes.size ? { shapes: serverFinishShapes } : {}),
+              ...(serverFinishConds.size ? { conditions: serverFinishConds } : {}),
+            },
+            ...(goneFinishShapes.size ? { gone: { shapes: goneFinishShapes } } : {}),
+          }
+        : null;
+      const merged = applyServerDoc(server, null, mergeHints);
       // a calm word instead of a silent 409 (fix round F3): another session's edits are in, and this one is saving.
       // The server also moves the rev by itself (it books a suite on conditions that have none when the document is
       // read): that lands conditions only, and nobody else's work arrived, so there is nothing to announce.
@@ -4083,12 +4284,42 @@ export default function TakeoffCanvas() {
         if (theirWork) setCommitMsg(tx("Synced the latest changes from another session; yours are saving on top."), { tone: "info" });
         return "saving";
       }   // the state change re-runs the save effect at the fresh rev
-      // nothing new to us (the other writer only touched conditions/markups):
-      // retry once at the fresh rev rather than leaving the edit unsaved
+      const curPayload = buildPayloadRef.current ? buildPayloadRef.current() : null;
+      const finishSig = (doc) => JSON.stringify(
+        (doc?.shapes || [])
+          .filter((s) => s?.origin?.source === "detail_finishes")
+          .map((s) => [s.id, s.computed?.area_sf ?? null, s.computed?.perimeter_lf ?? null, s.verts_norm ?? null])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+      );
+      if (finishSig(server) !== finishSig(curPayload || payload) || goneFinishShapes.size > 0) {
+        adoptCanvasDocumentRef.current?.(server, false, null, false, { ...CANONICAL_SNAPSHOT, ...(mergeHints || {}) });
+        return "saving";
+      }
+      if (curPayload && saveGateRef.current.unchanged(curPayload)) {
+        saveDataRef.current = null;
+        setSaveWhy(null);
+        return "saved";
+      }
+      const hasGenuineLocalEdits = Boolean(
+        curPayload
+        && serverDocRef.current
+        && contentSig(curPayload) !== contentSig(serverDocRef.current)
+      );
+      if (!hasGenuineLocalEdits) {
+        adoptCanvasDocumentRef.current?.(server, true);
+        saveDataRef.current = null;
+        setSaveWhy(null);
+        return "saved";
+      }
+      // Genuine local edits exist alongside a server bump: fold non-local server fields first if server changed them,
+      // then retry once with the fresh live payload at the fresh rev (never a stale pre-merge closure).
       try {
-        const r2 = await api.putAnnotations(id, { ...payload, base_rev: serverRevRef.current });
+        const retryBody = { ...curPayload, base_rev: serverRevRef.current };
+        const r2 = await api.putAnnotations(id, retryBody);
         if (Number.isInteger(r2?.rev)) serverRevRef.current = r2.rev;
-        saveGateRef.current.saved(payload);
+        snapshotDoc(serverBaseRef.current, retryBody);
+        saveGateRef.current.saved(retryBody);
+        saveDataRef.current = null;
         setCommitMsg(tx("Synced the latest changes; your edit is saved."), { tone: "info" });
         return "saved";
       } catch { return "error"; }
@@ -4120,12 +4351,21 @@ export default function TakeoffCanvas() {
     setSaveState("saving");
     const epoch = saveGateRef.current.epoch();
     const t = setTimeout(() => {
+      if (saveTimerRef.current === t) saveTimerRef.current = 0;
       // a pushed/merged document landed after this payload was built: it predates that document, so saving it
       // would diff the other seat's change into a delete. Rebuild from the render that follows the adoption.
       if (saveGateRef.current.epoch() !== epoch || payloadIsStale(payload, saveGateRef.current.epoch())) { setSaveTick((n) => n + 1); return; }
-      saveAnnotations(payload).then(setSaveState).catch(() => setSaveState("conflict"));
+      if (cadServerSyncingRef.current > 0) { cadDeferredSaveTickRef.current = true; return; }
+      saveAnnotations(payload).then((st) => {
+        if (st === "saved") saveDataRef.current = null;
+        setSaveState(st);
+      }).catch(() => setSaveState("conflict"));
     }, 700);
-    return () => clearTimeout(t);
+    saveTimerRef.current = t;
+    return () => {
+      clearTimeout(t);
+      if (saveTimerRef.current === t) saveTimerRef.current = 0;
+    };
     // buildPayload is intentionally NOT a dep (new identity each render — it
     // would fire a save on every render); this dep list IS the exact state set
     // it serializes.
@@ -4255,10 +4495,48 @@ export default function TakeoffCanvas() {
   // Flush a pending debounced save on navigate-away (unmount), and warn before a
   // tab close while a save is in flight — so the tail of a tracing session is never lost.
   useEffect(() => {
-    const onBeforeUnload = (e) => { if (["saving", "conflict", "error"].includes(saveStateRef.current) || tails.size) { e.preventDefault(); e.returnValue = ""; } };
+    const onBeforeUnload = (e) => {
+      const cadBusy = cadInflightSheetsRef.current.size > 0 || cadQueuedPatchRef.current.size > 0;
+      if (["saving", "conflict", "error"].includes(saveStateRef.current) || tails.size || cadBusy) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    const onPageHide = () => {
+      if (cadQueuedPatchRef.current.size === 0 || readOnlyRef.current) return;
+      let tok = "";
+      try { tok = localStorage.getItem("spline_token") || ""; } catch { /* ignore */ }
+      const headers = { "Content-Type": "application/json", "X-OTP-Stale-Edits": "flag", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) };
+      for (const [sk, pending] of [...cadQueuedPatchRef.current.entries()]) {
+        cadQueuedPatchRef.current.delete(sk);
+        if (!pending) continue;
+        const wire = compactCadPatch(pending);
+        if (!Object.keys(wire).some((k) => k !== "base_rev")) continue;
+        const body = JSON.stringify(wire);
+        if (body.length < 60_000 && typeof fetch === "function") {
+          try {
+            fetch(`/api/projects/${encodeURIComponent(id)}/cad/sheet?sheet=${encodeURIComponent(sk)}`, {
+              method: "PATCH",
+              credentials: "include",
+              headers,
+              body,
+              keepalive: true,
+            }).catch(() => {});
+          } catch { /* ignore */ }
+        }
+      }
+    };
     window.addEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       window.removeEventListener("beforeunload", onBeforeUnload);
+      window.removeEventListener("pagehide", onPageHide);
+      if (cadQueuedPatchRef.current.size > 0 && persistCadPatchSerializedRef.current) {
+        for (const [sk, pending] of [...cadQueuedPatchRef.current.entries()]) {
+          cadQueuedPatchRef.current.delete(sk);
+          if (pending) persistCadPatchSerializedRef.current(sk, pending);
+        }
+      }
       if (!collabModeRef.current && hydrated.current && ["saving", "error"].includes(saveStateRef.current) && saveDataRef.current) {
         flushOnUnmount(id, saveDataRef.current, knownShapeIdsRef.current, serverBaseRef.current, { inflight: inflightSaveRef.current, revRef: serverRevRef, ownRef: ownAdvanceRef });   // #93-safe, retried, announced if it fails
       }
@@ -4446,7 +4724,7 @@ export default function TakeoffCanvas() {
 
   // Space = temporary pan (any tool)
   useEffect(() => {
-    const down = (e) => { if (e.code === "Space" && !e.repeat && e.target.tagName !== "INPUT") { spaceRef.current = true; if (containerRef.current) containerRef.current.style.cursor = "grab"; } };
+    const down = (e) => { if (e.code === "Space" && !e.repeat && !e.target?.closest?.("input, textarea, select, [contenteditable='true']")) { spaceRef.current = true; if (containerRef.current) containerRef.current.style.cursor = "grab"; } };
     const up = (e) => { if (e.code === "Space") { spaceRef.current = false; if (containerRef.current) containerRef.current.style.cursor = ""; } };
     window.addEventListener("keydown", down); window.addEventListener("keyup", up);
     return () => { window.removeEventListener("keydown", down); window.removeEventListener("keyup", up); };
@@ -4487,6 +4765,7 @@ export default function TakeoffCanvas() {
     const ensure = () => { if (x == null) { const r = el.getBoundingClientRect(); x = Math.round(r.width / 2); y = Math.round(r.height / 2); } };
     const where = () => tx("Crosshair {{x2}}, {{y2}}{{v1}}.", { x2: Math.round(x), y2: Math.round(y), v1: snapRef.current ? tx(", on a snap point") : "" });
     const onFocus = () => {
+      if (cadDraftActiveRef.current) return;
       let keyboard = true;
       try { keyboard = el.matches(":focus-visible"); } catch { /* an engine without :focus-visible: keep the keyboard path */ }
       if (!keyboard || OFF.has(kbCanvas.current.tool)) return;
@@ -4494,6 +4773,7 @@ export default function TakeoffCanvas() {
     };
     const onBlur = () => { cross.style.display = "none"; };
     const onKey = (e) => {
+      if (cadDraftActiveRef.current) return;
       if (e.target !== el || e.ctrlKey || e.metaKey) return;
       const { tool: tl, polyLen } = kbCanvas.current;
       if (OFF.has(tl)) return;
@@ -4541,7 +4821,8 @@ export default function TakeoffCanvas() {
   useEffect(() => {
     const onKey = (e) => {
       const tg = e.target.tagName;
-      if (tg === "INPUT" || tg === "SELECT" || tg === "TEXTAREA") return;
+      if (tg === "INPUT" || tg === "SELECT" || tg === "TEXTAREA" || e.target?.isContentEditable) return;
+      if (cadDraftActiveRef.current) return;
       if (mepMode && mep.handleKeyDown(e)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (menuDepthRef.current > 0) return;
@@ -4619,7 +4900,7 @@ export default function TakeoffCanvas() {
   // shrinks below a usable strip, the panel opened earlier closes; with nothing else to give, the conditions rail folds.
   const MIN_DRAWING_W = 520;
   const panelGuardRef = useRef(null);
-  panelGuardRef.current = { takeoffsOpen, railOpen };
+  panelGuardRef.current = { takeoffsOpen, railOpen, cadLayersOpen, cadPropsOpen, cadFinishesOpen, schedulesOpen };
   useEffect(() => {
     const el = drawAreaRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -4629,6 +4910,15 @@ export default function TakeoffCanvas() {
       if (!w || w >= MIN_DRAWING_W) return;
       const g = panelGuardRef.current;
       const assistantDocked = !!document.querySelector(".as-panel:not(.as-floating)");
+      const cadOpen = g.cadLayersOpen || g.cadPropsOpen || g.cadFinishesOpen;
+      if (cadOpen && g.railOpen) {
+        setRailOpen(false);
+        return;
+      }
+      if (cadOpen && g.schedulesOpen) {
+        setSchedulesOpen(false);
+        return;
+      }
       if (g.takeoffsOpen && assistantDocked) {
         if (lastPanelOpenedRef.current === "quantities") { window.dispatchEvent(new Event("spline:ask-close")); setCommitMsg(tx("The Assistant closed so the drawing stays readable — reopen it from the right edge."), { tone: "info", key: "panel-guard" }); }
         else { if (isPhoneWidth(window.innerWidth)) setPhoneOpen(false); else setPanelPrefs((p) => ({ ...p, collapsed: true })); setCommitMsg(tx("Quantities closed so the drawing stays readable while the Assistant is open."), { tone: "info", key: "panel-guard" }); }
@@ -4768,6 +5058,7 @@ export default function TakeoffCanvas() {
   useEffect(() => {
     const onKey = (e) => {
       if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
+      if (cadDraftActiveRef.current) return;
       const n = parseInt(e.key, 10);
       if (n < 1 || n > 9) return;
       const cid = palette.length ? palette[n - 1] : conditions[n - 1]?.id;
@@ -4784,8 +5075,8 @@ export default function TakeoffCanvas() {
       const t = e.target.tagName;
       // the status strip's Trade / Label dropdowns keep focus after a pick: Esc there still stops the tool
       if (e.key === "Escape" && t === "SELECT" && e.target.closest(".cv-status")) e.target.blur();
-      else if (t === "INPUT" || t === "SELECT" || t === "TEXTAREA") return;
-      if (viewRef.current === "gallery") return;
+      else if (t === "INPUT" || t === "SELECT" || t === "TEXTAREA" || e.target?.isContentEditable) return;
+      if (viewRef.current === "gallery" || cadDraftActiveRef.current) return;
       if (e.key === "Backspace" || e.key === "Delete") {
         e.preventDefault();
         if (selectedMarkupId) { deleteMarkup(selectedMarkupId); setSelectedMarkupId(null); return; }
@@ -4796,7 +5087,7 @@ export default function TakeoffCanvas() {
         else if (proposal?.regions.length) { capture.emit("undo", { kind: "proposal_region_pop" }); tombstoneOneClickRegions(proposal.regions.slice(-1), proposal.key); setProposal((pr) => { const rg = pr.regions.slice(0, -1); return rg.length ? { ...pr, regions: rg } : null; }); }   // popping a proposed region = a pre-Create rejection (v4)
         else if (selectedIds.length) { deleteSelected(); }   // whole selection — one shape or many
         else { setCalib((c) => c.slice(0, -1)); setCheck((c) => c.slice(0, -1)); }
-      } else if (e.key === "Escape") { const hadDraft = poly.length > 0 || !!proposal?.regions?.length || !!runPoints?.pts?.length || !!netPick?.items?.length; manualHoverTicket.current++; manualClickTicket.current++; clearTimeout(manualHoverTimer.current); manualPreviewRef.current = null; setManualPreview(null);setGeometryReview(null); if(dragRef.current&&["move","vertex"].includes(dragRef.current.kind)){const d=dragRef.current;dragRef.current=null;setShapes(ss=>ss.map(shape=>d.sources?.has(shape.id)?{...shape,...geomSnapshot(d.sources.get(shape.id))}:shape.id===d.shapeId?{...shape,...d.prev}:shape));capture.abortEpisode(d.kind==="move"?"shape_move":"vertex_drag");} if (proposal?.regions.length) tombstoneOneClickRegions(proposal.regions, proposal.key); if (poly.length) capture.endEpisode("draw", { cancelled: true, vertex_count: poly.length }); clearPoly(); setCalib([]); setVpDraft(null); setScaleCard(null); setAidPts([]); setFillAid(null); setCheck([]); setCheckStated(""); setScaleGuide(null); setSelectedIds([]); setSelectedMarkupId(null); setMarkupDraft(null); setArmedStamp(null); setProposal(null); setScheduleAnchor(null); setImageAnchor(null); setPlacingImageId(null); placeGrabRef.current = null; placeCrossSheetRef.current = null; escapeSweep(); setRunPoints({ key: null, pts: [] }); setTraceProposal(null); setRunProposal(null); stopRunPreview(); stopRunSnap(); setRunChain(null); setNetBox(null); setNetPick(null); setNetFocus(null); stopNetHover(); setTraceHover(null); traceHoverSeedRef.current = null; setZoneCheck(null); setZonePaste(null); hlRef.current = null; if (hlPathRef.current) hlPathRef.current.style.display = "none";  if (!hadDraft && tool !== "select") { toolViaRef.current = "key"; setTool("select"); } }   // "Esc stop": nothing half-drawn → the tool stops (a counter is never stuck under the pointer)
+      } else if (e.key === "Escape") { setCadPickRoomActive(false); setCadScaleWizard(null); const hadDraft = poly.length > 0 || !!proposal?.regions?.length || !!runPoints?.pts?.length || !!netPick?.items?.length; manualHoverTicket.current++; manualClickTicket.current++; clearTimeout(manualHoverTimer.current); manualPreviewRef.current = null; setManualPreview(null);setGeometryReview(null); if(dragRef.current&&["move","vertex"].includes(dragRef.current.kind)){const d=dragRef.current;dragRef.current=null;setShapes(ss=>ss.map(shape=>d.sources?.has(shape.id)?{...shape,...geomSnapshot(d.sources.get(shape.id))}:shape.id===d.shapeId?{...shape,...d.prev}:shape));capture.abortEpisode(d.kind==="move"?"shape_move":"vertex_drag");} if (proposal?.regions.length) tombstoneOneClickRegions(proposal.regions, proposal.key); if (poly.length) capture.endEpisode("draw", { cancelled: true, vertex_count: poly.length }); clearPoly(); setCalib([]); setVpDraft(null); setScaleCard(null); setAidPts([]); setFillAid(null); setCheck([]); setCheckStated(""); setScaleGuide(null); setSelectedIds([]); setSelectedMarkupId(null); setMarkupDraft(null); setArmedStamp(null); setProposal(null); setScheduleAnchor(null); setImageAnchor(null); setPlacingImageId(null); placeGrabRef.current = null; placeCrossSheetRef.current = null; escapeSweep(); setRunPoints({ key: null, pts: [] }); setTraceProposal(null); setRunProposal(null); stopRunPreview(); stopRunSnap(); setRunChain(null); setNetBox(null); setNetPick(null); setNetFocus(null); stopNetHover(); setTraceHover(null); traceHoverSeedRef.current = null; setZoneCheck(null); setZonePaste(null); hlRef.current = null; if (hlPathRef.current) hlPathRef.current.style.display = "none";  if (!hadDraft && tool !== "select") { toolViaRef.current = "key"; setTool("select"); } }   // "Esc stop": nothing half-drawn → the tool stops (a counter is never stuck under the pointer)
       else if (historyKey(e)) {
         e.preventDefault();
         // the drawing context wins for undo: mid-trace ⌘Z pops the last placed
@@ -4823,6 +5114,17 @@ export default function TakeoffCanvas() {
   // ── pointer ────────────────────────────────────────────────────────────────
   function onPointerDown(e) {
     if (status !== "ready") return;
+    if (cadDraftActiveRef.current) {
+      if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
+        promoteStage();
+        panRef.current = { sx: e.clientX, sy: e.clientY, ox: tfRef.current.x, oy: tfRef.current.y,
+                          via: spaceRef.current ? "space" : "middle" };
+        capture.beginEpisode("pan");
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+        if (containerRef.current) containerRef.current.style.cursor = "grabbing";
+      }
+      return;
+    }
     // Pan WITHOUT leaving the armed tool: middle-drag, right-drag, or Space-drag
     // — always, even mid-drawing (the in-progress poly is untouched). There is
     // no pan tool; a held left draw-click that moves also pans (below).
@@ -4862,10 +5164,12 @@ export default function TakeoffCanvas() {
     }
     // schedule (marquee) wants the raw cursor — snapping a corner to a vector
     // vertex would shift the box off the schedule and misread the region
-    const rawCursor = !!zonePaste || ["schedule","image","pin","trace","sweep","count"].includes(tool) || (tool === "oneclick" && !fillAid);
+    const rawPt0 = toImage(e.clientX, e.clientY);
+    const overCad0 = isCadSheet(panelAt(rawPt0[0])?.key);
+    const rawCursor = !!zonePaste || ["schedule","image","pin","trace","sweep"].includes(tool) || (!overCad0 && tool === "count") || (tool === "oneclick" && !fillAid);
     const p = (!rawCursor && snapOn && snapRef.current) ? snapRef.current
       : (!rawCursor && angleOn && angleRef.current) ? angleRef.current
-        : toImage(e.clientX, e.clientY);
+        : rawPt0;
     const fp = panelAt(p[0]);
     if (fp.key !== focusKey) setFocusKey(fp.key);
     if (tool === "highlight") {
@@ -4903,7 +5207,7 @@ export default function TakeoffCanvas() {
       if (mp?.key) mep.handleSheetClick(mp.key, qm[0] - mp.xOffset, qm[1], tfRef.current.scale);
       return;
     }
-    if (tool === "select") { selectAt(p, e); return; }
+    if (tool === "select" && !cadPickRoomActive && !cadScaleWizard) { selectAt(p, e); return; }
     // every point-placing tool DEFERS to pointer-up: hold-and-drag (mouse left
     // or one-finger trackpad press) pans mid-measurement instead of placing.
     // capture v4: whether snap took this point (and by how many screen px) is
@@ -4918,6 +5222,21 @@ export default function TakeoffCanvas() {
   // pc = the pending-click record (carries capture v4's snap distance stamp).
   function performClick(p, ev, pc) {
     if(precisionOpen)return;
+    if (cadScaleWizard && cadScaleWizard.pts.length < 2) {
+      const tp = panelAt(p[0]);
+      const sc = cadScenesRef.current[cadScaleWizard.key || tp.key];
+      if (tp && sc?.frame && isCadSheet(tp.key)) {
+        const wpt = normToWorld((p[0] - tp.xOffset) / tp.img.w, p[1] / tp.img.h, sc.frame);
+        setCadScaleWizard((w) => (w && w.pts.length < 2 ? { ...w, pts: [...w.pts, wpt], error: "" } : w));
+        return;
+      }
+    }
+    if (cadPickRoomActive) {
+      const cx = pc?.cx ?? ev?.clientX;
+      const cy = pc?.cy ?? ev?.clientY;
+      if (cx != null && cy != null) handlePickRoomAtClient(cx, cy);
+      return;
+    }
     if(closeDraftTarget({tool,points:poly,cursor:p,scale:tfRef.current.scale,bowOpen,curve:curveMode!==!!ev?.altKey})){finishShape();return;}
     if (scaleGuide) setScaleGuide(null);
     if (zonePaste) { dropZoneAt(p); return; }   // armed copy-zone: the click drops the group here
@@ -5238,8 +5557,54 @@ export default function TakeoffCanvas() {
   // Canvas-side wrapper over the ONE quantity computer (lib/shapeMetrics.js):
   // panel dims + scale + condition lookup here, the role-aware math there —
   // shared with the load-time heal, which prices shapes on CLOSED sheets too.
+  function buildCadWorldForTakeoff(sheetKey, normPts, role, curved = false) {
+    if (!sheetKey || !isCadSheet(sheetKey) || curved || !Array.isArray(normPts) || !normPts.length) return null;
+    const cadScene = cadScenesRef.current[sheetKey];
+    if (!cadScene?.frame) return null;
+    const worldPts = normPts.map(([nx, ny]) => normToWorld(nx, ny, cadScene.frame));
+    const unitsObj = cadScene.units || { code: "mm", meters_per_unit: UNIT_METERS.mm, detail_regions: [] };
+    if (role === "count") {
+      return {
+        schema: "cad_world_v1",
+        units_code: unitsObj.code || "mm",
+        meters_per_unit: metersPerUnit(unitsObj),
+        detail_regions: unitsObj.detail_regions || [],
+        outer: worldPts,
+        count: 1,
+      };
+    }
+    return {
+      schema: "cad_world_v1",
+      units_code: unitsObj.code || "mm",
+      meters_per_unit: metersPerUnit(unitsObj),
+      detail_regions: unitsObj.detail_regions || [],
+      outer: worldPts,
+      closed: role === "floor_area",
+    };
+  }
+  function withSyncedCadWorld(s) {
+    if (!s?.cad_world || s.cad_entity_ids?.length) return s;
+    const cadScene = cadScenesRef.current[s.sheet_id];
+    if (!cadScene?.frame) return s;
+    const frame = cadScene.frame;
+    const outer = (s.verts_norm || []).map(([nx, ny]) => normToWorld(nx, ny, frame));
+    const holes = (s.verts_norm_holes || []).map((ring) => ring.map(([nx, ny]) => normToWorld(nx, ny, frame)));
+    const nextCadWorld = {
+      ...s.cad_world,
+      units_code: cadScene.units?.code || s.cad_world.units_code || "mm",
+      meters_per_unit: metersPerUnit(cadScene.units || { code: s.cad_world.units_code || "mm" }),
+      detail_regions: cadScene.units?.detail_regions || [],
+      outer,
+      ...(holes.length ? { holes } : {}),
+    };
+    const next = { ...s, cad_world: nextCadWorld };
+    if (!holes.length && next.cad_world.holes) delete next.cad_world.holes;
+    try { next.computed = computeShapeMetrics(next, measurementDims(s.sheet_id), scales[s.sheet_id] || 0, condById[s.condition_id], calibrationFor(s.sheet_id)); } catch { /* keep */ }
+    return next;
+  }
   function recomputeShape(s) {
-    try { return computeShapeMetrics(s, measurementDims(s.sheet_id), scales[s.sheet_id] || 0, condById[s.condition_id], calibrationFor(s.sheet_id)); }
+    const synced = withSyncedCadWorld(s);
+    try { return computeShapeMetrics(synced, measurementDims(s.sheet_id), scales[s.sheet_id] || 0, condById[s.condition_id], calibrationFor(s.sheet_id)); }
     catch { return {}; }
   }
   const authoredWallSignature = JSON.stringify(conditions.filter(c => c.drywall).map(c => [c.id, c.drywall, c.params, c.parameter_metadata]));
@@ -5306,7 +5671,7 @@ export default function TakeoffCanvas() {
     chip.__vals = vals;
   }
   function moveCrosshair(e) {
-    if(precisionOpen){hideCrosshair();return;}
+    if (precisionOpen || cadDraftActiveRef.current) { hideCrosshair(); return; }
     const ds = dsRef.current;   // resolved drawing style — refs only in this hot path (render-body assigned, never stale)
     // the aimer IS the default cursor now — Select included (the pan tool is
     // gone; there's no arrow mode left on the sheet)
@@ -5318,9 +5683,38 @@ export default function TakeoffCanvas() {
     let cur = toImage(e.clientX, e.clientY);
     snapRef.current = null;
     if (snapMarkRef.current) snapMarkRef.current.style.display = "none";
-    if (snapOn && !zonePaste && !["oneclick","trace","sweep","count","schedule","image","pin"].includes(tool) && !panRef.current && snapGridsRef.current.size) {
+    const hoveredPanel = panelAt(cur[0]);
+    const overCad = isCadSheet(hoveredPanel?.key) && cadViewportRefs.current.get(hoveredPanel.key);
+    if (overCad && !panRef.current) {
+      const vp = cadViewportRefs.current.get(hoveredPanel.key);
       const sc = tfRef.current.scale;
-      const sp = panelAt(cur[0]);
+      const cadScene = cadScenesRef.current[hoveredPanel.key];
+      const prevWorldPt = (poly.length && cadScene?.frame && hoveredPanel.img?.w)
+        ? normToWorld((poly[poly.length - 1][0] - hoveredPanel.xOffset) / hoveredPanel.img.w, poly[poly.length - 1][1] / hoveredPanel.img.h, cadScene.frame)
+        : null;
+      const useOsnap = snapOn && cadOsnapOn && !zonePaste && !["oneclick","trace","sweep","schedule","image","pin"].includes(tool);
+      const snap = vp.snapAtClient(e.clientX, e.clientY, {
+        osnapOn: useOsnap,
+        osnapModes: cadOsnapModes,
+        prevPt: prevWorldPt,
+      });
+      if (snap?.worldPt) {
+        const now = performance.now();
+        if (now - cadCursorFlushRef.current > 90) {
+          cadCursorFlushRef.current = now;
+          setCadCursorWorld(snap.worldPt);
+        }
+      }
+      if (useOsnap && snap?.osnap && hoveredPanel.img?.w) {
+        const pt = [snap.normPt[0] * hoveredPanel.img.w + hoveredPanel.xOffset, snap.normPt[1] * hoveredPanel.img.h];
+        snapRef.current = pt;
+        cur = pt;
+        if (snapMarkRef.current) { snapMarkRef.current.setAttribute("d", starPath(pt[0], pt[1], 5.5 / sc)); snapMarkRef.current.style.display = "block"; }
+      }
+      if (cadPickRoomActive) vp.previewRoomAtClient?.(e.clientX, e.clientY);
+    } else if (snapOn && !zonePaste && !["oneclick","trace","sweep","count","schedule","image","pin"].includes(tool) && !panRef.current && snapGridsRef.current.size) {
+      const sc = tfRef.current.scale;
+      const sp = hoveredPanel;
       const grid = snapGridsRef.current.get(sp.key);
       let hit = grid ? nearestSnap(grid, cur[0] - sp.xOffset, cur[1], 11 / sc) : null;
       // where two plan lines cross inside the same radius wins over a line end: a wall corner whose lines run through
@@ -5367,7 +5761,7 @@ export default function TakeoffCanvas() {
 
     queueErasePreview(cur);
     // Select is a pointer, not an aimer: no crosshair, and the arrow shows. A zone paste still aims where it will drop.
-    const aiming = tool !== "select" || !!zonePaste;
+    const aiming = tool !== "select" || !!zonePaste || cadPickRoomActive || !!cadScaleWizard;
     // the crosshair IS the cursor — re-assert cursor:none every move because the
     // pan/space handlers restore style.cursor to "" (computed auto) on release
     const wantCursor = aiming ? "none" : "default";
@@ -5672,7 +6066,7 @@ export default function TakeoffCanvas() {
     const el = hoverRef.current;
     if (!el) return;
     const drafting = poly.length > 0 || calib.length > 0 || !!markupDraft;
-    if (drafting || panRef.current || dragRef.current || pendingClickRef.current || status !== "ready") { el.style.display = "none"; hoverIdRef.current = ""; return; }
+    if (cadDraftActiveRef.current || drafting || panRef.current || dragRef.current || pendingClickRef.current || status !== "ready") { el.style.display = "none"; hoverIdRef.current = ""; return; }
     const pt = toImage(e.clientX, e.clientY);
     const thr = 8 / tfRef.current.scale;
     const hit = [...stackedShapes].reverse().find((s) => {
@@ -6073,13 +6467,46 @@ export default function TakeoffCanvas() {
   // (Revision RESTORE reintroduces the same staleness but needs panel-avail
   // guards to reprice safely on unrendered/uncalibrated sheets — followed up
   // separately, not folded in here.)
-  const calibrationSignature = Object.fromEntries([...new Set([...Object.keys(scales), ...Object.keys(sheetCalibrations)])].map(key =>
-    [key, JSON.stringify([scales[key], scaleOrigins[key], sheetCalibrations[key]])]));
+  const sameScaleUpp = (a, b) => {
+    if (a == null && b == null) return true;
+    const na = Number(a), nb = Number(b);
+    if (!(na > 0) || !(nb > 0)) return a === b;
+    return Math.abs(na - nb) <= Math.max(1e-8, Math.abs(nb) * 1e-4);
+  };
+  const sameCalibration = (prevEntry, nextEntry) => {
+    if (prevEntry === nextEntry) return true;
+    if (!prevEntry || !nextEntry) return false;
+    if (!sameScaleUpp(prevEntry.upp, nextEntry.upp)) return false;
+    // Ignore volatile scale_origin metadata refreshes (ts, auto_read, why, via, confirmed)
+    // whenever the physical sheet scale (upp) and calibration regions/axes did not change.
+    const pc = prevEntry.cal || {}, nc = nextEntry.cal || {};
+    const calKeys = new Set([...Object.keys(pc), ...Object.keys(nc)]);
+    for (const ck of calKeys) {
+      if (ck === "units_per_px" || ck === "units_per_px_x" || ck === "units_per_px_y") {
+        if (!sameScaleUpp(pc[ck], nc[ck])) return false;
+      } else if (JSON.stringify(pc[ck]) !== JSON.stringify(nc[ck])) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const calibrationSignature = Object.fromEntries(
+    [...new Set([...Object.keys(scales), ...Object.keys(sheetCalibrations)])]
+      .filter((key) => Number(scales[key]) > 0 || Object.keys(sheetCalibrations[key] || {}).length > 0)
+      .map((key) => [key, { upp: scales[key], cal: sheetCalibrations[key] }])
+  );
   const prevScalesRef = useRef(calibrationSignature);
   useEffect(() => {
     const prev = prevScalesRef.current;
     prevScalesRef.current = calibrationSignature;
-    const changed = new Set(Object.keys(calibrationSignature).filter(k => prev[k] !== undefined && prev[k] !== calibrationSignature[k]));
+    if (!hydrated.current) return;
+    const changed = new Set(
+      Object.keys(calibrationSignature).filter((k) => {
+        if (prev[k] === undefined) return false;
+        if (isCadSheet(k) && !(Number(prev[k]?.upp) > 0)) return false;
+        return !sameCalibration(prev[k], calibrationSignature[k]);
+      })
+    );
     if (!changed.size) return;                       // first hydrate (undefined → value) never reflows
     // a sheet a teammate holds locked: its holder re-figures it (their write arrives live); a write here would hit the lock
     const reflow = (s) => changed.has(s.sheet_id) && !sheetLockGateRef.current.isLocked(s.sheet_id);
@@ -6396,7 +6823,9 @@ export default function TakeoffCanvas() {
     if (points.length < 3) { capture.abortEpisode("draw"); return; }
     if (spansPanels(points)) { capture.abortEpisode("draw"); setCommitMsg(SPAN_MSG); return; }
     const tp = panelAt(points[0][0]);
-    const draftShape = { measure_role: "floor_area", verts_norm: points.map(([x, y]) => [(x - tp.xOffset) / tp.img.w, y / tp.img.h]) };
+    const vertsNorm = points.map(([x, y]) => [(x - tp.xOffset) / tp.img.w, y / tp.img.h]);
+    const cadWorld = !asDeduct ? buildCadWorldForTakeoff(tp.key, vertsNorm, "floor_area", false) : null;
+    const draftShape = { measure_role: "floor_area", verts_norm: vertsNorm, ...(cadWorld ? { cad_world: cadWorld } : {}) };
     try { validateManualGeometry(draftShape); } catch (error) { capture.abortEpisode("draw"); setCommitMsg(error.message); return; }
     // Regional cuts can introduce unsupported cutout publication. Keep that
     // operation explicit until its regional topology method is supported.
@@ -6433,7 +6862,8 @@ export default function TakeoffCanvas() {
     dispatchShape({ type: "add", shapes: [{
       id: uid("shp"), gid, sheet_id: tp.key, condition_id: activeCond,
       measure_role: "floor_area",
-      verts_norm: points.map(([x, y]) => [(x - tp.xOffset) / tp.img.w, y / tp.img.h]),
+      verts_norm: vertsNorm,
+      ...(cadWorld ? { cad_world: cadWorld } : {}),
       computed,
       ...(activeLabel ? { label: activeLabel } : {}),
     }] });
@@ -6442,7 +6872,9 @@ export default function TakeoffCanvas() {
     if (points.length < 2) { capture.abortEpisode("draw"); return; }
     if (spansPanels(points)) { capture.abortEpisode("draw"); setCommitMsg(SPAN_MSG); return; }
     const tp = panelAt(points[0][0]);
-    const draftShape = { measure_role: "linear", verts_norm: points.map(([x, y]) => [(x - tp.xOffset) / tp.img.w, y / tp.img.h]), curved };
+    const verts = points.map(([x, y]) => [(x - tp.xOffset) / tp.img.w, y / tp.img.h]);
+    const cadWorld = buildCadWorldForTakeoff(tp.key, verts, "linear", curved);
+    const draftShape = { measure_role: "linear", verts_norm: verts, curved, ...(cadWorld ? { cad_world: cadWorld } : {}) };
     const resolved = resolveCalibration(calibrationFor(tp.key), "linear", draftShape);
     const upp = resolved.status === "resolved" ? resolved.upp / factorFor(tp.key) : null;
     if (!upp) { capture.abortEpisode("draw"); setCommitMsg(resolved.reason || tx("Set the scale for {{labelFor}} first.", { labelFor: labelFor(tp) })); return; }
@@ -6456,15 +6888,16 @@ export default function TakeoffCanvas() {
     catch (error) { capture.abortEpisode("draw"); setCommitMsg(error.message); return; }
     const area_sf = computed.area_sf;
     capture.endEpisode("draw", { gid, vertex_count: points.length, ...(curvePts ? { curve_points: curvePts } : {}), area_sf });
-    const shapeId = uid("shp"), verts = points.map(([x, y]) => [(x - tp.xOffset) / tp.img.w, y / tp.img.h]);
+    const shapeId = uid("shp");
     dispatchShape({ type: "add", shapes: [{
       id: shapeId, gid, sheet_id: tp.key, condition_id: activeCond, measure_role: "linear",
       ...(curved ? { curved: true } : {}),
       verts_norm: verts,
+      ...(cadWorld ? { cad_world: cadWorld } : {}),
       computed,
       ...(activeLabel ? { label: activeLabel } : {}),
     }] });
-    if (!curved) tagDrawnAlong(tp.key, shapeId, verts);
+    if (!curved && !isCadSheet(tp.key)) tagDrawnAlong(tp.key, shapeId, verts);
   }
   // a line drawn by hand along a drawn pipe, duct or conduit takes that run's system and size, as a picked run does,
   // so it counts in the condition's runs by size; quietly, after the commit (the undo entry stays the line's own)
@@ -6489,7 +6922,9 @@ export default function TakeoffCanvas() {
     if (points.length < 2) { capture.abortEpisode("draw"); return; }
     if (spansPanels(points)) { capture.abortEpisode("draw"); setCommitMsg(SPAN_MSG); return; }
     const tp = panelAt(points[0][0]);
-    const draftShape = { measure_role: "surface_area", verts_norm: points.map(([x, y]) => [(x - tp.xOffset) / tp.img.w, y / tp.img.h]) };
+    const vertsNorm = points.map(([x, y]) => [(x - tp.xOffset) / tp.img.w, y / tp.img.h]);
+    const cadWorld = buildCadWorldForTakeoff(tp.key, vertsNorm, "surface_area", false);
+    const draftShape = { measure_role: "surface_area", verts_norm: vertsNorm, ...(cadWorld ? { cad_world: cadWorld } : {}) };
     const resolved = resolveCalibration(calibrationFor(tp.key), "surface_area", draftShape);
     const upp = resolved.status === "resolved" ? resolved.upp / factorFor(tp.key) : null;
     if (!upp) { capture.abortEpisode("draw"); setCommitMsg(resolved.reason || tx("Set the scale for {{labelFor}} first.", { labelFor: labelFor(tp) })); return; }
@@ -6505,7 +6940,8 @@ export default function TakeoffCanvas() {
     capture.endEpisode("draw", { gid, vertex_count: points.length, ...(curvePts ? { curve_points: curvePts } : {}), area_sf });
     dispatchShape({ type: "add", shapes: [{
       id: uid("shp"), gid, sheet_id: tp.key, condition_id: activeCond, measure_role: "surface_area", height_ft: h,
-      verts_norm: points.map(([x, y]) => [(x - tp.xOffset) / tp.img.w, y / tp.img.h]),
+      verts_norm: vertsNorm,
+      ...(cadWorld ? { cad_world: cadWorld } : {}),
       computed,
       ...(activeLabel ? { label: activeLabel } : {}),
     }] });
@@ -6556,7 +6992,9 @@ export default function TakeoffCanvas() {
     if (coincidentCount(shapes, tp.key, activeCond, [p[0]-tp.xOffset,p[1]], tp.img, 4/tfRef.current.scale)) {
       setCommitMsg(tx("Already counted here for this condition. Move to the next symbol, or undo the existing marker first.")); return;
     }
-    const marker = { measure_role: "count", verts_norm: [[(p[0] - tp.xOffset) / tp.img.w, p[1] / tp.img.h]] };
+    const vertsNorm = [[(p[0] - tp.xOffset) / tp.img.w, p[1] / tp.img.h]];
+    const cadWorld = buildCadWorldForTakeoff(tp.key, vertsNorm, "count", false);
+    const marker = { measure_role: "count", verts_norm: vertsNorm };
     try { validateManualGeometry(marker); } catch (error) { setCommitMsg(error.message); return; }
     const gid = newGid();
     // a count is a one-click draw — no open episode, so this emits a bare
@@ -6564,7 +7002,9 @@ export default function TakeoffCanvas() {
     capture.endEpisode("draw", { gid, vertex_count: 1 });
     dispatchShape({ type: "add", shapes: [{
       id: uid("shp"), gid, sheet_id: tp.key, condition_id: activeCond, measure_role: "count",
-      verts_norm: [[(p[0] - tp.xOffset) / tp.img.w, p[1] / tp.img.h]], computed: { count: 1 },
+      verts_norm: vertsNorm,
+      ...(cadWorld ? { cad_world: cadWorld } : {}),
+      computed: { count: 1 },
       ...(activeLabel ? { label: activeLabel } : {}),
     }] });
   }
@@ -7192,7 +7632,7 @@ export default function TakeoffCanvas() {
     const t0 = performance.now();
     const keys = [];
     for (const sh of sheets) {
-      if (sh.superseded_by) continue;
+      if (sh.superseded_by || isCadSheet(sh)) continue;
       let n = sh.pages || 0;
       if (!n) { try { n = (await docFor(sh.name)).numPages || 1; } catch { n = 1; } }
       for (let pg = 1; pg <= n; pg++) keys.push(pg > 1 ? `${sh.name}#${pg}` : sh.name);
@@ -9353,6 +9793,10 @@ export default function TakeoffCanvas() {
         }
       }
     }
+    if (["geom", "erase", "cutout"].includes(cmd.type)) {
+      res = { ...res, shapes: res.shapes.map((s) => (s.cad_world && !s.cad_entity_ids?.length ? withSyncedCadWorld(s) : s)) };
+    }
+    shapesNow.current = res.shapes;
     setShapes(res.shapes);
     if (!reset && !cmd.restore && (cmd.type === "add" || cmd.type === "ruleApply") && cmd.shapes?.length) qaLayerRef.current?.drawn(res.shapes.slice(-cmd.shapes.length).map((x) => x.id));
     if (reset) { setStacks([], []); return res; }
@@ -9787,8 +10231,9 @@ export default function TakeoffCanvas() {
     setRoomFinish((rf) => rf?.key === seedKey ? { ...rf, reading: true } : rf);
     try {
       const { file, page: seedPage } = parseSheetKey(seedKey);
-      const pdf = await docFor(file);
-      const total = pdf.numPages || 1;
+      const pdf = isCadSheet(file) ? null : await docFor(file);
+      const cadSh = isCadSheet(file) ? sheets.find((x) => x.name === file) : null;
+      const total = isCadSheet(file) ? (cadSh?.pages || 1) : (pdf?.numPages || 1);
       const keyOf = (n) => (n > 1 ? `${file}#${n}` : file);
       let st = rfReadRef.current;
       if (!more || !st || st.key !== seedKey) {
@@ -9811,7 +10256,12 @@ export default function TakeoffCanvas() {
         if (panelImgs[k]?.w) { dims.set(k, panelImgs[k]); continue; }
         try {
           const t = parseSheetKey(k);
-          const doc = t.file === file ? pdf : await docFor(t.file);
+          if (isCadSheet(t.file)) {
+            const sc = cadScenesRef.current[k] || await api.getCadSheet(id, k);
+            if (sc?.viewport?.logical_w > 0) dims.set(k, { w: sc.viewport.logical_w, h: sc.viewport.logical_h || 1200 });
+            continue;
+          }
+          const doc = t.file === file && pdf ? pdf : await docFor(t.file);
           const vp = (await doc.getPage(t.page)).getViewport({ scale: renderScales[k] || RENDER_SCALE });
           dims.set(k, { w: vp.width, h: vp.height });
         } catch { /* a sheet not in this browser: no outline for its rooms */ }
@@ -10809,10 +11259,16 @@ export default function TakeoffCanvas() {
           if (isStitchKey(key)) { skipped.push(tx("{{sheetLabel}} (open the stitched composite to export it)", { sheetLabel: sheetLabel(key) })); continue; }
           try {
             const { file, page: pn } = parseSheetKey(key);
-            const pdf = await docFor(file);
-            const pageObj = await pdf.getPage(Math.min(Math.max(1, pn), pdf.numPages || 1));
-            const vp = pageObj.getViewport({ scale: RENDER_SCALE });
-            dims = { w: vp.width, h: vp.height };
+            if (isCadSheet(file)) {
+              const sc = cadScenesRef.current[key] || await api.getCadSheet(id, key);
+              if (!sc?.viewport?.logical_w) throw new Error("missing");
+              dims = { w: sc.viewport.logical_w, h: sc.viewport.logical_h || 1200 };
+            } else {
+              const pdf = await docFor(file);
+              const pageObj = await pdf.getPage(Math.min(Math.max(1, pn), pdf.numPages || 1));
+              const vp = pageObj.getViewport({ scale: RENDER_SCALE });
+              dims = { w: vp.width, h: vp.height };
+            }
           } catch { skipped.push(tx("{{sheetLabel}} (source sheet missing)", { sheetLabel: sheetLabel(key) })); continue; }
         }
         const build = buildSheetDxf({ sheet_id: key, label: sheetLabel(key), dims, upp, shapes: acceptedShapes, conditions },
@@ -11211,6 +11667,16 @@ export default function TakeoffCanvas() {
   // a sheet's page raster for a 3D underlay (the open sheet, or the level above it)
   const rasterSheet3d = useCallback(async (sheetKey) => {
     const { file, page } = parseSheetKey(sheetKey);
+    if (isCadSheet(file)) {
+      const r = await authedFetch(`/api/projects/${encodeURIComponent(id)}/canvas/thumb/${encodeURIComponent(file)}?page=${page}&w=2048`);
+      if (!r.ok) throw new Error("CAD thumb unavailable");
+      const bmp = await createImageBitmap(await r.blob());
+      const cv = document.createElement("canvas");
+      cv.width = bmp.width; cv.height = bmp.height;
+      cv.getContext("2d").drawImage(bmp, 0, 0);
+      bmp.close?.();
+      return cv;
+    }
     const pdf = await docFor(file);
     const pg = await pdf.getPage(Math.min(Math.max(1, page || 1), pdf.numPages || 1));
     const vp0 = pg.getViewport({ scale: 1 });
@@ -11220,7 +11686,7 @@ export default function TakeoffCanvas() {
     cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
     await pg.render({ canvasContext: cv.getContext("2d"), viewport: vp, background: "#ffffff" }).promise;
     return cv;
-  }, [docFor]);
+  }, [docFor, id]);
   useEffect(() => {
     if (!show3d || !upperSheet3d) { setUpperSkin3d(null); return undefined; }
     let dead = false;
@@ -11230,22 +11696,11 @@ export default function TakeoffCanvas() {
   useEffect(() => {
     if (!show3d || !show3d.sheetId) { setPlanSkin3d(null); return undefined; }
     let dead = false;
-    (async () => {
-      try {
-        const { file, page } = parseSheetKey(show3d.sheetId);
-        const pdf = await docFor(file);
-        const pg = await pdf.getPage(Math.min(Math.max(1, page || 1), pdf.numPages || 1));
-        const vp0 = pg.getViewport({ scale: 1 });
-        const k = Math.min(4096 / Math.max(vp0.width, vp0.height), 4);
-        const vp = pg.getViewport({ scale: k });
-        const cv = document.createElement("canvas");
-        cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
-        await pg.render({ canvasContext: cv.getContext("2d"), viewport: vp, background: "#ffffff" }).promise;
-        if (!dead) setPlanSkin3d({ canvas: cv, sheetId: show3d.sheetId });
-      } catch { /* no underlay — the 3D view still draws */ }
-    })();
+    rasterSheet3d(show3d.sheetId)
+      .then((cv) => { if (!dead) setPlanSkin3d({ canvas: cv, sheetId: show3d.sheetId }); })
+      .catch(() => { /* no underlay — the 3D view still draws */ });
     return () => { dead = true; };
-  }, [show3d, docFor]);
+  }, [show3d, rasterSheet3d]);
   const patchWallBlock = (shapeId, wall) => {
     const shape = shapes.find(s => s.id === shapeId);
     if (!shape) return;
@@ -13244,6 +13699,11 @@ export default function TakeoffCanvas() {
       for (const key of new Set(missing.map((s) => s.sheet_id))) {
         try {
           const { file, page: pn } = parseSheetKey(key);
+          if (isCadSheet(file)) {
+            const sc = cadScenesRef.current[key] || await api.getCadSheet(id, key);
+            if (sc?.viewport?.logical_w > 0) dimsBy.set(key, { w: sc.viewport.logical_w, h: sc.viewport.logical_h || 1200 });
+            continue;
+          }
           const pdf = await docFor(file);
           const pageObj = await pdf.getPage(Math.min(Math.max(1, pn), pdf.numPages || 1));
           const vp = pageObj.getViewport({ scale: RENDER_SCALE });
@@ -13538,7 +13998,17 @@ export default function TakeoffCanvas() {
     // through the registry anyway so the memo contract has exactly ONE
     // convention to audit, not "stable via the registry, except these three"
     onPanelPrefs: setPanelPrefs, onToggleCollapse: toggleTakeoffs, onHoldGesture: holdPanelGesture,
-    onEditConditionSettings: (cid) => { condViaRef.current = "ui"; setActiveCond(cid); setRailOpen(true); setShowCondEdit(true); },
+    onEditConditionSettings: (cid) => {
+      condViaRef.current = "ui";
+      setActiveCond(cid);
+      if (typeof window !== "undefined" && window.innerWidth < 1600) {
+        setCadLayersOpen(false);
+        setCadPropsOpen(false);
+        setCadFinishesOpen(false);
+      }
+      setRailOpen(true);
+      setShowCondEdit(true);
+    },
   };
   const [panelHandlers] = useState(() => {
     const stable = {};
@@ -13583,7 +14053,19 @@ export default function TakeoffCanvas() {
     if (isStitchKey(key)) { const n = stitchById[key]?.name || "Stitched sheets"; return { number: "", title: n, full: n, named: true }; }
     const t = parseSheetKey(key);
     const labels = galleryLabels[key] ? galleryLabels : (t.file === active && pageLabels[t.page] ? { [key]: pageLabels[t.page] } : {});
-    return sheetName(key, { labels, indexed: indexedByKey, revisions: pageRevisions });
+    if (isCadSheet(t.file)) {
+      const sh = sheets.find((x) => x.name === t.file);
+      const list = Array.isArray(sh?.cad_sheets) ? sh.cad_sheets : Array.isArray(sh?.sheets) ? sh.sheets : null;
+      const meta = list ? list.find((x) => (x?.page || 1) === t.page || x?.sheet_id === key) : null;
+      const sc = cadScenes[key];
+      const no = String(sc?.sheet_no || meta?.sheet_no || (Array.isArray(sh?.cad?.sheet_nos) ? sh.cad.sheet_nos[t.page - 1] : "") || "").trim();
+      const rawLayout = String(sc?.layout || meta?.layout || (Array.isArray(sh?.cad?.layouts) ? sh.cad.layouts[t.page - 1] : "") || "").trim();
+      const layoutFallback = rawLayout && rawLayout !== "Model" ? rawLayout : "";
+      const title = String(sc?.sheet_title || meta?.sheet_title || (Array.isArray(sh?.cad?.sheet_titles) ? sh.cad.sheet_titles[t.page - 1] : "") || layoutFallback || "").trim();
+      const cadRevs = (no || title) ? { ...pageRevisions, [key]: { ...(pageRevisions[key] || {}), ...(no ? { sheet_no: no } : {}), ...(title ? { title } : {}) } } : pageRevisions;
+      return sheetName(key, { labels, indexed: indexedByKey, revisions: cadRevs, fileBase: stripSheetExtension });
+    }
+    return sheetName(key, { labels, indexed: indexedByKey, revisions: pageRevisions, fileBase: stripSheetExtension });
   };
   presenceNameRef.current = (key) => { try { return nameOf(key)?.full || tabLabel(key); } catch { return tabLabel(key); } };   // presence: "A111 REFLECTED CEILING PLAN"
   const needsScale = (key) => !(scales[key] > 0) && !sheetCalibrations[key]?.calibration_regions?.length && !sheetCalibrations[key]?.calibration_axes;
@@ -13675,7 +14157,7 @@ export default function TakeoffCanvas() {
   const autoScaleTriedRef = useRef(new Set());
   useEffect(() => {
     const key = focusPanel?.key;
-    if (!key || readOnly || unitsPerPx || status !== "ready" || isStitchKey(key) || autoScaleTriedRef.current.has(key)) return;
+    if (!key || readOnly || unitsPerPx || status !== "ready" || isStitchKey(key) || isCadSheet(key) || autoScaleTriedRef.current.has(key)) return;
     autoScaleTriedRef.current.add(key);
     api.autoScales(id, true, [key]).then((r) => {
       const a = (r?.applied || [])[0];
@@ -13711,8 +14193,17 @@ export default function TakeoffCanvas() {
   // Cancelling a scale step is a stop: back to Select, unless a shape in progress is waiting for its tool.
   const cancelScaleTool = () => { if (poly.length) disarmScaleTool(); else setTool("select"); };
   const focusDet = detectedScales[focusPanel.key] || null;
-  const scaleText = unitsPerPx ? (stdValue || describeScale(unitsPerPx, STANDARD_SCALES)) : "";
-  const scaleMismatch = !!unitsPerPx && !!focusDet && scaleDisagrees(unitsPerPx, focusDet);
+  const cadFocusScene = isCadSheet(focusPanel.key) ? cadScenes[focusPanel.key] : null;
+  const cadPaperRatio = cadFocusScene?.units?.paper_scale_ratio ?? cadFocusScene?.paper_scale_ratio;
+  const cadScaleHint = cadFocusScene?.units?.scale_hint
+    || (cadPaperRatio > 0 ? `1:${Math.round(cadPaperRatio)}` : "");
+  const scaleText = cadFocusScene
+    ? [
+        `CAD · ${cadFocusScene.units?.code || "mm"}`,
+        cadScaleHint || (cadFocusScene.units?.verified && !cadFocusScene.units?.needs_verification ? tx("Verified") : tx("Verify units")),
+      ].filter(Boolean).join(" · ")
+    : (unitsPerPx ? (stdValue || describeScale(unitsPerPx, STANDARD_SCALES)) : "");
+  const scaleMismatch = !cadFocusScene && !!unitsPerPx && !!focusDet && scaleDisagrees(unitsPerPx, focusDet);
   // the viewport tool's clicks: two corners, then (optionally) two points of a known dimension inside the box
   const vpStage = !vpDraft?.a ? "box" : !vpDraft.b ? "box2" : vpDraft.calibrating ? (vpDraft.cal.length === 0 ? "cal1" : vpDraft.cal.length === 1 ? "cal2" : "len") : "scale";
   const vpBox = vpDraft?.a && vpDraft?.b ? [Math.min(vpDraft.a[0], vpDraft.b[0]), Math.min(vpDraft.a[1], vpDraft.b[1]), Math.max(vpDraft.a[0], vpDraft.b[0]), Math.max(vpDraft.a[1], vpDraft.b[1])] : null;
@@ -13956,10 +14447,1212 @@ export default function TakeoffCanvas() {
     setStacks(st.undo, st.redo);
     setMarkups(next);
   }
+  // ── Native CAD Workspace Helpers & Bidirectional Takeoff Coupling ──────────
+  const activeCadPanel = useMemo(() => {
+    if (focusPanel && isCadSheet(focusPanel.key)) return focusPanel;
+    return panels.find((p) => isCadSheet(p.key)) || null;
+  }, [focusPanel, panels]);
+  const isCadActive = !!activeCadPanel;
+  const activeCadKey = activeCadPanel?.key || "";
+  const activeCadScene = activeCadKey ? (cadScenes[activeCadKey] || null) : null;
+  cadDraftActiveRef.current = view === "canvas" && isCadActive && cadMode === "cad" && !show3d;
+  cadActiveKeyRef.current = activeCadKey;
+
+  const setCadModePersisted = useCallback((nextMode) => {
+    setCadMode(nextMode);
+    if (nextMode === "cad" && typeof window !== "undefined" && window.innerWidth < 1600) {
+      setRailOpen(false);
+    }
+    try { localStorage.setItem(`otp.cad.mode.${id}`, nextMode); } catch { /* ignore */ }
+  }, [id]);
+
+  const toggleCadLayersPanel = useCallback(() => {
+    setCadLayersOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setCadPropsOpen(false);
+        setCadFinishesOpen(false);
+        if (typeof window !== "undefined" && window.innerWidth < 1600) {
+          setRailOpen(false);
+          setSchedulesOpen(false);
+          cvSuite?.setPanel?.(false);
+        }
+      }
+      return next;
+    });
+  }, [cvSuite]);
+
+  const toggleCadPropsPanel = useCallback((forceOpen) => {
+    setCadPropsOpen((prev) => {
+      const next = typeof forceOpen === "boolean" ? forceOpen : !prev;
+      if (next) {
+        setCadLayersOpen(false);
+        setCadFinishesOpen(false);
+        if (typeof window !== "undefined" && window.innerWidth < 1600) {
+          setRailOpen(false);
+          setSchedulesOpen(false);
+          cvSuite?.setPanel?.(false);
+        }
+      }
+      return next;
+    });
+  }, [cvSuite]);
+
+  const toggleCadFinishesPanel = useCallback((forceOpen) => {
+    setCadFinishesOpen((prev) => {
+      const next = typeof forceOpen === "boolean" ? forceOpen : !prev;
+      if (next) {
+        setCadLayersOpen(false);
+        setCadPropsOpen(false);
+        if (typeof window !== "undefined" && window.innerWidth < 1600) {
+          setRailOpen(false);
+          setSchedulesOpen(false);
+          cvSuite?.setPanel?.(false);
+        }
+      }
+      return next;
+    });
+  }, [cvSuite]);
+
+  const unwrapDetailFinishes = (res) => {
+    if (!res || typeof res !== "object") return null;
+    return res.detail_finishes && typeof res.detail_finishes === "object"
+      ? { ...res, ...res.detail_finishes }
+      : res;
+  };
+
+  const saveAnnotationsRef = useRef(saveAnnotations);
+  saveAnnotationsRef.current = saveAnnotations;
+
+  const flushPendingAnnotationsSave = useCallback(async () => {
+    if (collabModeRef.current) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = 0;
+    }
+    if (inflightSaveRef.current?.promise) {
+      await inflightSaveRef.current.promise.catch(() => {});
+    }
+    if (saveStateRef.current === "saving" && saveDataRef.current) {
+      const pendingPayload = saveDataRef.current;
+      const st = await saveAnnotationsRef.current(pendingPayload).catch(() => "error");
+      if (st === "saved") {
+        saveDataRef.current = null;
+        saveStateRef.current = "saved";
+      }
+      setSaveState(st);
+    }
+  }, []);
+  flushPendingAnnotationsSaveRef.current = flushPendingAnnotationsSave;
+
+  const reloadAnnotationsFromServer = useCallback(async () => {
+    if (!id) return null;
+    try {
+      if (!collabModeRef.current && inflightSaveRef.current?.promise) {
+        await inflightSaveRef.current.promise.catch(() => {});
+      }
+      const buildFinishesHints = (doc) => {
+        const revivedShapes = new Set(
+          (doc?.shapes || []).filter((s) => s?.origin?.source === "detail_finishes").map((s) => s.id)
+        );
+        const revivedConditions = new Set(
+          (doc?.conditions || []).filter((c) => c?.origin?.source === "detail_finishes").map((c) => c.id)
+        );
+        if (!revivedShapes.size && !revivedConditions.size) return CANONICAL_SNAPSHOT;
+        return {
+          ...CANONICAL_SNAPSHOT,
+          revived: {
+            ...(revivedShapes.size ? { shapes: revivedShapes } : {}),
+            ...(revivedConditions.size ? { conditions: revivedConditions } : {}),
+          },
+        };
+      };
+      const curLocal = buildPayloadRef.current ? buildPayloadRef.current() : null;
+      const hasUnsaved = !collabModeRef.current && (
+        (saveStateRef.current === "saving" && !!saveDataRef.current)
+        || (curLocal && !saveGateRef.current.unchanged(curLocal))
+      );
+      if (collabModeRef.current) {
+        const snapshot = await api.getProjectState(id);
+        const sync = canvasSyncRef.current;
+        if (snapshot?.annotations && (!sync || snapshot.seq >= sync.lastSeq)) {
+          if (sync && draftSeqRef.current == null && diffAnnotations(intentDocRef.current || {}, buildPayloadRef.current()).length) draftSeqRef.current = sync.lastSeq;
+          orderKeysRef.current = snapshot.order_keys || {};
+          serverDocSeqRef.current = snapshot.seq;
+          adoptCanvasDocumentRef.current?.(snapshot.annotations, false, null, false, buildFinishesHints(snapshot.annotations));
+          intentDocRef.current = applyCanvasOps(snapshot.annotations, localEvents(sync?.pending.flatMap((batch) => batch.ops) || []), { ...orderKeysRef.current });
+          sync?.setLive(snapshot.live);
+          sync?.hydrate(snapshot.seq);
+        }
+        return snapshot?.annotations || null;
+      }
+      const server = await api.getAnnotations(id);
+      if (!server) return null;
+      if (!hasUnsaved) {
+        adoptCanvasDocumentRef.current?.(server, true);
+      } else {
+        adoptCanvasDocumentRef.current?.(server, false, null, false, buildFinishesHints(server));
+      }
+      return server;
+    } catch {
+      return null;
+    }
+  }, [id]);
+  const reloadAnnotationsFromServerRef = useRef(reloadAnnotationsFromServer);
+  reloadAnnotationsFromServerRef.current = reloadAnnotationsFromServer;
+
+  const loadDetailFinishes = useCallback(async ({ reloadIfChanged = false } = {}) => {
+    if (!id) return null;
+    try {
+      const res = await api.getDetailFinishes(id);
+      const doc = unwrapDetailFinishes(res);
+      const prevSig = detailFinishesSigRef.current;
+      const nextSig = doc
+        ? `${doc.status || ""}|${doc.updated_at || ""}|${doc.applied_summary?.takeoff_shapes_count ?? ""}|${doc.applied_summary?.coverings_count ?? ""}`
+        : "";
+      detailFinishesSigRef.current = nextSig;
+      setDetailFinishes(doc);
+      setDetailFinishesError("");
+      if (reloadIfChanged && prevSig && nextSig && prevSig !== nextSig && ((doc?.applied_summary?.takeoff_shapes_count || 0) > 0 || prevSig.startsWith("running|"))) {
+        await reloadAnnotationsFromServer();
+      }
+      return doc;
+    } catch (e) {
+      if (e?.status !== 404) setDetailFinishesError(String(e?.message || e || ""));
+      return null;
+    }
+  }, [id, reloadAnnotationsFromServer]);
+  const loadDetailFinishesRef = useRef(loadDetailFinishes);
+  loadDetailFinishesRef.current = loadDetailFinishes;
+
+  useEffect(() => {
+    detailFinishesSigRef.current = "";
+    loadDetailFinishes();
+  }, [id, loadDetailFinishes]);
+
+  useEffect(() => {
+    if (!indexSourceKey) return;
+    loadDetailFinishes({ reloadIfChanged: true });
+  }, [indexSourceKey, loadDetailFinishes]);
+
+  useEffect(() => {
+    const onWrote = (e) => {
+      if (e.detail?.projectId && e.detail.projectId !== id) return;
+      loadDetailFinishes({ reloadIfChanged: true });
+    };
+    window.addEventListener("otp:assistant-wrote", onWrote);
+    return () => window.removeEventListener("otp:assistant-wrote", onWrote);
+  }, [id, loadDetailFinishes]);
+
+  useEffect(() => {
+    if (!id || detailFinishes?.status !== "running") return undefined;
+    const timer = setInterval(() => {
+      loadDetailFinishes({ reloadIfChanged: true });
+    }, 1800);
+    return () => clearInterval(timer);
+  }, [id, detailFinishes?.status, loadDetailFinishes]);
+
+  const cadJobsRunningRef = useRef(false);
+  useEffect(() => {
+    if (!id) return undefined;
+    let cancelled = false;
+    let timer = null;
+    const pollJobs = async () => {
+      try {
+        const res = await api.cadJobs(id);
+        if (cancelled || !Array.isArray(res?.jobs)) return;
+        const busy = res.jobs.some((j) => j && (j.state === "queued" || j.state === "running"));
+        const hadRunning = cadJobsRunningRef.current;
+        cadJobsRunningRef.current = busy;
+        if (hadRunning && !busy) {
+          api.canvasSheets(id).then((sh) => {
+            if (cancelled || !sh) return;
+            for (const x of sh.sheets || []) if (x.sha256) shaByFileRef.current.set(x.name, x.sha256);
+            for (const x of sh.sheets || []) if (x.pages > 0) pagesByFileRef.current.set(x.name, x.pages);
+            setSheets(sh.sheets || []);
+            setPageRevisions(sh.page_revisions || {});
+            setVoidedMap(sh.voided || {});
+          }).catch(() => {});
+          await loadDetailFinishes({ reloadIfChanged: true });
+          await reloadAnnotationsFromServer();
+        }
+        if (busy && !cancelled) {
+          timer = setTimeout(pollJobs, 1500);
+        }
+      } catch { /* ignore */ }
+    };
+    pollJobs();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [id, indexSourceKey, loadDetailFinishes, reloadAnnotationsFromServer]);
+
+  const handleExtractDetailFinishes = useCallback(async () => {
+    if (!id || readOnlyRef.current) return;
+    setDetailFinishesBusy("extract");
+    setDetailFinishesError("");
+    let syncing = false;
+    try {
+      await flushPendingAnnotationsSave();
+      cadServerSyncingRef.current += 1;
+      syncing = true;
+      const res = await api.extractDetailFinishes(id, { force: true, auto_apply: true });
+      const doc = unwrapDetailFinishes(res);
+      if (doc) setDetailFinishes(doc);
+      if (doc?.status === "sign_in_required" || res?.ok === false) {
+        if (doc?.error) setDetailFinishesError(String(doc.error));
+        return;
+      }
+      await reloadAnnotationsFromServer();
+      const matN = doc?.materials?.length || 0;
+      const ruleN = doc?.assignments?.length || 0;
+      setCommitMsg(tx("Scanned detail finishes ({{mats}} materials, {{rules}} room rules).", { mats: matN, rules: ruleN }), { tone: "positive" });
+    } catch (e) {
+      setDetailFinishesError(String(e?.message || e || tx("Could not scan detail finishes.")));
+    } finally {
+      if (syncing) {
+        cadServerSyncingRef.current = Math.max(0, cadServerSyncingRef.current - 1);
+        if (cadServerSyncingRef.current === 0 && cadDeferredSaveTickRef.current) {
+          cadDeferredSaveTickRef.current = false;
+          setSaveTick((n) => n + 1);
+        }
+      }
+      setDetailFinishesBusy("");
+    }
+  }, [id, flushPendingAnnotationsSave, reloadAnnotationsFromServer]);
+
+  const handleSaveDetailFinishes = useCallback((payload) => {
+    if (!id || readOnlyRef.current) return Promise.resolve();
+    const run = detailFinishesQueueRef.current.then(async () => {
+      setDetailFinishesBusy("save");
+      setDetailFinishesError("");
+      let syncing = false;
+      try {
+        await flushPendingAnnotationsSave();
+        cadServerSyncingRef.current += 1;
+        syncing = true;
+        const res = await api.saveDetailFinishes(id, payload);
+        const doc = unwrapDetailFinishes(res);
+        if (doc) setDetailFinishes(doc);
+        if (payload?.auto_apply !== false || res?.takeoff_shapes_count != null) {
+          await reloadAnnotationsFromServer();
+        }
+      } catch (e) {
+        setDetailFinishesError(String(e?.message || e || tx("Could not save detail finishes.")));
+      } finally {
+        if (syncing) {
+          cadServerSyncingRef.current = Math.max(0, cadServerSyncingRef.current - 1);
+          if (cadServerSyncingRef.current === 0 && cadDeferredSaveTickRef.current) {
+            cadDeferredSaveTickRef.current = false;
+            setSaveTick((n) => n + 1);
+          }
+        }
+        setDetailFinishesBusy("");
+      }
+    });
+    detailFinishesQueueRef.current = run.catch(() => {});
+    return run;
+  }, [id, flushPendingAnnotationsSave, reloadAnnotationsFromServer]);
+
+  const handleApplyDetailFinishes = useCallback(async () => {
+    if (!id || readOnlyRef.current) return;
+    setDetailFinishesBusy("apply");
+    setDetailFinishesError("");
+    let syncing = false;
+    try {
+      await flushPendingAnnotationsSave();
+      cadServerSyncingRef.current += 1;
+      syncing = true;
+      const res = await api.applyDetailFinishes(id, { rebuild_bim: true, sync_takeoffs: true });
+      const doc = unwrapDetailFinishes(res);
+      if (doc) setDetailFinishes(doc);
+      await reloadAnnotationsFromServer();
+      const covN = res?.coverings_count ?? doc?.applied_summary?.coverings_count ?? 0;
+      const rmN = doc?.applied_summary?.rooms_matched ?? 0;
+      setCommitMsg(tx("Applied {{c}} finish layers across {{r}} rooms to 3D BIM & Takeoff.", { c: covN, r: rmN }), { tone: "positive" });
+    } catch (e) {
+      setDetailFinishesError(String(e?.message || e || tx("Could not apply detail finishes.")));
+    } finally {
+      if (syncing) {
+        cadServerSyncingRef.current = Math.max(0, cadServerSyncingRef.current - 1);
+        if (cadServerSyncingRef.current === 0 && cadDeferredSaveTickRef.current) {
+          cadDeferredSaveTickRef.current = false;
+          setSaveTick((n) => n + 1);
+        }
+      }
+      setDetailFinishesBusy("");
+    }
+  }, [id, flushPendingAnnotationsSave, reloadAnnotationsFromServer]);
+
+  const handleOpenFinishSourceSheet = useCallback((sourceSheet, bboxNorm = null) => {
+    const raw = String(sourceSheet || "").trim();
+    if (!raw) return;
+    const matchKey = sheetOrder.find((k) => k === raw)
+      || sheetOrder.find((k) => sheetBaseLabel(k) === raw)
+      || (sheets.some((s) => s.name === parseSheetKey(raw).file) ? raw : "");
+    if (!matchKey) {
+      setCommitMsg(tx("Source sheet “{{sheet}}” is not in this project.", { sheet: raw }), { tone: "warn" });
+      return;
+    }
+    if (Array.isArray(bboxNorm) && bboxNorm.length === 4 && bboxNorm.every((v) => Number.isFinite(Number(v)))) {
+      const f = evidenceFocus([{ sheet_id: matchKey, bbox_norm: bboxNorm.map(Number), text: raw }], raw, tx("Detail Finishes"));
+      if (f) {
+        decisionZoomedRef.current = "";
+        setDecisionFocus(f);
+      }
+    }
+    openSheets([matchKey], false);
+  }, [sheetOrder, sheets]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const mepRef = useRef(mep);
+  mepRef.current = mep;
+  const handleMepModelSaved = useCallback((saved) => {
+    if (saved?.model) mepRef.current?.mutateMechx(saved.model, { pushUndo: false, persist: false, rev: saved.rev });
+  }, []);
+  const view3dSheetId = show3d?.sheetId || "";
+  const view3dW = sheetDims[view3dSheetId]?.w || 0;
+  const view3dH = sheetDims[view3dSheetId]?.h || 0;
+  const view3dUpp = view3dSheetId ? (uppFor(view3dSheetId) || 0) : 0;
+  const view3dSheet = useMemo(
+    () => ({ widthPx: view3dW, heightPx: view3dH, upp: view3dUpp }),
+    [view3dW, view3dH, view3dUpp]
+  );
+
+  useEffect(() => {
+    if (view === "canvas" && isCadActive && cadMode === "cad" && !show3d && typeof window !== "undefined" && window.innerWidth < 1600) {
+      setRailOpen(false);
+    }
+  }, [view, isCadActive, cadMode, show3d]);
+
+  useEffect(() => {
+    const activeDock = view === "canvas" && isCadActive && !show3d && !quick;
+    if (activeDock) document.body.dataset.cadDock = "1";
+    else delete document.body.dataset.cadDock;
+    const idRaf = requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("resize"));
+      placeToastRef.current?.();
+    });
+    return () => {
+      cancelAnimationFrame(idRaf);
+      delete document.body.dataset.cadDock;
+    };
+  }, [view, isCadActive, show3d, quick, cadCmdBarOpen, cadMode, cadLayersOpen, cadPropsOpen, cadFinishesOpen, railOpen, qaReviewOpen, schedulesOpen]);
+
+  const cadSpatialIndexCacheRef = useRef(new Map());
+  const getCadSpatialIndex = useCallback((scene) => {
+    if (!scene) return null;
+    const key = scene.sheet_id || "";
+    const cached = cadSpatialIndexCacheRef.current.get(key);
+    if (cached && cached.entities === scene.entities && cached.blocks === scene.blocks) return cached.index;
+    const idx = new CadSpatialIndex();
+    idx.rebuild(scene.entities || [], scene.blocks || {});
+    cadSpatialIndexCacheRef.current.set(key, { entities: scene.entities, blocks: scene.blocks, index: idx });
+    return idx;
+  }, []);
+
+  const toggleCadDarkMode = useCallback(() => {
+    setCadDarkMode((prev) => {
+      const next = !prev;
+      try { localStorage.setItem("otp.cad.dark", next ? "1" : "0"); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  const cadHistoryFor = useCallback((key) => {
+    if (!key) return null;
+    let h = cadHistoryMapRef.current.get(key);
+    if (!h) { h = new CadHistory(); cadHistoryMapRef.current.set(key, h); }
+    return h;
+  }, []);
+
+  const syncBoundTakeoffForCadScene = useCallback((nextScene, rawPatch = null) => {
+    if (!nextScene?.sheet_id) return;
+    const sheetId = nextScene.sheet_id;
+    const entMap = new Map((nextScene.entities || []).map((e) => [e.id, e]));
+    const curShapes = shapesNow.current || [];
+    const nextShapes = [];
+    let changed = false;
+
+    for (const s of curShapes) {
+      if (s.sheet_id !== sheetId) { nextShapes.push(s); continue; }
+      if (Array.isArray(s.cad_entity_ids) && s.cad_entity_ids.length) {
+        const matched = s.cad_entity_ids.map((eid) => entMap.get(eid)).filter(Boolean);
+        if (!matched.length) {
+          cadDeletedBindingsRef.current.set(s.id, s);
+          changed = true;
+          continue;
+        }
+        const cond = condById[s.condition_id] || null;
+        const synced = syncTakeoffShapeWithCadEntity(s, matched, nextScene, cond);
+        if (JSON.stringify(synced) !== JSON.stringify(s)) changed = true;
+        nextShapes.push(synced);
+        continue;
+      }
+      if (s.cad_room_seed && Array.isArray(s.cad_room_seed)) {
+        const room = findEnclosedRoom(nextScene.entities || [], s.cad_room_seed, {
+          layerMap: buildLayerMap(nextScene.layers || []),
+          blocks: nextScene.blocks || {},
+          gapTol: 0,
+        });
+        if (room && Array.isArray(room.outer) && room.outer.length >= 3) {
+          const cond = condById[s.condition_id] || null;
+          const rebuilt = buildTakeoffShapeFromCadEntities(room, nextScene, cond, {
+            id: s.id,
+            sheet_id: s.sheet_id,
+            condition_id: s.condition_id,
+            measure_role: s.measure_role,
+            label: s.label,
+            ...(s.height_override ? { height_ft: s.height_ft } : {}),
+          });
+          const merged = {
+            ...s,
+            verts_norm: rebuilt.verts_norm,
+            ...(rebuilt.verts_norm_holes?.length ? { verts_norm_holes: rebuilt.verts_norm_holes } : {}),
+            cad_entity_ids: [],
+            cad_world: { ...rebuilt.cad_world, entity_ids: [] },
+            computed: rebuilt.computed,
+          };
+          if (!rebuilt.verts_norm_holes?.length) delete merged.verts_norm_holes;
+          if (JSON.stringify(merged) !== JSON.stringify(s)) changed = true;
+          nextShapes.push(merged);
+          continue;
+        }
+      }
+      if (s.cad_world) {
+        const unitsObj = nextScene.units || { code: "mm", meters_per_unit: UNIT_METERS.mm, detail_regions: [] };
+        const updatedCw = {
+          ...s.cad_world,
+          units_code: unitsObj.code || s.cad_world.units_code || "mm",
+          meters_per_unit: metersPerUnit(unitsObj),
+          detail_regions: unitsObj.detail_regions || [],
+        };
+        const nextS = { ...s, cad_world: updatedCw };
+        try {
+          nextS.computed = computeShapeMetrics(nextS, measurementDims(sheetId), scales[sheetId] || 0, condById[s.condition_id], calibrationFor(sheetId));
+        } catch { /* keep */ }
+        if (JSON.stringify(nextS) !== JSON.stringify(s)) changed = true;
+        nextShapes.push(nextS);
+        continue;
+      }
+      nextShapes.push(s);
+    }
+
+    // Restore any bound takeoff shapes whose entities came back via CAD Undo
+    if (rawPatch?.add?.length && cadDeletedBindingsRef.current.size) {
+      const restoredIds = new Set();
+      for (const [sid, stashed] of cadDeletedBindingsRef.current.entries()) {
+        if (stashed.sheet_id !== sheetId) continue;
+        const matched = (stashed.cad_entity_ids || []).map((eid) => entMap.get(eid)).filter(Boolean);
+        if (matched.length) {
+          const cond = condById[stashed.condition_id] || null;
+          const synced = syncTakeoffShapeWithCadEntity(stashed, matched, nextScene, cond);
+          nextShapes.push(synced);
+          restoredIds.add(sid);
+          changed = true;
+        }
+      }
+      for (const sid of restoredIds) cadDeletedBindingsRef.current.delete(sid);
+    }
+
+    if (changed) dispatchShape({ type: "sync", shapes: nextShapes }, { record: false });
+  }, [condById, scales]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const persistCadPatchSerialized = useCallback((sheetKey, rawPatch) => {
+    if (!rawPatch) return cadPatchQueueRef.current.get(sheetKey) || Promise.resolve();
+    const coalesceCadPatch = (a, b) => {
+      if (!a) return b;
+      if (!b) return a;
+      const merged = mergeCadPatches([a, b]);
+      if (b.viewport || a.viewport) merged.viewport = b.viewport || a.viewport;
+      if (b.extents || a.extents) merged.extents = b.extents || a.extents;
+      if (b.frame || a.frame) merged.frame = b.frame || a.frame;
+      if (Array.isArray(merged.layer_ops) && merged.layer_ops.length > 1) {
+        const collapsed = [];
+        const lastUpdateIdx = new Map();
+        for (const lop of merged.layer_ops) {
+          if (!lop) continue;
+          if (lop.op === "update" && lop.name && lastUpdateIdx.has(lop.name)) {
+            const prevLop = collapsed[lastUpdateIdx.get(lop.name)];
+            prevLop.patch = { ...(prevLop.patch || {}), ...(lop.patch || {}) };
+          } else {
+            if (lop.op === "update" && lop.name) lastUpdateIdx.set(lop.name, collapsed.length);
+            else {
+              if (lop.name) lastUpdateIdx.delete(lop.name);
+              if (lop.old_name) lastUpdateIdx.delete(lop.old_name);
+              if (lop.new_name) lastUpdateIdx.delete(lop.new_name);
+            }
+            collapsed.push({ ...lop, ...(lop.patch ? { patch: { ...lop.patch } } : {}) });
+          }
+        }
+        merged.layer_ops = collapsed;
+      }
+      return merged;
+    };
+    cadQueuedPatchRef.current.set(sheetKey, coalesceCadPatch(cadQueuedPatchRef.current.get(sheetKey), rawPatch));
+    if (cadInflightSheetsRef.current.has(sheetKey)) {
+      return cadPatchQueueRef.current.get(sheetKey) || Promise.resolve();
+    }
+    const prev = cadPatchQueueRef.current.get(sheetKey) || Promise.resolve();
+    const run = prev.then(async () => {
+      cadInflightSheetsRef.current.add(sheetKey);
+      let needsFinishesReload = false;
+      let latestSummary = null;
+      let syncing = false;
+      try {
+        while (cadQueuedPatchRef.current.has(sheetKey)) {
+          const batchPatch = cadQueuedPatchRef.current.get(sheetKey);
+          cadQueuedPatchRef.current.delete(sheetKey);
+          if (!batchPatch) continue;
+          const liveRev = cadConfirmedRevRef.current.get(sheetKey) ?? cadScenesRef.current[sheetKey]?.rev;
+          const wire = compactCadPatch({ ...batchPatch, ...(liveRev != null ? { base_rev: liveRev } : {}) });
+          if (!Object.keys(wire).some((k) => k !== "base_rev")) continue;
+          const hadGeomChange = Boolean(batchPatch?.add?.length || batchPatch?.update?.length || batchPatch?.delete?.length || batchPatch?.units);
+          const maySyncFinishes = hadGeomChange
+            || (Array.isArray(batchPatch?.layer_ops) && batchPatch.layer_ops.some((lop) => lop && !["update"].includes(lop.op)))
+            || (detailFinishesRef.current?.materials?.length || 0) > 0;
+          if (!collabModeRef.current && maySyncFinishes) {
+            await flushPendingAnnotationsSaveRef.current?.();
+            if (!syncing) {
+              cadServerSyncingRef.current += 1;
+              syncing = true;
+            }
+          }
+          const saved = await api.patchCadSheet(id, sheetKey, wire);
+          if (!saved) continue;
+          if (saved.rev != null) cadConfirmedRevRef.current.set(sheetKey, saved.rev);
+          setCadScenes((all) => {
+            const cur = all[sheetKey];
+            if (!cur) return all;
+            const nextScene = {
+              ...cur,
+              rev: saved.rev ?? cur.rev,
+              extents: saved.extents || cur.extents,
+              viewport: saved.viewport || cur.viewport,
+              units: saved.units || cur.units,
+              frame: saved.frame || cur.frame,
+            };
+            const nextAll = { ...all, [sheetKey]: nextScene };
+            cadScenesRef.current = nextAll;
+            return nextAll;
+          });
+          if (saved?.viewport?.units_per_px > 0) {
+            const newUpp = Number(saved.viewport.units_per_px);
+            setScales((s) => (s[sheetKey] > 0 && Math.abs(Number(s[sheetKey]) - newUpp) <= Math.max(1e-8, newUpp * 1e-4) ? s : { ...s, [sheetKey]: newUpp }));
+          }
+          if (saved.finishes_synced || (hadGeomChange && (detailFinishesRef.current?.materials?.length || 0) > 0)) {
+            needsFinishesReload = true;
+            if (saved.applied_summary) latestSummary = saved.applied_summary;
+          }
+        }
+        if (needsFinishesReload) {
+          if (latestSummary) {
+            setDetailFinishes((prevDoc) => (prevDoc ? { ...prevDoc, applied_summary: latestSummary } : prevDoc));
+          }
+          await Promise.all([
+            loadDetailFinishesRef.current?.({ reloadIfChanged: false }).catch(() => {}),
+            reloadAnnotationsFromServerRef.current?.().catch(() => {}),
+          ]);
+        }
+      } finally {
+        cadInflightSheetsRef.current.delete(sheetKey);
+        if (syncing) {
+          cadServerSyncingRef.current = Math.max(0, cadServerSyncingRef.current - 1);
+          if (cadServerSyncingRef.current === 0 && cadDeferredSaveTickRef.current) {
+            cadDeferredSaveTickRef.current = false;
+            setSaveTick((n) => n + 1);
+          }
+        }
+      }
+    }).catch(async (err) => {
+      cadQueuedPatchRef.current.delete(sheetKey);
+      if (err?.status === 409) {
+        try {
+          const fresh = await api.getCadSheet(id, sheetKey);
+          if (fresh?.rev != null) cadConfirmedRevRef.current.set(sheetKey, fresh.rev);
+          setCadScenes((all) => {
+            const next = { ...all, [sheetKey]: fresh };
+            cadScenesRef.current = next;
+            return next;
+          });
+          setCommitMsg(tx("CAD sheet changed elsewhere — reloaded latest version."), { tone: "warn" });
+        } catch { /* ignore */ }
+      } else if (err?.message) {
+        setCommitMsg(err.message, { tone: "warn" });
+      }
+    });
+    cadPatchQueueRef.current.set(sheetKey, run.catch(() => {}));
+    return run;
+  }, [id]);
+  persistCadPatchSerializedRef.current = persistCadPatchSerialized;
+
+  const commitCadPatch = useCallback((sheetKey, rawPatch, opts = {}) => {
+    const beforeScene = cadScenesRef.current[sheetKey];
+    if (!beforeScene) return null;
+    if (readOnlyRef.current) { setCommitMsg(READ_ONLY_HINT); return null; }
+    if (sheetLockGateRef.current.isLocked(sheetKey)) {
+      setCommitMsg(sheetLockGateRef.current.messageFor([sheetKey]));
+      return null;
+    }
+    const label = opts.label || rawPatch?.label || "CAD Edit";
+    let nextScene;
+    if (opts.recordHistory === false) {
+      nextScene = applyCadPatch(beforeScene, rawPatch);
+    } else {
+      const hist = cadHistoryFor(sheetKey);
+      const rec = hist.record(beforeScene, rawPatch, label);
+      nextScene = rec.scene;
+    }
+    setCadScenes((prev) => {
+      const next = { ...prev, [sheetKey]: nextScene };
+      cadScenesRef.current = next;
+      return next;
+    });
+    cadViewportRefs.current.get(sheetKey)?.renderFrame?.(tfRef.current);
+    if (!opts.skipSync) syncBoundTakeoffForCadScene(nextScene, rawPatch);
+    persistCadPatchSerialized(sheetKey, rawPatch);
+    return nextScene;
+  }, [cadHistoryFor, persistCadPatchSerialized, syncBoundTakeoffForCadScene]);
+
+  const handleCadUndo = useCallback(() => {
+    const key = cadActiveKeyRef.current;
+    const cur = cadScenesRef.current[key];
+    const hist = cadHistoryFor(key);
+    if (!key || !cur || !hist?.canUndo?.() || readOnlyRef.current) return;
+    const res = hist.undo(cur);
+    if (!res) return;
+    setCadScenes((prev) => {
+      const next = { ...prev, [key]: res.scene };
+      cadScenesRef.current = next;
+      return next;
+    });
+    cadViewportRefs.current.get(key)?.renderFrame?.(tfRef.current);
+    syncBoundTakeoffForCadScene(res.scene, res.patch);
+    persistCadPatchSerialized(key, res.patch);
+  }, [cadHistoryFor, persistCadPatchSerialized, syncBoundTakeoffForCadScene]);
+
+  const handleCadRedo = useCallback(() => {
+    const key = cadActiveKeyRef.current;
+    const cur = cadScenesRef.current[key];
+    const hist = cadHistoryFor(key);
+    if (!key || !cur || !hist?.canRedo?.() || readOnlyRef.current) return;
+    const res = hist.redo(cur);
+    if (!res) return;
+    setCadScenes((prev) => {
+      const next = { ...prev, [key]: res.scene };
+      cadScenesRef.current = next;
+      return next;
+    });
+    cadViewportRefs.current.get(key)?.renderFrame?.(tfRef.current);
+    syncBoundTakeoffForCadScene(res.scene, res.patch);
+    persistCadPatchSerialized(key, res.patch);
+  }, [cadHistoryFor, persistCadPatchSerialized, syncBoundTakeoffForCadScene]);
+
+  const handleCadZoomExtents = useCallback((sheetKey = cadActiveKeyRef.current) => {
+    const panel = panels.find((p) => p.key === sheetKey) || focusPanel;
+    const sc = cadScenesRef.current[sheetKey];
+    const el = containerRef.current;
+    if (!panel?.img?.w || !el) return;
+    const ext = sc?.extents;
+    if (!sc?.entities?.length || !sc?.frame || !ext || !(ext.maxX > ext.minX && ext.maxY > ext.minY)) {
+      fitToView(panel.img.w, panel.img.h);
+      return;
+    }
+    const [nx1, ny1] = worldToNorm(ext.minX, ext.maxY, sc.frame);
+    const [nx2, ny2] = worldToNorm(ext.maxX, ext.minY, sc.frame);
+    const x0 = Math.min(nx1, nx2) * panel.img.w + panel.xOffset;
+    const x1 = Math.max(nx1, nx2) * panel.img.w + panel.xOffset;
+    const y0 = Math.min(ny1, ny2) * panel.img.h;
+    const y1 = Math.max(ny1, ny2) * panel.img.h;
+    const w = Math.max(1e-3, x1 - x0);
+    const h = Math.max(1e-3, y1 - y0);
+    const r = el.getBoundingClientRect();
+    const dock = document.querySelector(".cv-dock");
+    const dockLeft = dock && dock.offsetParent ? dock.getBoundingClientRect().left : null;
+    const rightGap = dockLeft == null ? 24 : Math.max(24, r.right - dockLeft + 12);
+    const availW = Math.max(r.width - 28 - rightGap, 60);
+    const availH = Math.max(r.height - 48, 60);
+    const nextScale = clamp(Math.min(availW / w, availH / h) * 0.92);
+    const cx = (x0 + x1) * 0.5;
+    const cy = (y0 + y1) * 0.5;
+    setTfNow({
+      scale: nextScale,
+      x: 20 + availW * 0.5 - cx * nextScale,
+      y: r.height * 0.5 - cy * nextScale,
+    });
+  }, [focusPanel, panels, setTfNow]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleBindCadEntitiesToCondition = useCallback((entitiesList, conditionId = activeCondRef.current, sheetKey = cadActiveKeyRef.current) => {
+    const scene = cadScenesRef.current[sheetKey];
+    const ents = (entitiesList || []).filter(Boolean);
+    if (!scene || !ents.length) {
+      setCommitMsg(tx("Select one or more CAD entities first."));
+      return;
+    }
+    if (!conditionId) {
+      setCommitMsg(tx("Pick or add a condition first."));
+      return;
+    }
+    if (readOnlyRef.current) { setCommitMsg(READ_ONLY_HINT); return; }
+    const cond = condById[conditionId] || conditions.find((c) => c.id === conditionId) || null;
+    if (!cond) { setCommitMsg(tx("Pick or add a condition first.")); return; }
+
+    const newShapes = [];
+    const entityUpdates = [];
+    for (const ent of ents) {
+      const shapeId = uid("shp");
+      const built = buildTakeoffShapeFromCadEntities([ent], scene, cond, {
+        id: shapeId,
+        sheet_id: sheetKey,
+        condition_id: cond.id,
+        ...(activeLabel ? { label: activeLabel } : {}),
+      });
+      built.gid = newGid();
+      newShapes.push(built);
+      entityUpdates.push({ id: ent.id, takeoff_binding: { condition_id: cond.id, shape_id: shapeId } });
+    }
+    if (newShapes.length) {
+      dispatchShape({ type: "add", shapes: newShapes });
+      commitCadPatch(sheetKey, { update: entityUpdates, label: `Bind ${newShapes.length} CAD entity(s)` }, { skipSync: true });
+      setCommitMsg(tx("Bound {{n}} CAD object{{v1}} to {{tag}}.", { n: newShapes.length, v1: newShapes.length === 1 ? "" : "s", tag: cond.finish_tag || tx("condition") }), { tone: "positive" });
+    }
+  }, [activeLabel, commitCadPatch, condById, conditions]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleCreateRoomShapeFromCad = useCallback((room, worldPt, sheetKey = cadActiveKeyRef.current) => {
+    const scene = cadScenesRef.current[sheetKey];
+    if (!scene || !room || !Array.isArray(room.outer) || room.outer.length < 3) {
+      setCommitMsg(tx("No enclosed CAD room boundary found at that spot."), { tone: "warn" });
+      return;
+    }
+    const condId = activeCondRef.current;
+    if (!condId) { setCommitMsg(tx("Pick or add a condition first.")); return; }
+    const cond = condById[condId] || conditions.find((c) => c.id === condId) || null;
+    if (!cond) { setCommitMsg(tx("Pick or add a condition first.")); return; }
+    if (!roleAllowed(cond, "floor_area")) { setCommitMsg(policyMessage(cond)); return; }
+
+    const shapeId = uid("shp");
+    const built = buildTakeoffShapeFromCadEntities(room, scene, cond, {
+      id: shapeId,
+      sheet_id: sheetKey,
+      condition_id: cond.id,
+      measure_role: "floor_area",
+      ...(activeLabel ? { label: activeLabel } : {}),
+    });
+    built.gid = newGid();
+    built.cad_entity_ids = [];
+    built.cad_world = { ...built.cad_world, entity_ids: [] };
+    if (Array.isArray(worldPt)) built.cad_room_seed = [worldPt[0], worldPt[1]];
+    dispatchShape({ type: "add", shapes: [built] });
+    setCommitMsg(tx("Added room to {{tag}} ({{sf}}).", { tag: cond.finish_tag || tx("condition"), sf: faSY(built.computed?.area_sf || 0) }), { tone: "positive" });
+  }, [activeLabel, condById, conditions]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handlePickRoomAtClient = useCallback((clientX, clientY) => {
+    const key = cadActiveKeyRef.current;
+    const vp = cadViewportRefs.current.get(key);
+    if (!vp) return;
+    const res = vp.pickRoomAtClient(clientX, clientY);
+    vp.clearHudOverlays?.();
+    if (!res?.room) {
+      setCommitMsg(tx("No enclosed CAD boundary found there — click inside closed walls."), { tone: "warn" });
+      return;
+    }
+    handleCreateRoomShapeFromCad(res.room, res.worldPt, key);
+  }, [handleCreateRoomShapeFromCad]);
+
+  const handleCountSimilarBlocks = useCallback((seedEntitiesArg = null, sheetKey = cadActiveKeyRef.current) => {
+    const scene = cadScenesRef.current[sheetKey];
+    if (!scene) return;
+    const entities = scene.entities || [];
+    const seeds = seedEntitiesArg
+      || (cadSelectedIds || []).map((sid) => entities.find((e) => e.id === sid)).filter(Boolean);
+    if (!seeds.length) {
+      setCommitMsg(tx("Select a block or CAD entity first to count similar items."));
+      return;
+    }
+    const layerMap = buildLayerMap(scene.layers || []);
+    const matches = [];
+    for (const seed of seeds) {
+      if (seed.type === "INSERT" && seed.block) {
+        for (const e of entities) {
+          if (e.type === "INSERT" && e.block === seed.block && !layerMap.get(e.layer)?.frozen && layerMap.get(e.layer)?.on !== false) {
+            if (!matches.some((m) => m.id === e.id)) matches.push(e);
+          }
+        }
+      } else {
+        for (const e of entities) {
+          if (e.type === seed.type && e.layer === seed.layer && !layerMap.get(e.layer)?.frozen && layerMap.get(e.layer)?.on !== false) {
+            if (!matches.some((m) => m.id === e.id)) matches.push(e);
+          }
+        }
+      }
+    }
+    if (!matches.length) return;
+    setCadSelectedIds(matches.map((m) => m.id));
+    if (activeCondRef.current) {
+      handleBindCadEntitiesToCondition(matches, activeCondRef.current, sheetKey);
+    } else {
+      setCommitMsg(tx("Selected {{n}} matching object{{v1}}. Pick a condition to bind them.", { n: matches.length, v1: matches.length === 1 ? "" : "s" }));
+    }
+  }, [cadSelectedIds, handleBindCadEntitiesToCondition]);
+
+  const handleCadResult = useCallback((res, sheetKey = cadActiveKeyRef.current) => {
+    if (!res) return;
+    if (res.state) setCadCmdState(res.state);
+    if (Array.isArray(res.nextSelectedIds)) setCadSelectedIds(res.nextSelectedIds);
+    else if (Array.isArray(res.selectionChange)) setCadSelectedIds(res.selectionChange);
+    else if (res.commit && Array.isArray(res.state?.selectedIds)) setCadSelectedIds(res.state.selectedIds);
+    if (res.commit && sheetKey) {
+      commitCadPatch(sheetKey, res.commit);
+    }
+    const act = res.action;
+    if (act && sheetKey) {
+      if (act === "zoom_extents" || act.type === "zoom_extents" || act.type === "zoom:extents") {
+        handleCadZoomExtents(sheetKey);
+        return;
+      }
+      const scene = cadScenesRef.current[sheetKey];
+      if (act.type === "takeoff:bind") {
+        const ents = (act.entityIds || []).map((eid) => (scene?.entities || []).find((e) => e.id === eid)).filter(Boolean);
+        handleBindCadEntitiesToCondition(ents, activeCondRef.current, sheetKey);
+      } else if (act.type === "takeoff:room") {
+        handleCreateRoomShapeFromCad(act.room, act.point, sheetKey);
+      } else if (act.type === "takeoff:similar") {
+        const ents = (act.seedEntityIds || []).map((eid) => (scene?.entities || []).find((e) => e.id === eid)).filter(Boolean);
+        handleCountSimilarBlocks(ents, sheetKey);
+      } else if (act.type === "inquiry:dist" || act.type === "inquiry:area") {
+        if (act.summary) setCommitMsg(act.summary, { tone: "info" });
+      }
+    }
+  }, [commitCadPatch, handleBindCadEntitiesToCondition, handleCadZoomExtents, handleCountSimilarBlocks, handleCreateRoomShapeFromCad]);
+
+  const buildCadEngineContext = useCallback((sheetKey, extra = {}) => {
+    const scene = cadScenesRef.current[sheetKey] || {};
+    return {
+      entities: scene.entities || [],
+      blocks: scene.blocks || {},
+      layers: scene.layers || [],
+      layerMap: buildLayerMap(scene.layers || []),
+      spatialIndex: getCadSpatialIndex(scene),
+      activeLayer: cadCurrentLayer,
+      units: scene.units || { code: "mm", meters_per_unit: UNIT_METERS.mm },
+      unitsCode: scene.units?.code || "mm",
+      selectedIds: cadSelectedIds,
+      ...extra,
+    };
+  }, [cadCurrentLayer, cadSelectedIds, getCadSpatialIndex]);
+
+  const handleCadStartCommand = useCallback((cmdName) => {
+    const key = cadActiveKeyRef.current;
+    if (!key) return;
+    if (cmdName === "BIND") {
+      if (cadSelectedIds.length) {
+        const sc = cadScenesRef.current[key];
+        const ents = cadSelectedIds.map((eid) => (sc?.entities || []).find((e) => e.id === eid)).filter(Boolean);
+        handleBindCadEntitiesToCondition(ents, activeCondRef.current, key);
+        return;
+      }
+    }
+    if (cmdName === "SIMILAR" && cadSelectedIds.length) {
+      handleCountSimilarBlocks(null, key);
+      return;
+    }
+    const res = cadCmdEngineRef.current.start(cmdName, buildCadEngineContext(key));
+    handleCadResult(res, key);
+  }, [buildCadEngineContext, cadSelectedIds, handleBindCadEntitiesToCondition, handleCadResult, handleCountSimilarBlocks]);
+
+  const handleCadCommandText = useCallback((rawText) => {
+    const key = cadActiveKeyRef.current;
+    if (!key) return;
+    let textToRun = rawText;
+    if ((!textToRun || textToRun === "") && cadPendingTypeRef.current) {
+      textToRun = cadPendingTypeRef.current;
+      cadPendingTypeRef.current = "";
+    }
+    const res = cadCmdEngineRef.current.text(textToRun, buildCadEngineContext(key));
+    handleCadResult(res, key);
+  }, [buildCadEngineContext, handleCadResult]);
+
+  const handleCadCommandPoint = useCallback((worldPt, opts = {}) => {
+    const key = cadActiveKeyRef.current;
+    if (!key) return;
+    const res = cadCmdEngineRef.current.point(worldPt, buildCadEngineContext(key, { hitEntity: opts.hitEntity || null }));
+    handleCadResult(res, key);
+  }, [buildCadEngineContext, handleCadResult]);
+
+  const handleCadUpdateLayer = useCallback((layerName, patch) => {
+    const key = cadActiveKeyRef.current;
+    if (!key) return;
+    commitCadPatch(key, { layer_ops: [{ op: "upsert", name: layerName, patch }], label: `Layer ${layerName}` });
+  }, [commitCadPatch]);
+
+  const handleCadAddLayer = useCallback((layer) => {
+    const key = cadActiveKeyRef.current;
+    if (!key || !layer?.name) return;
+    commitCadPatch(key, { layer_ops: [{ op: "add", name: layer.name, layer }], label: `Add layer ${layer.name}` });
+    setCadCurrentLayer(layer.name);
+  }, [commitCadPatch]);
+
+  const handleCadRenameLayer = useCallback((oldName, newName) => {
+    const key = cadActiveKeyRef.current;
+    if (!key || !oldName || !newName || oldName === newName) return;
+    commitCadPatch(key, { layer_ops: [{ op: "rename", name: oldName, newName }], label: `Rename layer ${oldName}` });
+    if (cadCurrentLayer === oldName) setCadCurrentLayer(newName);
+  }, [cadCurrentLayer, commitCadPatch]);
+
+  const handleCadDeleteLayer = useCallback((layerName) => {
+    const key = cadActiveKeyRef.current;
+    if (!key || !layerName || layerName === "0") return;
+    commitCadPatch(key, { layer_ops: [{ op: "delete", name: layerName }], label: `Delete layer ${layerName}` });
+    if (cadCurrentLayer === layerName) setCadCurrentLayer("0");
+  }, [cadCurrentLayer, commitCadPatch]);
+
+  const handleCadLockBaseLayers = useCallback(() => {
+    const key = cadActiveKeyRef.current;
+    const sc = cadScenesRef.current[key];
+    if (!key || !sc) return;
+    const ops = (sc.layers || []).filter((l) => l?.is_base && !l.locked).map((l) => ({ op: "upsert", name: l.name, patch: { locked: true } }));
+    if (ops.length) commitCadPatch(key, { layer_ops: ops, label: "Lock base layers" });
+  }, [commitCadPatch]);
+
+  const handleCadIsolateLayer = useCallback((layerName) => {
+    const key = cadActiveKeyRef.current;
+    const sc = cadScenesRef.current[key];
+    if (!key || !sc || !layerName) return;
+    const prev = {};
+    const ops = [];
+    for (const l of sc.layers || []) {
+      prev[l.name] = l.on !== false;
+      const wantOn = l.name === layerName;
+      if ((l.on !== false) !== wantOn || (wantOn && l.frozen)) {
+        ops.push({ op: "upsert", name: l.name, patch: { on: wantOn, ...(wantOn ? { frozen: false } : {}) } });
+      }
+    }
+    cadIsolateSnapshotRef.current.set(key, prev);
+    if (ops.length) commitCadPatch(key, { layer_ops: ops, label: `Isolate layer ${layerName}` });
+    setCadCurrentLayer(layerName);
+  }, [commitCadPatch]);
+
+  const handleCadUnisolateLayers = useCallback(() => {
+    const key = cadActiveKeyRef.current;
+    const sc = cadScenesRef.current[key];
+    if (!key || !sc) return;
+    const prev = cadIsolateSnapshotRef.current.get(key) || null;
+    cadIsolateSnapshotRef.current.delete(key);
+    const ops = [];
+    for (const l of sc.layers || []) {
+      const targetOn = prev && l.name in prev ? prev[l.name] : true;
+      if ((l.on !== false) !== targetOn || l.frozen) {
+        ops.push({ op: "upsert", name: l.name, patch: { on: targetOn, frozen: false } });
+      }
+    }
+    if (ops.length) commitCadPatch(key, { layer_ops: ops, label: "Unisolate layers" });
+  }, [commitCadPatch]);
+
+  const handleCadBatchUpdateLayers = useCallback((updates = []) => {
+    const key = cadActiveKeyRef.current;
+    if (!key || !Array.isArray(updates) || !updates.length) return;
+    const ops = updates
+      .filter((u) => u?.name && u?.patch)
+      .map((u) => ({ op: "upsert", name: u.name, patch: u.patch }));
+    if (ops.length) commitCadPatch(key, { layer_ops: ops, label: `Update ${ops.length} layer(s)` });
+  }, [commitCadPatch]);
+
+  const handleCadBindLayerToCondition = useCallback((layerName, conditionId) => {
+    const key = cadActiveKeyRef.current;
+    const sc = cadScenesRef.current[key];
+    if (!key || !sc || !layerName || !conditionId) return;
+    const ents = (sc.entities || []).filter((e) => (e.layer || "0") === layerName);
+    if (!ents.length) { setCommitMsg(tx("No CAD objects on layer {{name}}.", { name: layerName })); return; }
+    handleBindCadEntitiesToCondition(ents, conditionId, key);
+  }, [handleBindCadEntitiesToCondition]);
+
+  const handleCadUpdateEntities = useCallback((entityIds, patch) => {
+    const key = cadActiveKeyRef.current;
+    if (!key || !entityIds?.length) return;
+    commitCadPatch(key, {
+      update: entityIds.map((eid) => ({ id: eid, ...patch })),
+      label: `Edit ${entityIds.length} entity(s)`,
+    });
+  }, [commitCadPatch]);
+
+  const handleCadUnbindTakeoff = useCallback((entitiesToUnbind) => {
+    const key = cadActiveKeyRef.current;
+    const ents = Array.isArray(entitiesToUnbind) ? entitiesToUnbind : [entitiesToUnbind].filter(Boolean);
+    if (!key || !ents.length) return;
+    const shapeIds = [...new Set(ents.map((e) => e?.takeoff_binding?.shape_id).filter(Boolean))];
+    if (shapeIds.length) {
+      const deadIds = shapeIds.filter((sid) => shapesNow.current.some((s) => s.id === sid));
+      if (deadIds.length) dispatchShape({ type: "delete", ids: deadIds });
+    }
+    commitCadPatch(key, {
+      update: ents.map((e) => ({ id: e.id, takeoff_binding: null })),
+      label: `Unbind ${ents.length} entity(s)`,
+    });
+  }, [commitCadPatch]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleCadUnitsChange = useCallback((nextCode) => {
+    const key = cadActiveKeyRef.current;
+    const sc = cadScenesRef.current[key];
+    if (!key || !sc || !UNIT_METERS[nextCode]) return;
+    const nextUnits = {
+      ...(sc.units || {}),
+      code: nextCode,
+      meters_per_unit: UNIT_METERS[nextCode],
+      verified: true,
+      needs_verification: false,
+    };
+    commitCadPatch(key, { units: nextUnits, label: `Units ${nextCode}` });
+    const newUpp = computeUnitsPerPx(sc.frame || sc.extents, sc.viewport, nextUnits);
+    if (newUpp > 0) {
+      setScales((s) => ({ ...s, [key]: newUpp }));
+      stampScaleOrigin(key, "cad_units", { units_code: nextCode, units_per_px: newUpp });
+    }
+    setCommitMsg(tx("CAD drawing units set to {{u}}.", { u: nextCode }), { tone: "positive" });
+  }, [commitCadPatch]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const applyCadVerify2Pt = useCallback(() => {
+    if (!cadScaleWizard || cadScaleWizard.kind !== "verify2pt" || cadScaleWizard.pts.length < 2) return;
+    const key = cadScaleWizard.key || cadActiveKeyRef.current;
+    const sc = cadScenesRef.current[key];
+    if (!sc) return;
+    const [p1, p2] = cadScaleWizard.pts;
+    const rawDist = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const target = Number(cadScaleWizard.distInput);
+    if (!(rawDist > 1e-9) || !(target > 0)) {
+      setCadScaleWizard((w) => (w ? { ...w, error: tx("Enter a positive real distance between the two points.") } : w));
+      return;
+    }
+    const factor = target / rawDist;
+    const origin = [sc.frame?.minX || 0, sc.frame?.minY || 0];
+    const scaledEnts = (sc.entities || []).map((e) => scaleEntity(e, origin, factor));
+    const nextFrame = sc.frame ? {
+      minX: origin[0] + (sc.frame.minX - origin[0]) * factor,
+      minY: origin[1] + (sc.frame.minY - origin[1]) * factor,
+      maxX: origin[0] + (sc.frame.maxX - origin[0]) * factor,
+      maxY: origin[1] + (sc.frame.maxY - origin[1]) * factor,
+    } : undefined;
+    const nextUnits = { ...(sc.units || { code: "mm", meters_per_unit: UNIT_METERS.mm }), verified: true, needs_verification: false };
+    commitCadPatch(key, {
+      update: scaledEnts,
+      ...(nextFrame ? { frame: nextFrame } : {}),
+      units: nextUnits,
+      label: "Verify 2-point CAD scale",
+    });
+    const newUpp = computeUnitsPerPx(nextFrame || sc.frame || sc.extents, sc.viewport, nextUnits);
+    if (newUpp > 0) {
+      setScales((s) => ({ ...s, [key]: newUpp }));
+      stampScaleOrigin(key, "cad_verify_2pt", { factor, units_per_px: newUpp });
+    }
+    setCadScaleWizard(null);
+    setCommitMsg(tx("Verified CAD scale (×{{f}}).", { f: Number(factor.toFixed(4)) }), { tone: "positive" });
+  }, [cadScaleWizard, commitCadPatch]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const applyCadDetailRegion = useCallback(() => {
+    if (!cadScaleWizard || cadScaleWizard.kind !== "detailRegion" || cadScaleWizard.pts.length < 2) return;
+    const key = cadScaleWizard.key || cadActiveKeyRef.current;
+    const sc = cadScenesRef.current[key];
+    if (!sc) return;
+    const [p1, p2] = cadScaleWizard.pts;
+    const mult = Number(cadScaleWizard.multInput);
+    if (!(mult > 0)) {
+      setCadScaleWizard((w) => (w ? { ...w, error: tx("Enter a positive scale multiplier.") } : w));
+      return;
+    }
+    const region = {
+      id: makeCadId("reg"),
+      label: (cadScaleWizard.labelInput || "Detail").trim() || "Detail",
+      minX: Math.min(p1[0], p2[0]),
+      minY: Math.min(p1[1], p2[1]),
+      maxX: Math.max(p1[0], p2[0]),
+      maxY: Math.max(p1[1], p2[1]),
+      scale_multiplier: mult,
+    };
+    const nextRegions = [...(sc.units?.detail_regions || []), region];
+    commitCadPatch(key, { units: { ...(sc.units || {}), detail_regions: nextRegions }, label: `Detail region ${region.label}` });
+    setCadScaleWizard(null);
+    setCommitMsg(tx("Added detail scale region “{{lbl}}” (×{{m}}).", { lbl: region.label, m: mult }), { tone: "positive" });
+  }, [cadScaleWizard, commitCadPatch]);
+
+  const handleRemoveCadDetailRegion = useCallback((regionId) => {
+    const key = cadActiveKeyRef.current;
+    const sc = cadScenesRef.current[key];
+    if (!key || !sc) return;
+    const nextRegions = (sc.units?.detail_regions || []).filter((r) => r.id !== regionId);
+    commitCadPatch(key, { units: { ...(sc.units || {}), detail_regions: nextRegions }, label: "Remove detail scale region" });
+  }, [commitCadPatch]);
+
+  const handleCreateNewCadSheet = useCallback(async (payload) => {
+    setCadNewBusy(true);
+    setCadNewError("");
+    try {
+      const res = await api.createCadSheet(id, payload);
+      const sheetId = res?.sheet_id;
+      if (res?.scene && sheetId) {
+        if (res.scene.rev != null) cadConfirmedRevRef.current.set(sheetId, res.scene.rev);
+        setCadScenes((prev) => {
+          const next = { ...prev, [sheetId]: res.scene };
+          cadScenesRef.current = next;
+          return next;
+        });
+      }
+      const sh = await api.canvasSheets(id).catch(() => null);
+      if (sh?.sheets) {
+        for (const x of sh.sheets) {
+          if (x.sha256) shaByFileRef.current.set(x.name, x.sha256);
+          if (x.pages > 0) pagesByFileRef.current.set(x.name, x.pages);
+        }
+        setSheets(sh.sheets);
+        setPageRevisions(sh.page_revisions || {});
+        setVoidedMap(sh.voided || {});
+      }
+      setCadNewOpen(false);
+      if (sheetId) {
+        setCadModePersisted("cad");
+        openSheets([sheetId], false);
+      }
+      return res;
+    } catch (e) {
+      setCadNewError(String(e?.message || e || tx("Could not create CAD sheet.")));
+      throw e;
+    } finally {
+      setCadNewBusy(false);
+    }
+  }, [id, setCadModePersisted]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const docOrCadFor = useCallback(async (file) => {
+    if (!isCadSheet(file)) return docFor(file);
+    const entry = sheets.find((x) => x.name === file);
+    const numPages = entry?.pages || (Array.isArray(entry?.cad_sheets) ? entry.cad_sheets.length : 1) || 1;
+    return {
+      numPages,
+      getPage: async (pageNum) => {
+        const pn = Math.min(Math.max(1, pageNum || 1), numPages);
+        const key = pn > 1 ? `${file}#${pn}` : file;
+        const sc = cadScenesRef.current[key] || await api.getCadSheet(id, key).catch(() => null);
+        const lw = Number(sc?.viewport?.logical_w) || 1600;
+        const lh = Number(sc?.viewport?.logical_h) || 1200;
+        let bmpPromise = null;
+        return {
+          getViewport: ({ scale = 1 } = {}) => ({ width: lw * (scale / RENDER_SCALE), height: lh * (scale / RENDER_SCALE) }),
+          render: ({ canvasContext, viewport }) => {
+            const p = (bmpPromise || (bmpPromise = authedFetch(`/api/projects/${encodeURIComponent(id)}/canvas/thumb/${encodeURIComponent(file)}?page=${pn}&w=2048`)
+              .then((r) => (r.ok ? r.blob() : null))
+              .then((b) => (b ? createImageBitmap(b) : null))
+              .catch(() => null)))
+              .then((bmp) => {
+                if (bmp && canvasContext) canvasContext.drawImage(bmp, 0, 0, viewport.width, viewport.height);
+              });
+            return { promise: p, cancel: () => {} };
+          },
+        };
+      },
+    };
+  }, [docFor, id, sheets]);
+
   const annotations = useAnnotationWorkbench({
     projectId:id,visible:view==="canvas",tool, setTool, panels, tf: tfRef, zoom: tf.scale, toImage, spaceRef,
     markups, selectedId: selectedMarkupId, setSelectedId: setSelectedMarkupId,
-    onHistory:runCanvasHistory,commit: commitAnnotationBatch, message: setCommitMsg, ready: status === "ready" && !readOnly,
+    onHistory:runCanvasHistory,commit: commitAnnotationBatch, message: setCommitMsg, ready: status === "ready" && !readOnly && !(isCadActive && cadMode === "cad"),
     storageKey: "spline_annotation_favorites_v1",
     legacyTools: { highlight: "highlighter", cloud: "cloud", callout: "callout" },
     resetDraft: () => { leaveCanvas(); setMarkupDraft(null); },
@@ -14098,22 +15791,29 @@ export default function TakeoffCanvas() {
         ? tx("This sheet took the earlier sheet's scale when its takeoff was carried over, and the two do not line up closely enough to be sure it still holds. Check it against a known dimension, then confirm — quantities from this sheet are flagged until you do.")
         : tx("The agent set this scale. Check it against a known dimension, then confirm — quantities from this sheet are flagged until you do."),
       onSelect: () => { stampScaleOrigin(focusPanel.key, "confirm_agent_scale"); capture.emit("scale_confirmed", { sheet: focusPanel.key, upp: scales[focusPanel.key] }); } }] : []),
-    { id: "standard", custom: (
-      <label className="cv-menu-row cv-menu-field">{tx("Standard scale")}
-        <select className="ot-input" value={stdValue} disabled={readOnly}
-          onChange={(e) => { const f = STANDARD_SCALES.find((s) => s.label === e.target.value); if (f) applySheetScale(focusPanel.key, f.upp, "standard_select", f.label); }}>
-          <option value="">{unitsPerPx ? (stdValue ? stdValue : tx("Custom ({{scaleText}})", { scaleText })) : tx("Choose…")}</option>
-          {STANDARD_SCALES.map((s) => <option key={s.label} value={s.label}>{s.label}</option>)}
-        </select>
-      </label>) },
-    { id: "calibrate", icon: "calibrate", label: tx("Calibrate from a known length"), shortcut: "⇧K", active: tool === "calibrate", disabled: readOnly, onSelect: armCalibrate },
-    { id: "confirm-printed", icon: "check", label: autoScaleBusy ? tx("Auto-setting scales with AI Vision…") : tx("Auto-set all scales with AI Vision"), disabled: readOnly || autoScaleBusy,
-      title: tx("Every sheet with no confirmed scale is parsed (using AI Vision when signed in, and printed scale notes/dimensions) and set automatically where unambiguous. Sheets with multiple views, no scale, or NTS are listed for you to pick. A scale already confirmed is never changed."),
-      onSelect: confirmPrintedScales },
-    { id: "check", icon: "check", label: tx("Check a dimension"), shortcut: "K", active: tool === "check", onSelect: () => setTool("check") },
-    { id: "viewport", icon: "regionScale", label: tx("Viewport scale — box a detail"), active: tool === "viewport",
-      disabled: readOnly || isStitchKey(focusPanel.key) || !focusPanel.img.w || !!sheetCalibrations[focusPanel.key]?.calibration_axes,
-      title: tx("A detail drawn at its own scale: box it on the sheet, then pick its scale or calibrate inside it. The box and its scale stay visible on the plan."), onSelect: armViewport },
+    ...(isCadSheet(focusPanel.key) ? [
+      { id: "cad-verify", icon: "calibrate", label: tx("Verify CAD Scale (2-Point)"), disabled: readOnly,
+        onSelect: () => { setCadModePersisted("takeoff"); setCadScaleWizard({ kind: "verify2pt", key: focusPanel.key, pts: [], distInput: "", multInput: "2", labelInput: "", error: "" }); } },
+      { id: "cad-detail", icon: "regionScale", label: tx("Define Scaled Detail Region"), disabled: readOnly,
+        onSelect: () => { setCadModePersisted("takeoff"); setCadScaleWizard({ kind: "detailRegion", key: focusPanel.key, pts: [], distInput: "", multInput: "2", labelInput: tx("Detail 1"), error: "" }); } },
+    ] : [
+      { id: "standard", custom: (
+        <label className="cv-menu-row cv-menu-field">{tx("Standard scale")}
+          <select className="ot-input" value={stdValue} disabled={readOnly}
+            onChange={(e) => { const f = STANDARD_SCALES.find((s) => s.label === e.target.value); if (f) applySheetScale(focusPanel.key, f.upp, "standard_select", f.label); }}>
+            <option value="">{unitsPerPx ? (stdValue ? stdValue : tx("Custom ({{scaleText}})", { scaleText })) : tx("Choose…")}</option>
+            {STANDARD_SCALES.map((s) => <option key={s.label} value={s.label}>{s.label}</option>)}
+          </select>
+        </label>) },
+      { id: "calibrate", icon: "calibrate", label: tx("Calibrate from a known length"), shortcut: "⇧K", active: tool === "calibrate", disabled: readOnly, onSelect: armCalibrate },
+      { id: "confirm-printed", icon: "check", label: autoScaleBusy ? tx("Auto-setting scales with AI Vision…") : tx("Auto-set all scales with AI Vision"), disabled: readOnly || autoScaleBusy,
+        title: tx("Every sheet with no confirmed scale is parsed (using AI Vision when signed in, and printed scale notes/dimensions) and set automatically where unambiguous. Sheets with multiple views, no scale, or NTS are listed for you to pick. A scale already confirmed is never changed."),
+        onSelect: confirmPrintedScales },
+      { id: "check", icon: "check", label: tx("Check a dimension"), shortcut: "K", active: tool === "check", onSelect: () => setTool("check") },
+      { id: "viewport", icon: "regionScale", label: tx("Viewport scale — box a detail"), active: tool === "viewport",
+        disabled: readOnly || isStitchKey(focusPanel.key) || !focusPanel.img.w || !!sheetCalibrations[focusPanel.key]?.calibration_axes,
+        title: tx("A detail drawn at its own scale: box it on the sheet, then pick its scale or calibrate inside it. The box and its scale stay visible on the plan."), onSelect: armViewport },
+    ]),
     { id: "units", custom: (
       <div className="cv-menu-row cv-menu-field" role="group" aria-label={tx("Units")}>{tx("Units")}
         <span className="ot-seg cv-units-seg">
@@ -14426,6 +16126,7 @@ export default function TakeoffCanvas() {
       {/* open-sheet tabs — what you opened from the gallery; click to view,
           ⊞ to side-by-side, ✕ to close; the dropdown lists every open sheet.
           Focus mode hides the row — the gallery (G) and hotkeys cover it */}
+      {view === "canvas" && (<>
       {!focusMode && (
         <div data-sheet-row className="cv-sheet-row" data-single={(openTabs.length > 1 || sheetGroup.length > 0 || lastGroup.length >= 2) ? undefined : ""}>
           <div ref={setTabStrip} data-sheet-tab-strip className="cv-tab-strip" data-overflow={tabOverflow || undefined}>
@@ -14459,6 +16160,19 @@ export default function TakeoffCanvas() {
             );
           })}
           </div>
+          {!readOnly && (
+            <button
+              type="button"
+              className="ot-btn ot-btn-sm"
+              data-new-cad-tab
+              onClick={() => { setCadNewError(""); setCadNewOpen(true); }}
+              title={tx("New CAD Sheet — create a blank CAD drawing sheet")}
+              aria-label={tx("New CAD Sheet")}
+              style={{ flexShrink: 0, padding: "2px 8px", minWidth: 26, height: 24, fontWeight: 700 }}
+            >
+              +
+            </button>
+          )}
           {tabOverflow && (
             <ToolMenu
               title={tx("Every open sheet")}
@@ -14504,6 +16218,54 @@ export default function TakeoffCanvas() {
             )}
           </span>
         </div>
+      )}
+      </>)}
+      {view === "canvas" && isCadActive && !show3d && !quick && (
+        <CadRibbon
+          isCadSheet={isCadActive}
+          mode={cadMode}
+          onModeChange={(nextMode) => {
+            setCadModePersisted(nextMode);
+            setCadPickRoomActive(false);
+            if (nextMode === "takeoff" && cadCmdState?.activeCommand !== "SELECT") {
+              handleCadCommandText("ESC");
+            }
+          }}
+          activeCommand={cadPickRoomActive ? "ROOM" : (cadCmdState?.activeCommand || "SELECT")}
+          onCommand={(cmdId) => {
+            if (cadMode !== "cad") setCadModePersisted("cad");
+            handleCadStartCommand(cmdId);
+          }}
+          selectedCount={cadSelectedIds.length}
+          layersOpen={cadLayersOpen}
+          propertiesOpen={cadPropsOpen}
+          finishesOpen={cadFinishesOpen}
+          canUndo={!!(activeCadKey && cadHistoryMapRef.current.get(activeCadKey)?.canUndo?.())}
+          canRedo={!!(activeCadKey && cadHistoryMapRef.current.get(activeCadKey)?.canRedo?.())}
+          darkMode={cadDarkMode}
+          readOnly={readOnly || sheetLockGateRef.current.isLocked(activeCadKey)}
+          onUndo={handleCadUndo}
+          onRedo={handleCadRedo}
+          onBindSelected={() => {
+            const sc = cadScenesRef.current[activeCadKey];
+            const ents = (cadSelectedIds || []).map((eid) => (sc?.entities || []).find((e) => e.id === eid)).filter(Boolean);
+            handleBindCadEntitiesToCondition(ents, activeCond, activeCadKey);
+          }}
+          onPickRoom={() => {
+            if (cadMode === "cad") {
+              handleCadStartCommand("ROOM");
+            } else {
+              setCadPickRoomActive((v) => !v);
+              setCommitMsg(tx("Click inside any enclosed CAD room boundary to create a floor area takeoff."));
+            }
+          }}
+          onCountSimilarBlocks={() => handleCountSimilarBlocks(null, activeCadKey)}
+          onToggleLayers={toggleCadLayersPanel}
+          onToggleProperties={() => toggleCadPropsPanel()}
+          onToggleFinishes={() => toggleCadFinishesPanel()}
+          onOpenExport={() => { setCadExportError(""); setCadExportOpen(true); }}
+          onNewCadSheet={() => { setCadNewError(""); setCadNewOpen(true); }}
+        />
       )}
 
 
@@ -15079,9 +16841,24 @@ export default function TakeoffCanvas() {
             </div>
           )}
         </div>
-       <div ref={drawAreaRef} data-draw-area style={{ flex: 1, position: "relative", overflow: "hidden" }}>
+       <div ref={drawAreaRef} data-draw-area style={{
+          flex: 1, position: "relative", overflow: "hidden",
+          ...(isCadActive && !cadDarkMode ? {
+            "--cv-glass": "rgba(255, 255, 255, 0.94)",
+            "--cv-glass-solid": "#ffffff",
+            "--cv-glass-ink": "#0f172a",
+            "--cv-glass-mut": "#475569",
+            "--cv-hi-06": "rgba(15, 23, 42, 0.05)",
+            "--cv-hi-08": "rgba(15, 23, 42, 0.08)",
+            "--cv-hi-12": "rgba(15, 23, 42, 0.14)",
+            "--cv-glass-on": "rgba(14, 165, 233, 0.14)",
+            "--cv-accent": "#0284c7",
+            "--cv-cobalt": "#0284c7",
+            "--cv-glass-shadow": "0 8px 24px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08)",
+          } : {}),
+        }}>
         {/* the tool rail floats over the drawing's left edge (layout 2026-10-30); the label picker sits bottom-left */}
-        {view === "canvas" && <div className="cv-float-tools" data-wide={railWide || undefined}
+        {view === "canvas" && (!isCadActive || cadMode === "takeoff") && <div className="cv-float-tools" data-wide={railWide || undefined}
           onMouseDown={(e) => { if (e.target.closest("button")) { e.preventDefault(); if (document.activeElement?.matches?.("input, textarea, select, [contenteditable='true']")) document.activeElement.blur(); } }}>
         {annotations.toolbar(null, {
           annotate: false,   // its tools are in the one Mark up menu (audit #51)
@@ -15122,7 +16899,7 @@ export default function TakeoffCanvas() {
         </div>}
         {/* the armed tool's own settings, only while it is armed: straight / curve for Area and Linear, the fill reach and
             wall reader for One-click (they used to sit in the Aids menu) */}
-        {view === "canvas" && (tool === "oneclick" || CURVABLE.has(tool)) && !isCutTool(tool) && (
+        {view === "canvas" && (!isCadActive || cadMode === "takeoff") && (tool === "oneclick" || CURVABLE.has(tool)) && !isCutTool(tool) && (
           <div className="cv-tool-opts" role="group" aria-label={tx("Tool settings")} title={tool === "oneclick" ? fillTip : undefined}>
             {CURVABLE.has(tool) && curveSwitch}
             {tool === "oneclick" && fillControls}
@@ -15146,7 +16923,7 @@ export default function TakeoffCanvas() {
             busy={mep.busy}
           />
         )}
-        {view === "canvas" && isCutTool(tool) && !precisionOpen && (
+        {view === "canvas" && (!isCadActive || cadMode === "takeoff") && isCutTool(tool) && !precisionOpen && (
           <div className="cv-tool-opts cv-cut-opts" role="group" aria-label={tx("Cut settings")} data-erasure-impact>
             <div className="cv-cut-row">
               <Icon name="scissors" size={15} />
@@ -15166,7 +16943,7 @@ export default function TakeoffCanvas() {
           </div>
         )}
         {/* what you're drawing with, while a measuring tool is armed */}
-        {view === "canvas" && aCond && DRAW_TOOLS.has(tool) && (
+        {view === "canvas" && (!isCadActive || cadMode === "takeoff") && aCond && DRAW_TOOLS.has(tool) && (
           <div className="cv-draw-hud" role="status" aria-live="polite">
             <span className="cv-draw-sw" style={{ background: aCond.fill && aCond.fill !== NO_FILL ? aCond.fill : "transparent", borderColor: aCond.color || "currentColor" }} />
             <b>{aCond.finish_tag}</b>
@@ -15192,7 +16969,25 @@ export default function TakeoffCanvas() {
             a docked Schedules, the docked assistant), as on main; the panels slide out of the right (owner, 2026-10-30) */}
         {view === "canvas" && !show3d && !quick && (
           <CanvasDock takeoffOpen={conditionsShown(railOpen, schedulesDocked) && !cvPanelOn} conditionCount={conditions.length}
-            onTakeoff={() => { if (cvPanelOn) { cvSuite.setPanel(false); setRailOpen(true); return; } const next = conditionsClick(railOpen, schedulesDocked); setRailOpen(next.railOpen); if ("schedulesOpen" in next) setSchedulesOpen(next.schedulesOpen); }}
+            onTakeoff={() => {
+              const closeCadForConditions = () => {
+                if (typeof window !== "undefined" && window.innerWidth < 1600) {
+                  setCadLayersOpen(false);
+                  setCadPropsOpen(false);
+                  setCadFinishesOpen(false);
+                }
+              };
+              if (cvPanelOn) {
+                closeCadForConditions();
+                cvSuite.setPanel(false);
+                setRailOpen(true);
+                return;
+              }
+              const next = conditionsClick(railOpen, schedulesDocked);
+              if (next.railOpen) closeCadForConditions();
+              setRailOpen(next.railOpen);
+              if ("schedulesOpen" in next) setSchedulesOpen(next.schedulesOpen);
+            }}
             schedules={schedulesOn || suiteRan} schedulesOpen={schedulesOpen || cvPanelOn} onSchedules={toggleSchedules} schedulesAvailable={openTabs.length > 0}
             compare={sheetKey && earlierIssues(revisionLineage, sheetKey).length > 0} compareOpen={showCompare} onCompare={() => setShowCompare((v) => !v)} />
         )}
@@ -15201,7 +16996,7 @@ export default function TakeoffCanvas() {
             ? { top: 0, bottom: 0, right: layerW, width: `calc((100% - ${layerW}px) * ${(1 - splitView.ratio).toFixed(4)})` }
             : { left: 0, bottom: 0, right: layerW, height: `${((1 - splitView.ratio) * 100).toFixed(2)}%` }) }}>
             <ReferencePane refKey={refKeyLive} refSet={(splitView.refSet || []).filter((k) => refSheetKeys.includes(k))}
-              sheetKeys={refSheetKeys} tabLabel={(k) => (isStitchKey(k) ? tabLabel(k) : nameOf(k).full || tabLabel(k))} getDoc={docFor} orientation={splitView.orientation} darkMode={darkMode}
+              sheetKeys={refSheetKeys} tabLabel={(k) => (isStitchKey(k) ? tabLabel(k) : nameOf(k).full || tabLabel(k))} getDoc={docOrCadFor} orientation={splitView.orientation} darkMode={darkMode}
               shapes={refKeyLive ? shapes.filter((x) => x.sheet_id === refKeyLive || (refKeyLive.indexOf("#") < 0 && x.sheet_id === `${refKeyLive}#1`)) : []}
               markups={refKeyLive ? markups.filter((x) => x.sheet_id === refKeyLive) : []} condById={condByIdAll}
               onSelectRef={(k) => setSplitView((sv) => sv && { ...sv, refKey: k })}
@@ -15222,10 +17017,77 @@ export default function TakeoffCanvas() {
         {view === "canvas" && <CanvasCollabLayer collab={canvasCollab} people={canvasPresence.people} following={following} onStopFollow={() => setFollowing(null)}
           containerRef={containerRef} enabled={collabOn} selfColor={selfColor}
           lens={authorLens} lensPerson={authorLens?.who != null ? lensPeople(shapes, shapeAuthors.authors, shapeAuthors.people).find(p => p.id === authorLens.who) : null} onLens={setAuthorLens} />}
-        <div ref={containerRef} data-presence-canvas onPointerDownCapture={(e) => { releaseForeignFocus(); if (!e.target.closest?.('[data-door-overlay]')) annotations.onPointerDownCapture(e); }} onPointerMoveCapture={annotations.onPointerMoveCapture} onPointerUpCapture={annotations.onPointerUpCapture} onPointerCancelCapture={annotations.onPointerCancelCapture} onDoubleClickCapture={annotations.onDoubleClickCapture} onPointerDown={event=>{setFollowing(null);onPointerDown(event);}} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
-          onPointerLeave={()=>{cursorPresenceRef.current=null;publishCanvasPresence();leaveCanvas();}} onContextMenu={(e) => { e.preventDefault(); if ((selectedIds.length || clipRef.current.length) && !poly.length) { const r = containerRef.current.getBoundingClientRect(); setSelCtx({ left: e.clientX - r.left, top: e.clientY - r.top }); } }}
-          onDoubleClick={() => { if (mepMode) { mep.finishDraft(); return; } if (tool === "runpick") { takeRunNow(); return; } if (tool === "oneclick") { if (proposal?.regions.length) createProposal(); } else if (tool === "area" || tool === "deduct" || tool === "linear" || tool === "surface" || tool === "zone") finishShape(); }}
-          style={{ position: "absolute", ...splitInset, background: darkMode ? "#0b0e14" : "var(--paper-cream)", cursor: tool === "annotation" ? "crosshair" : tool === "select" ? "default" : "none", touchAction: "none" }}>
+        <div ref={containerRef} data-presence-canvas onPointerDownCapture={(e) => { releaseForeignFocus(); if (!cadDraftActiveRef.current && !e.target.closest?.('[data-door-overlay], .cad-viewport')) annotations.onPointerDownCapture(e); }} onPointerMoveCapture={annotations.onPointerMoveCapture} onPointerUpCapture={annotations.onPointerUpCapture} onPointerCancelCapture={annotations.onPointerCancelCapture} onDoubleClickCapture={annotations.onDoubleClickCapture} onPointerDown={event=>{setFollowing(null);onPointerDown(event);}} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
+          onPointerLeave={()=>{cursorPresenceRef.current=null;publishCanvasPresence();leaveCanvas();}} onContextMenu={(e) => { if (cadDraftActiveRef.current) return; e.preventDefault(); if ((selectedIds.length || clipRef.current.length) && !poly.length) { const r = containerRef.current.getBoundingClientRect(); setSelCtx({ left: e.clientX - r.left, top: e.clientY - r.top }); } }}
+          onDoubleClick={() => { if (cadDraftActiveRef.current) return; if (mepMode) { mep.finishDraft(); return; } if (tool === "runpick") { takeRunNow(); return; } if (tool === "oneclick") { if (proposal?.regions.length) createProposal(); } else if (tool === "area" || tool === "deduct" || tool === "linear" || tool === "surface" || tool === "zone") finishShape(); }}
+          style={{ position: "absolute", ...splitInset, background: isCadActive ? (cadDarkMode ? "#14181F" : "#FFFFFF") : (darkMode ? "#0b0e14" : "var(--paper-cream)"), cursor: (isCadActive && cadMode === "cad") ? "default" : (cadPickRoomActive || cadScaleWizard) ? "none" : tool === "annotation" ? "crosshair" : tool === "select" ? "default" : "none", touchAction: "none" }}>
+          {panels.filter((p) => isCadSheet(p.key) && cadScenes[p.key]).map((p) => (
+            <CadViewport
+              key={`cad-vp-${p.key}`}
+              ref={(el) => { if (el) cadViewportRefs.current.set(p.key, el); else cadViewportRefs.current.delete(p.key); }}
+              scene={cadScenes[p.key]}
+              tf={tf}
+              tfRef={tfRef}
+              panelOffset={{ x: p.xOffset, y: 0 }}
+              mode={p.key === activeCadKey ? cadMode : "takeoff"}
+              darkMode={cadDarkMode}
+              readOnly={readOnly || sheetLockGateRef.current.isLocked(p.key)}
+              transparentBg={panels.length > 1}
+              gridOn={cadGridOn}
+              snapOn={cadSnapOn}
+              orthoOn={cadOrthoOn}
+              polarOn={cadPolarOn}
+              osnapOn={cadOsnapOn}
+              osnapModes={cadOsnapModes}
+              showBindings={cadMode === "cad" || cadPropsOpen}
+              conditionsById={condById}
+              commandState={p.key === activeCadKey ? cadCmdState : null}
+              selectedIds={p.key === activeCadKey ? cadSelectedIds : []}
+              currentLayer={cadCurrentLayer}
+              onSelectIds={(ids) => setCadSelectedIds(ids)}
+              onCommandPoint={(wpt, opts) => handleCadCommandPoint(wpt, opts)}
+              onCommandText={(txt) => handleCadCommandText(txt)}
+              onCommitPatch={(patch, meta) => commitCadPatch(p.key, patch, meta)}
+              onCursorMove={({ worldPt }) => {
+                const now = performance.now();
+                if (now - cadCursorFlushRef.current > 90) {
+                  cadCursorFlushRef.current = now;
+                  setCadCursorWorld(worldPt);
+                }
+              }}
+              onDoubleClickEntity={() => toggleCadPropsPanel(true)}
+              onUndo={handleCadUndo}
+              onRedo={handleCadRedo}
+              onZoomExtents={() => handleCadZoomExtents(p.key)}
+              onToggleGrid={() => setCadGridOn((v) => !v)}
+              onToggleSnap={() => setCadSnapOn((v) => !v)}
+              onToggleOrtho={() => setCadOrthoOn((v) => !v)}
+              onTogglePolar={() => setCadPolarOn((v) => !v)}
+              onToggleOsnap={() => setCadOsnapOn((v) => !v)}
+              onFocusCommandInput={(initialChar) => {
+                if (!cadCmdBarOpen) setCadCmdBarOpen(true);
+                if (initialChar) cadPendingTypeRef.current = `${cadPendingTypeRef.current || ""}${initialChar}`;
+                const flushFocus = () => {
+                  const inp = cadCmdInputRef.current;
+                  if (!inp) return;
+                  inp.focus();
+                  const buffered = cadPendingTypeRef.current;
+                  cadPendingTypeRef.current = "";
+                  if (buffered) {
+                    if (cadCmdBarApiRef.current?.appendText) {
+                      cadCmdBarApiRef.current.appendText(buffered);
+                    } else {
+                      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+                      setter?.call(inp, `${inp.value || ""}${buffered}`);
+                      inp.dispatchEvent(new Event("input", { bubbles: true }));
+                    }
+                  }
+                };
+                if (cadCmdInputRef.current) Promise.resolve().then(flushFocus);
+                else requestAnimationFrame(flushFocus);
+              }}
+            />
+          ))}
           <PresenceCursors people={canvasPresence.people} panels={panels} transform={tf} />
           {view === "canvas" && <AgentActivityChip projectId={id} sheetLabel={sheetLabel} />}
           <ChangeTints projectId={id} enabled={!!syncSeed?.collab && view === "canvas"} sheetKey={focusKey || sheetKey} panels={panels} transform={tf} />
@@ -15288,18 +17150,21 @@ export default function TakeoffCanvas() {
           <div ref={stageRef} data-presence-stage data-render-status={status}
             data-vector-sheet={focusPanel.key}
             data-vector-status={vectorSegsRef.current.has(focusPanel.key) ? (vectorSegsRef.current.get(focusPanel.key)?.length ? "ready" : "empty") : "pending"}
-            aria-busy={status !== "ready"} style={{ position: "absolute", transformOrigin: "0 0", width: stage.w || undefined, height: stage.h || undefined }}>
+            aria-busy={status !== "ready"} style={{ position: "absolute", transformOrigin: "0 0", width: stage.w || undefined, height: stage.h || undefined, pointerEvents: isCadActive && cadMode === "cad" ? "none" : undefined }}>
             {/* base layer — a small, bounded coarse pyramid placeholder CSS-stretched
                 to the panel's full logical footprint (tileCompositor.js paintBase);
                 the backing store is NOT sheet-sized, only its CSS box is */}
-            {drawPanels.filter((d) => !d.clip).map((d) => (
+            {panels.length > 1 && drawPanels.filter((d) => !d.clip && isCadSheet(d.drawKey)).map((d) => (
+              <div key={`cad-frame-${d.drawKey}`} style={{ position: "absolute", left: d.x, top: d.y, width: d.w || undefined, height: d.h || undefined, boxShadow: "0 2px 20px rgba(0,0,0,.18)", border: "1px solid var(--cad-border, rgba(128,128,128,.3))", pointerEvents: "none" }} />
+            ))}
+            {drawPanels.filter((d) => !d.clip && !isCadSheet(d.drawKey)).map((d) => (
               <canvas key={d.drawKey} ref={(el) => { if (el) panelCanvasRefs.current.set(d.drawKey, el); else panelCanvasRefs.current.delete(d.drawKey); }}
                 style={{ position: "absolute", left: d.x, top: d.y, width: d.w || undefined, height: d.h || undefined, boxShadow: "0 2px 20px rgba(0,0,0,.18)" }} />
             ))}
             {/* detail layer — one PER SOURCE, a crop of the visible region + margin
                 composited from cached tiles at the current zoom (see the tile-sync
                 function); group mode no longer shares a single global detail canvas */}
-            {drawPanels.filter((d) => !d.clip).map((d) => (
+            {drawPanels.filter((d) => !d.clip && !isCadSheet(d.drawKey)).map((d) => (
               <canvas key={`detail-${d.drawKey}`} ref={(el) => { if (el) detailCanvasRefs.current.set(d.drawKey, el); else detailCanvasRefs.current.delete(d.drawKey); }}
                 style={{ position: "absolute", left: 0, top: 0, display: "none", pointerEvents: "none" }} />
             ))}
@@ -15308,7 +17173,7 @@ export default function TakeoffCanvas() {
                 the member's visible box), so the neighbor's margin/border strip
                 near the match line can't overpaint the plan. The shadow rides the
                 wrapper: the composite reads as one sheet of paper. */}
-            {drawPanels.filter((d) => d.clip).map((d) => (
+            {drawPanels.filter((d) => d.clip && !isCadSheet(d.drawKey)).map((d) => (
               <div key={`wrap-${d.drawKey}`} style={{ position: "absolute", left: d.clip.x, top: d.clip.y, width: d.clip.w, height: d.clip.h, overflow: "hidden", boxShadow: "0 2px 20px rgba(0,0,0,.18)" }}>
                 <canvas ref={(el) => { if (el) panelCanvasRefs.current.set(d.drawKey, el); else panelCanvasRefs.current.delete(d.drawKey); }}
                   style={{ position: "absolute", left: d.x - d.clip.x, top: d.y - d.clip.y, width: d.w || undefined, height: d.h || undefined }} />
@@ -16352,6 +18217,77 @@ export default function TakeoffCanvas() {
 
           {/* scale cards float over the drawing and never move it (audit #11, #12, #49) */}
           <div className="cv-float-zone" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+            {cadScaleWizard && !readOnly && (() => {
+              const sc = cadScenes[cadScaleWizard.key || activeCadKey];
+              const uCode = sc?.units?.code || "mm";
+              const isVerify = cadScaleWizard.kind === "verify2pt";
+              const rawDist = cadScaleWizard.pts.length === 2
+                ? Math.hypot(cadScaleWizard.pts[1][0] - cadScaleWizard.pts[0][0], cadScaleWizard.pts[1][1] - cadScaleWizard.pts[0][1])
+                : 0;
+              return (
+                <div className="cv-float-card" role="dialog" aria-label={isVerify ? tx("Verify CAD Scale (2-Point)") : tx("Define Scaled Detail Region")}>
+                  <div className="cv-float-head">
+                    <Icon name="calibrate" size={16} />
+                    <b>{isVerify ? tx("Verify CAD Scale (2-Point)") : tx("Define Scaled Detail Region")}</b>
+                    <button type="button" className="ot-icon-btn" aria-label={tx("Close")} onClick={() => setCadScaleWizard(null)}><Icon name="close" size={13} /></button>
+                  </div>
+                  {cadScaleWizard.pts.length < 2 ? (
+                    <p role="status">
+                      {isVerify
+                        ? tx("Click both ends of a known CAD dimension ({{n}}/2).", { n: cadScaleWizard.pts.length })
+                        : tx("Click two opposite corners of the detail region ({{n}}/2).", { n: cadScaleWizard.pts.length })}
+                    </p>
+                  ) : isVerify ? (
+                    <>
+                      <p>{tx("CAD points measure {{len}}.", { len: formatCadLength(rawDist, uCode) })}</p>
+                      <label className="cv-float-len">
+                        {tx("Actual length ({{u}})", { u: uCode })}
+                        <input
+                          className="ot-input"
+                          type="number"
+                          step="any"
+                          value={cadScaleWizard.distInput}
+                          onChange={(e) => setCadScaleWizard((w) => (w ? { ...w, distInput: e.target.value, error: "" } : w))}
+                          placeholder={uCode}
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <>
+                      <label className="cv-float-len">
+                        {tx("Region label")}
+                        <input
+                          className="ot-input"
+                          type="text"
+                          value={cadScaleWizard.labelInput}
+                          onChange={(e) => setCadScaleWizard((w) => (w ? { ...w, labelInput: e.target.value, error: "" } : w))}
+                        />
+                      </label>
+                      <label className="cv-float-len">
+                        {tx("Scale multiplier")}
+                        <input
+                          className="ot-input"
+                          type="number"
+                          step="any"
+                          value={cadScaleWizard.multInput}
+                          onChange={(e) => setCadScaleWizard((w) => (w ? { ...w, multInput: e.target.value, error: "" } : w))}
+                        />
+                      </label>
+                    </>
+                  )}
+                  {cadScaleWizard.error && <p className="cv-float-warn" role="alert">{cadScaleWizard.error}</p>}
+                  <div className="cv-float-actions">
+                    {cadScaleWizard.pts.length === 2 && (
+                      <button type="button" className="ot-btn ot-btn-primary" onClick={isVerify ? applyCadVerify2Pt : applyCadDetailRegion}>
+                        {isVerify ? tx("Apply scale") : tx("Save region")}
+                      </button>
+                    )}
+                    <button type="button" className="ot-btn" onClick={() => setCadScaleWizard((w) => (w ? { ...w, pts: [], error: "" } : w))}>{tx("Reset points")}</button>
+                    <button type="button" className="ot-btn" onClick={() => setCadScaleWizard(null)}>{tx("Cancel")}</button>
+                  </div>
+                </div>
+              );
+            })()}
             {scaleCard && !readOnly && (() => {
               const det = detectedScales[scaleCard.key];
               return <ScaleSetCard sheetName={nameOf(scaleCard.key).full} printedScales={printedScales[scaleCard.key]} detected={det} standard={STANDARD_SCALES} keptPoints={scaleCard.kept}
@@ -17159,6 +19095,67 @@ export default function TakeoffCanvas() {
 
         {/* the Takeoffs panel is DOCKED now — a flex sibling of this canvas
             wrapper (components/TakeoffsPanel.jsx), mounted below */}       </div>
+       {view === "canvas" && !show3d && !quick && ((isCadActive && (cadLayersOpen || cadPropsOpen)) || cadFinishesOpen) && (
+         <div style={{ flexShrink: 0, display: "flex", minHeight: 0, height: "100%", zIndex: 8 }}
+           onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+           {isCadActive && cadLayersOpen && (
+             <CadLayerManager
+               docked
+               layers={activeCadScene?.layers || []}
+               entities={activeCadScene?.entities || []}
+               currentLayer={cadCurrentLayer}
+               conditions={conditions}
+               darkMode={cadDarkMode}
+               readOnly={readOnly || sheetLockGateRef.current.isLocked(activeCadKey)}
+               onSetCurrentLayer={setCadCurrentLayer}
+               onUpdateLayer={handleCadUpdateLayer}
+               onAddLayer={handleCadAddLayer}
+               onRenameLayer={handleCadRenameLayer}
+               onDeleteLayer={handleCadDeleteLayer}
+               onLockBaseLayers={handleCadLockBaseLayers}
+               onIsolateLayer={handleCadIsolateLayer}
+               onUnisolateLayers={handleCadUnisolateLayers}
+               onBatchUpdateLayers={handleCadBatchUpdateLayers}
+               onBindLayerToCondition={handleCadBindLayerToCondition}
+               onClose={() => setCadLayersOpen(false)}
+             />
+           )}
+           {isCadActive && cadPropsOpen && (
+             <CadPropertiesPanel
+               docked
+               selectedEntities={(cadSelectedIds || []).map((sid) => (activeCadScene?.entities || []).find((e) => e.id === sid)).filter(Boolean)}
+               scene={activeCadScene}
+               layers={activeCadScene?.layers || []}
+               conditions={conditions}
+               activeCondId={activeCond}
+               darkMode={cadDarkMode}
+               readOnly={readOnly || sheetLockGateRef.current.isLocked(activeCadKey)}
+               onUpdateEntities={handleCadUpdateEntities}
+               onBindToCondition={(ents, cid) => handleBindCadEntitiesToCondition(ents, cid, activeCadKey)}
+               onUnbindTakeoff={handleCadUnbindTakeoff}
+               onClose={() => setCadPropsOpen(false)}
+             />
+           )}
+           {cadFinishesOpen && (
+             <CadFinishesPanel
+               docked
+               finishes={detailFinishes}
+               busy={detailFinishesBusy}
+               error={detailFinishesError}
+               sheetOptions={sheetOrder.map((k) => ({ key: k, label: nameOf(k).full || sheetBaseLabel(k) }))}
+               activeSheetKey={sheetKey}
+               darkMode={isCadActive ? cadDarkMode : darkMode}
+               readOnly={readOnly}
+               onExtract={handleExtractDetailFinishes}
+               onSave={handleSaveDetailFinishes}
+               onApply={handleApplyDetailFinishes}
+               onOpen3dBim={open3dBim}
+               onOpenSourceSheet={handleOpenFinishSourceSheet}
+               onClose={() => setCadFinishesOpen(false)}
+             />
+           )}
+         </div>
+       )}
        {showIssues && <IssuePanel projectId={id} activeSheet={active} onClose={() => setShowIssues(false)} />}
        {/* the side launchers' dock: #otp-right-rail is fixed over this strip, so the drawing ends at
            its edge and Quantities / Schedules / Assistant never cover the sheet (the Schedules panel
@@ -17271,7 +19268,7 @@ export default function TakeoffCanvas() {
         {view === "canvas" && !cvSuite?.open && <DrawnDoorsPanel doors={doorSuite} labelOf={sheetBaseLabel} units={units}
           onFocus={f => { decisionZoomedRef.current = ""; setDecisionFocus(f); }} />}
         {/* Read page text / Read picture text: the open-source on-device OCR on a scan or a sheet's pictures, free */}
-        <OcrReadControl projectId={id} sheetKey={sheetKey} active={view === "canvas" && openTabs.length > 0 && !!sheetKey}
+        <OcrReadControl projectId={id} sheetKey={sheetKey} active={view === "canvas" && openTabs.length > 0 && !!sheetKey && !isCadSheet(sheetKey)}
           getPage={async () => { for (let i = 0; i < 100; i++) { const pg = pageObjsRef.current.get(sheetKey); if (pg) return pg; await new Promise((r) => setTimeout(r, 100)); } throw new Error("The page is not open on the canvas."); }} />
         {paidLock && <div className="pf-locked-float"><PaidFeatureLocked feature={paidLock.feature || "plan_indexer"} detail={paidLock} onClose={() => setPaidLock(null)} /></div>}
       </div>
@@ -17293,7 +19290,7 @@ export default function TakeoffCanvas() {
           keeps only persistent state: tool, scale, coordinates, shape count,
           save state. Survives focus mode. */}
       {/* not before the takeoff loads (an empty first frame read as "no takeoff yet"); not over the open More tools tray */}
-      {showNextStepCard({ view, tool, sweepResult, traceProposal, sheets: sheets.length, indexStatus,
+      {!(isCadActive && cadMode === "cad") && showNextStepCard({ view, tool, sweepResult, traceProposal, sheets: sheets.length, indexStatus,
         dismissed: hiddenIndexCard === indexSourceKey || (!!indexStatus?.locked && lockedShownRef.current !== indexSourceKey && lockedCardClosed(id, indexSourceKey)),
         booted: sessionBoot?.id === id, shapes: shapes.length,
         readySeen: !shapes.length && readySeenAtOpen(readyKey), trayOpen: railWide, reviewOpen: qaReviewOpen }) && (
@@ -17306,6 +19303,51 @@ export default function TakeoffCanvas() {
           onOpenTakeoff={() => setView("gallery")} onOpenSchedules={() => setView("gallery")}
           onDismiss={() => setHiddenIndexCard(indexSourceKey)} />
       )}
+      {view === "canvas" && isCadActive && !show3d && !quick && (
+        <CadCommandBar
+          inputRef={cadCmdInputRef}
+          commandApiRef={cadCmdBarApiRef}
+          onConsumePendingText={() => {
+            const buffered = cadPendingTypeRef.current;
+            cadPendingTypeRef.current = "";
+            return buffered;
+          }}
+          commandState={cadCmdState}
+          onSubmitText={handleCadCommandText}
+          onRunCommand={handleCadStartCommand}
+          cursorWorld={cadCursorWorld}
+          units={activeCadScene?.units || { code: "mm", verified: true, needs_verification: false, detail_regions: [] }}
+          gridOn={cadGridOn}
+          snapOn={cadSnapOn}
+          orthoOn={cadOrthoOn}
+          polarOn={cadPolarOn}
+          osnapOn={cadOsnapOn}
+          osnapModes={cadOsnapModes}
+          darkMode={cadDarkMode}
+          commandBarOpen={cadCmdBarOpen}
+          readOnly={readOnly || sheetLockGateRef.current.isLocked(activeCadKey)}
+          onToggleGrid={() => setCadGridOn((v) => !v)}
+          onToggleSnap={() => setCadSnapOn((v) => !v)}
+          onToggleOrtho={() => setCadOrthoOn((v) => !v)}
+          onTogglePolar={() => setCadPolarOn((v) => !v)}
+          onToggleOsnap={() => setCadOsnapOn((v) => !v)}
+          onToggleOsnapMode={(modeId) => setCadOsnapModes((prev) => (prev.includes(modeId) ? prev.filter((x) => x !== modeId) : [...prev, modeId]))}
+          onChangeUnits={handleCadUnitsChange}
+          onVerifyScale2Pt={() => {
+            setCadMode("takeoff");
+            setCadScaleWizard({ kind: "verify2pt", key: activeCadKey, pts: [], distInput: "", multInput: "2", labelInput: "", error: "" });
+          }}
+          onAddDetailRegion={() => {
+            setCadMode("takeoff");
+            setCadScaleWizard({ kind: "detailRegion", key: activeCadKey, pts: [], distInput: "", multInput: "2", labelInput: tx("Detail 1"), error: "" });
+          }}
+          onRemoveDetailRegion={handleRemoveCadDetailRegion}
+          onToggleDarkMode={toggleCadDarkMode}
+          onToggleCommandBar={() => setCadCmdBarOpen((v) => !v)}
+          mode={cadMode}
+        />
+      )}
+      {!(view === "canvas" && isCadActive && !show3d && !quick) && (
       <footer onChange={(e) => { if (e.target.tagName === "SELECT") e.target.blur(); }} className="ink-panel ticks cv-status" data-save-state={saveState}
         style={{ height: "var(--status-h)", flex: "0 0 auto", display: "flex", alignItems: "center", gap: 12, padding: "0 14px", fontFamily: "var(--f-body)", fontSize: 11.5, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", userSelect: "none" }}>
         <span className="cv-status-tool">{TOOL_NAME[tool] || tool}</span>
@@ -17333,6 +19375,7 @@ export default function TakeoffCanvas() {
           {(saveState === "error" || saveState === "conflict") && <span style={{ color: "var(--c-danger)" }} title={saveState === "error" ? saveWhy?.full : undefined} role={saveWhy ? "alert" : undefined}>{saveState === "conflict" ? tx("Needs review") : saveWhy ? tx("Not saved — {{short}}; retrying", { short: saveWhy.short }) : tx("Not saved — retrying")}</span>}
         </span>
       </footer>
+      )}
 
       {/* Find in drawings — over the canvas or the gallery. A pick opens a
           focus walk over every match (the Decisions evidence view): the sheet
@@ -17361,7 +19404,7 @@ export default function TakeoffCanvas() {
       </>, rightRail())}
       {view === "gallery" && (
         <SheetGallery
-          sheets={sheets} planIndex={planIndex} getDoc={docFor} scales={scales} scaleOrigins={scaleOrigins} detectedScales={detectedScales}
+          sheets={sheets} planIndex={planIndex} getDoc={docOrCadFor} scales={scales} scaleOrigins={scaleOrigins} detectedScales={detectedScales}
           shapes={shapes} labels={galleryLabels} presence={presenceBySheet}
           onLabel={(k, lbl) => setGalleryLabels((m) => (m[k] === lbl ? m : { ...m, [k]: lbl }))}
           onDetect={(k, det) => setDetectedScales((d) => (d[k]?.label === det.label ? d : { ...d, [k]: det }))}
@@ -17369,6 +19412,9 @@ export default function TakeoffCanvas() {
           openTabs={openTabs} onOpen={openSheets} onClose={() => setView("canvas")} canClose={openTabs.length > 0}
           stitches={stitches} stitchBusy={stitchBusy} onStitch={createStitch} onOpenStitch={openStitch} onDeleteStitch={deleteStitch}
           onPageTool={readOnly ? null : runPageTool}
+          onCreateCadSheet={readOnly ? null : handleCreateNewCadSheet}
+          units={units}
+          readOnly={readOnly}
           levels={sheetLevels} badgeFor={(k) => <SheetBadge state={sheetLocks} sheetId={k} />}
           pageRevs={pageRevisions} onAddenda={() => setShowAddenda(true)} onFind={() => setPlanSearchOpen(true)}
           projectId={id}
@@ -17486,12 +19532,12 @@ export default function TakeoffCanvas() {
       )}
       {show3d && (show3d.mode === "mep" || (sheetDims[show3d.sheetId]?.w > 0 && uppFor(show3d.sheetId) > 0)) && (
         <Lazy3D projectId={id} initialMode={show3d.mode || (mepMode ? "mep" : undefined)} units={units} shapes={shapes} conditions={conditions} sheetId={show3d.sheetId}
-          sheet={{ widthPx: sheetDims[show3d.sheetId]?.w || 0, heightPx: sheetDims[show3d.sheetId]?.h || 0, upp: (show3d.sheetId && uppFor(show3d.sheetId)) || 0 }}
+          sheet={view3dSheet}
           sheetLabel={show3d.sheetId ? sheetBaseLabel(show3d.sheetId) : ""} projectName={wallSources?.projectName || ""}
           scaleLabel={show3d.sheetId && uppFor(show3d.sheetId) > 0 ? (STANDARD_SCALES.find((x) => Math.abs(x.upp - uppFor(show3d.sheetId)) < 1e-9)?.label || "") : ""}
           wallModel={wallModel} rollPlan={flooringOn ? rollPlan : null} membranePlan={flooringOn ? membranePlan : null} tileLayout={flooringOn ? tileLayout3dSheet : null /* specialist roll lanes, membranes and tile require Flooring; saved generic wall faces remain available */ /* the tile job's laid pieces on this sheet (lib/tile/tileJob.js tileLayout3d → spline.tile_layout.v1) */}
           planSkin={show3d.sheetId && planSkin3d?.sheetId === show3d.sheetId ? planSkin3d : null} hiddenConds={hiddenConds}
-          onMepModelSaved={(saved) => { if (saved?.model) mep.mutateMechx(saved.model, { pushUndo: false, persist: false, rev: saved.rev }); }}
+          onMepModelSaved={handleMepModelSaved}
           initialSelectedId={selectedIds.length === 1 ? selectedIds[0] : null}
           onSelectShape={(sid) => { if (shapes.some((x) => x.id === sid)) setSelectedIds([sid]); }}
           onFail={(msg) => setCommitMsg(tx("The 3D view could not load ({{msg}}) — reload the page.", { msg }))}
@@ -17508,6 +19554,7 @@ export default function TakeoffCanvas() {
             for (const s of r.sheets || []) if (s.sha256) shaByFileRef.current.set(s.name, s.sha256);
             for (const s of r.sheets || []) if (s.pages > 0) pagesByFileRef.current.set(s.name, s.pages);
             setSheets(r.sheets || []); setPageRevisions(r.page_revisions || {}); setVoidedMap(r.voided || {});
+            loadDetailFinishes({ reloadIfChanged: true });
           }).catch(() => {})}
           onOpenSheets={(keys, sideBySide) => { setShowAddenda(false); openSheets(keys.filter(Boolean), sideBySide); }}
           onClose={() => setShowAddenda(false)}
@@ -17537,11 +19584,17 @@ export default function TakeoffCanvas() {
               if (!dims?.w || calibration.calibration_regions?.length || calibration.calibration_axes) {
                 if (isStitchKey(key)) return null;
                 const { file, page: pn } = parseSheetKey(key);
-                const pdf = await docFor(file);
-                if (pn < 1 || pn > pdf.numPages) return null;
-                const source = await pdf.getPage(pn);
-                const viewport = source.getViewport({ scale: RENDER_SCALE });
-                dims = { w: viewport.width, h: viewport.height };
+                if (isCadSheet(file)) {
+                  const sc = cadScenesRef.current[key] || await api.getCadSheet(id, key);
+                  if (!sc?.viewport?.logical_w) return null;
+                  dims = { w: sc.viewport.logical_w, h: sc.viewport.logical_h || 1200 };
+                } else {
+                  const pdf = await docFor(file);
+                  if (pn < 1 || pn > pdf.numPages) return null;
+                  const source = await pdf.getPage(pn);
+                  const viewport = source.getViewport({ scale: RENDER_SCALE });
+                  dims = { w: viewport.width, h: viewport.height };
+                }
               }
               return { dims, upp: scales[key], calibration };
             });
@@ -17582,6 +19635,36 @@ export default function TakeoffCanvas() {
         <div style={{ display: "flex", gap: 8 }}><button className="ot-btn ot-btn-sm" onClick={() => acceptTraceProposal(true)}>{tx("Keep only this fragment")}</button><button className="ot-btn ot-btn-sm" onClick={() => setTraceProposal(null)}>{tx("Discard")}</button></div>
       </div>}
       {keysOpen && <ShortcutsOverlay mac={isMacPlatform()} onClose={() => setKeysOpen(false)} />}
+      {cadExportOpen && (
+        <CadExportDialog
+          open={cadExportOpen}
+          error={cadExportError}
+          activeSheetId={activeCadKey}
+          activeSheetLabel={activeCadKey ? nameOf(activeCadKey).full : ""}
+          cadSheetCount={sheets.filter((s) => isCadSheet(s)).reduce((n, s) => n + (s.pages || 1), 0)}
+          hasTakeoffShapes={shapes.some((s) => !activeCadKey || s.sheet_id === activeCadKey)}
+          onExport={async (opts) => {
+            setCadExportError("");
+            const allScope = opts?.scope === "all_combined" || opts?.scope === "all_zip";
+            const targetKey = !allScope ? (activeCadKey || sheets.find((s) => isCadSheet(s))?.name || "") : "";
+            const targetFile = !allScope && targetKey ? parseSheetKey(targetKey).file : undefined;
+            const res = await api.exportCad(id, { ...opts, ...(targetKey ? { sheet_id: targetKey } : {}), ...(targetFile ? { cad_file: targetFile } : {}) });
+            setCadExportOpen(false);
+            toast.success(tx("Exported {{name}}", { name: res?.filename || "CAD" }));
+          }}
+          onCancel={() => { setCadExportOpen(false); setCadExportError(""); }}
+        />
+      )}
+      {cadNewOpen && (
+        <NewCadSheetDialog
+          open={cadNewOpen}
+          busy={cadNewBusy}
+          error={cadNewError}
+          defaultUnits={activeCadScene?.units?.code || (units === "metric" ? "mm" : "ft")}
+          onSubmit={(p) => handleCreateNewCadSheet(p).catch(() => {})}
+          onCancel={() => { if (!cadNewBusy) { setCadNewOpen(false); setCadNewError(""); } }}
+        />
+      )}
       {/* live counter — floating running totals, drag to park anywhere; focus mode hides it */}
       {!focusMode && !quick && showCounter && <LiveCounter rows={liveCounterRows} onActivate={(id) => { condViaRef.current = "counter"; setActiveCond(id); }} />}
     </div>

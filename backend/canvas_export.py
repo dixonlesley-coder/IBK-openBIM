@@ -1432,10 +1432,69 @@ def build_marked_set(record: dict, source_dir: Path, ann: dict,
     marked, skipped = [], []
     legend_labels: dict[tuple, str] = {}
 
+    def _cad_bundle_as_pdf_doc(cad_name: str):
+        import cad_scene
+        import sheet_image
+
+        manifest = cad_scene.read_cad_manifest(source_dir, cad_name)
+        sheets = manifest.get("sheets") or [{"sheet_id": cad_name, "page": 1}]
+        tmp_doc = fitz.open()
+        try:
+            for row in sheets:
+                skey = str(row.get("sheet_id") or cad_name)
+                scene = cad_scene.load_cad_scene(source_dir, skey)
+                vp = scene.get("viewport") or {}
+                w_pt = max(72.0, float(vp.get("logical_w") or 2400.0) / 2.0)
+                h_pt = max(72.0, float(vp.get("logical_h") or 1695.0) / 2.0)
+                page = tmp_doc.new_page(width=w_pt, height=h_pt)
+                try:
+                    bg = page.new_shape()
+                    bg.draw_rect(page.rect)
+                    bg.finish(color=None, fill=(1.0, 1.0, 1.0))
+                    bg.commit()
+                    pv = sheet_image._cad_page_vectors(source_dir, skey)
+                    psegs, pflags, pwidths = pv["segs"], pv["flags"], pv["widths"]
+                    if pflags:
+                        sh = page.new_shape()
+                        for si in range(len(pflags)):
+                            i = si * 4
+                            sh.draw_line(
+                                fitz.Point(psegs[i] * w_pt, psegs[i + 1] * h_pt),
+                                fitz.Point(psegs[i + 2] * w_pt, psegs[i + 3] * h_pt),
+                            )
+                        sh.finish(color=(0.12, 0.14, 0.18), width=0.65, closePath=False)
+                        sh.commit()
+                    _words, cad_lines, _blks, _W, _H = sheet_image.cad_scene_words_and_lines(scene)
+                    for ln in cad_lines:
+                        txt_safe = str(ln.get("text") or "").encode("latin-1", "replace").decode("latin-1").strip()
+                        bx = ln.get("bbox") or [0.0, 0.0, 0.0, 0.0]
+                        if not txt_safe or len(bx) != 4:
+                            continue
+                        fs = max(4.5, min(28.0, (float(bx[3]) - float(bx[1])) * h_pt * 0.92))
+                        page.insert_text(
+                            fitz.Point(float(bx[0]) * w_pt, float(bx[3]) * h_pt),
+                            txt_safe,
+                            fontname="helv",
+                            fontsize=fs,
+                            color=(0.08, 0.09, 0.12),
+                        )
+                except Exception:  # noqa: BLE001 - clean raster fallback if vector drawing hits unexpected data
+                    png_bytes = cad_scene.render_cad_scene_image(scene, width=2400, dark=False, fmt="PNG")
+                    page.insert_image(page.rect, stream=png_bytes)
+            pdf_bytes = tmp_doc.tobytes()
+            return fitz.open(stream=pdf_bytes, filetype="pdf")
+        finally:
+            tmp_doc.close()
+
     def _src_for(fname: str):
         if fname not in srcs:
             path = source_dir / Path(fname).name
-            srcs[fname] = fitz.open(path) if path.exists() else None
+            if not path.exists():
+                srcs[fname] = None
+            elif path.suffix.lower() == ".cad":
+                srcs[fname] = _cad_bundle_as_pdf_doc(path.name)
+            else:
+                srcs[fname] = fitz.open(path)
         return srcs[fname]
 
     try:

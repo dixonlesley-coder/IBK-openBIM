@@ -20,6 +20,7 @@ import { stairMetrics, flightRect } from "./stairs.js";
 import { drywallMetrics } from "../suites/drywall/measurement.js";
 import { flooringSurfaceMetrics, hasFlooringSurface } from './flooringSurfaceMetrics.js';
 import { pitchFactor } from './conditionDefaults.js';
+import { computeCadWorldShapeMetrics } from './cad/cadMetrics.js';
 
 // A pitched condition (roofing, a ramp — audit #80) is drawn in plan; its sloped quantity is the plan quantity × the
 // slope factor √(1 + (rise/12)²). The rise rides the condition (pitch_rise, inches per 12) or a generic condition's
@@ -51,7 +52,193 @@ export function runLegsText(s, cond, fmt = (ft) => `${Math.round(ft * 100) / 100
   return [rise > 0 && `rise ${fmt(rise)}`, drop > 0 && `drop ${fmt(drop)}`].filter(Boolean).join(" · ");
 }
 
+const M_PER_FT = 0.3048;
+const M2_PER_SF = 0.09290304;
+const SF_PER_M2 = 1 / M2_PER_SF;
+
+function firstFiniteNum(...vals) {
+  for (const v of vals) {
+    if (v === null || v === undefined || v === "") continue;
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function firstPositiveNum(...vals) {
+  for (const v of vals) {
+    if (v === null || v === undefined || v === "") continue;
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+
+function applyFinishMetrics(out, s, cond) {
+  if (!out || typeof out !== "object") return out;
+  const role = s?.measure_role || "floor_area";
+  const isFinish = s?.origin?.source === "detail_finishes" || Boolean(cond?.detail_finish || cond?.finish_category);
+  const thicknessMm = firstFiniteNum(
+    s?.thickness_mm,
+    s?.computed?.thickness_mm,
+    s?.origin?.thickness_mm,
+    cond?.thickness_mm,
+    cond?.params?.thickness_mm
+  );
+  const riserM =
+    role === "floor_area"
+      ? firstPositiveNum(
+          s?.drop_ceiling_riser_m,
+          s?.computed?.drop_ceiling_riser_m,
+          s?.origin?.drop_ceiling_riser_m,
+          s?.origin?.derived?.drop_ceiling_riser_m,
+          cond?.drop_ceiling_riser_m,
+          cond?.params?.drop_ceiling_riser_m
+        )
+      : null;
+  const upturnM =
+    role === "floor_area"
+      ? firstPositiveNum(
+          s?.upturn_m,
+          s?.waterproofing_upturn_m,
+          s?.computed?.upturn_m,
+          s?.origin?.upturn_m,
+          s?.origin?.derived?.upturn_m,
+          cond?.waterproofing_upturn_m,
+          cond?.upturn_m,
+          cond?.params?.waterproofing_upturn_m
+        )
+      : null;
+  const hasAreaM2 =
+    isFinish ||
+    s?.area_m2 != null ||
+    s?.computed?.area_m2 != null ||
+    thicknessMm != null ||
+    riserM != null ||
+    upturnM != null;
+  const hasLengthM =
+    isFinish ||
+    s?.length_m != null ||
+    s?.computed?.length_m != null ||
+    thicknessMm != null ||
+    riserM != null ||
+    upturnM != null;
+  const hasOpeningsM2 =
+    s?.openings_m2 != null ||
+    s?.computed?.openings_m2 != null ||
+    s?.origin?.derived?.openings_m2 != null ||
+    (isFinish && role === "surface_area");
+  const hasWallSfNet =
+    s?.wall_sf_net != null ||
+    s?.computed?.wall_sf_net != null ||
+    (isFinish && role === "surface_area");
+  const hasVolumeM3 =
+    s?.volume_m3 != null ||
+    s?.computed?.volume_m3 != null ||
+    (thicknessMm != null && thicknessMm > 0);
+
+  if (hasLengthM && out.perimeter_lf != null) {
+    out.length_m = +(out.perimeter_lf * M_PER_FT).toFixed(6);
+  }
+
+  if (role === "floor_area" && out.area_sf != null) {
+    if (riserM != null) {
+      const riserPerimM =
+        firstPositiveNum(s?.riser_perimeter_m, s?.computed?.riser_perimeter_m) ??
+        (out.perimeter_lf || 0) * M_PER_FT;
+      out.area_sf = +(out.area_sf + riserPerimM * riserM * SF_PER_M2).toFixed(6);
+      out.drop_ceiling_riser_m = +riserM.toFixed(4);
+    }
+    if (upturnM != null) {
+      const explicitNetPerimM = firstFiniteNum(
+        s?.net_perimeter_m,
+        s?.computed?.net_perimeter_m,
+        s?.origin?.net_perimeter_m,
+        s?.origin?.derived?.net_perimeter_m
+      );
+      const derivedOpenM =
+        firstPositiveNum(s?.origin?.derived?.openings_m) ??
+        (firstPositiveNum(s?.origin?.derived?.openings_lf) != null
+          ? firstPositiveNum(s?.origin?.derived?.openings_lf) * M_PER_FT
+          : null);
+      const basePerimM = (out.perimeter_lf || 0) * M_PER_FT;
+      const netPerimM =
+        explicitNetPerimM != null && explicitNetPerimM >= 0
+          ? explicitNetPerimM
+          : derivedOpenM != null
+            ? Math.max(0, basePerimM - derivedOpenM)
+            : basePerimM;
+      out.area_sf = +(out.area_sf + netPerimM * upturnM * SF_PER_M2).toFixed(6);
+      out.upturn_m = +upturnM.toFixed(4);
+      if (explicitNetPerimM != null || derivedOpenM != null) {
+        out.net_perimeter_m = +netPerimM.toFixed(4);
+      }
+    }
+  }
+
+  if (hasAreaM2) {
+    if (role === "linear") {
+      const skirtH = firstPositiveNum(
+        s?.skirting_height_m,
+        s?.origin?.skirting_height_m,
+        cond?.skirting_height_m,
+        cond?.params?.skirting_height_m
+      );
+      const lenM = out.length_m ?? (out.perimeter_lf != null ? out.perimeter_lf * M_PER_FT : 0);
+      if (skirtH != null) {
+        out.area_m2 = +(lenM * skirtH).toFixed(6);
+      } else if (out.area_sf > 0) {
+        out.area_m2 = +(out.area_sf * M2_PER_SF).toFixed(6);
+      } else {
+        const prevAreaM2 = firstFiniteNum(s?.area_m2, s?.computed?.area_m2);
+        const prevLenM = firstPositiveNum(s?.length_m, s?.computed?.length_m);
+        if (prevAreaM2 != null && prevLenM != null) {
+          out.area_m2 = +(prevAreaM2 * (lenM / prevLenM)).toFixed(6);
+        } else if (prevAreaM2 != null) {
+          out.area_m2 = +prevAreaM2.toFixed(6);
+        }
+      }
+    } else if (out.area_sf != null) {
+      out.area_m2 = +(out.area_sf * M2_PER_SF).toFixed(6);
+    }
+  }
+
+  if (hasWallSfNet && role === "surface_area" && out.wall_sf_net == null && out.area_sf != null) {
+    out.wall_sf_net = out.area_sf;
+  }
+
+  if (hasOpeningsM2 && role === "surface_area") {
+    if (out.openings_sf != null) {
+      out.openings_m2 = +(out.openings_sf * M2_PER_SF).toFixed(6);
+    } else {
+      const prevOpenM2 = firstFiniteNum(s?.origin?.derived?.openings_m2, s?.openings_m2, s?.computed?.openings_m2);
+      out.openings_m2 = +(prevOpenM2 ?? 0).toFixed(6);
+    }
+  }
+
+  if (thicknessMm != null && thicknessMm >= 0) {
+    out.thickness_mm = +thicknessMm.toFixed(4);
+  }
+
+  if (hasVolumeM3) {
+    if (thicknessMm != null && thicknessMm > 0) {
+      const areaForVolM2 =
+        out.area_m2 ??
+        (out.area_sf != null
+          ? out.area_sf * M2_PER_SF
+          : firstFiniteNum(s?.area_m2, s?.computed?.area_m2) ?? 0);
+      out.volume_m3 = +(areaForVolM2 * (thicknessMm / 1000)).toFixed(6);
+    } else {
+      const prevVol = firstFiniteNum(s?.volume_m3, s?.computed?.volume_m3);
+      out.volume_m3 = +(prevVol ?? 0).toFixed(6);
+    }
+  }
+
+  return out;
+}
+
 export function computeShapeMetrics(s, dims, upp, cond, calibration = null) {
+  if (s?.cad_world) return computeCadWorldShapeMetrics(s, cond);
   if (calibration) {
     const resolved = requireCalibration({ ...calibration, upp }, s.measure_role || "floor_area", s);
     if (resolved.status === "resolved") {
@@ -66,7 +253,7 @@ export function computeShapeMetrics(s, dims, upp, cond, calibration = null) {
       }
     }
   }
-  if (s.measure_role === "count") return { count: 1 };
+  if (s.measure_role === "count") return applyFinishMetrics({ count: 1 }, s, cond);
   const pts = (s.verts_norm || []).map(([nx, ny]) => [nx * dims.w, ny * dims.h]);
   const u = upp || 0;
   if (s.measure_role === "surface_area") {
@@ -81,27 +268,29 @@ export function computeShapeMetrics(s, dims, upp, cond, calibration = null) {
     const h = s.height_override === true ? Number(s.height_ft) || 0 : Number(s.height_ft) || fallback || 0;
     if (cond?.drywall) {
       if (cond.trade !== "drywall") throw new Error("Assisted wall inputs belong to a Drywall condition.");
-      return drywallMetrics(s, dims, u, h, cond.drywall);
+      return applyFinishMetrics(drywallMetrics(s, dims, u, h, cond.drywall), s, cond);
     }
     const LF = openLen(pts) * u;
-    if (hasFlooringSurface(s, cond)) return { ...flooringSurfaceMetrics({ ...s, height_ft: h }, dims, u, cond), perimeter_lf: +LF.toFixed(6) };
+    if (hasFlooringSurface(s, cond)) return applyFinishMetrics({ ...flooringSurfaceMetrics({ ...s, height_ft: h }, dims, u, cond), perimeter_lf: +LF.toFixed(6) }, s, cond);
     // wall_finish_takeoff's door/window openings ride on origin.derived like derive_base's openings_lf — re-subtracted
     // on every recompute so a dragged or rescaled run never reverts to gross
-    const openSf = Number(s.origin?.derived?.openings_sf) || 0;
+    const openSf = Number(s.origin?.derived?.openings_sf)
+      || (Number(s.origin?.derived?.openings_m2) > 0 ? Number(s.origin.derived.openings_m2) * SF_PER_M2 : 0);
     if (openSf > 0) {
       const gross = LF * h;
-      return { area_sf: +Math.max(0, gross - openSf).toFixed(6), perimeter_lf: +LF.toFixed(6), wall_sf: +gross.toFixed(6),
+      return applyFinishMetrics({ area_sf: +Math.max(0, gross - openSf).toFixed(6), perimeter_lf: +LF.toFixed(6), wall_sf: +gross.toFixed(6),
                openings_sf: +Math.min(openSf, gross).toFixed(6), wall_sf_net: +Math.max(0, gross - openSf).toFixed(6),
-               ...(Array.isArray(s.computed?.openings) ? { openings: s.computed.openings } : {}) };
+               ...(Array.isArray(s.computed?.openings) ? { openings: s.computed.openings } : {}) }, s, cond);
     }
-    return { area_sf: +(LF * h).toFixed(6), perimeter_lf: +LF.toFixed(6) };
+    return applyFinishMetrics({ area_sf: +(LF * h).toFixed(6), perimeter_lf: +LF.toFixed(6) }, s, cond);
   }
   if (s.measure_role === "linear") {
     // derive_base (#184): a run derived from a room's perimeter carries the
     // stated door openings on origin.derived — a durable claim, re-subtracted
     // on EVERY recompute (load heal, drag, rescale), so the net can never
     // silently revert to the gross boundary the ring itself measures.
-    const open = Number(s.origin?.derived?.openings_lf) || 0;
+    const open = Number(s.origin?.derived?.openings_lf)
+      || (Number(s.origin?.derived?.openings_m) > 0 ? Number(s.origin.derived.openings_m) / M_PER_FT : 0);
     const LF = Math.max(0, openLen(s.curved ? flattenCurve(pts) : pts) * u - open);
     const tIn = Number(cond?.thickness_in) || 0;
     const pf = conditionPitch(cond);
@@ -113,10 +302,10 @@ export function computeShapeMetrics(s, dims, upp, cond, calibration = null) {
     const legs = vert > 0 ? { vertical_lf: +vert.toFixed(6) } : {};
     if (pf !== 1) {
       const total = LF * pf + vert;
-      return { perimeter_lf: +total.toFixed(6), area_sf: tIn > 0 ? +((total * tIn) / 12).toFixed(6) : 0, plan_lf: +LF.toFixed(6), pitch_factor: +pf.toFixed(4), ...legs };
+      return applyFinishMetrics({ perimeter_lf: +total.toFixed(6), area_sf: tIn > 0 ? +((total * tIn) / 12).toFixed(6) : 0, plan_lf: +LF.toFixed(6), pitch_factor: +pf.toFixed(4), ...legs }, s, cond);
     }
     const total = LF + vert;
-    return { perimeter_lf: +total.toFixed(6), area_sf: tIn > 0 ? +((total * tIn) / 12).toFixed(6) : 0, ...(vert > 0 ? { plan_lf: +LF.toFixed(6) } : {}), ...legs };
+    return applyFinishMetrics({ perimeter_lf: +total.toFixed(6), area_sf: tIn > 0 ? +((total * tIn) / 12).toFixed(6) : 0, ...(vert > 0 ? { plan_lf: +LF.toFixed(6) } : {}), ...legs }, s, cond);
   }
   // #140 — a shape carrying verts_norm_holes (a reconciled cutout) nets its
   // hole(s) out of area and adds their boundary into perimeter, so a later
@@ -134,7 +323,7 @@ export function computeShapeMetrics(s, dims, upp, cond, calibration = null) {
     const { warnings, ...m } = stairMetrics(s.stair, flightRect(pts.map(([x, y]) => ({ x: x * u, y: y * u }))));
     out.stair = { ...m, ...(warnings.length ? { warnings: warnings.map((w) => w.code) } : {}) };
   }
-  return out;
+  return applyFinishMetrics(out, s, cond);
 }
 
 // True when the shape is missing the number its role feeds the summers —
@@ -144,12 +333,13 @@ export function computeShapeMetrics(s, dims, upp, cond, calibration = null) {
 export function needsMetrics(s) {
   const c = s.computed || {};
   const n = s.verts_norm?.length || 0;
+  const hasCad = Boolean(s?.cad_world);
   switch (s.measure_role) {
     case "count": return c.count == null;
     case "floor_area":
-    case "deduct": return c.area_sf == null && n >= 3;
-    case "surface_area": return c.area_sf == null && n >= 2;
-    case "linear": return c.perimeter_lf == null && n >= 2;
+    case "deduct": return c.area_sf == null && (hasCad || n >= 3);
+    case "surface_area": return c.area_sf == null && (hasCad || n >= 2);
+    case "linear": return c.perimeter_lf == null && (hasCad || n >= 2);
     default: return false;
   }
 }

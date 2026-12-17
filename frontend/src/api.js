@@ -1211,6 +1211,77 @@ function makeApi(sendRequest = req) {
   bimDeleteElement: (id, elemId) => sendRequest(`/projects/${id}/bim/elements/${encodeURIComponent(elemId)}`, { method: "DELETE" }),
   bimAcceptProposals: (id, body = {}) => sendRequest(`/projects/${id}/bim/accept`, { method: "POST", body: JSON.stringify(body) }),
   exportUnifiedIfc: (id, disciplines = ["architectural", "structural", "mep"]) => download(`/projects/${id}/bim/ifc/export?disciplines=${encodeURIComponent(disciplines.join(","))}`, "BIM-Model.ifc"),
+  // Native CAD drafting & bidirectional takeoff API (backend/cad_api.py)
+  cadSheets: (id) => sendRequest(`/projects/${encodeURIComponent(id)}/cad/sheets`),
+  createCadSheet: (id, payload = {}) =>
+    sendRequest(`/projects/${encodeURIComponent(id)}/cad/sheets`, { method: "POST", body: JSON.stringify(payload) }),
+  getCadSheet: (id, sheetKey) =>
+    sendRequest(`/projects/${encodeURIComponent(id)}/cad/sheet?sheet=${encodeURIComponent(sheetKey)}`),
+  saveCadSheet: (id, sheetKey, scene, baseRev) =>
+    sendRequest(`/projects/${encodeURIComponent(id)}/cad/sheet?sheet=${encodeURIComponent(sheetKey)}`, {
+      method: "PUT",
+      body: JSON.stringify({ scene, ...(baseRev !== undefined ? { base_rev: baseRev } : {}) }),
+    }),
+  patchCadSheet: (id, sheetKey, patchOps = {}, baseRev) => {
+    const body = {
+      ...(patchOps || {}),
+      ...(baseRev !== undefined && patchOps?.base_rev === undefined ? { base_rev: baseRev } : {}),
+    };
+    return sendRequest(`/projects/${encodeURIComponent(id)}/cad/sheet?sheet=${encodeURIComponent(sheetKey)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  },
+  exportCad: async (id, payload = {}) => {
+    const res = await authedFetch(`/api/projects/${encodeURIComponent(id)}/cad/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    });
+    if (!res.ok) {
+      const b = await res.json().catch(() => ({}));
+      const locked = paidFeatureDetail(res.status, b.detail);
+      throw Object.assign(
+        new Error(errorMessage(b.detail, `${res.status} ${res.statusText}`)),
+        { status: res.status, detail: b.detail, ...(locked ? { paidFeature: locked } : {}) },
+      );
+    }
+    const blob = await res.blob();
+    const fmt = String(payload?.format || "dxf").toLowerCase();
+    const ext = payload?.scope === "all_zip" && (fmt === "dwg" || fmt === "dxf" || fmt === "pdf") ? "zip" : fmt;
+    const cd = res.headers.get("Content-Disposition") || "";
+    const filename = downloadFilename(cd, `cad-export.${ext}`);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = safeFilename(filename);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return { filename, ok: true };
+  },
+  // Architectural Detail Finishes AI Vision + multi-surface 3D BIM / Takeoff sync (backend/finishes_api.py)
+  getDetailFinishes: (id) =>
+    sendRequest(`/projects/${encodeURIComponent(id)}/detail-finishes`),
+  extractDetailFinishes: (id, body = {}) =>
+    sendRequest(`/projects/${encodeURIComponent(id)}/detail-finishes/extract`, {
+      method: "POST",
+      body: JSON.stringify(body || {}),
+    }),
+  saveDetailFinishes: (id, body = {}) =>
+    sendRequest(`/projects/${encodeURIComponent(id)}/detail-finishes`, {
+      method: "PUT",
+      body: JSON.stringify(body || {}),
+    }),
+  applyDetailFinishes: (id, body = {}) =>
+    estimateMoved(
+      sendRequest(`/projects/${encodeURIComponent(id)}/detail-finishes/apply`, {
+        method: "POST",
+        body: JSON.stringify(body || {}),
+      }),
+      id,
+    ),
   };
 }
 

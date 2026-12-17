@@ -8,6 +8,19 @@ import * as THREE from "three";
 
 export const BIM_DISCIPLINES = ["architectural", "structural", "mep"];
 
+export const COVERING_CATEGORY_COLORS = {
+  floor_ceramic: "#e2d6c3",
+  floor_stone: "#d6d3d1",
+  floor_wood_vinyl: "#c69c6d",
+  floor_epoxy: "#94a3b8",
+  wall_ceramic: "#e2d6c3",
+  wall_paint: "#dbeafe",
+  wall_panel: "#b07d4f",
+  ceiling: "#f8fafc",
+  skirting: "#8b5e3c",
+  waterproofing: "#0ea5e9",
+};
+
 export const BIM_COLORS = {
   wall: "#d8dce3",
   wallEdge: "#64748b",
@@ -26,6 +39,7 @@ export const BIM_COLORS = {
   selectedEmissive: "#0ea5e9",
   gridLine: "#0e636b",
   gridBubble: "#38bdf8",
+  ...COVERING_CATEGORY_COLORS,
 };
 
 function finiteNum(val, fallback) {
@@ -46,6 +60,10 @@ function explicitFiniteNum(val) {
 
 function round4(val) {
   return Math.round(Number(val) * 10000) / 10000;
+}
+
+function round6(val) {
+  return Math.round(Number(val) * 1000000) / 1000000;
 }
 
 /**
@@ -226,13 +244,186 @@ function defaultZOffsetM(kind, { floorH = 3.5, depthM = 0.5, thicknessM = 0.15 }
   return 0;
 }
 
-function normalizeElement(el, levelsInfo) {
+function parsePlanPoint2d(pt) {
+  if (Array.isArray(pt) && pt.length >= 2) {
+    const x = Number(pt[0]);
+    const y = Number(pt[1]);
+    return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
+  }
+  if (pt && typeof pt === "object") {
+    const x = Number(pt.x_m ?? pt.x);
+    const y = Number(pt.y_m ?? pt.y);
+    return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
+  }
+  return null;
+}
+
+function polygonArea2d(poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i];
+    const [x2, y2] = poly[(i + 1) % poly.length];
+    sum += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(sum) / 2;
+}
+
+function inferCoveringSubtype(el, category) {
+  const s = String(el?.subtype || el?.surface || "").trim().toLowerCase();
+  if (s) return s;
+  if (category === "ceiling") return "ceiling";
+  if (category === "waterproofing") return "waterproofing";
+  if (category === "skirting") return "skirting";
+  if (category.startsWith("wall_")) return "wall_band";
+  if (category.startsWith("floor_")) return "floor";
+  if (el?.start_m && el?.end_m) return "wall_band";
+  return "floor";
+}
+
+function resolveCoveringColor(category, subtype, rawHex) {
+  const hex = String(rawHex || "").trim();
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex)) return hex;
+  if (COVERING_CATEGORY_COLORS[category]) return COVERING_CATEGORY_COLORS[category];
+  if (COVERING_CATEGORY_COLORS[subtype]) return COVERING_CATEGORY_COLORS[subtype];
+  if (subtype.includes("panel") || category.includes("panel")) return COVERING_CATEGORY_COLORS.wall_panel;
+  if (subtype.includes("paint") || category.includes("paint")) return COVERING_CATEGORY_COLORS.wall_paint;
+  if (subtype.includes("ceiling")) return COVERING_CATEGORY_COLORS.ceiling;
+  if (subtype.includes("waterproof")) return COVERING_CATEGORY_COLORS.waterproofing;
+  if (subtype.includes("skirting")) return COVERING_CATEGORY_COLORS.skirting;
+  return COVERING_CATEGORY_COLORS.floor_ceramic;
+}
+
+function resolveCoveringThicknessMm(el, category, subtype) {
+  const explicitMm = explicitFiniteNum(el?.thickness_mm);
+  if (explicitMm !== null && explicitMm > 0) return explicitMm;
+  const explicitM = explicitFiniteNum(el?.thickness_m);
+  if (explicitM !== null && explicitM > 0) return explicitM * 1000;
+  if (category === "wall_paint" || subtype === "wall_paint") return 1;
+  if (category === "waterproofing" || subtype === "waterproofing") return 3;
+  if (category === "wall_panel" || subtype === "wall_panel") return 18;
+  if (category === "ceiling" || subtype === "ceiling") return 12;
+  if (category === "skirting" || subtype === "skirting") return 12;
+  if (category.startsWith("floor_")) return 25;
+  return 15;
+}
+
+function normalizeCoveringOpenings(rawOpenings, wallLenM, zFromM, zToM) {
+  if (!Array.isArray(rawOpenings) || !rawOpenings.length) return [];
+  const bandH = zToM - zFromM;
+  if (bandH <= 0.01) return [];
+  const items = [];
+  for (let i = 0; i < rawOpenings.length; i++) {
+    const op = rawOpenings[i];
+    if (!op || typeof op !== "object") continue;
+    const kind = String(op.kind || "door").toLowerCase() === "window" ? "window" : "door";
+    const widthM = positiveNum(op.width_m, kind === "door" ? 0.9 : 1.2);
+    const heightM = positiveNum(op.height_m, kind === "door" ? 2.1 : 1.2);
+    const sillM = Math.max(0, finiteNum(op.sill_m, kind === "window" ? 0.9 : 0.0));
+    const offsetM = finiteNum(op.offset_m, 0);
+    const u0 = Math.max(0, offsetM);
+    const u1 = Math.min(wallLenM, offsetM + widthM);
+    const oz0 = Math.max(zFromM, sillM);
+    const oz1 = Math.min(zToM, sillM + heightM);
+    const v0 = oz0 - zFromM;
+    const v1 = oz1 - zFromM;
+    if (u1 - u0 < 0.02 || v1 - v0 < 0.02) continue;
+    items.push({
+      id: String(op.id || `cov_op_${i}`),
+      kind,
+      tag: String(op.tag || ""),
+      u0,
+      u1,
+      v0,
+      v1,
+      widthM: u1 - u0,
+      heightM: v1 - v0,
+      sillM,
+    });
+  }
+  return items;
+}
+
+function subtractOpeningRects(wallLenM, bandH, openings) {
+  if (!openings.length) return [[0, wallLenM, 0, bandH]];
+  const us = [0, wallLenM];
+  for (const op of openings) {
+    if (op.u0 > 1e-4 && op.u0 < wallLenM - 1e-4) us.push(op.u0);
+    if (op.u1 > 1e-4 && op.u1 < wallLenM - 1e-4) us.push(op.u1);
+  }
+  us.sort((a, b) => a - b);
+  const uniqU = [];
+  for (const u of us) {
+    if (!uniqU.length || u - uniqU[uniqU.length - 1] > 1e-4) uniqU.push(u);
+  }
+
+  const strips = [];
+  for (let i = 0; i < uniqU.length - 1; i++) {
+    const ua = uniqU[i];
+    const ub = uniqU[i + 1];
+    if (ub - ua < 0.01) continue;
+    const midU = (ua + ub) / 2;
+    const vCuts = openings
+      .filter((op) => op.u0 <= midU && op.u1 >= midU)
+      .map((op) => [op.v0, op.v1])
+      .sort((a, b) => a[0] - b[0]);
+
+    // Merge vertical cut intervals
+    const mergedV = [];
+    for (const [va, vb] of vCuts) {
+      const prev = mergedV[mergedV.length - 1];
+      if (prev && va <= prev[1] + 1e-4) prev[1] = Math.max(prev[1], vb);
+      else mergedV.push([va, vb]);
+    }
+
+    let cursor = 0;
+    const colRects = [];
+    for (const [va, vb] of mergedV) {
+      if (va - cursor > 0.01) colRects.push([ua, ub, cursor, Math.min(bandH, va)]);
+      cursor = Math.max(cursor, vb);
+    }
+    if (bandH - cursor > 0.01) colRects.push([ua, ub, cursor, bandH]);
+    strips.push(colRects);
+  }
+
+  // Merge horizontally adjacent rectangles sharing identical [v0, v1]
+  const out = [];
+  for (const colRects of strips) {
+    for (const r of colRects) {
+      const match = out.find(
+        (prev) =>
+          Math.abs(prev[1] - r[0]) <= 1e-4 &&
+          Math.abs(prev[2] - r[2]) <= 1e-4 &&
+          Math.abs(prev[3] - r[3]) <= 1e-4
+      );
+      if (match) match[1] = r[1];
+      else out.push([...r]);
+    }
+  }
+  return out;
+}
+
+function signedPolygonArea2d(poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i];
+    const [x2, y2] = poly[(i + 1) % poly.length];
+    sum += x1 * y2 - x2 * y1;
+  }
+  return sum / 2;
+}
+
+function normalizeElement(el, levelsInfo, roomFinishContext = null) {
   if (!el || typeof el !== "object") return null;
+  const rawType = String(el.type || "").trim().toLowerCase();
+  const rawKind = String(el.kind || "").trim().toLowerCase();
+  const isCovering = rawType === "covering" || rawKind === "covering";
+  const kind = isCovering ? "covering" : rawKind;
   const id = String(el.id || "");
-  const kind = String(el.kind || "").toLowerCase();
   if (!id || !kind) return null;
 
-  const discipline = normalizeDiscipline(el);
+  const discipline = isCovering ? "architectural" : normalizeDiscipline(el);
   const rawFi = explicitFiniteNum(el.floor_index);
   const floorIndex = rawFi !== null ? Math.trunc(rawFi) : levelsInfo.groundIndex;
   const baseElev = levelsInfo.floorElevationM(floorIndex);
@@ -240,12 +431,13 @@ function normalizeElement(el, levelsInfo) {
   const rawZOff = explicitFiniteNum(el.z_offset_m);
   const reviewed = el.reviewed !== false;
   const manualEdit = Boolean(el.manual_edit);
-  const code = String(el.code || el.tag || "");
-  const name = String(el.name || code || id);
+  const code = String(el.code || el.material_code || el.tag || "");
+  const name = String(el.name || el.material_name || code || id);
 
   const common = {
     id,
     kind,
+    isCovering,
     discipline,
     name,
     code,
@@ -262,6 +454,233 @@ function normalizeElement(el, levelsInfo) {
     sourceSheet: String(el.source_sheet || ""),
     raw: el,
   };
+
+  if (isCovering) {
+    const category = String(el.category || "").trim().toLowerCase();
+    const subtype = inferCoveringSubtype(el, category);
+    const materialCode = String(el.material_code || el.code || el.tag || "").trim();
+    const materialName = String(el.material_name || el.name || materialCode || id).trim();
+    const colorHex = resolveCoveringColor(category, subtype, el.color_hex);
+    const room = String(el.room || el.room_name || "").trim();
+    const roomId = String(el.room_id || "").trim();
+    const face = String(el.face || "").trim();
+    const thicknessMm = resolveCoveringThicknessMm(el, category, subtype);
+    const thicknessM = Math.max(
+      0.008,
+      thicknessMm > 0 ? thicknessMm / 1000 : positiveNum(el.thickness_m, 0.008)
+    );
+    const roomCtx = roomFinishContext?.get(`${floorIndex}::${room.toLowerCase()}`) || null;
+
+    const covBase = {
+      ...common,
+      code: materialCode || common.code,
+      name: materialName || common.name,
+      subtype,
+      category: category || subtype,
+      materialCode,
+      materialName,
+      colorHex,
+      room,
+      roomId,
+      face,
+      thicknessMm,
+      thicknessM,
+    };
+
+    const p1 =
+      parsePlanPoint2d(el.start_m) ||
+      (explicitFiniteNum(el.x1_m) !== null ? [finiteNum(el.x1_m, 0), finiteNum(el.y1_m, 0)] : null);
+    const p2 =
+      parsePlanPoint2d(el.end_m) ||
+      (explicitFiniteNum(el.x2_m) !== null ? [finiteNum(el.x2_m, 0), finiteNum(el.y2_m, 0)] : null);
+
+    // Wall-face covering (wall_ceramic, wall_paint, wall_panel, skirting, wall_band)
+    if (p1 && p2) {
+      const [x1, y1] = p1;
+      const [x2, y2] = p2;
+      const dx = x2 - x1;
+      const dz = y2 - y1;
+      const spanLenM = Math.hypot(dx, dz);
+      if (spanLenM < 1e-4) return null;
+      const isSkirting = subtype === "skirting" || category === "skirting";
+      const zFromM = explicitFiniteNum(el.z_from_m) ?? rawZOff ?? 0;
+      const rawZTo = explicitFiniteNum(el.z_to_m);
+      const zToM =
+        rawZTo !== null && rawZTo > zFromM
+          ? rawZTo
+          : isSkirting
+            ? zFromM + positiveNum(el.height_m, 0.12)
+            : zFromM + positiveNum(el.height_m, floorH);
+      const bandHeightM = Math.max(0.02, zToM - zFromM);
+      const floorLift = isSkirting && roomCtx?.maxFloorTopM > 0 ? roomCtx.maxFloorTopM : 0;
+      const renderZFrom = isSkirting ? Math.max(zFromM, floorLift) : zFromM;
+      const y0 = baseElev + renderZFrom;
+      const yTop = y0 + bandHeightM;
+      const yawRad = Math.atan2(-dz, dx);
+
+      const rawNorm = parsePlanPoint2d(el.normal_m);
+      let unx = -dz / spanLenM;
+      let unz = dx / spanLenM;
+      if (rawNorm) {
+        const nl = Math.hypot(rawNorm[0], rawNorm[1]);
+        if (nl > 1e-5) {
+          unx = rawNorm[0] / nl;
+          unz = rawNorm[1] / nl;
+        }
+      }
+      const explicitFaceOff = explicitFiniteNum(el.face_offset_m ?? el.normal_offset_m);
+      const wallFront = roomCtx?.maxWallFrontM ?? 0;
+      const backGap =
+        explicitFaceOff !== null
+          ? explicitFaceOff
+          : isSkirting
+            ? Math.max(0.012, wallFront + 0.006 - thicknessM)
+            : 0.008;
+      const centerOffsetM = backGap + thicknessM / 2;
+
+      const openings = normalizeCoveringOpenings(el.openings, spanLenM, zFromM, zToM);
+      const solidRects = subtractOpeningRects(spanLenM, bandHeightM, openings);
+      const geomNetArea = solidRects.reduce((acc, [u0, u1, v0, v1]) => acc + (u1 - u0) * (v1 - v0), 0);
+
+      const expArea = explicitFiniteNum(el.area_m2);
+      const areaM2 = expArea !== null && expArea >= 0 ? expArea : round4(geomNetArea);
+      const expLen = explicitFiniteNum(el.length_m);
+      const netSkirtLen = solidRects.reduce((acc, [u0, u1]) => acc + (u1 - u0), 0);
+      const lengthM =
+        expLen !== null && expLen >= 0
+          ? expLen
+          : isSkirting
+            ? round4(netSkirtLen)
+            : round4(spanLenM);
+      const expVol = explicitFiniteNum(el.volume_m3);
+      const volumeM3 =
+        expVol !== null && expVol > 0 ? expVol : round6(areaM2 * (thicknessMm / 1000));
+
+      const ox1 = x1 + unx * centerOffsetM;
+      const oz1 = y1 + unz * centerOffsetM;
+      const ox2 = x2 + unx * centerOffsetM;
+      const oz2 = y2 + unz * centerOffsetM;
+      const halfT = thicknessM / 2;
+
+      return {
+        ...covBase,
+        coveringShape: "wall_band",
+        zOffsetM: zFromM,
+        zFromM,
+        zToM,
+        x1,
+        y1,
+        x2,
+        y2,
+        spanLenM,
+        bandHeightM,
+        yawRad,
+        normalM: [unx, unz],
+        centerOffsetM,
+        openings,
+        solidRects,
+        areaM2,
+        lengthM,
+        volumeM3,
+        y0,
+        yTop,
+        center: [(ox1 + ox2) / 2, (y0 + yTop) / 2, (oz1 + oz2) / 2],
+        min: [Math.min(ox1, ox2) - halfT, y0, Math.min(oz1, oz2) - halfT],
+        max: [Math.max(ox1, ox2) + halfT, yTop, Math.max(oz1, oz2) + halfT],
+      };
+    }
+
+    // Horizontal polygon covering (floor, ceiling, waterproofing, or polygon skirting fallback)
+    const polygonM = normalizePolygon(el.polygon_m);
+    if (polygonM.length < 3) return null;
+    const rawHoles = el.holes_m || el.holes;
+    const holesM = Array.isArray(rawHoles)
+      ? rawHoles.map(normalizePolygon).filter((h) => h.length >= 3)
+      : [];
+
+    const isCeiling = subtype === "ceiling" || category === "ceiling";
+    const isWaterproofing = subtype === "waterproofing" || category === "waterproofing";
+    const isSkirtingPoly = subtype === "skirting" || category === "skirting";
+    const upturnM = isWaterproofing
+      ? Math.max(0, finiteNum(el.upturn_m ?? el.waterproofing_upturn_m, 0))
+      : 0;
+    const wallFront = roomCtx?.maxWallFrontM ?? 0;
+    const upturnInsetM = isWaterproofing && upturnM > 0 ? Math.max(0.016, wallFront + 0.005) : 0;
+
+    let zFromM;
+    let zToM;
+    let y0;
+    let yTop;
+    if (isCeiling) {
+      const lvlCeil = levelsInfo.getLevel(floorIndex).ceilingHeightM;
+      zFromM = explicitFiniteNum(el.z_from_m) ?? rawZOff ?? (lvlCeil !== null ? lvlCeil : Math.max(2.2, floorH - 0.6));
+      zToM = explicitFiniteNum(el.z_to_m) ?? round4(zFromM + thicknessM);
+      yTop = baseElev + zFromM - 0.002;
+      y0 = yTop - thicknessM;
+    } else if (isSkirtingPoly) {
+      zFromM = explicitFiniteNum(el.z_from_m) ?? rawZOff ?? 0;
+      const rawZTo = explicitFiniteNum(el.z_to_m);
+      zToM = rawZTo !== null && rawZTo > zFromM ? rawZTo : zFromM + positiveNum(el.height_m, 0.12);
+      const floorLift = roomCtx?.maxFloorTopM > 0 ? roomCtx.maxFloorTopM : 0;
+      y0 = baseElev + Math.max(zFromM, floorLift);
+      yTop = y0 + Math.max(0.02, zToM - zFromM);
+    } else {
+      zFromM = explicitFiniteNum(el.z_from_m) ?? rawZOff ?? 0;
+      zToM = explicitFiniteNum(el.z_to_m) ?? round4(zFromM + thicknessM);
+      y0 = baseElev + zFromM + (isWaterproofing ? 0.001 : 0.003);
+      yTop = isWaterproofing && upturnM > 0
+        ? Math.max(y0 + thicknessM, baseElev + zFromM + upturnM)
+        : y0 + thicknessM;
+    }
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let sumX = 0;
+    let sumZ = 0;
+    for (const [px, py] of polygonM) {
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minZ) minZ = py;
+      if (py > maxZ) maxZ = py;
+      sumX += px;
+      sumZ += py;
+    }
+    const cx = sumX / polygonM.length;
+    const cz = sumZ / polygonM.length;
+    const geomArea = Math.max(
+      0,
+      polygonArea2d(polygonM) - holesM.reduce((acc, h) => acc + polygonArea2d(h), 0)
+    );
+    const expArea = explicitFiniteNum(el.area_m2);
+    const areaM2 = expArea !== null && expArea >= 0 ? expArea : round4(geomArea);
+    const expLen = explicitFiniteNum(el.length_m);
+    const lengthM = expLen !== null && expLen >= 0 ? expLen : 0;
+    const expVol = explicitFiniteNum(el.volume_m3);
+    const volumeM3 =
+      expVol !== null && expVol > 0 ? expVol : round6(areaM2 * (thicknessMm / 1000));
+
+    return {
+      ...covBase,
+      coveringShape: isSkirtingPoly ? "skirting_poly" : "polygon",
+      zOffsetM: zFromM,
+      zFromM,
+      zToM,
+      upturnM,
+      upturnInsetM,
+      polygonM,
+      holesM,
+      areaM2,
+      lengthM,
+      volumeM3,
+      y0,
+      yTop,
+      center: [cx, (y0 + yTop) / 2, cz],
+      min: [minX, y0, minZ],
+      max: [maxX, yTop, maxZ],
+    };
+  }
 
   // Vertical Z contract (ibk.bim_model.v1):
   //   y0 (bottom) = baseElev + z_offset_m, extruding UP by dz
@@ -443,7 +862,10 @@ function toSetOrNull(val) {
 /**
  * Build pure 3D BIM scene descriptor from bim_model.json.
  */
-export function buildBimSceneData(bimModel = null, { visibleFloors = null, visibleDisciplines = null, showGrids = true } = {}) {
+export function buildBimSceneData(
+  bimModel = null,
+  { visibleFloors = null, visibleDisciplines = null, showGrids = true, showFinishes = undefined } = {}
+) {
   const levelsInfo = resolveBimLevels(bimModel);
   const floorSet = toSetOrNull(visibleFloors);
   const discSet = toSetOrNull(visibleDisciplines);
@@ -457,6 +879,7 @@ export function buildBimSceneData(bimModel = null, { visibleFloors = null, visib
     total: 0,
     architectural: 0,
     structural: 0,
+    coverings: 0,
     unreviewed: 0,
     walls: 0,
     openings: 0,
@@ -468,16 +891,53 @@ export function buildBimSceneData(bimModel = null, { visibleFloors = null, visib
     grids: 0,
   };
 
+  const roomFinishContext = new Map();
   for (const raw of rawElements) {
-    const desc = normalizeElement(raw, levelsInfo);
+    if (!raw || typeof raw !== "object") continue;
+    const rt = String(raw.type || "").toLowerCase();
+    const rk = String(raw.kind || "").toLowerCase();
+    if (rt !== "covering" && rk !== "covering") continue;
+    const roomKey = String(raw.room || raw.room_name || "").trim().toLowerCase();
+    if (!roomKey) continue;
+    const rawFi = explicitFiniteNum(raw.floor_index);
+    const fi = rawFi !== null ? Math.trunc(rawFi) : levelsInfo.groundIndex;
+    const key = `${fi}::${roomKey}`;
+    let ctx = roomFinishContext.get(key);
+    if (!ctx) {
+      ctx = { maxFloorTopM: 0, maxWallFrontM: 0 };
+      roomFinishContext.set(key, ctx);
+    }
+    const cat = String(raw.category || "").trim().toLowerCase();
+    const sub = inferCoveringSubtype(raw, cat);
+    const thickMm = resolveCoveringThicknessMm(raw, cat, sub);
+    const thickM = Math.max(0.008, thickMm > 0 ? thickMm / 1000 : positiveNum(raw.thickness_m, 0.008));
+    if (sub === "floor" || cat.startsWith("floor_")) {
+      const zFrom = explicitFiniteNum(raw.z_from_m) ?? explicitFiniteNum(raw.z_offset_m) ?? 0;
+      ctx.maxFloorTopM = Math.max(ctx.maxFloorTopM, zFrom + 0.003 + thickM);
+    } else if (
+      sub === "wall_band" ||
+      (cat.startsWith("wall_") && sub !== "skirting" && cat !== "skirting")
+    ) {
+      const backGap = explicitFiniteNum(raw.face_offset_m ?? raw.normal_offset_m) ?? 0.008;
+      ctx.maxWallFrontM = Math.max(ctx.maxWallFrontM, backGap + thickM);
+    }
+  }
+
+  for (const raw of rawElements) {
+    const desc = normalizeElement(raw, levelsInfo, roomFinishContext);
     if (!desc) continue;
     allElements.push(desc);
     byId.set(desc.id, desc);
 
     counts.total++;
-    if (desc.discipline === "structural") counts.structural++;
-    else counts.architectural++;
-    if (!desc.reviewed) counts.unreviewed++;
+    if (desc.isCovering) {
+      counts.coverings++;
+    } else if (desc.discipline === "structural") {
+      counts.structural++;
+    } else {
+      counts.architectural++;
+    }
+    if (!desc.reviewed && !desc.isCovering) counts.unreviewed++;
     if (desc.kind === "wall") {
       counts.walls++;
       counts.openings += desc.openings.length;
@@ -488,7 +948,18 @@ export function buildBimSceneData(bimModel = null, { visibleFloors = null, visib
     else if (desc.kind === "slab") counts.slabs++;
 
     const floorOk = !floorSet || floorSet.has(desc.floorIndex);
-    const discOk = !discSet || discSet.has(desc.discipline);
+    let discOk;
+    if (desc.isCovering) {
+      if (showFinishes !== undefined) {
+        discOk = Boolean(showFinishes);
+      } else if (discSet) {
+        discOk = discSet.has("finishes") || discSet.has("architectural");
+      } else {
+        discOk = true;
+      }
+    } else {
+      discOk = !discSet || discSet.has(desc.discipline);
+    }
     desc.visible = floorOk && discOk;
     if (desc.visible) elements.push(desc);
   }
@@ -1023,10 +1494,216 @@ function buildGridsGroup(grids) {
   return grp;
 }
 
+function makeCoveringUserData(el) {
+  return {
+    ...makePickUserData(el),
+    type: "bim",
+    id: el.id,
+    isCovering: true,
+    subtype: el.subtype,
+    category: el.category,
+    material_code: el.materialCode,
+    material_name: el.materialName,
+    color_hex: el.colorHex,
+    room: el.room,
+    z_from_m: el.zFromM,
+    z_to_m: el.zToM,
+    area_m2: el.areaM2,
+    length_m: el.lengthM,
+    thickness_mm: el.thicknessMm,
+    volume_m3: el.volumeM3,
+    source_sheet: el.sourceSheet,
+  };
+}
+
+function coveringMaterialProps(category, subtype) {
+  if (category.includes("ceramic") || category.includes("stone")) return { roughness: 0.35, metalness: 0.08 };
+  if (category === "floor_epoxy") return { roughness: 0.25, metalness: 0.12 };
+  if (category === "wall_panel" || category === "floor_wood_vinyl" || category === "skirting" || subtype === "skirting") {
+    return { roughness: 0.58, metalness: 0.04 };
+  }
+  if (category === "waterproofing" || subtype === "waterproofing") return { roughness: 0.45, metalness: 0.05 };
+  return { roughness: 0.85, metalness: 0.02 };
+}
+
+function buildCoveringPolygonMesh(el, { baseOpacity, wireframe, selected }) {
+  const cx = el.center[0];
+  const cz = el.center[2];
+  const shape = new THREE.Shape();
+  el.polygonM.forEach(([px, py], i) => {
+    const lx = px - cx;
+    const ly = -(py - cz);
+    if (i === 0) shape.moveTo(lx, ly);
+    else shape.lineTo(lx, ly);
+  });
+  shape.closePath();
+
+  for (const holeRing of el.holesM || []) {
+    if (holeRing.length < 3) continue;
+    const hole = new THREE.Path();
+    holeRing.forEach(([px, py], i) => {
+      const lx = px - cx;
+      const ly = -(py - cz);
+      if (i === 0) hole.moveTo(lx, ly);
+      else hole.lineTo(lx, ly);
+    });
+    hole.closePath();
+    shape.holes.push(hole);
+  }
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: el.thicknessM,
+    bevelEnabled: false,
+    curveSegments: 1,
+  });
+  geo.rotateX(-Math.PI / 2);
+
+  const { roughness, metalness } = coveringMaterialProps(el.category, el.subtype);
+  const mat = makeBimMat(el.colorHex, {
+    opacity: baseOpacity,
+    wireframe,
+    doubleSide: true,
+    selected,
+    roughness,
+    metalness,
+  });
+  const ud = makeCoveringUserData(el);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(cx, el.y0, cz);
+  mesh.userData = ud;
+  addOutline(mesh, geo, BIM_COLORS.wallEdge, 0.35);
+
+  const isWaterproofing = el.subtype === "waterproofing" || el.category === "waterproofing";
+  const upturnH = isWaterproofing ? Number(el.upturnM || 0) : 0;
+  if (upturnH > 0.01 && el.polygonM.length >= 3) {
+    const grp = new THREE.Group();
+    grp.name = `bimCovering_${el.id}`;
+    grp.userData = ud;
+    mesh.name = `bimCoveringFloor_${el.id}`;
+    grp.add(mesh);
+
+    const lipH = Math.max(el.thicknessM, el.yTop - el.y0);
+    const lipThick = 0.006;
+    const inset = Number(el.upturnInsetM) > 0 ? Number(el.upturnInsetM) : 0.016;
+    const ccwSign = signedPolygonArea2d(el.polygonM) >= 0 ? 1 : -1;
+    const lipMat = makeBimMat(el.colorHex, {
+      opacity: baseOpacity,
+      wireframe,
+      doubleSide: baseOpacity < 0.995,
+      selected,
+      roughness,
+      metalness,
+    });
+
+    for (let i = 0; i < el.polygonM.length; i++) {
+      const [x1, y1] = el.polygonM[i];
+      const [x2, y2] = el.polygonM[(i + 1) % el.polygonM.length];
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-4) continue;
+      // Inward normal pointing into the room polygon
+      const inx = ((-dy / len) * ccwSign) * inset;
+      const iny = ((dx / len) * ccwSign) * inset;
+      const lipLen = Math.max(0.01, len - inset * 0.5);
+      const lipGeo = new THREE.BoxGeometry(lipLen, lipH, lipThick);
+      const lipMesh = new THREE.Mesh(lipGeo, lipMat);
+      lipMesh.name = `bimCoveringUpturn_${el.id}_${i}`;
+      lipMesh.position.set((x1 + x2) / 2 + inx, el.y0 + lipH / 2, (y1 + y2) / 2 + iny);
+      lipMesh.rotation.y = Math.atan2(-dy, dx);
+      lipMesh.userData = { ...ud, subPart: "waterproofingUpturn", upturn_m: upturnH };
+      addOutline(lipMesh, lipGeo, BIM_COLORS.wallEdge, selected ? 0.8 : 0.3);
+      grp.add(lipMesh);
+    }
+    return grp;
+  }
+
+  mesh.name = `bimCovering_${el.id}`;
+  return mesh;
+}
+
+function buildCoveringWallBandGroup(el, { baseOpacity, wireframe, selected }) {
+  const grp = new THREE.Group();
+  grp.name = `bimCovering_${el.id}`;
+  grp.position.set(
+    el.x1 + el.normalM[0] * el.centerOffsetM,
+    el.y0,
+    el.y1 + el.normalM[1] * el.centerOffsetM
+  );
+  grp.rotation.y = el.yawRad;
+  const ud = makeCoveringUserData(el);
+  grp.userData = ud;
+
+  const { roughness, metalness } = coveringMaterialProps(el.category, el.subtype);
+  const mat = makeBimMat(el.colorHex, {
+    opacity: baseOpacity,
+    wireframe,
+    doubleSide: baseOpacity < 0.995,
+    selected,
+    roughness,
+    metalness,
+  });
+
+  const rects = el.solidRects?.length ? el.solidRects : [[0, el.spanLenM, 0, el.bandHeightM]];
+  for (let i = 0; i < rects.length; i++) {
+    const [u0, u1, v0, v1] = rects[i];
+    const w = u1 - u0;
+    const h = v1 - v0;
+    if (w < 0.005 || h < 0.005) continue;
+    const geo = new THREE.BoxGeometry(w, h, el.thicknessM);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = rects.length === 1 ? `bimCoveringMesh_${el.id}` : `bimCoveringMesh_${el.id}_${i}`;
+    mesh.position.set((u0 + u1) / 2, (v0 + v1) / 2, 0);
+    mesh.userData = { ...ud, subPart: "coveringBand" };
+    if (rects.length === 1 || selected) {
+      addOutline(mesh, geo, BIM_COLORS.wallEdge, selected ? 0.8 : 0.3);
+    }
+    grp.add(mesh);
+  }
+  return grp;
+}
+
+function buildCoveringSkirtingPolyGroup(el, { baseOpacity, wireframe, selected }) {
+  const grp = new THREE.Group();
+  grp.name = `bimCovering_${el.id}`;
+  const ud = makeCoveringUserData(el);
+  grp.userData = ud;
+  const { roughness, metalness } = coveringMaterialProps(el.category, el.subtype);
+  const mat = makeBimMat(el.colorHex, {
+    opacity: baseOpacity,
+    wireframe,
+    selected,
+    roughness,
+    metalness,
+  });
+  const h = Math.max(0.02, el.yTop - el.y0);
+  const pts = el.polygonM;
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % pts.length];
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    if (len < 1e-4) continue;
+    const geo = new THREE.BoxGeometry(len, h, el.thicknessM);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set((x1 + x2) / 2, (el.y0 + el.yTop) / 2, (y1 + y2) / 2);
+    mesh.rotation.y = Math.atan2(-(y2 - y1), x2 - x1);
+    mesh.userData = { ...ud, subPart: "coveringSkirting" };
+    grp.add(mesh);
+  }
+  return grp;
+}
+
+function buildCoveringObject(el, buildOpts) {
+  if (el.coveringShape === "wall_band") return buildCoveringWallBandGroup(el, buildOpts);
+  if (el.coveringShape === "skirting_poly") return buildCoveringSkirtingPolyGroup(el, buildOpts);
+  return buildCoveringPolygonMesh(el, buildOpts);
+}
+
 /**
  * Builds a complete Three.js Group containing Architectural elements (walls with
- * door/window cutouts, slabs), Structural elements (columns, beams, tie beams,
- * footings, slabs), and Structural Grids (IfcGrid lines on the ground plane).
+ * door/window cutouts, slabs), Architectural Finishes coverings (floors, wall bands,
+ * panels, ceilings, skirting, waterproofing), Structural elements (columns, beams,
+ * tie beams, footings, slabs), and Structural Grids (IfcGrid lines on the ground plane).
  *
  * Accepts either a raw `bimModel` object or pre-computed `buildBimSceneData(...)` output.
  */
@@ -1035,15 +1712,17 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     visibleFloors = null,
     visibleDisciplines = null,
     showGrids = true,
+    showFinishes = true,
     archOpacity = 0.72,
     structOpacity = 0.92,
+    finishOpacity = 1.0,
     wireframe = false,
     selectedBimId = null,
   } = opts || {};
 
   const sceneData = bimModelOrData?.__isBimSceneData
     ? bimModelOrData
-    : buildBimSceneData(bimModelOrData, { visibleFloors, visibleDisciplines, showGrids });
+    : buildBimSceneData(bimModelOrData, { visibleFloors, visibleDisciplines, showGrids, showFinishes });
 
   const root = new THREE.Group();
   root.name = "bimRoot";
@@ -1053,31 +1732,39 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
   archGroup.name = "bimArchitectural";
   archGroup.userData = { discipline: "architectural" };
 
+  const finishesGroup = new THREE.Group();
+  finishesGroup.name = "bimFinishes";
+  finishesGroup.userData = { discipline: "finishes", isFinishesLayer: true };
+  finishesGroup.visible = Boolean(showFinishes);
+
   const structGroup = new THREE.Group();
   structGroup.name = "bimStructural";
   structGroup.userData = { discipline: "structural" };
 
   for (const el of sceneData.elements) {
     if (!el.visible) continue;
+    if (el.isCovering && !showFinishes) continue;
     const isStruct = el.discipline === "structural";
-    const baseOpacity = isStruct ? structOpacity : archOpacity;
+    const baseOpacity = el.isCovering ? finishOpacity : isStruct ? structOpacity : archOpacity;
     const selected = Boolean(selectedBimId && el.id === selectedBimId);
     const buildOpts = { baseOpacity, wireframe, selected };
 
     let obj = null;
-    if (el.kind === "wall") obj = buildWallGroup(el, buildOpts);
+    if (el.isCovering) obj = buildCoveringObject(el, buildOpts);
+    else if (el.kind === "wall") obj = buildWallGroup(el, buildOpts);
     else if (el.kind === "column") obj = buildColumnMesh(el, buildOpts);
     else if (el.kind === "beam" || el.kind === "tie_beam") obj = buildBeamMesh(el, buildOpts);
     else if (el.kind === "footing") obj = buildFootingMesh(el, buildOpts);
     else if (el.kind === "slab") obj = buildSlabMesh(el, buildOpts);
 
     if (obj) {
-      if (isStruct) structGroup.add(obj);
+      if (el.isCovering) finishesGroup.add(obj);
+      else if (isStruct) structGroup.add(obj);
       else archGroup.add(obj);
     }
   }
 
   const gridsGroup = buildGridsGroup(showGrids ? sceneData.grids : []);
-  root.add(archGroup, structGroup, gridsGroup);
+  root.add(archGroup, finishesGroup, structGroup, gridsGroup);
   return root;
 }

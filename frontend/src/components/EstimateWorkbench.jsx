@@ -38,10 +38,30 @@ import { ProjectMenu } from "../pages/project/Workspace.jsx";
 import { useLayoutEffect } from "react";
 import { parseAmountText } from "../lib/numericInput.js";
 import { scrollBehavior } from "../lib/motion.js";
+import { M_PER_FT, M2_PER_SF, M3_PER_CY } from "../lib/units.js";
 import { tx, appLocale } from "../i18n/index.js";
 import { Tx } from "../i18n/Tx.jsx";
 
 export { rateKind };
+
+const M2_PER_SY = 9 * M2_PER_SF;
+const M3_PER_CF = M_PER_FT ** 3;
+const METRIC_UNITS = {
+  sf: [M2_PER_SF, "m²"], sqft: [M2_PER_SF, "m²"], "sq ft": [M2_PER_SF, "m²"], ft2: [M2_PER_SF, "m²"],
+  sy: [M2_PER_SY, "m²"], yd2: [M2_PER_SY, "m²"], "sq yd": [M2_PER_SY, "m²"],
+  sq: [100 * M2_PER_SF, "m²"],
+  lf: [M_PER_FT, "m"], ft: [M_PER_FT, "m"],
+  cy: [M3_PER_CY, "m³"], cf: [M3_PER_CF, "m³"],
+};
+function displayUnitMeta(unit, isMetric) {
+  if (!isMetric) return { factor: 1, label: unit };
+  const hit = METRIC_UNITS[String(unit || "").trim().toLowerCase()];
+  return hit ? { factor: hit[0], label: hit[1] } : { factor: 1, label: unit };
+}
+const dispQtyOf = (v, u) => (v == null ? null : Number(v) * u.factor);
+const dispRateOf = (v, u) => (v == null ? null : Number(v) / u.factor);
+const toStoredQty = (v, u) => (v == null ? null : Number(v) / u.factor);
+const toStoredRate = (v, u) => (v == null ? null : Number(v) === 0 ? 0 : Number(v) * u.factor);
 
 /** Within a group, an item's labor follows its material as a sub-line (one item, its two cost halves), never a second
  *  row that repeats the name. A labor row is paired with the first material row of the same condition and name. */
@@ -102,23 +122,32 @@ function Cell({ value, onCommit, label, error, grid, placeholder, title, format 
 
 // The price item a line uses, chosen in the Inspector (never a popover over the page): a labor line binds to a company
 // production rate (hours follow); a material line takes a company cost item's price in its unit.
-function PriceItemPicker({ row, book, onPick, projectId }) {
+function PriceItemPicker({ row, book, onPick, projectId, isMetric = false }) {
   const [q, setQ] = useState("");
   const labor = row.role === "labor";
+  const rowU = displayUnitMeta(row.unit, isMetric);
   const options = labor
-    ? (book?.productivity || []).map((p) => ({ id: p.id, name: p.name, detail: tx("{{labor_label}} · {{units_per_hour}} {{v1}}/crew-hour", { labor_label: p.labor_label, units_per_hour: p.units_per_hour, v1: p.unit || row.unit }) }))
-    : (book?.items || []).filter((i) => i.category !== "labor" && i.unit_cost != null && norm(i.unit) === norm(row.unit))
-      .map((i) => ({ id: i.id, name: i.name, detail: `${formatMoney(i.unit_cost, "USD")} / ${i.unit}${i.vendor ? ` · ${i.vendor}` : ""}`, price: i.unit_cost }));
+    ? (book?.productivity || []).map((p) => ({ id: p.id, name: p.name, detail: tx("{{labor_label}} · {{units_per_hour}} {{v1}}/crew-hour", { labor_label: p.labor_label, units_per_hour: p.units_per_hour, v1: displayUnitMeta(p.unit || row.unit, isMetric).label }) }))
+    : (book?.items || []).filter((i) => {
+      if (i.category === "labor" || i.unit_cost == null) return false;
+      if (norm(i.unit) === norm(row.unit)) return true;
+      return isMetric && norm(displayUnitMeta(i.unit, true).label) === norm(rowU.label);
+    }).map((i) => {
+      const itemU = displayUnitMeta(i.unit, isMetric);
+      const dispPrice = i.unit_cost / itemU.factor;
+      const storedPrice = norm(i.unit) === norm(row.unit) ? i.unit_cost : dispPrice * rowU.factor;
+      return { id: i.id, name: i.name, detail: `${formatMoney(dispPrice, "USD")} / ${itemU.label}${i.vendor ? ` · ${i.vendor}` : ""}`, price: storedPrice };
+    });
   const shown = options.filter((o) => !q || `${o.name} ${o.detail}`.toLowerCase().includes(q.toLowerCase())).slice(0, 30);
   const libraryHref = `/library?tab=${labor ? "labor_crews" : "cost_items"}&project=${encodeURIComponent(projectId)}`;
   return (
     <div className="eg-pick">
-      <label className="eg-pick-find"><span className="ot-sr">{labor ? tx("Find a production rate") : tx("Find a cost item in {{unit}}", { unit: row.unit })}</span>
-        <input className="ot-input ot-input-sm" placeholder={labor ? tx("Find a production rate") : tx("Find a cost item priced per {{unit}}", { unit: row.unit })} value={q} onChange={(e) => setQ(e.target.value)} /></label>
+      <label className="eg-pick-find"><span className="ot-sr">{labor ? tx("Find a production rate") : tx("Find a cost item in {{unit}}", { unit: rowU.label })}</span>
+        <input className="ot-input ot-input-sm" placeholder={labor ? tx("Find a production rate") : tx("Find a cost item priced per {{unit}}", { unit: rowU.label })} value={q} onChange={(e) => setQ(e.target.value)} /></label>
       {options.length ? (
         <ul className="eg-pick-list">{shown.map((o) => <li key={o.id}><button type="button" onClick={() => onPick(o)}><span>{o.name}</span><small>{o.detail}</small></button></li>)}</ul>
       ) : (
-        <p className="pw-note">{labor ? tx("No production rates in the company library yet.") : tx("No company cost item is priced per {{unit}}.", { unit: row.unit })}{" "}
+        <p className="pw-note">{labor ? tx("No production rates in the company library yet.") : tx("No company cost item is priced per {{unit}}.", { unit: rowU.label })}{" "}
           <Tx k={"<0>Open the cost library</0> to add one, or type a rate in the grid."} c={[<Link className="ot-link" to={libraryHref} />]} /></p>
       )}
     </div>
@@ -128,6 +157,7 @@ function PriceItemPicker({ row, book, onPick, projectId }) {
 export default function EstimateWorkbench({ exportMenu = null, id, model, project, pricing, current, pricedBusy, priceError, onRefresh, onRate, onEdit, pending, book,
   canEdit = true, highlight, flags = new Map(), questions = [], section = "", navTick = 0, onGo, canvasState, onSendUnsent, sending, locked = false,
   commitAddon, deleteAddon, onOpenMarkups, menu = [], readiness = null, onOpenReadiness, addRequest = null }) {
+  const isMetric = String(pricing?.units_system || model?.units_system || "").toLowerCase() === "metric";
   const location = useLocation();
   // the grid's view survives leaving for the canvas and coming back (per project, this browser tab only)
   const storeKey = `otp:estimate-view:${id}`;
@@ -271,29 +301,34 @@ export default function EstimateWorkbench({ exportMenu = null, id, model, projec
     const map = kind === "labor" ? model.labor_rate_overrides : kind === "material" ? model.finish_price_overrides : null;
     return !!(row.finish_tag && map && Object.hasOwn(map, `${norm(row.finish_tag)} :: ${norm(row.item)}`));
   };
-  async function commitRate(row, kind, value, input) {
+  async function commitRate(row, kind, rawValue, input) {
     const own = scoped(row, kind);
+    const u = displayUnitMeta(row.unit, isMetric);
+    const dispLib = dispRateOf(row.library_price, u);
+    const dispCur = dispRateOf(row.unit_price, u);
+    let dispVal = rawValue;
     let cleared = false;      // 0 below is the "clear my price" sentinel, not a typed $0.00
-    if (value == null) {
+    if (dispVal == null) {
       if (row.matched_by !== "override") return;
       const placeholder = /^Placeholder/.test(row.library_source || "");
-      const back = row.library_price == null ? "This line will need a price again."
+      const back = dispLib == null ? "This line will need a price again."
         : placeholder ? "No price source has this item, so it goes back to unpriced (the $1 placeholder) and the bid reads “Not priced” until you type a price."
-        : `It returns to ${formatMoney(row.library_price, currency)} / ${row.unit} (${row.library_source || "the price source"}).`;
-      const ok = await confirmDialog({ title: row.library_price == null || placeholder ? tx("Clear your price for “{{item}}”?", { item: row.item }) : tx("Revert to the library price {{money}}?", { money: formatMoney(row.library_price, currency) }),
-        body: `${back}${own ? "" : " " + tx("Every line labelled “{{item}}” in this project changes with it.", { item: row.item })}`, confirmLabel: row.library_price == null || placeholder ? tx("Clear price") : tx("Revert") });
-      if (!ok) { if (input) input.value = rateCellText(row.unit_price); return; }
-      value = 0; cleared = true;
-    } else if (!Number.isFinite(value) || value < 0) {
-      setErrors((e) => ({ ...e, [`${row.id}:rate`]: { message: Number.isNaN(value) ? tx("Type the price with a decimal point (12.50) and commas only for thousands (1,250.50).") : tx("Enter a price of 0 or more."), retry: null } }));
+        : `It returns to ${formatMoney(dispLib, currency)} / ${u.label} (${row.library_source || "the price source"}).`;
+      const ok = await confirmDialog({ title: dispLib == null || placeholder ? tx("Clear your price for “{{item}}”?", { item: row.item }) : tx("Revert to the library price {{money}}?", { money: formatMoney(dispLib, currency) }),
+        body: `${back}${own ? "" : " " + tx("Every line labelled “{{item}}” in this project changes with it.", { item: row.item })}`, confirmLabel: dispLib == null || placeholder ? tx("Clear price") : tx("Revert") });
+      if (!ok) { if (input) input.value = rateCellText(dispCur); return; }
+      dispVal = 0; cleared = true;
+    } else if (!Number.isFinite(dispVal) || dispVal < 0) {
+      setErrors((e) => ({ ...e, [`${row.id}:rate`]: { message: Number.isNaN(dispVal) ? tx("Type the price with a decimal point (12.50) and commas only for thousands (1,250.50).") : tx("Enter a price of 0 or more."), retry: null } }));
       return;
-    } else if (row.matched_by === "override" && row.library_price != null && !/^Placeholder/.test(row.library_source || "")
-      && Math.abs(value - row.library_price) < 5e-5) {
-      value = 0; cleared = true;   // typing the library's own price back is restoring it: the override (and its ◆ mark) goes
+    } else if (row.matched_by === "override" && dispLib != null && !/^Placeholder/.test(row.library_source || "")
+      && Math.abs(dispVal - dispLib) < 5e-5) {
+      dispVal = 0; cleared = true;   // typing the library's own price back is restoring it: the override (and its ◆ mark) goes
     }
-    const zero = value === 0 && !cleared;   // a typed 0 is a real $0.00 (owner-furnished, no charge); blank is "Needs price"
-    if (value > 0 && !(await priceLooksRight(row, value))) {
-      if (input) input.value = rateCellText(isPlaceholder(row) ? null : row.unit_price);
+    const zero = dispVal === 0 && !cleared;   // a typed 0 is a real $0.00 (owner-furnished, no charge); blank is "Needs price"
+    const value = cleared || zero ? 0 : toStoredRate(dispVal, u);
+    if (dispVal > 0 && !(await priceLooksRight(row, dispVal))) {
+      if (input) input.value = rateCellText(isPlaceholder(row) ? null : dispCur);
       // "Keep the old price" is the safe default, but it threw the typed price away silently (demo 2026-11-21): say so,
       // and Undo applies the typed price after all
       toast.info(tx("{{item}}: price not changed", { item: row.item }), { key: `rate-kept-${row.id}`, action: { label: tx("Undo"), onClick: () =>
@@ -303,36 +338,41 @@ export default function EstimateWorkbench({ exportMenu = null, id, model, projec
     const before = row.matched_by === "override" ? row.unit_price : null;
     const ok = await attempt(`${row.id}:rate`, () => onRate(kind, row.item, value, own ? row.finish_tag : null, zero));
     const others = view.rows.filter((o) => o.item === row.item && o.id !== row.id && rateKind(o, method) === kind).length;
-    if (ok) toast.info(`${row.item}: ${zero ? tx("{{money}} (no charge)", { money: formatMoney(0, currency) }) : value === 0 && row.library_price != null ? tx("back to the library price {{money}}", { money: formatMoney(row.library_price, currency) }) : formatMoney(value, currency)} / ${row.unit}${!own && others ? " " + tx("· also on {{plural}} with this name", { plural: plural(others, "other line") }) : ""}`, {
+    if (ok) toast.info(`${row.item}: ${zero ? tx("{{money}} (no charge)", { money: formatMoney(0, currency) }) : dispVal === 0 && dispLib != null ? tx("back to the library price {{money}}", { money: formatMoney(dispLib, currency) }) : formatMoney(dispVal, currency)} / ${u.label}${!own && others ? " " + tx("· also on {{plural}} with this name", { plural: plural(others, "other line") }) : ""}`, {
       key: `rate-${row.id}`, action: { label: tx("Undo"), onClick: () => onRate(kind, row.item, before ?? 0, own ? row.finish_tag : null, before === 0).catch((e) => toast.error(e.message)) } });
   }
   // A typed price that cannot be right asks before it lands: 10× (or a tenth of) the library price or the price the
   // line had, or — on a line with neither — a figure that alone makes the estimate more than 5× bigger.
   async function priceLooksRight(row, value) {
-    const realLibrary = row.library_price != null && !/^Placeholder/.test(row.library_source || "") ? row.library_price : null;
+    const u = displayUnitMeta(row.unit, isMetric);
+    const realLibrary = row.library_price != null && !/^Placeholder/.test(row.library_source || "") ? dispRateOf(row.library_price, u) : null;
+    const dispQty = dispQtyOf(row.qty, u);
     const total = [...recon.lines.values()].reduce((n, l) => n + (Number(l?.amount) || 0), 0);
-    const q = priceSanity({ value, library: realLibrary, previous: isPlaceholder(row) ? null : row.unit_price, qty: row.qty,
+    const q = priceSanity({ value, library: realLibrary, previous: isPlaceholder(row) ? null : dispRateOf(row.unit_price, u), qty: dispQty,
       lineAmount: isPlaceholder(row) ? 0 : recon.lines.get(row.id)?.amount || 0, total });
     if (!q) return true;
-    const per = (v) => `${formatMoney(v, currency)}/${row.unit}`;
+    const per = (v) => `${formatMoney(v, currency)}/${u.label}`;
     const times = (r) => (r >= 1 ? `${Math.round(r).toLocaleString(appLocale())}× ` : `1/${Math.round(1 / r).toLocaleString(appLocale())} of `);
     return confirmDialog({
       title: tx("Use {{per}}?", { per: per(value) }),
       body: q.kind === "ratio"
-        ? tx("{{v1}} {{per}} — this is {{times}}that.{{v2}}", { v1: q.refSource === "library" ? tx("Library price") : tx("It was"), per: per(q.ref), times: times(q.ratio), v2: row.qty ? " " + tx("On {{qty}} {{unit}} the line comes to {{money}}.", { qty: fmtQty(row.qty), unit: row.unit, money: formatMoney(row.qty * value, currency) }) : "" })
+        ? tx("{{v1}} {{per}} — this is {{times}}that.{{v2}}", { v1: q.refSource === "library" ? tx("Library price") : tx("It was"), per: per(q.ref), times: times(q.ratio), v2: dispQty ? " " + tx("On {{qty}} {{unit}} the line comes to {{money}}.", { qty: fmtQty(dispQty), unit: u.label, money: formatMoney(dispQty * value, currency) }) : "" })
         : tx("This line alone takes the estimate from {{money}} to {{money2}} ({{ratio2}}× ).", { money: formatMoney(q.before, currency), money2: formatMoney(q.after, currency), ratio2: Math.round(q.ratio) }),
       confirmLabel: tx("Use {{per}}", { per: per(value) }), cancelLabel: tx("Keep the old price"),
     });
   }
   async function commitQty(row, value, input) {
+    const u = displayUnitMeta(row.unit, isMetric);
     if (value != null && (!Number.isFinite(value) || value < 0)) {
       setErrors((e) => ({ ...e, [`${row.id}:qty`]: { message: Number.isNaN(value) ? tx("Type the quantity with a decimal point (12.5) and commas only for thousands (1,250.5).") : tx("Enter a quantity of 0 or more."), retry: null } }));
       return;
     }
-    if (value == null && !row.qty_override) { if (input) input.value = qtyText(row.qty); return; }
-    const ok = await attempt(`${row.id}:qty`, () => onEdit("line_override", { qty: value }, row.line_key));
+    if (value == null && !row.qty_override) { if (input) input.value = qtyText(dispQtyOf(row.qty, u)); return; }
+    const storedQty = toStoredQty(value, u);
+    const ok = await attempt(`${row.id}:qty`, () => onEdit("line_override", { qty: storedQty }, row.line_key));
+    const dispTakeoff = dispQtyOf(row.takeoff_qty, u);
     if (ok && value == null) toast.info(tx("{{item}}: back to the takeoff quantity", { item: row.item }), { key: `qty-${row.line_key}` });
-    else if (ok) toast.info(tx("{{item}}: your quantity {{qtyText}} {{unit}}{{v1}}", { item: row.item, qtyText: qtyText(value), unit: row.unit, v1: row.takeoff_qty != null ? " " + tx("(takeoff {{qtyText}}); the takeoff is unchanged", { qtyText: qtyText(row.takeoff_qty) }) : "" }), {
+    else if (ok) toast.info(tx("{{item}}: your quantity {{qtyText}} {{unit}}{{v1}}", { item: row.item, qtyText: qtyText(value), unit: u.label, v1: dispTakeoff != null ? " " + tx("(takeoff {{qtyText}}); the takeoff is unchanged", { qtyText: qtyText(dispTakeoff) }) : "" }), {
       key: `qty-${row.line_key}`, action: { label: tx("Undo"), onClick: () => onEdit("line_override", { qty: row.qty_override ? row.qty : null }, row.line_key).catch((err) => toast.error(err.message)) } });
   }
   // Bulk pricing for onboarding (demo 2026-11-21): select lines, type one unit price, one confirm for the batch. Each line
@@ -346,7 +386,7 @@ export default function EstimateWorkbench({ exportMenu = null, id, model, projec
       body: tx("Each selected line takes {{money}} per its own unit as your price.", { money: formatMoney(value, currency) }), confirmLabel: tx("Set price") });
     if (!ok) return;
     const before = rowsNow.map((r) => [r, rateKind(r, method), r.matched_by === "override" ? r.unit_price : null]);
-    for (const [r, kind] of before) await attempt(`${r.id}:rate`, () => onRate(kind, r.item, value, scoped(r, kind) ? r.finish_tag : null, false));
+    for (const [r, kind] of before) await attempt(`${r.id}:rate`, () => onRate(kind, r.item, value * displayUnitMeta(r.unit, isMetric).factor, scoped(r, kind) ? r.finish_tag : null, false));
     setBulkPrice(""); setChecked(new Set());
     toast.success(tx("{{money}} set on {{plural}}.", { money: formatMoney(value, currency), plural: plural(rowsNow.length, "line") }), { key: "bulk-price", action: { label: tx("Undo"), onClick: async () => {
       for (const [r, kind, was] of before) await onRate(kind, r.item, was ?? 0, scoped(r, kind) ? r.finish_tag : null, was === 0).catch((e) => toast.error(e.message));
@@ -431,6 +471,11 @@ export default function EstimateWorkbench({ exportMenu = null, id, model, projec
         <StatusMark status="needs" decorative size="sm" />{live(amount)}<span className="ot-sr"> {" "}<Tx k={"— check: <0/>× the rest of the estimate"} c={[Math.round(big)]} /></span></span>;
       return amount == null ? "" : live(amount);
     };
+    const u = displayUnitMeta(row.unit, isMetric);
+    const dQty = dispQtyOf(row.qty, u);
+    const dTakeoffQty = dispQtyOf(row.takeoff_qty, u);
+    const dBaseQty = dispQtyOf(row.base_qty, u);
+    const dRate = dispRateOf(row.unit_price, u);
     return (
       <tr key={row.id} aria-selected={sel ? "true" : undefined} data-estimate-line={row.id} data-activity-kind="estimate_line" data-activity-id={row.id}
         data-state={state} data-sub={sub ? "" : undefined} data-twin={row._twin ? "" : undefined} className={[row.id === referenced && "ew-linked-row", highlight?.has(row.id) && "eg-new"].filter(Boolean).join(" ") || undefined}
@@ -456,31 +501,31 @@ export default function EstimateWorkbench({ exportMenu = null, id, model, projec
         </td>
         {cols.code && <td data-code="">{row.cost_code ? codeLabel(row.cost_code).split(" ")[0] : ""}</td>}
         <td data-num="" className="eg-qty" onMouseDown={focusCell}>
-          {row.qty_override && <span className="eg-ovr" title={tx("Your quantity · takeoff {{v1}}", { v1: row.takeoff_qty == null ? "none" : `${fmtQty(row.takeoff_qty)} ${row.unit}` })} aria-label={tx("Overridden")}>◆</span>}
+          {row.qty_override && <span className="eg-ovr" title={tx("Your quantity · takeoff {{v1}}", { v1: dTakeoffQty == null ? "none" : `${fmtQty(dTakeoffQty)} ${u.label}` })} aria-label={tx("Overridden")}>◆</span>}
           {editAddon
-            ? <Cell value={row.qty} grid={[r, COLS.qty]} label={tx("Quantity for {{item}} in {{unit}}{{v1}}", { item: row.item, unit: row.unit, v1: row.waste_pct ? tx(", with {{v1}}% waste", { v1: Math.round(row.waste_pct * 1000) / 10 }) : "" })} error={errors[`${row.id}:qty`]?.message}
-                title={row.waste_pct ? tx("{{qty}} {{unit}} + {{v1}}% waste", { qty: fmtQty(row.base_qty), unit: row.unit, v1: Math.round(row.waste_pct * 1000) / 10 }) : undefined}
-                onCommit={(v) => attempt(`${row.id}:qty`, () => commitAddon(addonId, { qty: addonQty(v) }))} />
+            ? <Cell value={dQty} grid={[r, COLS.qty]} label={tx("Quantity for {{item}} in {{unit}}{{v1}}", { item: row.item, unit: u.label, v1: row.waste_pct ? tx(", with {{v1}}% waste", { v1: Math.round(row.waste_pct * 1000) / 10 }) : "" })} error={errors[`${row.id}:qty`]?.message}
+                title={row.waste_pct ? tx("{{qty}} {{unit}} + {{v1}}% waste", { qty: fmtQty(dBaseQty), unit: u.label, v1: Math.round(row.waste_pct * 1000) / 10 }) : undefined}
+                onCommit={(v) => attempt(`${row.id}:qty`, () => commitAddon(addonId, { qty: addonQty(toStoredQty(v, u)) }))} />
             : editableQty
-            ? <Cell value={row.qty} grid={[r, COLS.qty]} label={tx("Quantity for {{item}} in {{unit}}", { item: row.item, unit: row.unit })} error={errors[`${row.id}:qty`]?.message}
-                onCommit={(v, el) => commitQty(row, v, el)} placeholder={row.qty == null ? tx("Add qty") : ""} />
-            : <span className={row.qty == null ? "eg-ph" : undefined}>{row.qty == null ? tx("needs qty") : fmtQty(row.qty)}</span>}
-          <span className="eg-unit">{row.unit}</span>
+            ? <Cell value={dQty} grid={[r, COLS.qty]} label={tx("Quantity for {{item}} in {{unit}}", { item: row.item, unit: u.label })} error={errors[`${row.id}:qty`]?.message}
+                onCommit={(v, el) => commitQty(row, v, el)} placeholder={dQty == null ? tx("Add qty") : ""} />
+            : <span className={dQty == null ? "eg-ph" : undefined}>{dQty == null ? tx("needs qty") : fmtQty(dQty)}</span>}
+          <span className="eg-unit">{u.label}</span>
         </td>
 
         <td data-num="" className={ph ? "eg-rate is-ph" : "eg-rate"} onMouseDown={focusCell}>
           {editAddon
-            ? <Cell format={rateCellText} value={row.unit_price} grid={[r, COLS.rate]} error={errors[`${row.id}:rate`]?.message} placeholder={tx("Add price")}
-                label={tx("{{v1}} for {{item}} per {{unit}}", { v1: addonLabor ? tx("Labor rate") : tx("Unit cost"), item: row.item, unit: row.unit })}
+            ? <Cell format={rateCellText} value={dRate} grid={[r, COLS.rate]} error={errors[`${row.id}:rate`]?.message} placeholder={tx("Add price")}
+                label={tx("{{v1}} for {{item}} per {{unit}}", { v1: addonLabor ? tx("Labor rate") : tx("Unit cost"), item: row.item, unit: u.label })}
                 onCommit={async (v, el) => {
-                  if (v > 0 && !(await priceLooksRight(row, v))) { if (el) el.value = rateCellText(row.unit_price); toast.info(tx("{{item}}: price not changed", { item: row.item }), { key: `rate-kept-${row.id}` }); return; }
-                  attempt(`${row.id}:rate`, () => commitAddon(addonId, addonLabor ? { labor_unit_cost: v } : { unit_cost: v }));
+                  if (v > 0 && !(await priceLooksRight(row, v))) { if (el) el.value = rateCellText(dRate); toast.info(tx("{{item}}: price not changed", { item: row.item }), { key: `rate-kept-${row.id}` }); return; }
+                  attempt(`${row.id}:rate`, () => commitAddon(addonId, addonLabor ? { labor_unit_cost: toStoredRate(v, u) } : { unit_cost: toStoredRate(v, u) }));
                 }} />
             : kind && canEdit && !locked
-            ? <Cell format={rateCellText} value={ph ? null : row.unit_price} grid={[r, COLS.rate]} error={errors[`${row.id}:rate`]?.message} placeholder={tx("Add price")}
-                label={tx("{{v1}} for {{item}} per {{unit}}{{v2}}{{v3}}", { v1: kind === "labor" ? tx("Labor rate") : kind === "installed" ? tx("Installed price") : tx("Material price"), item: row.item, unit: row.unit, v2: scoped(row, kind) ? ` on ${row.finish_tag}` : "", v3: ph ? " " + tx("— at the $1 placeholder, type a price") : "" })}
+            ? <Cell format={rateCellText} value={ph ? null : dRate} grid={[r, COLS.rate]} error={errors[`${row.id}:rate`]?.message} placeholder={tx("Add price")}
+                label={tx("{{v1}} for {{item}} per {{unit}}{{v2}}{{v3}}", { v1: kind === "labor" ? tx("Labor rate") : kind === "installed" ? tx("Installed price") : tx("Material price"), item: row.item, unit: u.label, v2: scoped(row, kind) ? ` on ${row.finish_tag}` : "", v3: ph ? " " + tx("— at the $1 placeholder, type a price") : "" })}
                 onCommit={(v, el) => commitRate(row, kind, v, el)} />
-            : ph ? <span className="eg-ph">{tx("placeholder")}</span> : row.unit_price == null ? "" : rateCellText(row.unit_price)}
+            : ph ? <span className="eg-ph">{tx("placeholder")}</span> : dRate == null ? "" : rateCellText(dRate)}
           {row.matched_by === "override" && !ph && <span className="eg-ovr" title={tx("◆ Your price: it overrides the library price for this item")} aria-label={tx("Your price, overrides the library")}>◆</span>}
         </td>
         <td data-num="">{amountCell("material")}</td>
@@ -517,6 +562,12 @@ export default function EstimateWorkbench({ exportMenu = null, id, model, projec
   const selKind = selected && pricing ? rateKind(selected, method) : null;
   const selFlags = selected ? flags.get(selected.id) || [] : [];
   const selQuestions = selected ? (questions || []).filter((q) => (q.relates_to?.finish_tags || []).some((t) => norm(t) === norm(selected.finish_tag))) : [];
+  const selU = selected ? displayUnitMeta(selected.unit, isMetric) : { factor: 1, label: "" };
+  const selQty = selected ? dispQtyOf(selected.qty, selU) : null;
+  const selTakeoffQty = selected ? dispQtyOf(selected.takeoff_qty, selU) : null;
+  const selBaseQty = selected ? dispQtyOf(selected.base_qty, selU) : null;
+  const selRate = selected ? dispRateOf(selected.unit_price, selU) : null;
+  const selLibRate = selected ? dispRateOf(selected.library_price, selU) : null;
   const inspector = selected && (
     <Inspector open={inspecting} onClose={() => setInspecting(false)} placement="inline" className="eg-insp" eyebrow={tx("Estimate line")}
       title={selected.description || selected.item} subtitle={[selected.finish_tag, selected.package_label, selected.cost_category].filter(Boolean).join(" · ")}
@@ -528,18 +579,18 @@ export default function EstimateWorkbench({ exportMenu = null, id, model, projec
           {selected.match_issue && <p className="eg-insp-warn">{selected.match_issue}</p>}
           {selected.qty_issue && <p className="eg-insp-warn" role="status">{selected.qty_issue}</p>}
           {selected.coverage_needed && <div className="eg-insp-block">
-            <p className="eg-insp-warn"><StatusMark status="needs" decorative size="sm" /><Tx k={"Sold per <0/>: needs how much one covers before it is ordered."} c={[String(selected.unit || "").toUpperCase()]} /></p>
+            <p className="eg-insp-warn"><StatusMark status="needs" decorative size="sm" /><Tx k={"Sold per <0/>: needs how much one covers before it is ordered."} c={[String(selU.label || "").toUpperCase()]} /></p>
             <button type="button" className="ot-btn ot-btn-sm" onClick={() => askEstimatingAssistant(coverageLookupPrompt(selected), { record_kind: "estimate_line", record_id: selected.id })}>
               <Icon name="assistant" size={14} />{tx("Look up manufacturer coverage")}</button>
           </div>}
           {selected.coverage_source && <p className="pw-note">{selected.coverage_source}</p>}
           <dl className="set-fields">
             <dt>{tx("Takeoff item")}</dt><dd>{selected.item}</dd>
-            <dt>{tx("Quantity")}</dt><dd data-num="">{fmtQty(selected.qty)} {selected.unit}{selected.qty_override && <span className="eg-ovr">{tx("◆ yours")}</span>}</dd>
-            {selected.qty_override && <><dt>{tx("Takeoff quantity")}</dt><dd data-num="">{selected.takeoff_qty == null ? "none" : `${fmtQty(selected.takeoff_qty)} ${selected.unit}`}</dd></>}
-            {selected.waste_pct ? <><dt>{tx("Waste")}</dt><dd data-num="">{Math.round(selected.waste_pct * 1000) / 10} %{selected.addon && selected.base_qty != null ? ` on ${fmtQty(selected.base_qty)} ${selected.unit}` : ""}</dd></> : null}
+            <dt>{tx("Quantity")}</dt><dd data-num="">{fmtQty(selQty)} {selU.label}{selected.qty_override && <span className="eg-ovr">{tx("◆ yours")}</span>}</dd>
+            {selected.qty_override && <><dt>{tx("Takeoff quantity")}</dt><dd data-num="">{selTakeoffQty == null ? "none" : `${fmtQty(selTakeoffQty)} ${selU.label}`}</dd></>}
+            {selected.waste_pct ? <><dt>{tx("Waste")}</dt><dd data-num="">{Math.round(selected.waste_pct * 1000) / 10} %{selected.addon && selBaseQty != null ? ` on ${fmtQty(selBaseQty)} ${selU.label}` : ""}</dd></> : null}
             {selected.addon && selected.code ? <><dt>{tx("Library item")}</dt><dd className="pw-mono">{selected.code}</dd></> : null}
-            <dt>{tx("Unit cost")}</dt><dd data-num="">{isPlaceholder(selected) ? <span className="eg-ph">{tx("$1 placeholder — not a price")}</span> : selected.unit_price == null ? "—" : unitMoney(selected.unit_price)}</dd>
+            <dt>{tx("Unit cost")}</dt><dd data-num="">{isPlaceholder(selected) ? <span className="eg-ph">{tx("$1 placeholder — not a price")}</span> : selRate == null ? "—" : unitMoney(selRate)}</dd>
             <dt>{tx("Extended")}</dt><dd data-num="">{isPlaceholder(selected) ? <span className="eg-ph">{tx("unpriced")}</span> : money(recon.lines.get(selected.id)?.amount ?? null)}</dd>
             {selected.role === "labor" && <><dt>{tx("Labor hours")}</dt><dd data-num="">{selected.hours == null ? tx("not set — bind a production rate") : fmtHrs(selected.hours)}</dd></>}
             <dt>{tx("Category")}</dt><dd>{selected.cost_category || "—"}</dd>
@@ -569,7 +620,7 @@ export default function EstimateWorkbench({ exportMenu = null, id, model, projec
           </>}
           {(selKind || selected.role === "labor") && canEdit && !locked && <div className="eg-insp-block">
             <p className="set-label">{selected.role === "labor" ? tx("Labor item (production rate)") : tx("Use a company price")}</p>
-            <PriceItemPicker row={selected} book={book} projectId={id} onPick={(o) => attempt(`${selected.id}:rate`, () => selected.role === "labor"
+            <PriceItemPicker row={selected} book={book} projectId={id} isMetric={isMetric} onPick={(o) => attempt(`${selected.id}:rate`, () => selected.role === "labor"
               ? onEdit("labor_binding", { label: selected.item, productivity_id: o.id }, selected.id)
               : onRate(selKind || "material", selected.item, o.price, selected.finish_tag || null, o.price === 0))} />
           </div>}
@@ -597,8 +648,8 @@ export default function EstimateWorkbench({ exportMenu = null, id, model, projec
             {selected.review ? <li><Stamp kind="reviewed" size="sm" date={formatDay(typeof selected.review.at === "number" ? new Date(selected.review.at * 1000).toISOString() : selected.review.at)} by={(selected.review.by || "").split(" ").map((w) => w[0]).join("")} />
               <span>{selected.review.current ? tx("Reviewed by {{v1}}", { v1: selected.review.by || "you" }) : tx("Reviewed by {{v1}}, then it changed — review it again", { v1: selected.review.by || "you" })}</span></li>
               : <li><StatusMark status="progress" decorative size="sm" /><span>{tx("Not reviewed yet")}</span></li>}
-            {selected.qty_override && <li><span className="eg-ovr">◆</span><span><Tx k={"Quantity overridden: <0/> <1/> (takeoff"} c={[fmtQty(selected.qty), selected.unit]} />{" "} {selected.takeoff_qty == null ? "none" : fmtQty(selected.takeoff_qty)})</span></li>}
-            {selected.matched_by === "override" && <li><span className="eg-ovr">◆</span><span>{tx("Your price")}{" "}{money(selected.unit_price)} / {selected.unit}{selected.library_price != null && !/^Placeholder/.test(selected.library_source || "") ? " " + tx("(library {{money}})", { money: money(selected.library_price) }) : ""}</span></li>}
+            {selected.qty_override && <li><span className="eg-ovr">◆</span><span><Tx k={"Quantity overridden: <0/> <1/> (takeoff"} c={[fmtQty(selQty), selU.label]} />{" "} {selTakeoffQty == null ? "none" : fmtQty(selTakeoffQty)})</span></li>}
+            {selected.matched_by === "override" && <li><span className="eg-ovr">◆</span><span>{tx("Your price")}{" "}{money(selRate)} / {selU.label}{selLibRate != null && !/^Placeholder/.test(selected.library_source || "") ? " " + tx("(library {{money}})", { money: money(selLibRate) }) : ""}</span></li>}
             {selQuestions.map((q) => <li key={q.id}><Delta size="sm" count={1} changes={q.title} /><span>{q.status === "decided" ? tx("Answered: {{title}} → {{v1}}", { title: q.title, v1: (q.options || []).find((o) => o.key === q.choice)?.label || q.choice }) : tx("Open question: {{title}}", { title: q.title })}
               {" "}<button type="button" className="ot-link" onClick={() => onGo?.("questions", `q/${q.id}`)}>{tx("Open")}</button></span></li>)}
           </ul>
@@ -606,7 +657,7 @@ export default function EstimateWorkbench({ exportMenu = null, id, model, projec
         { id: "price", label: tx("Used price"), content: <>
           <dl className="set-fields">
             <dt>{tx("Price source")}</dt><dd>{isPlaceholder(selected) ? tx("None — the $1 placeholder") : selected.matched_by === "override" ? tx("Your price") : selected.library_source || selected.matched_by || "—"}</dd>
-            {selected.library_price != null && <><dt>{tx("Library price")}</dt><dd data-num="">{/^Placeholder/.test(selected.library_source || "") ? "none" : money(selected.library_price)}</dd></>}
+            {selLibRate != null && <><dt>{tx("Library price")}</dt><dd data-num="">{/^Placeholder/.test(selected.library_source || "") ? "none" : money(selLibRate)}</dd></>}
             {selected.vendor && <><dt>{tx("Vendor")}</dt><dd>{selected.vendor}</dd></>}
             {selected.cost_item_ref && <><dt>{tx("Cost item")}</dt><dd className="pw-mono">{selected.cost_item_ref}</dd></>}
           </dl>

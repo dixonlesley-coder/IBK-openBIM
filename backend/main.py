@@ -999,6 +999,10 @@ from mep_api import router as _mep_router  # noqa: E402  (engineered MEP: iSyste
 app.include_router(_mep_router)
 from mep_ifc_api import router as _mep_ifc_router  # noqa: E402  (bidirectional IFC4, storey GLBs, 3D clashes)
 app.include_router(_mep_ifc_router)
+from cad_api import router as _cad_router  # noqa: E402  (native ibk-cad-scene/1 CRUD, patch & DWG/DXF/PDF export)
+app.include_router(_cad_router)
+from finishes_api import router as _finishes_router  # noqa: E402  (detail finishes AI Vision + 3D BIM coverings + takeoff sync)
+app.include_router(_finishes_router)
 import suites  # noqa: E402  (route gate: Depends(suites.require_suite("flooring")))
 
 
@@ -1980,6 +1984,71 @@ def _link_revision(saved: list, orig_name: str, entry: dict) -> None:
         entry.update(document_role=tip['document_role'],document_role_origin='revision')
 
 
+def _cad_entry_sheet_nos(entry: dict, source_dir: Path) -> list[str]:
+    """Normalized non-empty sheet numbers for a .cad entry from cad metadata, manifest, or plan_index."""
+    import sheet_index
+
+    raw = [sheet_index.norm_sheet_no(s) for s in ((entry.get("cad") or {}).get("sheet_nos") or [])]
+    nos = [n for n in raw if n]
+    if nos:
+        return nos
+    name = str(entry.get("name") or "")
+    if name.lower().endswith(".cad"):
+        try:
+            import cad_scene
+            m = cad_scene.read_cad_manifest(source_dir, name)
+            nos = [
+                sheet_index.norm_sheet_no(r.get("sheet_no"))
+                for r in (m.get("sheets") or [])
+                if sheet_index.norm_sheet_no(r.get("sheet_no"))
+            ]
+            if nos:
+                return nos
+        except Exception:  # noqa: BLE001
+            pass
+    sha = str(entry.get("sha256") or "")
+    if sha:
+        try:
+            p_nos = plan_index.sheet_numbers(source_dir.parent, sha)
+            nos = [sheet_index.norm_sheet_no(v) for v in p_nos.values() if sheet_index.norm_sheet_no(v)]
+            if nos:
+                return nos
+        except Exception:  # noqa: BLE001
+            pass
+    return []
+
+
+def _matching_cad_revision_target(
+    saved: list,
+    entry: dict,
+    source_dir: Path,
+    preexisting: frozenset,
+) -> str | None:
+    """When a renamed .cad file covers all numbered sheets of a single preexisting live .cad entry, return its name."""
+    if entry.get("kind") == "attachment" or not str(entry.get("name") or "").lower().endswith(".cad"):
+        return None
+    new_nos = _cad_entry_sheet_nos(entry, source_dir)
+    new_set = set(new_nos)
+    if not new_set:
+        return None
+    new_pages = int(entry.get("pages") or len(new_nos) or 0)
+    candidates: list[str] = []
+    for prev in saved:
+        if not isinstance(prev, dict) or prev is entry:
+            continue
+        pname = str(prev.get("name") or "")
+        if pname not in preexisting or prev.get("superseded_by") or prev.get("kind") == "attachment":
+            continue
+        if not pname.lower().endswith(".cad"):
+            continue
+        prev_nos = _cad_entry_sheet_nos(prev, source_dir)
+        prev_set = set(prev_nos)
+        prev_pages = int(prev.get("pages") or len(prev_nos) or 0)
+        if prev_set and prev_set <= new_set and new_pages >= prev_pages:
+            candidates.append(pname)
+    return candidates[0] if len(candidates) == 1 else None
+
+
 # Uploads land in two steps. Step 1 converts each file and writes it to a private staging
 # folder with no project lock held (a drawing can take minutes to draw). Step 2, one short
 # locked step, re-reads the manifest, de-duplicates, names, moves the bytes in and saves the
@@ -2153,7 +2222,7 @@ def _uploader() -> dict | None:
 
 
 def _commit_upload(project_id: str, staged: list[dict], document_type, touched: set,
-                   credit: Path | None = None) -> tuple[list, int, int]:
+                   credit: Path | None = None, *, schedule_finishes: bool = True) -> tuple[list, int, int]:
     """Step 2 (under the project lock): name each staged file against the CURRENT manifest,
     publish its bytes and save the manifest. The store functions' rules: a true duplicate
     is skipped, a name collision de-collides (A101.pdf → A101-2.pdf) and, against a name
@@ -2185,7 +2254,44 @@ def _commit_upload(project_id: str, staged: list[dict], document_type, touched: 
                 name, index = f"{stem}-{index}{suffix}", index + 1
             entry["name"] = name
             staged_path = Path(row["_staged"])
-            upload_limits.write_file(source_dir / name, staged_path)
+            if suffix.lower() == ".cad":
+                staged_sheets = staged_path.parent / f"{requested}.sheets"
+                if name == requested:
+                    upload_limits.write_file(source_dir / name, staged_path)
+                    if staged_sheets.is_dir():
+                        dest_sheets = source_dir / f"{name}.sheets"
+                        for sp in sorted(staged_sheets.iterdir()):
+                            if sp.is_file():
+                                upload_limits.write_file(dest_sheets / sp.name, sp)
+                else:
+                    import cad_scene
+                    staged_manifest = json.loads(staged_path.read_text(encoding="utf-8"))
+                    scenes = [
+                        cad_scene.load_cad_scene(staged_path.parent, str(sr["sheet_id"]))
+                        for sr in (staged_manifest.get("sheets") or [])
+                    ]
+                    cad_scene.write_cad_bundle(
+                        source_dir,
+                        name[:-4],
+                        scenes,
+                        orig_name=str(staged_manifest.get("orig_name") or name),
+                        orig_sha256=str(staged_manifest.get("orig_sha256") or entry.get("orig_sha256") or ""),
+                        converted_from=str(staged_manifest.get("converted_from") or entry.get("converted_from") or "dxf"),
+                        split_mode=str(staged_manifest.get("split_mode") or "paper_space"),
+                        cad_meta=staged_manifest.get("cad_meta") if isinstance(staged_manifest.get("cad_meta"), dict) else None,
+                    )
+                    m_bytes = (source_dir / name).read_bytes()
+                    entry["bytes"] = len(m_bytes)
+                    entry["sha256"] = hashlib.sha256(m_bytes).hexdigest()
+                    if shared_workspace.enabled():
+                        upload_limits.write(source_dir / name, m_bytes)
+                        dest_sheets = source_dir / f"{name}.sheets"
+                        if dest_sheets.is_dir():
+                            for sp in sorted(dest_sheets.iterdir()):
+                                if sp.is_file():
+                                    upload_limits.write(sp, sp.read_bytes())
+            else:
+                upload_limits.write_file(source_dir / name, staged_path)
             if row.get("_original"):   # a split file: the file it came from, kept to undo the split (never read)
                 kept = source_dir / SPLIT_ORIGINALS / f"{entry['split_from']['sha256']}.pdf"
                 if not kept.exists():
@@ -2205,6 +2311,10 @@ def _commit_upload(project_id: str, staged: list[dict], document_type, touched: 
                     log.debug("upload: skipped copying .cad_meta.json for %r", name, exc_info=True)
             if name != requested and requested in preexisting and entry.get("kind") != "attachment":
                 _link_revision(saved, requested, entry)
+            elif entry.get("kind") != "attachment" and name.lower().endswith(".cad"):
+                matched_prev = _matching_cad_revision_target(saved, entry, source_dir, preexisting)
+                if matched_prev:
+                    _link_revision(saved, matched_prev, entry)
             saved.append(entry)
             names.add(name)
             hashes |= _source_hashes([entry])
@@ -2213,7 +2323,20 @@ def _commit_upload(project_id: str, staged: list[dict], document_type, touched: 
         _save_upload_sources(project_id, saved, classifications)
         import teams_api   # a project shared with the team sends its new plan files to teammates once (Teams extension)
         teams_api.note_plans(project_id, saved[base_len:], source_dir)
-        return saved, added, base_len
+
+    if schedule_finishes and added > 0 and any(
+        isinstance(r, dict)
+        and r.get("kind") == "plan"
+        and r.get("document_role") != "specification"
+        and Path(str(r.get("name") or "")).suffix.lower() in (".cad", ".pdf")
+        for r in saved[base_len:]
+    ):
+        try:
+            import detail_finishes
+            detail_finishes.schedule_auto_detail_finishes(project_id)
+        except Exception:  # noqa: BLE001
+            log.debug("upload: skipped scheduling detail finishes for %s", project_id, exc_info=True)
+    return saved, added, base_len
 
 
 def _store_pdf(source_dir: Path, saved: list, names: set, filename: str, data: bytes,
@@ -2374,6 +2497,107 @@ def _record_dwg_attempt(report: dict) -> None:
         log.warning("DWG attempt metrics could not be recorded")
 
 
+def _cad_mode() -> str:
+    raw = os.getenv("OTP_CAD_MODE", "native").strip().lower()
+    return "pdf" if raw == "pdf" else "native"
+
+
+def _run_cad_subprocess(
+    cmd: list[str],
+    *,
+    progress_file: Path | None = None,
+    preview_dir: Path | None = None,
+    cancel_event: threading.Event | None = None,
+    on_progress=None,
+    proc_hook=None,
+) -> tuple[str, str, int]:
+    """Run a CAD conversion child process with memory limit, timeout, progress polling, and cancellation."""
+    streaming = any(x is not None for x in (progress_file, preview_dir, cancel_event, on_progress, proc_hook))
+    if not streaming:
+        try:
+            r = subprocess.run(
+                cmd,
+                capture_output=True,
+                timeout=_CAD_TIMEOUT_S,
+                text=True,
+                preexec_fn=_cad_child_limits if os.name == "posix" else None,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError(f"the drawing took longer than {_CAD_TIMEOUT_S} s to draw")
+        return r.stdout or "", r.stderr or "", r.returncode
+
+    import platform_compat
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        **platform_compat.NEW_PROCESS_GROUP,
+        preexec_fn=_cad_child_limits if os.name == "posix" else None,
+    )
+    platform_compat.adopt(proc, memory_bytes=None)
+    if proc_hook is not None:
+        proc_hook(proc)
+    out_buf: list[str] = []
+    err_buf: list[str] = []
+
+    def _drain(pipe, bag: list[str]) -> None:
+        if pipe is None:
+            return
+        try:
+            bag.append(pipe.read())
+        except Exception:  # noqa: BLE001
+            pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + _CAD_TIMEOUT_S
+    last_prog_raw = ""
+
+    def _poll_progress() -> None:
+        nonlocal last_prog_raw
+        if on_progress is None or progress_file is None or not progress_file.is_file():
+            return
+        try:
+            raw = progress_file.read_text(encoding="utf-8")
+            if raw and raw != last_prog_raw:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    last_prog_raw = raw
+                    on_progress(parsed)
+        except (OSError, ValueError):
+            pass
+
+    try:
+        while True:
+            _poll_progress()
+            if cancel_event is not None and cancel_event.is_set():
+                platform_compat.kill_process_group(proc)
+                import cad_jobs
+                raise cad_jobs.JobCancelled("Conversion cancelled")
+            if time.monotonic() >= deadline:
+                platform_compat.kill_process_group(proc)
+                raise ValueError(f"the drawing took longer than {_CAD_TIMEOUT_S} s to draw")
+            rc = proc.poll()
+            if rc is not None:
+                returncode = rc
+                break
+            time.sleep(0.2)
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        _poll_progress()
+    finally:
+        if proc_hook is not None:
+            proc_hook(None)
+        if proc.poll() is None:
+            platform_compat.kill_process_group(proc)
+    return "".join(out_buf), "".join(err_buf), returncode
+
+
 def _vision_detect_dwg_frames(pdf_bytes: bytes, report: dict) -> list[list[float]] | None:
     """When Model Space has >= 2 unframed sheets arranged in a wide strip, ask AI Vision for frame boxes."""
     sheets = report.get("sheets") or []
@@ -2421,6 +2645,53 @@ def _vision_detect_dwg_frames(pdf_bytes: bytes, report: dict) -> list[list[float
     return None
 
 
+def _vision_detect_cad_frames(bundle_dir: Path, manifest: dict, report: dict) -> list[list[float]] | None:
+    """Zero-PDF Model-Space multi-sheet detection via native cad_scene rendering + AI Vision."""
+    sheets = manifest.get("sheets") or []
+    if len(sheets) != 1:
+        return None
+    try:
+        import ai_features
+        import cad_scene
+        scene = cad_scene.load_cad_scene(bundle_dir, str(sheets[0]["sheet_id"]))
+        frame = scene.get("frame") or scene.get("extents") or {}
+        fw = max(1e-6, float(frame.get("maxX", 0.0)) - float(frame.get("minX", 0.0)))
+        fh = max(1e-6, float(frame.get("maxY", 0.0)) - float(frame.get("minY", 0.0)))
+        aspect = max(fw, fh) / min(fw, fh)
+        text_lines = sum(1 for e in (scene.get("entities") or []) if e.get("type") in ("TEXT", "MTEXT"))
+        if aspect < 2.25 and text_lines < 250:
+            return None
+        if not ai_features.vision_available():
+            return None
+        png = cad_scene.render_cad_scene_image(scene, width=1600, dark=False, fmt="PNG")
+        ans = ai_features.vision_json(
+            "dwg_frames",
+            png,
+            "image/png",
+            (
+                "This image is a full AutoCAD Model Space dump. Does it contain 2 or more separate drawing sheets / "
+                "plans arranged side by side? If YES, return ONLY JSON {\"sheets\": [{\"bbox\": [x0, y0, x1, y1]}]} "
+                "with normalized top-left [0..1] bounding boxes covering each separate sheet in reading order. "
+                "If it is just 1 single drawing sheet, return {\"sheets\": []}."
+            ),
+            max_tokens=1024,
+        )
+        rows = ans.get("sheets") if isinstance(ans, dict) else None
+        if isinstance(rows, list) and len(rows) >= 2:
+            boxes = []
+            for row in rows:
+                b = row.get("bbox") if isinstance(row, dict) else None
+                if isinstance(b, list) and len(b) == 4:
+                    vals = [max(0.0, min(1.0, float(v))) for v in b]
+                    if vals[2] > vals[0] + 0.02 and vals[3] > vals[1] + 0.02:
+                        boxes.append(vals)
+            if len(boxes) >= 2:
+                return boxes
+    except Exception:  # noqa: BLE001 - optional Vision frame fallback never blocks CAD upload
+        log.debug("vision cad frame detection skipped", exc_info=True)
+    return None
+
+
 def _cad_to_pdf(
     data: bytes,
     *,
@@ -2431,13 +2702,7 @@ def _cad_to_pdf(
     on_progress=None,
     proc_hook=None,
 ) -> tuple[bytes, dict]:
-    """A DXF drawing → (vector PDF bytes, report). cad_to_pdf.py (ezdxf) draws
-    each paper-space layout (or detected Model-Space frame) as one sheet, every
-    CAD text entity as LIVE text and every CAD layer as a PDF layer of the same
-    name, so the canvas, the text search and every vector reader read it like
-    any CAD-exported PDF. Runs in a child process with a time, memory and
-    path-count limit: a malformed or enormous drawing costs one refusal, never
-    the server. BLOCKING: async callers run it in a thread."""
+    """A DXF drawing → (vector PDF bytes, report). Legacy PDF conversion mode (OTP_CAD_MODE=pdf)."""
     import sys
     import tempfile
 
@@ -2466,86 +2731,14 @@ def _cad_to_pdf(
             cmd.extend(["--preview-dir", str(preview_dir)])
         src.write_bytes(data)
 
-        streaming = any(x is not None for x in (progress_file, preview_dir, cancel_event, on_progress, proc_hook))
-        if not streaming:
-            try:
-                r = subprocess.run(cmd,
-                                   capture_output=True, timeout=_CAD_TIMEOUT_S, text=True,
-                                   preexec_fn=_cad_child_limits if os.name == "posix" else None)
-            except subprocess.TimeoutExpired:
-                raise ValueError(f"the drawing took longer than {_CAD_TIMEOUT_S} s to draw")
-            stdout_text, stderr_text, returncode = r.stdout or "", r.stderr or "", r.returncode
-        else:
-            import platform_compat
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                **platform_compat.NEW_PROCESS_GROUP,
-                preexec_fn=_cad_child_limits if os.name == "posix" else None,
-            )
-            platform_compat.adopt(proc, memory_bytes=None)
-            if proc_hook is not None:
-                proc_hook(proc)
-            out_buf: list[str] = []
-            err_buf: list[str] = []
-
-            def _drain(pipe, bag: list[str]) -> None:
-                if pipe is None:
-                    return
-                try:
-                    bag.append(pipe.read())
-                except Exception:  # noqa: BLE001
-                    pass
-
-            t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
-            t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
-            t_out.start()
-            t_err.start()
-
-            deadline = time.monotonic() + _CAD_TIMEOUT_S
-            last_prog_raw = ""
-
-            def _poll_progress() -> None:
-                nonlocal last_prog_raw
-                if on_progress is None or progress_file is None or not progress_file.is_file():
-                    return
-                try:
-                    raw = progress_file.read_text(encoding="utf-8")
-                    if raw and raw != last_prog_raw:
-                        parsed = json.loads(raw)
-                        if isinstance(parsed, dict):
-                            last_prog_raw = raw
-                            on_progress(parsed)
-                except (OSError, ValueError):
-                    pass
-
-            try:
-                while True:
-                    _poll_progress()
-                    if cancel_event is not None and cancel_event.is_set():
-                        platform_compat.kill_process_group(proc)
-                        import cad_jobs
-                        raise cad_jobs.JobCancelled("Conversion cancelled")
-                    if time.monotonic() >= deadline:
-                        platform_compat.kill_process_group(proc)
-                        raise ValueError(f"the drawing took longer than {_CAD_TIMEOUT_S} s to draw")
-                    rc = proc.poll()
-                    if rc is not None:
-                        returncode = rc
-                        break
-                    time.sleep(0.2)
-                t_out.join(timeout=2.0)
-                t_err.join(timeout=2.0)
-                _poll_progress()
-            finally:
-                if proc_hook is not None:
-                    proc_hook(None)
-                if proc.poll() is None:
-                    platform_compat.kill_process_group(proc)
-            stdout_text = "".join(out_buf)
-            stderr_text = "".join(err_buf)
+        stdout_text, stderr_text, returncode = _run_cad_subprocess(
+            cmd,
+            progress_file=progress_file,
+            preview_dir=preview_dir,
+            cancel_event=cancel_event,
+            on_progress=on_progress,
+            proc_hook=proc_hook,
+        )
 
         try:
             report = json.loads((stdout_text or "").strip().splitlines()[-1])
@@ -2569,12 +2762,108 @@ def _cad_to_pdf(
         return pdf_bytes, report
 
 
+def _cad_to_scene(
+    data: bytes,
+    *,
+    bundle_dir: Path,
+    stem: str,
+    orig_name: str,
+    orig_sha256: str,
+    converted_from: str = "dxf",
+    explicit_frames: list[list[float]] | None = None,
+    progress_file: Path | None = None,
+    preview_dir: Path | None = None,
+    cancel_event: threading.Event | None = None,
+    on_progress=None,
+    proc_hook=None,
+) -> tuple[dict, dict]:
+    """A DXF drawing → native ibk-cad-scene/1 bundle (<stem>.cad + <stem>.cad.sheets/sheet_NNN.cad.json.gz).
+
+    Runs ``cad_scene.py parse`` in a memory-limited child process with zero PDF creation.
+    """
+    import sys
+    import tempfile
+
+    if _CAD_MAX_BYTES > 0 and len(data) > _CAD_MAX_BYTES:
+        raise ValueError(
+            f"the drawing is too large ({len(data) // (1024 * 1024)} MB; the limit is "
+            f"{_CAD_MAX_BYTES // (1024 * 1024)} MB) — export it as PDF or purge unused blocks"
+        )
+    bundle_dir = Path(bundle_dir)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    out_manifest = bundle_dir / f"{stem}.cad"
+    with tempfile.TemporaryDirectory(prefix="otp-cad-scene-") as td:
+        src = Path(td) / "in.dxf"
+        meta_p = Path(td) / "meta.json"
+        cmd = [
+            sys.executable,
+            str(Path(__file__).with_name("cad_scene.py")),
+            "parse",
+            str(src),
+            str(out_manifest),
+            "--bundle-dir",
+            str(bundle_dir),
+            "--stem",
+            stem,
+            "--orig-name",
+            orig_name,
+            "--orig-sha256",
+            orig_sha256,
+            "--converted-from",
+            converted_from,
+            "--max-entities",
+            str(_CAD_MAX_PATHS),
+            "--meta-out",
+            str(meta_p),
+        ]
+        if explicit_frames:
+            frames_p = Path(td) / "frames.json"
+            frames_p.write_text(json.dumps(explicit_frames), encoding="utf-8")
+            cmd.extend(["--frames-json", str(frames_p)])
+        if progress_file is not None:
+            cmd.extend(["--progress-file", str(progress_file)])
+        if preview_dir is not None:
+            cmd.extend(["--preview-dir", str(preview_dir)])
+        src.write_bytes(data)
+
+        stdout_text, stderr_text, returncode = _run_cad_subprocess(
+            cmd,
+            progress_file=progress_file,
+            preview_dir=preview_dir,
+            cancel_event=cancel_event,
+            on_progress=on_progress,
+            proc_hook=proc_hook,
+        )
+
+        try:
+            report = json.loads((stdout_text or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            report = {"ok": False, "error": (stderr_text or "no report").strip()[-300:]}
+            if returncode and "MemoryError" in (stderr_text or ""):
+                report["error"] = "the drawing is too complex to draw within the memory limit"
+            elif returncode < 0:
+                report["error"] = "the drawing is too complex: the drawing process was stopped"
+
+        if not report.get("ok") or not out_manifest.is_file():
+            raise ValueError(report.get("error") or "the drawing could not be read")
+        if not report.get("sheets"):
+            raise ValueError("the drawing has no sheet with anything drawn on it")
+        manifest = json.loads(out_manifest.read_text(encoding="utf-8"))
+        if meta_p.is_file():
+            try:
+                report["_cad_meta"] = json.loads(meta_p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        return manifest, report
+
+
 def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: bytes,
                preexisting: frozenset = frozenset(), skipped: list | None = None) -> bool:
-    """Save one DWG/DXF drawing as a vector PDF (one page per sheet). Same dedup
-    and naming rules as _store_image: dedup on the ORIGINAL bytes (the drawn
-    PDF is not byte-stable), A101.dxf → A101.pdf, a collision with a
-    preexisting name links the entry as a revision."""
+    """Save one DWG/DXF drawing as a native ``.cad`` scene bundle (or vector PDF if ``OTP_CAD_MODE=pdf``).
+
+    Dedup is on the ORIGINAL bytes; ``A101.dxf`` becomes ``A101.cad`` (or ``A101.pdf`` in pdf mode),
+    and a collision with a preexisting name links the entry as a revision.
+    """
     safe = _plain_upload_name(filename) or Path(filename).name
     ext = Path(safe).suffix.lower()
     if ext not in _CAD_EXTS:
@@ -2589,8 +2878,99 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
     orig_sha = hashlib.sha256(data).hexdigest()
     if any(isinstance(s, dict) and orig_sha in (s.get("sha256"), s.get("orig_sha256")) for s in saved):
         return False
+
+    cad_mode = _cad_mode()
     dwg_started = None
     dwg_recorded = False
+    base_stem = safe[: -len(ext)]
+
+    if cad_mode == "pdf":
+        try:
+            dwg_report = None
+            src_dxf = data
+            if ext == ".dwg":
+                from reading.settings import SETTINGS
+                from reading.cad import dwg_to_dxf
+                if _CAD_MAX_BYTES > 0 and len(data) > _CAD_MAX_BYTES:
+                    raise ValueError("the drawing is too large to convert")
+                mode = SETTINGS.modes["dwg"]
+                if mode == "off":
+                    raise ValueError("DWG reading is disabled; export it from AutoCAD as DXF or PDF")
+                dwg_started = time.monotonic()
+                dxf_bytes, dwg_report = dwg_to_dxf(data)
+                dwg_report["ms"] = round((time.monotonic() - dwg_started) * 1000)
+                _record_dwg_attempt(dwg_report)
+                dwg_recorded = True
+                src_dxf = dxf_bytes
+                pdf_bytes, report = _cad_to_pdf(dxf_bytes)
+                if mode == "shadow":
+                    raise ValueError("DWG shadow conversion succeeded; export it from AutoCAD as DXF or PDF until enabled")
+            else:
+                pdf_bytes, report = _cad_to_pdf(data)
+            if report.get("split_mode") == "model_single":
+                v_frames = _vision_detect_dwg_frames(pdf_bytes, report)
+                if v_frames:
+                    pdf_bytes, report = _cad_to_pdf(src_dxf, explicit_frames=v_frames)
+        except ValueError as e:
+            if dwg_started is not None and not dwg_recorded:
+                _record_dwg_attempt({"ms": round((time.monotonic() - dwg_started) * 1000), "failed": True})
+            log.warning("upload: could not draw CAD file %r — %s", safe, e)
+            if skipped is not None:
+                skipped.append({"name": safe, "reason": str(e)})
+            return False
+        cad_meta = report.pop("_cad_meta", None)
+        orig = f"{base_stem}.pdf"
+        name = orig
+        if name in names:
+            i = 2
+            while f"{base_stem}-{i}.pdf" in names:
+                i += 1
+            name = f"{base_stem}-{i}.pdf"
+        _write_source(source_dir / name, pdf_bytes)
+        if isinstance(cad_meta, dict):
+            try:
+                meta_bytes = json.dumps(cad_meta, ensure_ascii=False).encode("utf-8")
+                _write_source(source_dir / f"{Path(name).stem}.cad_meta.json", meta_bytes)
+            except Exception:  # noqa: BLE001
+                log.debug("upload: skipped writing .cad_meta.json for %r", name, exc_info=True)
+        sheets = report.get("sheets") or []
+        entry = {
+            "name": name, "bytes": len(pdf_bytes),
+            "sha256": hashlib.sha256(pdf_bytes).hexdigest(),
+            "kind": "plan",
+            "orig_sha256": orig_sha, "converted_from": ext.lstrip("."),
+            "pages": len(sheets),
+            "cad": {"layouts": [str(sh.get("layout", "")) for sh in sheets],
+                    "sheet_nos": [str(sh.get("sheet_no", "")) for sh in sheets],
+                    "sheet_titles": [str(sh.get("sheet_title", "")) for sh in sheets],
+                    "split_mode": report.get("split_mode") or "paper_space",
+                    "text_lines": sum(int(sh.get("text_lines") or 0) for sh in sheets),
+                    "pictures_not_drawn": sum(int(sh.get("pictures") or 0) for sh in sheets)},
+        }
+        if ext == ".dwg":
+            originals = source_dir / ".originals"
+            originals.mkdir(parents=True, exist_ok=True)
+            original = originals / f"{orig_sha}.dwg"
+            _write_source(original, data)
+            entry["original"] = {"name": safe, "path": f".originals/{original.name}",
+                                 "bytes": len(data), "sha256": orig_sha}
+            entry["cad"]["dwg"] = dwg_report
+        if name != orig and orig in preexisting:
+            _link_revision(saved, orig, entry)
+        saved.append(entry)
+        names.add(name)
+        return True
+
+    # Native ibk-cad-scene/1 pipeline (default) — zero PDF bytes created
+    orig = f"{base_stem}.cad"
+    name = orig
+    if name in names:
+        i = 2
+        while f"{base_stem}-{i}.cad" in names:
+            i += 1
+        name = f"{base_stem}-{i}.cad"
+    stem = name[:-4]
+
     try:
         dwg_report = None
         src_dxf = data
@@ -2608,64 +2988,122 @@ def _store_cad(source_dir: Path, saved: list, names: set, filename: str, data: b
             _record_dwg_attempt(dwg_report)
             dwg_recorded = True
             src_dxf = dxf_bytes
-            pdf_bytes, report = _cad_to_pdf(dxf_bytes)
+            manifest, report = _cad_to_scene(
+                dxf_bytes,
+                bundle_dir=source_dir,
+                stem=stem,
+                orig_name=safe,
+                orig_sha256=orig_sha,
+                converted_from="dwg",
+            )
             if mode == "shadow":
                 raise ValueError("DWG shadow conversion succeeded; export it from AutoCAD as DXF or PDF until enabled")
         else:
-            pdf_bytes, report = _cad_to_pdf(data)
+            manifest, report = _cad_to_scene(
+                data,
+                bundle_dir=source_dir,
+                stem=stem,
+                orig_name=safe,
+                orig_sha256=orig_sha,
+                converted_from="dxf",
+            )
         if report.get("split_mode") == "model_single":
-            v_frames = _vision_detect_dwg_frames(pdf_bytes, report)
+            v_frames = _vision_detect_cad_frames(source_dir, manifest, report)
             if v_frames:
-                pdf_bytes, report = _cad_to_pdf(src_dxf, explicit_frames=v_frames)
+                shutil.rmtree(source_dir / f"{name}.sheets", ignore_errors=True)
+                (source_dir / name).unlink(missing_ok=True)
+                manifest, report = _cad_to_scene(
+                    src_dxf,
+                    bundle_dir=source_dir,
+                    stem=stem,
+                    orig_name=safe,
+                    orig_sha256=orig_sha,
+                    converted_from=ext.lstrip("."),
+                    explicit_frames=v_frames,
+                )
     except ValueError as e:
         if dwg_started is not None and not dwg_recorded:
             _record_dwg_attempt({"ms": round((time.monotonic() - dwg_started) * 1000), "failed": True})
-        log.warning("upload: could not draw CAD file %r — %s", safe, e)
+        shutil.rmtree(source_dir / f"{name}.sheets", ignore_errors=True)
+        (source_dir / name).unlink(missing_ok=True)
+        log.warning("upload: could not parse CAD file %r — %s", safe, e)
         if skipped is not None:
             skipped.append({"name": safe, "reason": str(e)})
         return False
+
     cad_meta = report.pop("_cad_meta", None)
-    stem = safe[: -len(ext)]
-    orig = f"{stem}.pdf"
-    name = orig
-    if name in names:
-        i = 2
-        while f"{stem}-{i}.pdf" in names:
-            i += 1
-        name = f"{stem}-{i}.pdf"
-    _write_source(source_dir / name, pdf_bytes)
     if isinstance(cad_meta, dict):
         try:
             meta_bytes = json.dumps(cad_meta, ensure_ascii=False).encode("utf-8")
-            _write_source(source_dir / f"{Path(name).stem}.cad_meta.json", meta_bytes)
+            _write_source(source_dir / f"{stem}.cad_meta.json", meta_bytes)
         except Exception:  # noqa: BLE001
             log.debug("upload: skipped writing .cad_meta.json for %r", name, exc_info=True)
+
+    if not _STAGING.get() and shared_workspace.enabled():
+        m_file = source_dir / name
+        if m_file.is_file():
+            upload_limits.write(m_file, m_file.read_bytes())
+        s_dir = source_dir / f"{name}.sheets"
+        if s_dir.is_dir():
+            for sp in sorted(s_dir.iterdir()):
+                if sp.is_file():
+                    upload_limits.write(sp, sp.read_bytes())
+
+    manifest_path = source_dir / name
+    manifest_bytes = manifest_path.read_bytes()
     sheets = report.get("sheets") or []
+
+    # Summarize text entity count & units from parsed scenes
+    import cad_scene
+    import sheet_image
+    text_lines = 0
+    unit_codes: list[str] = []
+    for sh_row in manifest.get("sheets") or []:
+        try:
+            sc = cad_scene.load_cad_scene(source_dir, str(sh_row["sheet_id"]))
+            text_lines += len(sheet_image.cad_scene_words_and_lines(sc)[1])
+            unit_codes.append(str((sc.get("units") or {}).get("code") or "mm"))
+        except Exception:  # noqa: BLE001
+            unit_codes.append("mm")
+
     entry = {
-        "name": name, "bytes": len(pdf_bytes),
-        "sha256": hashlib.sha256(pdf_bytes).hexdigest(),
+        "name": name,
+        "bytes": len(manifest_bytes),
+        "sha256": hashlib.sha256(manifest_bytes).hexdigest(),
         "kind": "plan",
-        "orig_sha256": orig_sha, "converted_from": ext.lstrip("."),
+        "format": "cad",
+        "orig_sha256": orig_sha,
+        "converted_from": ext.lstrip("."),
         "pages": len(sheets),
-        # what the drawing held, for the audit trail: its layouts (one page
-        # each, in tab order) and how much text came through as live text
-        "cad": {"layouts": [str(sh.get("layout", "")) for sh in sheets],
-                "sheet_nos": [str(sh.get("sheet_no", "")) for sh in sheets],
-                "sheet_titles": [str(sh.get("sheet_title", "")) for sh in sheets],
-                "split_mode": report.get("split_mode") or "paper_space",
-                "text_lines": sum(int(sh.get("text_lines") or 0) for sh in sheets),
-                "pictures_not_drawn": sum(int(sh.get("pictures") or 0) for sh in sheets)},
+        "cad": {
+            "layouts": [str(sh.get("layout", "")) for sh in sheets],
+            "sheet_nos": [str(sh.get("sheet_no", "")) for sh in sheets],
+            "sheet_titles": [str(sh.get("sheet_title", "")) for sh in sheets],
+            "split_mode": report.get("split_mode") or "paper_space",
+            "entity_count": sum(int(sh.get("entity_count") or 0) for sh in sheets),
+            "text_lines": text_lines,
+            "pictures_not_drawn": 0,
+            "units": unit_codes,
+        },
     }
-    if ext == ".dwg":
-        originals = source_dir / ".originals"
-        originals.mkdir(exist_ok=True)
-        original = originals / f"{orig_sha}.dwg"
-        original.write_bytes(data)
-        entry["original"] = {"name": safe, "path": f".originals/{original.name}",
-                             "bytes": len(data), "sha256": orig_sha}
+    originals = source_dir / ".originals"
+    originals.mkdir(parents=True, exist_ok=True)
+    original = originals / f"{orig_sha}{ext}"
+    _write_source(original, data)
+    entry["original"] = {
+        "name": safe,
+        "path": f".originals/{original.name}",
+        "bytes": len(data),
+        "sha256": orig_sha,
+    }
+    if ext == ".dwg" and dwg_report is not None:
         entry["cad"]["dwg"] = dwg_report
     if name != orig and orig in preexisting:
         _link_revision(saved, orig, entry)
+    else:
+        matched_prev = _matching_cad_revision_target(saved, entry, source_dir, preexisting)
+        if matched_prev:
+            _link_revision(saved, matched_prev, entry)
     saved.append(entry)
     names.add(name)
     return True
@@ -2787,7 +3225,7 @@ def _upload_type(saved, base_len, document_type, touched):
     if document_type is None:return classifications
     by_content=isinstance(document_type,dict)
     for i,row in enumerate(saved):
-        if not row.get('name','').lower().endswith('.pdf'):continue
+        if not row.get('name','').lower().endswith(('.pdf', '.cad')):continue
         if i<base_len and not ({row.get('sha256'),row.get('orig_sha256')} & touched):continue
         # A duplicate upload cannot overwrite a later human classification.
         if i<base_len and row.get('document_role_origin')=='human':continue
@@ -3031,6 +3469,19 @@ def remove_document(project_id: str, name: str, request: Request, _: None = Depe
         if src.exists():
             upload_limits.write(source_dir / REMOVED_FILES / f"{token}.bin", src.read_bytes())
             src.unlink()
+        if name.lower().endswith(".cad"):
+            sheets_dir = source_dir / f"{name}.sheets"
+            if sheets_dir.is_dir():
+                backup_dir = source_dir / REMOVED_FILES / f"{token}.sheets"
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                for sp in sheets_dir.iterdir():
+                    if sp.is_file():
+                        upload_limits.write(backup_dir / sp.name, sp.read_bytes())
+                shutil.rmtree(sheets_dir, ignore_errors=True)
+            meta_src = source_dir / f"{Path(name).stem}.cad_meta.json"
+            if meta_src.is_file():
+                upload_limits.write(source_dir / REMOVED_FILES / f"{token}.cad_meta.json", meta_src.read_bytes())
+                meta_src.unlink()
         # a file it revised is current again while it is out (the chain is put back on Undo)
         relinked = [r["name"] for r in saved if isinstance(r, dict) and r.get("superseded_by") == name]
         at = saved.index(entry)
@@ -3042,8 +3493,61 @@ def remove_document(project_id: str, name: str, request: Request, _: None = Depe
             rec["source_files"] = saved
             rec["removed_files"] = [*(rec.get("removed_files") or [])[-19:], removed]
         store.mutate_project(project_id, write)
+        _prune_sheet_references_on_remove(project_id, name)
     plan_index.schedule(project_id)
     return {"source_files": saved, "token": token, "removed": name, "takeoffs": removed["takeoffs"]}
+
+
+def _prune_sheet_references_on_remove(project_id: str, removed_name: str) -> None:
+    """Remove deleted file's sheet keys from bim_model.json alignments and unused mep_model.json sheets."""
+    prefix = f"{removed_name}#"
+    try:
+        import bim_model
+        if bim_model._bim_path(project_id).is_file():
+            bim = bim_model._read_raw_disk(project_id)
+            if isinstance(bim, dict) and isinstance(bim.get("sheet_alignments"), dict):
+                aligns = bim["sheet_alignments"]
+                pruned = {
+                    sid: al for sid, al in aligns.items()
+                    if sid != removed_name and not str(sid).startswith(prefix)
+                }
+                if len(pruned) != len(aligns):
+                    bim["sheet_alignments"] = pruned
+                    bim["rev"] = int(bim.get("rev") or 0) + 1
+                    bim["updated_at"] = datetime.now(timezone.utc).isoformat()
+                    bim_model._write_disk_locked(project_id, bim)
+    except Exception:  # noqa: BLE001
+        log.debug("remove_document: skipped pruning bim sheet_alignments for %s", project_id, exc_info=True)
+
+    try:
+        import mep_api
+        mep_rec = mep_api._read_model(project_id)
+        if mep_rec is not None:
+            mechx = dict(mep_rec.get("mechx") or {})
+            drawn = mep_api._drawn_mep_sheet_ids(mechx)
+
+            def _drop(sid: str) -> bool:
+                return (sid == removed_name or sid.startswith(prefix)) and sid not in drawn
+
+            changed = False
+            if isinstance(mechx.get("sheets"), list):
+                kept = [
+                    s for s in mechx["sheets"]
+                    if not (isinstance(s, dict) and s.get("id") and _drop(str(s["id"])))
+                ]
+                if len(kept) != len(mechx["sheets"]):
+                    mechx["sheets"] = kept
+                    changed = True
+            for key in ("sheetFloors", "viewports"):
+                if isinstance(mechx.get(key), dict):
+                    kept_map = {k: v for k, v in mechx[key].items() if not _drop(str(k))}
+                    if len(kept_map) != len(mechx[key]):
+                        mechx[key] = kept_map
+                        changed = True
+            if changed:
+                mep_api._write_model(project_id, mechx, int(mep_rec.get("rev") or 0) + 1)
+    except Exception:  # noqa: BLE001
+        log.debug("remove_document: skipped pruning mep sheet refs for %s", project_id, exc_info=True)
 
 
 class RestoreBody(BaseModel):
@@ -3069,6 +3573,18 @@ def restore_document(project_id: str, body: RestoreBody, request: Request, _: No
         if kept.exists():
             upload_limits.write(source_dir / entry["name"], kept.read_bytes())
             kept.unlink()
+        kept_sheets = source_dir / REMOVED_FILES / f"{body.token}.sheets"
+        if kept_sheets.is_dir():
+            dest_sheets = source_dir / f"{entry['name']}.sheets"
+            dest_sheets.mkdir(parents=True, exist_ok=True)
+            for sp in kept_sheets.iterdir():
+                if sp.is_file():
+                    upload_limits.write(dest_sheets / sp.name, sp.read_bytes())
+            shutil.rmtree(kept_sheets, ignore_errors=True)
+        kept_meta = source_dir / REMOVED_FILES / f"{body.token}.cad_meta.json"
+        if kept_meta.is_file():
+            upload_limits.write(source_dir / f"{Path(entry['name']).stem}.cad_meta.json", kept_meta.read_bytes())
+            kept_meta.unlink()
         saved = [({**r, "superseded_by": entry["name"]} if isinstance(r, dict) and r.get("name") in removed["relinked"] else r) for r in saved]
         saved.insert(min(removed["at"], len(saved)), entry)
 
@@ -4869,7 +5385,7 @@ def get_takeoff_plan(project_id: str, name: str, _: None = Depends(require_auth)
 _PAGES_BACKFILL_STARTED: set[str] = set()   # canvas_sheets page-count backfill, once per manifest shape
 @app.get("/api/projects/{project_id}/canvas/sheets")
 def canvas_sheets(project_id: str, _: None = Depends(require_auth)) -> dict:
-    """List the project's source PDF sheets available to the takeoff canvas."""
+    """List the project's source PDF and native CAD (.cad) sheets available to the takeoff canvas."""
     if not store.is_safe_id(project_id):
         raise HTTPException(status_code=404, detail="not found")
     record = store.get_project(project_id)
@@ -4883,11 +5399,13 @@ def canvas_sheets(project_id: str, _: None = Depends(require_auth)) -> dict:
         kind = entry.get("kind") if isinstance(entry, dict) else ""
         if kind == "attachment":
             continue  # supporting docs aren't takeoff sheets
-        if not name or not str(name).lower().endswith(".pdf"):
+        low_name = str(name or "").lower()
+        if not name or not (low_name.endswith(".pdf") or low_name.endswith(".cad")):
             continue
-        if (src / Path(str(name)).name).exists():
+        base_name = Path(str(name)).name
+        if (src / base_name).exists():
             sha = entry.get("sha256", "") if isinstance(entry, dict) else ""
-            sheet = {"name": Path(str(name)).name, "kind": kind, "sha256": sha}
+            sheet: dict = {"name": base_name, "kind": kind, "sha256": sha}
             # CO-1 revision lineage, additive: the gallery badges revised sheets
             # and flags superseded ones instead of presenting them as siblings
             if isinstance(entry, dict):
@@ -4898,13 +5416,28 @@ def canvas_sheets(project_id: str, _: None = Depends(require_auth)) -> dict:
                 # its grid from this instead of opening every PDF client-side
                 if entry.get("pages"):
                     sheet["pages"] = entry["pages"]
+            if low_name.endswith(".cad"):
+                sheet["format"] = "cad"
+                if isinstance(entry, dict) and isinstance(entry.get("cad"), dict):
+                    sheet["cad"] = entry["cad"]
+                try:
+                    import cad_scene
+                    manifest = cad_scene.read_cad_manifest(src, base_name)
+                    m_sheets = manifest.get("sheets") or []
+                    if not sheet.get("pages") and (manifest.get("pages") or m_sheets):
+                        sheet["pages"] = int(manifest.get("pages") or len(m_sheets))
+                    sheet["cad_sheets"] = m_sheets
+                    if manifest.get("converted_from"):
+                        sheet["converted_from"] = manifest["converted_from"]
+                except Exception:  # noqa: BLE001
+                    pass
             sheets.append(sheet)
     # Backfill missing counts in the BACKGROUND (out-of-process pypdf via the
     # sha cache, persisted onto the manifest) — this response never waits on a
     # PDF open, so a pathological file can't stall the canvas; the first visit
     # falls back to client-side enumeration exactly as before, and every visit
     # after answers from the manifest.
-    missing = [s for s in sheets if "pages" not in s]
+    missing = [s for s in sheets if "pages" not in s and not s["name"].lower().endswith(".cad")]
     backfill_sig = f"{project_id}::" + "|".join(sorted(s.get("sha256", "") or s["name"] for s in missing))
     if missing and backfill_sig not in _PAGES_BACKFILL_STARTED:
         # once per manifest shape per process — a file whose count FAILS stays
@@ -4966,14 +5499,15 @@ def canvas_source(project_id: str, name: str, _: None = Depends(require_auth)) -
 @app.get("/api/projects/{project_id}/canvas/thumb/{name}")
 async def canvas_thumb(project_id: str, name: str, page: int = 1, w: int = 640,
                        _: None = Depends(require_auth)) -> Response:
-    """A gallery thumbnail of one source page (sheet_thumbs.py): rendered once on the server and cached by the
+    """A gallery thumbnail of one source page (sheet_thumbs.py / cad_scene.py): rendered once on the server and cached by the
     file's content hash, so the gallery paints without downloading and rasterizing the whole PDF in the browser."""
     import sheet_thumbs
     if not store.is_safe_id(project_id) or page < 1:
         raise HTTPException(status_code=404, detail="not found")
     project_dir = store.PROJECTS_DIR / project_id
     path = project_dir / "source" / Path(name).name
-    if path.suffix.lower() != ".pdf":
+    suffix = path.suffix.lower()
+    if suffix not in (".pdf", ".cad"):
         raise HTTPException(status_code=404, detail="sheet not found")
 
     def run():
@@ -4982,6 +5516,20 @@ async def canvas_thumb(project_id: str, name: str, page: int = 1, w: int = 640,
             local = shared_workspace.materialize(path)
         st = local.stat()
         key = sheet_thumbs.source_key(store.get_project(project_id) or {}, path.name, st)
+        if suffix == ".cad":
+            import cad_scene
+            sid = f"{path.name}#{page}" if page > 1 else path.name
+            if shared_workspace.enabled():
+                shared_workspace.materialize(cad_scene.resolve_cad_sheet_path(local.parent, sid))
+            scene = cad_scene.load_cad_scene(local.parent, sid)
+            width = max(sheet_thumbs.MIN_W, min(sheet_thumbs.MAX_W, int(w)))
+            rev_key = hashlib.sha256(f"{key}:r{int(scene.get('rev') or 1)}".encode()).hexdigest()
+            cached = sheet_thumbs.cache_path(project_dir, rev_key, page, width)
+            if cached.is_file():
+                return cached.read_bytes()
+            data = cad_scene.render_cad_scene_image(scene, width=width, dark=False, fmt="WEBP")
+            cad_scene._atomic_write_bytes(cached, data)
+            return data
         return sheet_thumbs.thumbnail(project_dir, local, key, page, w)
     try:
         data = await run_in_threadpool(run)
@@ -6893,6 +7441,168 @@ def _door_takeoff_for_panel(project_id: str, sheet_key) -> dict | None:
     return {"rows": rows, "located": located, "existing": list(doors.get("existing") or []), "walkin": walkin}
 
 
+def _cad_load_verified_scene(project_id: str, sheet: str) -> tuple[dict, str, dict]:
+    """Load and verify a `.cad` sheet scene for canvas helper endpoints (raises 404 if missing/out-of-range)."""
+    import cad_scene
+    from canvas_export import _parse_key
+
+    fname, page_no = _parse_key(sheet)
+    source_dir = store.PROJECTS_DIR / project_id / "source"
+    cad_path = source_dir / Path(fname).name
+    if not cad_path.is_file():
+        raise HTTPException(status_code=404, detail="source sheet not found")
+    try:
+        manifest = cad_scene.read_cad_manifest(source_dir, cad_path.name)
+        pages = int(manifest.get("pages") or len(manifest.get("sheets") or []))
+        if page_no < 0 or page_no >= pages:
+            raise HTTPException(status_code=404, detail="source sheet not found")
+        scene = cad_scene.load_cad_scene(source_dir, sheet)
+    except HTTPException:
+        raise
+    except (FileNotFoundError, IndexError, ValueError, OSError):
+        raise HTTPException(status_code=404, detail="source sheet not found") from None
+    rec = store.get_project(project_id) or {}
+    file_sha = next(
+        (str(e.get("sha256") or "") for e in (rec.get("source_files") or []) if isinstance(e, dict) and Path(str(e.get("name") or "")).name == cad_path.name),
+        "",
+    )
+    return scene, file_sha, manifest
+
+
+def _cad_drawn_doors_payload(project_id: str, sheet: str, fpp: float | None = None) -> dict:
+    scene, _sha, _manifest = _cad_load_verified_scene(project_id, sheet)
+    frame = scene.get("frame") or scene.get("extents") or {"minX": 0.0, "minY": 0.0, "maxX": 100.0, "maxY": 100.0}
+    fx0, fy0 = float(frame["minX"]), float(frame["minY"])
+    fw = max(1e-9, float(frame["maxX"]) - fx0)
+    fh = max(1e-9, float(frame["maxY"]) - fy0)
+    m_per_u = float((scene.get("units") or {}).get("meters_per_unit") or 0.001)
+    ft_per_u = m_per_u * 3.280839895013123
+    door_block_re = re.compile(r"(?:door|pintu|\bdr\b)", re.I)
+
+    def _to_norm(wx: float, wy: float) -> list[float]:
+        return [round(max(0.0, min(1.0, (wx - fx0) / fw)), 6), round(max(0.0, min(1.0, 1.0 - (wy - fy0) / fh)), 6)]
+
+    doors_out: list[dict] = []
+    for ent in scene.get("entities") or []:
+        if not isinstance(ent, dict):
+            continue
+        et = ent.get("type")
+        if et == "WALL":
+            pts = ent.get("pts") or []
+            raw_ops = ent.get("openings") or []
+            if len(pts) < 2 or not raw_ops:
+                continue
+            cum = 0.0
+            for si in range(len(pts) - 1):
+                x1, y1 = float(pts[si][0]), float(pts[si][1])
+                x2, y2 = float(pts[si + 1][0]), float(pts[si + 1][1])
+                seg_len = math.hypot(x2 - x1, y2 - y1)
+                if seg_len <= 1e-6:
+                    continue
+                ux, uy = (x2 - x1) / seg_len, (y2 - y1) / seg_len
+                for op in raw_ops:
+                    if not isinstance(op, dict) or str(op.get("kind") or "door").lower() != "door":
+                        continue
+                    op_seg = op.get("seg_index")
+                    off = float(op.get("offset") or 0.0)
+                    if op_seg is not None and int(op_seg) != si:
+                        continue
+                    if op_seg is None and not (cum <= off <= cum + seg_len):
+                        continue
+                    local_off = off if op_seg is not None else (off - cum)
+                    w_u = float(op.get("width") or (0.9 / m_per_u))
+                    j0 = (x1 + ux * local_off, y1 + uy * local_off)
+                    j1 = (x1 + ux * (local_off + w_u), y1 + uy * (local_off + w_u))
+                    n0, n1 = _to_norm(*j0), _to_norm(*j1)
+                    pad_x, pad_y = max(0.004, abs(n1[0] - n0[0]) * 0.25), max(0.004, abs(n1[1] - n0[1]) * 0.25)
+                    doors_out.append({
+                        "bbox_norm": [round(max(0.0, min(n0[0], n1[0]) - pad_x), 6), round(max(0.0, min(n0[1], n1[1]) - pad_y), 6),
+                                      round(min(1.0, max(n0[0], n1[0]) + pad_x), 6), round(min(1.0, max(n0[1], n1[1]) + pad_y), 6)],
+                        "jamb_line_norm": [n0, n1],
+                        "pair": w_u * m_per_u >= 1.35,
+                        "stall": False,
+                        "dashed": False,
+                        "leaves": 2 if w_u * m_per_u >= 1.35 else 1,
+                        "width_ft": round(w_u * ft_per_u, 2),
+                        "confidence": 1.0,
+                        "doubts": [],
+                    })
+                cum += seg_len
+        elif et == "INSERT" and door_block_re.search(str(ent.get("block") or "")):
+            cx, cy = float(ent.get("x") or 0.0), float(ent.get("y") or 0.0)
+            r_u = max(0.6 / m_per_u, 0.9 / m_per_u * max(abs(float(ent.get("sx") or 1.0)), abs(float(ent.get("sy") or 1.0))))
+            p0 = _to_norm(cx - r_u * 0.5, cy - r_u * 0.5)
+            p1 = _to_norm(cx + r_u * 0.5, cy + r_u * 0.5)
+            j0 = _to_norm(cx - r_u * 0.5, cy)
+            j1 = _to_norm(cx + r_u * 0.5, cy)
+            doors_out.append({
+                "bbox_norm": [min(p0[0], p1[0]), min(p0[1], p1[1]), max(p0[0], p1[0]), max(p0[1], p1[1])],
+                "jamb_line_norm": [j0, j1],
+                "pair": False,
+                "stall": False,
+                "dashed": False,
+                "leaves": 1,
+                "width_ft": round(r_u * ft_per_u, 2),
+                "confidence": 0.95,
+                "doubts": [],
+            })
+    upp = float((scene.get("viewport") or {}).get("units_per_px") or 0.0)
+    fpp_out = round(fpp, 6) if fpp else (round(upp * 2.0, 6) if upp > 0 else None)
+    return {
+        "sheet": sheet,
+        "sheet_id": sheet,
+        "doors": doors_out,
+        "count": len(doors_out),
+        "below_cutoff": 0,
+        "arcs": 0,
+        "ft_per_pdf_point": fpp_out,
+        "scale": {
+            "ft_per_pdf_point": fpp_out,
+            "units_per_px": round(fpp_out / 2.0, 6) if fpp_out else None,
+            "from": "the sheet's scale" if fpp else "cad_units",
+            "note": "native CAD door blocks & wall openings",
+        },
+        "scale_source": "given" if fpp else "cad",
+        "saved": False,
+        "frame": "unrotated page fractions",
+        "source": "native_cad",
+    }
+
+
+def _cad_ocr_status_payload(project_id: str, sheet: str) -> dict:
+    import sheet_image
+
+    scene, file_sha, _manifest = _cad_load_verified_scene(project_id, sheet)
+    v_words, cad_lines, _blks, w, h = sheet_image.cad_scene_words_and_lines(scene)
+    words_out = [
+        {
+            "text": str(wd[4]),
+            "bbox": [round(float(wd[0]) / w, 6), round(float(wd[1]) / h, 6), round(float(wd[2]) / w, 6), round(float(wd[3]) / h, 6)],
+        }
+        for wd in v_words
+        if str(wd[4]).strip()
+    ]
+    return {
+        "sheet": sheet,
+        "sheet_id": sheet,
+        "status": "native_cad",
+        "index": {
+            "key": sheet,
+            "source": "native_cad",
+            "lineCount": len(cad_lines),
+            "tokenCount": len(words_out),
+            "textLayer": True,
+            "pictures": [],
+        },
+        "text_runs": len(cad_lines),
+        "line_count": len(cad_lines),
+        "words": words_out,
+        "read": None,
+        "file_sha256": file_sha,
+        "source": "native_cad",
+    }
+
+
 @app.get("/api/projects/{project_id}/canvas/drawn-doors")
 def get_drawn_doors(project_id: str, sheet: str = Query(..., min_length=1, max_length=300),
                     _: None = Depends(require_auth)) -> dict:
@@ -6915,6 +7625,9 @@ def get_drawn_doors(project_id: str, sheet: str = Query(..., min_length=1, max_l
         upp = 0.0
     if upp > 0:
         fpp = upp * 2.0          # canvas px are 2 per PDF point
+    fname, _p0 = _parse_key(sheet)
+    if fname.lower().endswith(".cad"):
+        return _cad_drawn_doors_payload(project_id, sheet, fpp)
     refused = _ceiling_plan_refusal(project_id, sheet, "doors")
     if refused:
         raise HTTPException(status_code=422, detail=refused)
@@ -6938,8 +7651,12 @@ def get_ocr_text(project_id: str, sheet: str = Query(..., min_length=1, max_leng
     """What the open-source on-device OCR can read on one sheet (its search index entry: a scan is read whole, a sheet
     with pictures its pictures) and the read kept for it. Free: the open-source app's Read page text / Read picture text."""
     import os_reading
+    from canvas_export import _parse_key
     if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
+    fname, _p0 = _parse_key(sheet)
+    if fname.lower().endswith(".cad"):
+        return _cad_ocr_status_payload(project_id, sheet)
     try:
         return os_reading.ocr_status(project_id, sheet)
     except FileNotFoundError:
@@ -22118,6 +22835,36 @@ def _qty2(v):
     return None if v is None else round(float(v), 2)
 
 
+def _cad_project_units_system(project_id: str, rec: dict) -> str | None:
+    """Infer 'metric' vs 'imperial' when the project carries active native .cad sheets."""
+    codes: list[str] = []
+    source_dir = store.PROJECTS_DIR / project_id / "source"
+    for entry in rec.get("source_files") or []:
+        if not isinstance(entry, dict) or entry.get("superseded_by") or entry.get("kind") == "attachment":
+            continue
+        name = str(entry.get("name") or "")
+        if not name.lower().endswith(".cad"):
+            continue
+        uc = list((entry.get("cad") or {}).get("units") or [])
+        if not uc and (source_dir / name).is_file():
+            try:
+                import cad_scene
+                m = cad_scene.read_cad_manifest(source_dir, name)
+                uc = [str((sh.get("units") or {}).get("code") or "") for sh in (m.get("sheets") or [])]
+            except Exception:  # noqa: BLE001
+                uc = []
+        codes.extend(str(c).strip().lower() for c in uc if str(c or "").strip())
+    if not codes:
+        return None
+    has_metric = any(c in ("mm", "cm", "m") for c in codes)
+    has_imp = any(c in ("in", "ft") for c in codes)
+    if has_metric and not has_imp:
+        return "metric"
+    if has_imp and not has_metric:
+        return "imperial"
+    return "metric" if codes[0] in ("mm", "cm", "m") else ("imperial" if codes[0] in ("in", "ft") else None)
+
+
 def _commit_annotations(project_id: str, request: Request | None, fingerprints: dict, opts: dict,
                         user: dict | None = None) -> dict:
     """Read-modify-write in a worker thread, with the project lock held. ``user`` stands in for the request's caller when
@@ -22154,10 +22901,14 @@ def _commit_annotations(project_id: str, request: Request | None, fingerprints: 
     model = pipeline.load_model(project_id)
     if model is None:
         # Human-authored flow: conditions can be drawn in the canvas before any parse.
-        # Seed an empty model so the committed conditions become scope items directly, in the company's units and
-        # currency (empty_model: the same defaults a parsed model starts from).
+        # Seed an empty model so the committed conditions become scope items directly, in the CAD project's
+        # or company's units and currency (empty_model: the same defaults a parsed model starts from).
         # (The project must exist — the 404 guard above still rejects unknown ids.)
-        model = empty_model(project_id, (store.get_project(project_id) or {}).get("name") or "")
+        rec_proj = store.get_project(project_id) or {}
+        model = empty_model(project_id, rec_proj.get("name") or "")
+        cad_units_sys = _cad_project_units_system(project_id, rec_proj)
+        if cad_units_sys in ("metric", "imperial"):
+            model.units_system = cad_units_sys
         pipeline.apply_estimating_rules(model)
 
     stored_ann = _read_annotations(project_id)

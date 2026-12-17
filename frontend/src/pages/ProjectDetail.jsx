@@ -332,30 +332,55 @@ export default function ProjectDetail() {
   const [cadJobs, setCadJobs] = useState([]);
   const uploadAbortRef = useRef(null);
   const prevRunningJobIdsRef = useRef(new Set());
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const cadJobsDoneSyncRef = useRef("");
   const cadJobsBusy = cadJobs.some((j) => j && (j.state === "queued" || j.state === "running"));
 
   useEffect(() => {
     setCadJobs([]);
     prevRunningJobIdsRef.current = new Set();
+    cadJobsDoneSyncRef.current = "";
     if (!id) return undefined;
     let live = true;
-    baseApi.cadJobs(id).then((r) => {
-      if (!live || !Array.isArray(r?.jobs)) return;
+    baseApi.cadJobs(id).then(async (r) => {
+      if (!live || projectIdRef.current !== id || !Array.isArray(r?.jobs)) return;
       setCadJobs(r.jobs);
       prevRunningJobIdsRef.current = new Set(
         r.jobs.filter((j) => j.state === "queued" || j.state === "running").map((j) => j.job_id)
       );
+      const hasCompleted = r.jobs.some((j) => j && j.state === "completed");
+      if (hasCompleted) {
+        const stemOf = (name) => String(name || "").replace(/\.[^.]+$/, "").toLowerCase();
+        const knownNames = new Set(
+          (projectRef.current?.source_files || [])
+            .map((f) => (typeof f === "string" ? f : f?.name))
+            .filter(Boolean)
+        );
+        const knownStems = new Set([...knownNames].map(stemOf));
+        const missingFromProject = !knownNames.size || r.jobs.some((j) => {
+          if (!j || j.state !== "completed") return false;
+          const fn = j.result?.filename || j.filename;
+          return fn && !knownNames.has(fn) && !knownStems.has(stemOf(fn));
+        });
+        if (missingFromProject) {
+          try {
+            const fresh = await api.getProject(id);
+            if (projectIdRef.current === id && fresh) setProject(fresh);
+          } catch { /* ignore */ }
+        }
+      }
     }).catch(() => {});
     return () => { live = false; };
-  }, [id, baseApi]);
+  }, [id, baseApi, api]);
 
   useEffect(() => {
     if (!id || !cadJobsBusy) return undefined;
-    let live = true;
+    let cancelled = false;
     const poll = async () => {
       try {
         const r = await baseApi.cadJobs(id);
-        if (!live || !Array.isArray(r?.jobs)) return;
+        if (cancelled || projectIdRef.current !== id || !Array.isArray(r?.jobs)) return;
         const list = r.jobs;
         const finishedNow = list.filter(
           (j) => j.state === "completed" && prevRunningJobIdsRef.current.has(j.job_id)
@@ -363,19 +388,39 @@ export default function ProjectDetail() {
         prevRunningJobIdsRef.current = new Set(
           list.filter((j) => j.state === "queued" || j.state === "running").map((j) => j.job_id)
         );
-        setCadJobs(list);
         if (finishedNow.length > 0) {
-          const fresh = await api.getProject(id);
-          if (live && fresh) setProject(fresh);
-          for (const doneJob of finishedNow) {
-            toast(tx("CAD ready: {{name}}", { name: doneJob.result?.filename || doneJob.filename }), { tone: "positive" });
+          try {
+            const fresh = await api.getProject(id);
+            if (projectIdRef.current === id && fresh) setProject(fresh);
+          } catch { /* ignore */ }
+          if (projectIdRef.current === id) {
+            for (const doneJob of finishedNow) {
+              toast(tx("CAD ready: {{name}}", { name: doneJob.result?.filename || doneJob.filename }), { tone: "positive" });
+            }
           }
+        }
+        if (!cancelled && projectIdRef.current === id) {
+          setCadJobs(list);
         }
       } catch { /* retry next tick */ }
     };
     const timer = setInterval(poll, 1200);
-    return () => { live = false; clearInterval(timer); };
+    return () => { cancelled = true; clearInterval(timer); };
   }, [id, cadJobsBusy, baseApi, api]);
+
+  useEffect(() => {
+    if (!id || !project) return;
+    const hasDocs = (project.source_files || []).length > 0;
+    const hasCompletedCad = cadJobs.some((j) => j && j.state === "completed");
+    const hasIndexed = (planIndex?.files_indexed || 0) > 0 || planIndex?.state === "ready";
+    if (hasDocs || (!hasCompletedCad && !hasIndexed)) return;
+    const sig = `${id}|${cadJobs.filter((j) => j?.state === "completed").map((j) => j.job_id).join(",")}|${planIndex?.state || ""}|${planIndex?.files_indexed || 0}`;
+    if (cadJobsDoneSyncRef.current === sig) return;
+    cadJobsDoneSyncRef.current = sig;
+    api.getProject(id).then((fresh) => {
+      if (projectIdRef.current === id && fresh) setProject(fresh);
+    }).catch(() => {});
+  }, [id, project, cadJobs, planIndex?.state, planIndex?.files_indexed, api]);
   const [walkOpen, setWalkOpen] = useState({ docs: true });
   const [takeoffBusy, setTakeoffBusy] = useState(false);
   const [priced, setPricedState] = useState(null);

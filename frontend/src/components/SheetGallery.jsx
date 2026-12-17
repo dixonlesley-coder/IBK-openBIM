@@ -14,7 +14,9 @@ import SheetPreview from "./SheetPreview.jsx";
 import PlanIndexChip from "./PlanIndexChip.jsx";
 import { AvatarStack } from "./presence/Avatar.jsx";
 import { Icon } from "../brand/icons.jsx";
-import { parseSheetKey, MAX_GROUP } from "../lib/sheets.js";
+import { parseSheetKey, isCadSheet, plainLabel, MAX_GROUP } from "../lib/sheets.js";
+import NewCadSheetDialog from "./cad/NewCadSheetDialog.jsx";
+import "./cad/cad.css";
 import { scaleFromSuggestion, scaleFromIndexRow } from "../lib/servedPlanText.js";
 import { api } from "../api.js";
 import { freePlanReading } from "../lib/planContentGate.js";
@@ -53,6 +55,9 @@ export default function SheetGallery({
   projectId, planIndex,
   // PDF page tools (phase 5): (body) => Promise<server reply>; absent = no page tools (read-only seats)
   onPageTool = null,
+  onCreateCadSheet = null,
+  units = "metric",
+  readOnly = false,
 }) {
   // what the backend's plan-set index read: sheet numbers and scales for every
   // page, before a single thumbnail is rasterized
@@ -78,6 +83,9 @@ export default function SheetGallery({
   const [levelDraft, setLevelDraft] = useState(null);     // the inline level field (replaced window.prompt)
   const [scalePlan, setScalePlan] = useState(null);       // "Use detected scales" — one row per selected sheet
   const [pageTools, setPageTools] = useState(false);      // the page tools section (rotate / move / extract / delete / merge)
+  const [newCadOpen, setNewCadOpen] = useState(false);
+  const [newCadBusy, setNewCadBusy] = useState(false);
+  const [newCadError, setNewCadError] = useState("");
   const lastPickRef = useRef("");
   const [query, setQuery] = useState("");
   const [stitchError, setStitchError] = useState("");
@@ -119,6 +127,10 @@ export default function SheetGallery({
     const missing = [];
     for (const s of sheets) {
       if (s.pages > 0) known[s.name] = s.pages;
+      else if (isCadSheet(s)) {
+        const cadList = Array.isArray(s.cad_sheets) ? s.cad_sheets : Array.isArray(s.sheets) ? s.sheets : null;
+        known[s.name] = cadList && cadList.length ? cadList.length : 1;
+      }
       else missing.push(s);
     }
     if (Object.keys(known).length) setPages((m) => ({ ...known, ...m }));
@@ -175,8 +187,15 @@ export default function SheetGallery({
       try {
         const { file, page } = parseSheetKey(key);
         const w = thumbPixelWidth();
-        const sha = (sheetsRef.current.find((s) => s.name === file) || {}).sha256 || "";
-        const tk = thumbKey(sha, page);
+        const entry = sheetsRef.current.find((s) => s.name === file) || {};
+        const sha = entry.sha256 || "";
+        const cadList = isCadSheet(entry) ? (Array.isArray(entry.cad_sheets) ? entry.cad_sheets : Array.isArray(entry.sheets) ? entry.sheets : null) : null;
+        const cadPageMeta = cadList
+          ? cadList.find((x) => (x?.page || 1) === page || x?.sheet_id === key)
+          : null;
+        const cadRev = cadPageMeta?.rev ?? entry.cad?.rev ?? entry.rev ?? "";
+        const versionSha = cadRev !== "" ? `${sha || file}-r${cadRev}` : sha;
+        const tk = thumbKey(versionSha, page);
         // disk first (OT #335): a warm gallery paints without touching the
         // PDF. A record narrower than this screen wants re-rasters instead of
         // upscaling soft; the stored label/scale ride along so even the
@@ -192,13 +211,13 @@ export default function SheetGallery({
         }
         // The server's rendering of the page (cached by content hash): no wait for the whole PDF to download and
         // rasterize here. The sheet number and scale are still read from the page text, after the pictures.
-        const served = await serverThumb(file, page, w, sha);
+        const served = await serverThumb(file, page, w, versionSha);
         if (seq !== seqRef.current) break;
         if (served instanceof Blob) {
           retriesRef.current.delete(key);
           thumbCacheRef.current.set(key, URL.createObjectURL(served));
           bump((n) => n + 1);
-          textQueueRef.current.push({ key, file, page, tk, w, blob: served });
+          if (!isCadSheet(entry)) textQueueRef.current.push({ key, file, page, tk, w, blob: served });
           continue;
         }
         // The server is still drawing it, or its renderers are all busy with a big set: ask again after the rest of
@@ -207,6 +226,11 @@ export default function SheetGallery({
         if (served === "busy" && tries < SERVER_RETRIES) {
           retriesRef.current.set(key, tries + 1);
           queueRef.current.push(key);
+          continue;
+        }
+        if (isCadSheet(entry)) {
+          failedRef.current.add(key);
+          bump((n) => n + 1);
           continue;
         }
         const pdf = await getDoc(file);
@@ -330,7 +354,7 @@ export default function SheetGallery({
     // the gallery swallows keys so canvas shortcuts don't fire behind it — except
     // inside a dialog over it (Find in drawings) and ⌘F, which opens that dialog
     const onKey = (e) => {
-      if (e.defaultPrevented || previewOpenRef.current || e.target?.closest?.('dialog[open], [role="dialog"]')) return;
+      if (e.defaultPrevented || previewOpenRef.current || newCadOpen || e.target?.closest?.('dialog[open], [role="dialog"]')) return;
       // typing in the gallery's own fields (search, the level field) reaches them; canvas shortcuts never read inputs
       if (e.target?.closest?.("input, textarea, select")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") return;
@@ -338,7 +362,7 @@ export default function SheetGallery({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [canClose, onClose, stitchBusy]);
+  }, [canClose, onClose, stitchBusy, newCadOpen]);
 
   const toggle = (key) => { lastPickRef.current = key; setSel((g) => (g.includes(key) ? g.filter((k) => k !== key) : [...g, key])); };
   const rangeTo = (key, keys) => {
@@ -355,6 +379,23 @@ export default function SheetGallery({
   // chips describe the FILE, so every page card of a revised file carries them
   const fileMeta = Object.fromEntries(sheets.map((s) => [s.name, s]));
   const revOf = (key) => fileMeta[parseSheetKey(key).file] || {};
+  const cadMetaOf = (key) => {
+    const { file, page } = parseSheetKey(key);
+    const entry = fileMeta[file];
+    if (!entry || !isCadSheet(entry)) return null;
+    const cadList = Array.isArray(entry.cad_sheets) ? entry.cad_sheets : Array.isArray(entry.sheets) ? entry.sheets : null;
+    if (cadList) {
+      const m = cadList.find((x) => (x?.page || 1) === page || x?.sheet_id === key);
+      if (m) return m;
+    }
+    const c = entry.cad || {};
+    return {
+      layout: Array.isArray(c.layouts) ? c.layouts[page - 1] || "" : "",
+      sheet_no: Array.isArray(c.sheet_nos) ? c.sheet_nos[page - 1] || "" : "",
+      sheet_title: Array.isArray(c.sheet_titles) ? c.sheet_titles[page - 1] || "" : "",
+      units: c.units || null,
+    };
+  };
   // page lineage wins over the file-level CO-1 chips when both exist — it says
   // WHICH page replaced which, not just that a same-named file came back
   const pageRev = (key) => pageRevs[key] || null;
@@ -362,14 +403,19 @@ export default function SheetGallery({
     if (labels[key]) return labels[key];
     if (pageRevs[key]?.sheet_no) return pageRevs[key].sheet_no;
     if (indexed[key]?.sheet_no) return indexed[key].sheet_no;
+    const cm = cadMetaOf(key);
+    if (cm?.sheet_no) return cm.sheet_no;
+    if (cm?.layout && cm.layout !== "Model") return cm.layout;
     // no Plan Indexer: the server names the page from its file and page number ("A-set p.3")
     if (indexed[key]?.named_from_file && indexed[key].title) return indexed[key].title;
-    const t = parseSheetKey(key);
-    const base = t.file.replace(/\.pdf$/i, "");
-    return t.page > 1 ? `${base} · ${t.page}` : base;
+    return plainLabel(key);
   };
   // the title block's drawing title (FINISH FLOOR PLAN, ENLARGED RESTROOM PLAN), read by the plan-set index
-  const titleOf = (key) => String(pageRevs[key]?.title || (indexed[key]?.named_from_file ? "" : indexed[key]?.title) || "").trim();
+  const titleOf = (key) => {
+    const cm = cadMetaOf(key);
+    const cadLayoutFallback = cm?.layout && cm.layout !== "Model" && cm.layout !== labelOf(key) ? cm.layout : "";
+    return String(pageRevs[key]?.title || (indexed[key]?.named_from_file ? "" : indexed[key]?.title) || cm?.sheet_title || cadLayoutFallback || "").trim();
+  };
   // multi-floor: group by assigned level (natural sort), unassigned last; within a
   // group, order by the title-block label so A-sheets read in drawing order
   const cmp = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
@@ -394,8 +440,8 @@ export default function SheetGallery({
   const saveLevel = () => { if (levelDraft === null) return; onAssignLevel?.(sel, levelDraft.trim()); setLevelDraft(null); setSel([]); };
   // the Tree view: the sheet number alone (never the file-name fallback), a plain file · page label, and page tools
   // run straight from a drag or the row's rotate button
-  const sheetNumberOf = (key) => labels[key] || pageRevs[key]?.sheet_no || indexed[key]?.sheet_no || null;
-  const plainLabelOf = (key) => { const t = parseSheetKey(key); const b = t.file.replace(/\.pdf$/i, ""); return t.page > 1 ? `${b} · ${t.page}` : b; };
+  const sheetNumberOf = (key) => labels[key] || pageRevs[key]?.sheet_no || indexed[key]?.sheet_no || cadMetaOf(key)?.sheet_no || null;
+  const plainLabelOf = (key) => plainLabel(key);
   const [treeMsg, setTreeMsg] = useState(null);
   const runTreeTool = async (body) => {
     setTreeMsg({ text: body.op === "reorder" ? "Moving the page…" : "Turning the page…", bad: false });
@@ -409,6 +455,63 @@ export default function SheetGallery({
     setScalePlan(null); setSel([]);
   };
 
+  const handleCreateCadSubmit = async (payload) => {
+    setNewCadBusy(true);
+    setNewCadError("");
+    try {
+      if (onCreateCadSheet) {
+        await onCreateCadSheet(payload);
+        setNewCadOpen(false);
+        return;
+      }
+      if (!projectId) throw new Error(tx("Project ID is missing."));
+      const res = await api.createCadSheet(projectId, payload);
+      const sheetKey = res?.sheet_id || res?.entry?.name;
+      setNewCadOpen(false);
+      if (sheetKey) onOpen?.([sheetKey], false);
+    } catch (e) {
+      setNewCadError(String(e?.detail?.message || e?.message || e || tx("Failed to create CAD sheet")));
+    } finally {
+      setNewCadBusy(false);
+    }
+  };
+
+  const getPreviewDoc = useCallback((file) => {
+    if (!isCadSheet(file)) return getDoc(file);
+    const entry = sheetsRef.current.find((s) => s.name === file) || {};
+    const sha = entry.sha256 || "";
+    const cadRev = entry.cad?.rev ?? entry.rev ?? "";
+    const versionSha = cadRev !== "" ? `${sha || file}-r${cadRev}` : sha;
+    return Promise.resolve({
+      numPages: entry.pages || 1,
+      getPage: async (page) => {
+        const res = await authedFetch(
+          `/api/projects/${encodeURIComponent(projectId)}/canvas/thumb/${encodeURIComponent(file)}?page=${page}&w=1600${versionSha ? `&v=${encodeURIComponent(versionSha)}` : ""}`,
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const img = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = () => reject(new Error("Image decode failed"));
+          im.src = url;
+        }).finally(() => URL.revokeObjectURL(url));
+        const baseW = img.naturalWidth || 1600;
+        const baseH = img.naturalHeight || 1100;
+        return {
+          getViewport: ({ scale = 1 }) => ({ width: baseW * scale, height: baseH * scale }),
+          render: ({ canvasContext, viewport }) => ({
+            promise: Promise.resolve().then(() => {
+              canvasContext.drawImage(img, 0, 0, viewport.width, viewport.height);
+            }),
+            cancel: () => {},
+          }),
+        };
+      },
+    });
+  }, [getDoc, projectId]);
+
   return (
     <div style={{ position: "absolute", inset: 0, zIndex: 40, display: "flex", flexDirection: "column", background: "var(--paper-cream)" }}>
       <fieldset disabled={stitchBusy} style={{ display: "contents", border: 0, margin: 0, padding: 0, minWidth: 0 }}>
@@ -416,11 +519,18 @@ export default function SheetGallery({
         <Icon name="sheets" size={18} />
         <strong style={{ fontFamily: "var(--f-display)", fontSize: 16, color: "var(--ink)" }}>{tx("Plan set")}</strong>
         <span style={{ fontFamily: "var(--f-body)", fontSize: 11.5, color: "var(--ink-muted)" }}>
-          {allKeys.length || "…"}{" "}{tx("sheets · pick one or several — the order you pick is the left-to-right order")}
+          {(!sheets.length || enumerated) ? allKeys.length : "…"}{" "}{tx("sheets · pick one or several — the order you pick is the left-to-right order")}
         </span>
         <div style={{ flex: 1 }} />
         <PlanIndexChip projectId={projectId} index={planIndex} labelOf={labelOf}
           onOpenSheet={(key) => onOpen([key], false)} onOpenSchedule={onOpenSchedule} />
+        {!readOnly && (
+          <button type="button" data-new-cad-sheet onClick={() => { setNewCadError(""); setNewCadOpen(true); }}
+            title={tx("Create a blank native CAD sheet for drafting and precision takeoff")}
+            style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: "1px solid var(--cobalt)", background: "var(--tint-08, transparent)", color: "var(--cobalt)", cursor: "pointer", fontFamily: "var(--f-body)", fontSize: 11.5, fontWeight: 600 }}>
+            {tx("+ New CAD Sheet")}
+          </button>
+        )}
         {onFind && (
           <button onClick={onFind} title={tx("Find in drawings — search every sheet's text for a tag, room or note (⌘F)")}
             style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: "1px solid var(--ink-faint)", background: "transparent", color: "var(--ink)", cursor: "pointer", fontFamily: "var(--f-mono)", fontSize: 10.5, letterSpacing: "0.08em", textTransform: "uppercase" }}>
@@ -476,7 +586,7 @@ export default function SheetGallery({
           <Icon name="sideBySide" size={14} />{tx("Group (max")}{" "}{MAX_GROUP}){sel.length >= 2 ? <span className="ssb-badge">{sel.length}/{MAX_GROUP}</span> : null}
         </button>
         {onStitch && (
-          <button type="button" className="ssb-quiet" disabled={sel.length < 2 || sel.length > MAX_GROUP} onClick={async () => {
+          <button type="button" className="ssb-quiet" disabled={sel.length < 2 || sel.length > MAX_GROUP || sel.some(isCadSheet)} onClick={async () => {
             setStitchError("");
             try { setStitchError(await onStitch(sel) || ""); } catch (e) { setStitchError(e.message); }
           }}
@@ -500,14 +610,14 @@ export default function SheetGallery({
             <button type="button" className="ssb-quiet" onClick={() => setLevelDraft(null)}>{tx("Cancel")}</button>
           </span>
         )}
-        {sel.length > 0 && onPageTool && (
+        {sel.length > 0 && onPageTool && !sel.some(isCadSheet) && (
           <button type="button" className="ssb-quiet" onClick={() => setPageTools((v) => !v)} aria-expanded={pageTools}
             title={tx("Rotate, move, extract or delete the selected pages, or merge files — the original stays as a revision")}>{tx("Pages…")}</button>
         )}
         {sel.length > 0 && !allSelected && <button type="button" className="ssb-quiet" onClick={() => setSel([])}>{tx("Clear")}</button>}
       </div>
-      {pageTools && onPageTool && sel.length > 0 && (
-        <PageTools sel={sel} pageCounts={pages} onPageTool={onPageTool} labelOf={(k) => (pages[k] !== undefined ? k : labelOf(k))} files={shownSheets.filter((sh) => !revOf(sh.name).superseded_by).map((sh) => sh.name)}
+      {pageTools && onPageTool && sel.length > 0 && !sel.some(isCadSheet) && (
+        <PageTools sel={sel} pageCounts={pages} onPageTool={onPageTool} labelOf={(k) => (pages[k] !== undefined ? k : labelOf(k))} files={shownSheets.filter((sh) => !isCadSheet(sh) && !revOf(sh.name).superseded_by).map((sh) => sh.name)}
           onDone={(r) => { if (r?.op !== "extract" && r?.moved) setSel((cur) => [...new Set(cur.map((k) => r.moved[k] || k))]); }} />
       )}
       {scalePlan && (
@@ -537,8 +647,8 @@ export default function SheetGallery({
           <SheetTree keys={allKeys.filter((k) => revOf(k).superseded_reason !== "page_edit").slice().sort((a, b) => { const A = ord(a), B = ord(b); return A[0] - B[0] || A[1] - B[1]; })}
             current={openTabs[0] || null} labelOf={plainLabelOf} numberOf={sheetNumberOf} titleOf={titleOf} levels={levels}
             shapeCount={shapeCount} pageCounts={pages} query={query} onOpen={(key) => onOpen([key], false)}
-            onReorder={onPageTool ? ({ file, order }) => runTreeTool({ op: "reorder", file, order }) : null}
-            onRotate={onPageTool ? ({ file, page }) => runTreeTool({ op: "rotate", file, pages: [page], angle: 90 }) : null} />
+            onReorder={onPageTool ? ({ file, order }) => (isCadSheet(file) ? null : runTreeTool({ op: "reorder", file, order })) : null}
+            onRotate={onPageTool ? ({ file, page }) => (isCadSheet(file) ? null : runTreeTool({ op: "rotate", file, pages: [page], angle: 90 })) : null} />
         )}
         {treeMsg && previewSize === "tree" && <p role="status" className={treeMsg.bad ? "sg-tree-msg is-bad" : "sg-tree-msg"}>{treeMsg.text}</p>}
         {previewSize !== "tree" && groups.map((grp) => (
@@ -555,8 +665,11 @@ export default function SheetGallery({
             const thumb = thumbCacheRef.current.get(key);
             const cnt = shapeCount(key);
             const isOpenTab = openTabs.includes(key);
+            const cadCard = isCadSheet(key);
+            const cadMeta = cadCard ? cadMetaOf(key) : null;
+            const cadScaled = cadCard && cadMeta?.units_per_px > 0 && cadMeta?.units?.verified !== false;
             return (
-              <div key={key} data-sheetkey={key} ref={(el) => { if (el && !thumb) obsRef.current?.observe(el); }} className="sg-card" data-selected={isSel || undefined}
+              <div key={key} data-sheetkey={key} data-cad-sheet={cadCard || undefined} ref={(el) => { if (el && !thumb) obsRef.current?.observe(el); }} className="sg-card" data-selected={isSel || undefined}
                 onClick={(e) => { if (e.shiftKey) rangeTo(key, shownKeys); else if (e.metaKey || e.ctrlKey) toggle(key); else onOpen([key], false); }}>
                 <button type="button" className="sg-check" role="checkbox" aria-checked={isSel} aria-label={tx("Select {{labelOf}}{{v1}}", { labelOf: labelOf(key), v1: titleOf(key) ? ` ${titleOf(key)}` : "" })}
                   onClick={(e) => { e.stopPropagation(); if (e.shiftKey) rangeTo(key, shownKeys); else toggle(key); }}>{isSel ? idx + 1 : ""}</button>
@@ -580,6 +693,7 @@ export default function SheetGallery({
                     <strong style={{ fontFamily: "var(--f-mono)", fontSize: 12.5, color: "var(--ink)", whiteSpace: "nowrap", flexShrink: 0 }}>{labelOf(key)}</strong>
                     {titleOf(key) && <span data-sheet-title style={{ fontFamily: "var(--f-body)", fontSize: 11.5, color: "var(--ink-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{titleOf(key)}</span>}
                   </span>
+                  {cadCard && <span data-chip="cad" title={tx("Native CAD sheet")} style={{ fontSize: 9.5, fontFamily: "var(--f-mono)", fontWeight: 700, letterSpacing: "0.06em", color: "var(--cobalt)", border: "1px solid color-mix(in srgb, var(--cobalt) 45%, transparent)", background: "var(--tint-08, transparent)", padding: "1px 5px" }}>{tx("CAD")}</span>}
                   {levels[key] && <span title={tx("Level")} style={{ fontSize: 9.5, fontFamily: "var(--f-mono)", color: "var(--ink-muted)", border: "1px solid var(--ink-faint)", padding: "1px 5px" }}>{levels[key]}</span>}
                   {pageRev(key)?.revises && <span data-chip="page-rev" title={tx("{{v1}}: re-issue of {{v2}} ({{revises}}) — matched by sheet number{{v3}}", { v1: pageRev(key).addendum_label || "Addendum", v2: pageRevs[pageRev(key).revises]?.sheet_no || "", revises: pageRev(key).revises, v3: pageRev(key).confirmed ? tx(", confirmed") : tx(", not yet confirmed (Addenda)") })} style={{ fontSize: 11.5, fontFamily: "var(--f-body)", color: "var(--cobalt)", border: `1px ${pageRev(key).confirmed ? "solid" : "dashed"} var(--cobalt)`, padding: "1px 5px" }}>{tx("rev")}{" "}{pageRev(key).rev}</span>}
                   {pageRev(key)?.superseded_by && <span data-chip="page-superseded" title={tx("Superseded by {{v1}} page {{superseded_by}} — markups here still count; nothing moved", { v1: pageRevs[pageRev(key).superseded_by]?.addendum_label || tx("an addendum"), superseded_by: pageRev(key).superseded_by })} style={{ fontSize: 11.5, fontFamily: "var(--f-body)", color: "var(--c-danger)", border: "1px solid var(--c-danger)", padding: "1px 5px" }}>{tx("superseded")}</span>}
@@ -594,7 +708,7 @@ export default function SheetGallery({
                   {cnt > 0 && <span style={{ fontFamily: "var(--f-mono)", fontSize: 10.5, color: "var(--ink-muted)" }}>{cnt}▦</span>}
                   {scales[key] && scaleOrigins[key]?.confirmed === false
                     ? <span className="sg-scale" data-state="unconfirmed" title={tx("An agent set this scale; check a dimension and confirm it on the sheet before the numbers go out")}>{tx("Scale · confirm")}</span>
-                    : scales[key] ? <span className="sg-scale" data-state="set" title={tx("Scale set")}>{tx("Scale ✓")}</span>
+                    : (scales[key] || cadScaled) ? <span className="sg-scale" data-state="set" title={tx("Scale set")}>{tx("Scale ✓")}</span>
                     : <span className="sg-scale" data-state="unset" title={detectedScales[key] ? tx("Not scaled yet — the plan notes {{label}}. To set many at once, tick the sheets (or Select all) and use Use detected scales…", { label: detectedScales[key].label }) : tx("Not scaled yet — no printed scale found")}>
                         {tx("Unscaled")}{detectedScales[key] ? " " + tx("· plan {{label}}", { label: detectedScales[key].label }) : ""}</span>}
                 </div>
@@ -614,14 +728,21 @@ export default function SheetGallery({
           <div style={{ padding: 48, textAlign: "center", color: "var(--ink-muted)", fontSize: 13.5, lineHeight: 1.7 }}>
             {!sheets.length ? (
               <>
-                <div style={{ fontFamily: "var(--f-display)", fontSize: 16, color: "var(--ink)", marginBottom: 6 }}>{tx("No plan PDFs on this project")}</div>
-                {tx("The Takeoff Canvas works from the plan set — upload plan PDFs on the project page (Documents), then come back here.")}
-                {projectId && <div style={{ marginTop: 14 }}><Link className="ot-btn ot-btn-primary" to={`/projects/${projectId}#docs`}>{tx("Upload plan files")}</Link></div>}
+                <div style={{ fontFamily: "var(--f-display)", fontSize: 16, color: "var(--ink)", marginBottom: 6 }}>{tx("No plan sheets on this project")}</div>
+                {tx("The Takeoff Canvas works from the plan set — upload PDF or CAD (DWG/DXF) files on the project page (Documents), or create a blank CAD sheet right here.")}
+                <div style={{ marginTop: 14, display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
+                  {projectId && <Link className="ot-btn ot-btn-primary" to={`/projects/${projectId}#docs`}>{tx("Upload plan files")}</Link>}
+                  {!readOnly && (
+                    <button type="button" className="ot-btn" data-new-cad-sheet onClick={() => { setNewCadError(""); setNewCadOpen(true); }}>
+                      {tx("+ New CAD Sheet")}
+                    </button>
+                  )}
+                </div>
               </>
             ) : enumerated ? (
               <>
                 <div style={{ fontFamily: "var(--f-display)", fontSize: 16, color: "var(--ink)", marginBottom: 6 }}>{tx("Couldn't read the plan files")}</div>
-                {tx("None of this project's PDFs would open — re-upload them on the project page.")}
+                {tx("None of this project's plan sheets would open — re-upload them on the project page.")}
                 {projectId && <div style={{ marginTop: 14 }}><Link className="ot-btn" to={`/projects/${projectId}#docs`}>{tx("Replace plan files")}</Link></div>}
               </>
             ) : tx("Reading the plan set…")}
@@ -629,7 +750,7 @@ export default function SheetGallery({
         )}
       </div>
 
-      {previewSheet && <SheetPreview sheet={previewSheet} label={labelOf(previewSheet)} getDoc={getDoc} onClose={closePreview} onOpen={(key) => { setPreviewSheet(null); onOpen([key], false); }} />}
+      {previewSheet && <SheetPreview sheet={previewSheet} label={labelOf(previewSheet)} getDoc={getPreviewDoc} onClose={closePreview} onOpen={(key) => { setPreviewSheet(null); onOpen([key], false); }} />}
       {stitches.length > 0 && (
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "10px 18px", borderTop: "1px solid var(--ink-faint)", background: "var(--paper-bright)" }}>
           <span style={{ fontFamily: "var(--f-body)", fontSize: 11.5, color: "var(--ink-muted)" }}>{tx("Stitched surfaces")}</span>
@@ -645,6 +766,14 @@ export default function SheetGallery({
       )}
       {stitchError && <p role="alert" style={{ margin: "8px 18px", color: "var(--c-danger)" }}>{stitchError}</p>}
       </fieldset>
+      <NewCadSheetDialog
+        open={newCadOpen}
+        busy={newCadBusy}
+        error={newCadError}
+        defaultUnits={units === "imperial" ? "ft" : "mm"}
+        onCancel={() => { if (!newCadBusy) { setNewCadOpen(false); setNewCadError(""); } }}
+        onSubmit={handleCreateCadSubmit}
+      />
     </div>
   );
 }
