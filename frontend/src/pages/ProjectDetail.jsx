@@ -23,7 +23,7 @@ import StatusSlot from '../components/StatusSlot.jsx';
 import { toast, clearToast } from '../lib/toast.js';
 import { confirmDialog, promptDialog } from '../lib/dialogs.js';
 import { awardProblem, lostReasonProblem, parseAward } from '../lib/bidResult.js';
-import { CANVAS_TAB, MEP_UTILITY, STAGES, UTILITIES, landingTab, personRfis, rememberTab, stageFromHash, stageHash } from '../lib/projectNav.js';
+import { CANVAS_TAB, DISCIPLINE_UTILITIES, MEP_UTILITY, STAGES, UTILITIES, landingTab, personRfis, rememberTab, stageFromHash, stageHash } from '../lib/projectNav.js';
 import { publishAssistantContext } from '../lib/assistantContext.js';
 import TakeoffStage from "./project/TakeoffStage.jsx";
 import ProposalStage from "./project/BidTab.jsx";
@@ -32,6 +32,8 @@ import PurchasingStage from "./project/PurchasingStage.jsx";
 import SettingsStage from "./project/SettingsStage.jsx";
 import DocumentsStage from "./project/DocsTab.jsx";
 import EstimateTab from "./project/EstimateTab.jsx";
+import StructuralStage from "./project/StructuralStage.jsx";
+import ArchitecturalStage from "./project/ArchitecturalStage.jsx";
 import MepWorkspaceStage from "../suites/mep/MepWorkspaceStage.jsx";
 import ReadinessDrawer from "./project/ReadinessDrawer.jsx";
 import { ProjectMenu, useSectionReveal } from "./project/Workspace.jsx";
@@ -1552,7 +1554,7 @@ export default function ProjectDetail() {
   const generateWhy = !docs.length ? tx("Upload the plan set first")
     : !claudeReady ? (ka.signed_in ? tx("Select a Google Cloud project first") : tx("Sign in with Google to use Gemini & Claude"))
     : !parserOn ? tx("Turn on “Draft scope from the drawings” under Reading options") : undefined;
-  const panelTabs = [...STAGES, ...UTILITIES, MEP_UTILITY].map((s) => s.id).filter((key) => key === active || (visited.id === id && visited.tabs.includes(key)));
+  const panelTabs = [...STAGES, ...UTILITIES, ...DISCIPLINE_UTILITIES].map((s) => s.id).filter((key) => key === active || (visited.id === id && visited.tabs.includes(key)));
   const canEdit = ['estimator', 'lead', 'precon_manager'].includes(user?.role) && project.collaboration?.can_edit !== false;
 
   // Transient notices share one fixed-height slot under the title block (components/StatusSlot.jsx): newest on the line,
@@ -1682,6 +1684,8 @@ export default function ProjectDetail() {
       case "settings": return <SettingsStage {...stageProps} onStatus={(s) => setBidStatus(s).catch((e) => setErr(e.message))} tradeChips={tradeChips} capabilities={capabilities} aiSettings={aiSettings} setAiToggle={setAiToggle}
         changeBidDate={changeBidDate} saveProjectInfo={saveProjectInfo} toggleArchive={toggleArchive} onDelete={() => setConfirmDelete(true)}
         onDownload={() => api.downloadArchive(id).catch((e) => setErr(e.message))} api={api} setModel={setModel} setPriced={setPriced} settings={settings} />;
+      case "structural": return <StructuralStage {...stageProps} onEstimateUpdated={reloadModel} />;
+      case "architectural": return <ArchitecturalStage {...stageProps} onEstimateUpdated={reloadModel} />;
       case "mep": return <MepWorkspaceStage {...stageProps} />;
       default: return null;
     }
@@ -1701,11 +1705,11 @@ export default function ProjectDetail() {
       <ProjectHeader project={project} archived={project.archived} onRename={canEdit ? async (name) => { const r = await api.renameProject(id, name); setProject((p) => ({ ...p, name: r.name })); } : null} facts={headFacts} ready={headReady} total={headTotal}
         actions={<>
           <ProjectTeam key={id} projectId={id} enabled={!!project.collaboration} people={projectPresence.people} selfId={user?.user_id||""}
-            pageName={(pg) => [...STAGES, ...UTILITIES, MEP_UTILITY].find((s) => s.id === pg)?.label || ""} />
+            pageName={(pg) => [...STAGES, ...UTILITIES, ...DISCIPLINE_UTILITIES].find((s) => s.id === pg)?.label || ""} />
           <ProjectMenu items={menu} />
         </>}
         stages={STAGES.filter((s) => s.id !== "takeoff").map((s) => ({ id: s.id, label: s.label, status: statuses[s.id]?.status, count: statuses[s.id]?.count, doneWord: TAB_DONE[s.id] }))}
-        utilities={[...UTILITIES, MEP_UTILITY].map((s) => ({ id: s.id, label: s.label, status: statuses[s.id]?.status, count: statuses[s.id]?.count, doneWord: TAB_DONE[s.id] }))}
+        utilities={[...UTILITIES, ...DISCIPLINE_UTILITIES].map((s) => ({ id: s.id, label: s.label, status: statuses[s.id]?.status, count: statuses[s.id]?.count, doneWord: TAB_DONE[s.id] }))}
         active={active} onSelect={(sid) => go(sid)}
         action={<>
           <Link className="ot-btn" to={`/projects/${encodeURIComponent(id)}/canvas?bim=1`} data-testid="open-3d-bim-btn" title={tx("Open 3D BIM & MEP model")}>

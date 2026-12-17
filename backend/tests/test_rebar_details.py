@@ -596,3 +596,33 @@ def test_automatic_structural_set_scan_parses_indexed_tables_measures_grids_and_
         res["totals"]["net_rebar_kg"] + res["totals"]["overlap_kg"] + res["totals"]["waste_kg"],
         rel=0.01,
     )
+
+    # 9. sheets_summary aggregates per-sheet concrete, formwork, and rebar totals accurately
+    sheets_by_id = {s["sheet_id"]: s for s in (res.get("sheets_summary") or [])}
+    assert set(sheets_by_id.keys()) == {"struct_set.pdf#3", "struct_set.pdf#4"}
+    assert res["totals"]["sheet_count"] == 2
+    assert [it["code"] for it in sheets_by_id["struct_set.pdf#3"]["items"]] == ["K1-2"]
+    assert {it["code"] for it in sheets_by_id["struct_set.pdf#4"]["items"]} == {"BU1-1", "S1"}
+    assert sum(s["rebar_kg"] for s in sheets_by_id.values()) == pytest.approx(res["totals"]["rebar_kg"], rel=0.01)
+
+    # 10. push_to_estimate writes real EstimateLine + ScopeItem rows idempotently (zero duplicates on repeat)
+    from modules.estimator_guide import pipeline as est_pipeline
+
+    push1 = rebar_details.push_to_estimate(pid)
+    assert push1["estimate_push"]["scope_items_written"] == 3  # K1-2, BU1-1, S1
+    assert push1["estimate_push"]["lines_written"] == 9        # 3 members x (concrete + formwork + rebar)
+    wm1 = est_pipeline.load_model(pid)
+    assert wm1 is not None
+    rb_lines_1 = [ln for ln in wm1.estimate_lines if str(ln.id).startswith("rb_est_")]
+    rb_scopes_1 = [si for si in wm1.scope_items if str(si.id).startswith("rb_scope_")]
+    assert len(rb_lines_1) == 9
+    assert len(rb_scopes_1) == 3
+
+    push2 = rebar_details.push_to_estimate(pid)
+    wm2 = est_pipeline.load_model(pid)
+    assert wm2 is not None
+    rb_lines_2 = [ln for ln in wm2.estimate_lines if str(ln.id).startswith("rb_est_")]
+    rb_scopes_2 = [si for si in wm2.scope_items if str(si.id).startswith("rb_scope_")]
+    assert len(rb_lines_2) == 9
+    assert len(rb_scopes_2) == 3
+    assert push2["estimate_push"]["lines_written"] == 9

@@ -20,6 +20,7 @@ t("the set index: five numbered stages in the order a bid is built, then three u
   assert.deepEqual(PRIMARY_TABS, ["overview", "documents", "takeoff", "estimate", "proposal"]);
   assert.deepEqual(MORE_TABS, ["questions", "purchasing", "settings"]);
   for (const h of [...PRIMARY_TABS, ...MORE_TABS]) assert.equal(tabFromHash(`#${h}`), h);
+  for (const h of ["structural", "architectural", "mep"]) assert.equal(tabFromHash(`#${h}`), h);
   assert.ok(HASH_TABS.includes(CANVAS_TAB));
   assert.equal(tabFromHash("#nope"), null);
   assert.equal(tabFromHash(""), null);

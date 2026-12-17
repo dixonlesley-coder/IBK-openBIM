@@ -1122,15 +1122,90 @@ def resolve_project_rebar(
             "estimated_stock_bars": est_bars,
         })
 
+    # Build per-sheet summary across all resolved members for the Structural workspace tab
+    sheets_agg: dict[str, dict[str, Any]] = {}
+    s_info_norm = {_norm_sheet_key(k): v for k, v in s_info.items()}
+    # Supplement sheet metadata from _collect_all_sheets when plan_index.summary is empty
+    if not s_info_norm:
+        try:
+            for sh in _collect_all_sheets(project_id, {}):
+                sk = _norm_sheet_key(sh.get("sheet_id") or "")
+                if sk:
+                    s_info_norm[sk] = (str(sh.get("sheet_no") or "").strip(), str(sh.get("title") or "").strip())
+        except Exception:  # noqa: BLE001
+            pass
+
+    for rm in resolved_members:
+        sb_map = rm.get("sheet_breakdown") or {}
+        for sk, sb in sb_map.items():
+            if float(sb.get("qty") or 0.0) <= 0:
+                continue
+            info_no, info_title = s_info_norm.get(sk, ("", ""))
+            entry = sheets_agg.setdefault(sk, {
+                "sheet_id": sk,
+                "sheet_no": sb.get("sheet_no") or info_no or "",
+                "sheet_title": info_title or "",
+                "floor_name": sb.get("floor_name") or "",
+                "member_count": 0,
+                "concrete_m3": 0.0,
+                "formwork_m2": 0.0,
+                "net_rebar_kg": 0.0,
+                "lap_splice_kg": 0.0,
+                "hook_anchorage_kg": 0.0,
+                "overlap_kg": 0.0,
+                "waste_kg": 0.0,
+                "rebar_kg": 0.0,
+                "items": [],
+            })
+            entry["member_count"] += 1
+            entry["concrete_m3"] = round(entry["concrete_m3"] + float(sb.get("concrete_m3") or 0.0), 3)
+            entry["formwork_m2"] = round(entry["formwork_m2"] + float(sb.get("formwork_m2") or 0.0), 3)
+            entry["net_rebar_kg"] = round(entry["net_rebar_kg"] + float(sb.get("net_rebar_kg") or 0.0), 2)
+            entry["lap_splice_kg"] = round(entry["lap_splice_kg"] + float(sb.get("lap_splice_kg") or 0.0), 2)
+            entry["hook_anchorage_kg"] = round(entry["hook_anchorage_kg"] + float(sb.get("hook_anchorage_kg") or 0.0), 2)
+            entry["overlap_kg"] = round(entry["overlap_kg"] + float(sb.get("overlap_kg") or 0.0), 2)
+            entry["waste_kg"] = round(entry["waste_kg"] + float(sb.get("waste_kg") or 0.0), 2)
+            entry["rebar_kg"] = round(entry["rebar_kg"] + float(sb.get("rebar_kg") or 0.0), 2)
+            entry["items"].append({
+                "code": rm["code"],
+                "type": rm["type"],
+                "name": rm["name"],
+                "floor_tag": rm.get("floor_tag") or "",
+                "count": int(sb.get("count") or 0),
+                "span_count": int(sb.get("span_count") or 0),
+                "height_m": float(sb.get("height_m") or rm.get("height_m") or 0.0),
+                "qty": float(sb.get("qty") or 0.0),
+                "basis_unit": rm["metrics"]["basis_unit"],
+                "concrete_m3": float(sb.get("concrete_m3") or 0.0),
+                "formwork_m2": float(sb.get("formwork_m2") or 0.0),
+                "net_rebar_kg": float(sb.get("net_rebar_kg") or 0.0),
+                "overlap_kg": float(sb.get("overlap_kg") or 0.0),
+                "rebar_kg": float(sb.get("rebar_kg") or 0.0),
+                "spec_summary": rm.get("spec_summary") or "",
+            })
+
+    def _sheet_sort_key(sh: Mapping[str, Any]) -> tuple[int, str, str]:
+        sid = str(sh.get("sheet_id") or "")
+        m_p = re.search(r"#(\d+)$", sid)
+        pno = int(m_p.group(1)) if m_p else 1
+        return (pno, str(sh.get("sheet_no") or ""), sid)
+
+    sheets_summary = []
+    for sh in sorted(sheets_agg.values(), key=_sheet_sort_key):
+        sh["rebar_ton"] = round(sh["rebar_kg"] / 1000.0, 3)
+        sheets_summary.append(sh)
+
     return {
         "schema": SCHEMA_VERSION,
         "project_id": project_id,
         "settings": settings,
         "members": resolved_members,
+        "sheets_summary": sheets_summary,
         "covered_condition_ids": sorted(covered_condition_ids),
         "covered_tags": sorted(covered_tags),
         "totals": {
             "member_count": len(resolved_members),
+            "sheet_count": len(sheets_summary),
             "concrete_m3": round(total_concrete, 2),
             "formwork_m2": round(total_formwork, 2),
             "net_rebar_kg": round(total_net_rebar, 2),
@@ -2686,3 +2761,126 @@ def sync_to_canvas(project_id: str) -> dict[str, Any]:
 
     resolved = resolve_project_rebar(project_id)
     return {**resolved, "sync": {"created": created, "updated": updated}}
+
+
+def push_to_estimate(project_id: str) -> dict[str, Any]:
+    """Sync structural rebar conditions to Canvas AND idempotently write Concrete, Formwork & Rebar lines to Estimate."""
+    from modules.estimator_guide import pipeline
+    from modules.estimator_guide.model import EstimateLine, Measure, ScopeItem, WorksheetModel
+
+    sync_res = sync_to_canvas(project_id)
+    members = sync_res.get("members") or []
+    settings = sync_res.get("settings") or DEFAULT_SETTINGS
+
+    wm = pipeline.load_model(project_id)
+    if wm is None:
+        wm = WorksheetModel(project_id=project_id)
+
+    # Idempotently replace previously pushed structural lines & scope items
+    wm.scope_items = [si for si in (wm.scope_items or []) if not str(si.id).startswith("rb_scope_")]
+    wm.estimate_lines = [ln for ln in (wm.estimate_lines or []) if not str(ln.id).startswith("rb_est_")]
+
+    scope_written = 0
+    lines_written = 0
+    waste_pct = float(settings.get("waste_pct") or 5.0)
+    seen_slugs: dict[str, int] = {}
+
+    for mem in members:
+        qty = float(mem.get("measured_qty") or 0.0)
+        if qty <= 0:
+            continue
+        code = str(mem.get("code") or "").strip().upper()
+        base_slug = re.sub(r"[^a-z0-9]+", "_", code.lower()).strip("_") or "item"
+        seen_slugs[base_slug] = seen_slugs.get(base_slug, 0) + 1
+        slug = base_slug if seen_slugs[base_slug] == 1 else f"{base_slug}_{seen_slugs[base_slug]}"
+        scope_id = f"rb_scope_{slug}"
+        m_cnt = int(mem.get("measured_count") or 0) or None
+        breakdown = mem.get("sheet_breakdown") or {}
+        first_sheet = ""
+        if isinstance(breakdown, dict) and breakdown:
+            first_val = next(iter(breakdown.values()))
+            if isinstance(first_val, dict):
+                first_sheet = str(first_val.get("sheet_no") or first_val.get("sheet_id") or "")
+        elif isinstance(breakdown, list) and breakdown and isinstance(breakdown[0], dict):
+            first_sheet = str(breakdown[0].get("sheet_no") or breakdown[0].get("sheet_id") or "")
+        wm.scope_items.append(
+            ScopeItem(
+                id=scope_id,
+                trade="concrete",
+                finish_tag=code,
+                source_sheet=first_sheet,
+                measure=Measure(count=m_cnt),
+            )
+        )
+        scope_written += 1
+
+        conc = float(mem.get("total_concrete_m3") or 0.0)
+        if conc > 0:
+            wm.estimate_lines.append(
+                EstimateLine(
+                    id=f"rb_est_{slug}_conc",
+                    scope_item_ref=scope_id,
+                    finish_tag=code,
+                    item=f"{code} Concrete ({mem.get('concrete_grade') or 'K-300'})",
+                    role="concrete",
+                    cost_category="material",
+                    unit="m3",
+                    basis="manual",
+                    qty=round(conc, 3),
+                    base_qty=round(conc, 3),
+                    rationale=f"Measured {qty:.2f} {mem['metrics']['basis_unit']} x {mem['metrics']['concrete_unit_m3']} m3/{mem['metrics']['basis_unit']}",
+                )
+            )
+            lines_written += 1
+
+        form = float(mem.get("total_formwork_m2") or 0.0)
+        if form > 0:
+            wm.estimate_lines.append(
+                EstimateLine(
+                    id=f"rb_est_{slug}_form",
+                    scope_item_ref=scope_id,
+                    finish_tag=code,
+                    item=f"{code} Formwork",
+                    role="formwork",
+                    cost_category="labor",
+                    unit="m2",
+                    basis="manual",
+                    qty=round(form, 3),
+                    base_qty=round(form, 3),
+                    rationale=f"Measured {qty:.2f} {mem['metrics']['basis_unit']} x {mem['metrics']['formwork_unit_m2']} m2/{mem['metrics']['basis_unit']}",
+                )
+            )
+            lines_written += 1
+
+        rebar_kg = float(mem.get("total_rebar_kg") or 0.0)
+        if rebar_kg > 0:
+            net_kg = float(mem.get("total_net_rebar_kg") or 0.0)
+            ov_kg = float(mem.get("total_overlap_kg") or 0.0)
+            w_kg = float(mem.get("total_waste_kg") or 0.0)
+            spec = str(mem.get("spec_summary") or "").strip()
+            wm.estimate_lines.append(
+                EstimateLine(
+                    id=f"rb_est_{slug}_rebar",
+                    scope_item_ref=scope_id,
+                    finish_tag=code,
+                    item=f"{code} Reinforcement{f' ({spec})' if spec else ''}",
+                    role="rebar",
+                    cost_category="material",
+                    unit="kg",
+                    basis="manual",
+                    qty=round(rebar_kg, 2),
+                    base_qty=round(net_kg, 2),
+                    waste_pct=waste_pct,
+                    rationale=f"Net {net_kg:.1f} kg + Overlaps/Hooks {ov_kg:.1f} kg + Waste {w_kg:.1f} kg",
+                )
+            )
+            lines_written += 1
+
+    pipeline.save_model(project_id, wm)
+    return {
+        **sync_res,
+        "estimate_push": {
+            "scope_items_written": scope_written,
+            "lines_written": lines_written,
+        },
+    }

@@ -64,3 +64,9 @@ def auto_count_rebar(project_id: str, body: RebarSheetBody | None = None, _: Non
 def sync_rebar_canvas(project_id: str, _: None = Depends(require_auth)) -> dict[str, Any]:
     _require_project(project_id)
     return rebar_details.sync_to_canvas(project_id)
+
+
+@router.post("/api/projects/{project_id}/rebar-details/push-estimate")
+def push_rebar_estimate(project_id: str, _: None = Depends(require_auth)) -> dict[str, Any]:
+    _require_project(project_id)
+    return rebar_details.push_to_estimate(project_id)
