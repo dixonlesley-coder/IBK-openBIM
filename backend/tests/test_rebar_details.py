@@ -626,3 +626,167 @@ def test_automatic_structural_set_scan_parses_indexed_tables_measures_grids_and_
     assert len(rb_lines_2) == 9
     assert len(rb_scopes_2) == 3
     assert push2["estimate_push"]["lines_written"] == 9
+
+
+def test_column_bogus_height_clamp_and_cross_type_no_clobber(tmp_path: Path, monkeypatch):
+    # 1. Column with bogus sub-story height (0.5 m) must clamp lap splice height so lap_kg < 50% of net
+    col = rebar_details.normalize_member({
+        "code": "K1-LG",
+        "type": "column",
+        "width_mm": 550,
+        "depth_mm": 550,
+        "height_m": 0.5,
+        "main_bars": "24D25",
+        "stirrups_end": "D13-100",
+        "stirrups_mid": "D13-150",
+    })
+    assert col["height_m"] >= 1.8
+    met = rebar_details.compute_member_metrics(col, rebar_details.DEFAULT_SETTINGS)
+    assert met["lap_splice_kg_per_unit"] < met["net_kg_per_unit"] * 0.45
+    assert met["rebar_ratio_kg_per_m3"] < 620.0
+
+    # Even if a raw dict with height_m=0.5 reaches compute_member_metrics directly, it clamps cleanly
+    met_raw = rebar_details.compute_member_metrics({**col, "height_m": 0.5}, rebar_details.DEFAULT_SETTINGS)
+    assert met_raw["lap_splice_kg_per_unit"] < met_raw["net_kg_per_unit"] * 0.45
+
+    # Multi-beam table with multiple TYPE BALOK blocks must flush every block (e.g. BU5-1, TB1, TB2)
+    multi_tbl = {
+        "tables": [
+            {
+                "title": "UKURAN BALOK (BU5-1, TB1, TB2)",
+                "kind": "structural",
+                "headers": ["300 x 600", "TUMPUAN", "LAPANGAN"],
+                "rows": [
+                    ["TYPE BALOK: BU5-1", "", ""],
+                    ["Tulangan Utama Atas", "5 D19", "3 D19"],
+                    ["Tulangan Utama Bawah", "3 D19", "5 D19"],
+                    ["Sengkang", "D10-100", "D10-150"],
+                    ["TYPE BALOK: TB1", "350 x 700", ""],
+                    ["Tulangan Utama Atas", "6 D22", "4 D22"],
+                    ["Tulangan Utama Bawah", "4 D22", "6 D22"],
+                    ["Sengkang", "D10-100", "D10-150"],
+                    ["TYPE BALOK: TB2", "250 x 500", ""],
+                    ["Tulangan Utama Atas", "4 D16", "3 D16"],
+                    ["Tulangan Utama Bawah", "3 D16", "4 D16"],
+                    ["Sengkang", "D10-125", "D10-150"],
+                ],
+            }
+        ]
+    }
+    parsed_multi = rebar_details._parse_indexed_structural_tables("set.pdf#43", multi_tbl)
+    multi_codes = {m["code"]: m for m in parsed_multi}
+    assert {"BU5-1", "TB1", "TB2"}.issubset(set(multi_codes.keys()))
+    assert multi_codes["TB1"]["type"] == "tie_beam"
+    assert multi_codes["TB1"]["width_mm"] == 350.0 and multi_codes["TB1"]["depth_mm"] == 700.0
+    assert multi_codes["TB2"]["width_mm"] == 250.0 and multi_codes["TB2"]["depth_mm"] == 500.0
+
+    # 2. Cross-type extraction: existing Slab S1 must NOT be clobbered by Tie Beam S1 (disambiguates to S1-TB)
+    monkeypatch.setattr(store, "PROJECTS_DIR", tmp_path)
+    pid = "proj_s1_guard"
+    pdir = tmp_path / pid
+    (pdir / "source").mkdir(parents=True)
+    (pdir / "project.json").write_text(json.dumps({"id": pid, "name": "S1 Guard", "source_files": []}), encoding="utf-8")
+
+    slab_s1 = rebar_details.normalize_member({
+        "code": "S1",
+        "type": "slab",
+        "name": "Slab S1 (150 mm)",
+        "thickness_mm": 150,
+        "bot_x": "M10-150 T&B",
+        "source_sheet": "set.pdf#45",
+    })
+    rebar_details.save_raw(pid, rebar_details.DEFAULT_SETTINGS, [slab_s1])
+
+    monkeypatch.setattr(plan_index, "summary", lambda _pid, **_kw: {"sheets": [{"sheet_id": "set.pdf#58", "sheet_no": "PS3", "title": "DETAIL POS SATPAM"}]})
+    vdir = pdir / "index" / "plan_index_vision_cache"
+    vdir.mkdir(parents=True, exist_ok=True)
+    (vdir / "abc_p58.v3.json").write_text(json.dumps({"version": 3, "sheet": "set.pdf#58", "tables": []}), encoding="utf-8")
+    monkeypatch.setattr(
+        rebar_details,
+        "_parse_indexed_structural_tables",
+        lambda _sid, _vc: [
+            rebar_details.normalize_member({
+                "code": "S1",
+                "type": "tie_beam",
+                "name": "Sloof S1 (150x300 mm)",
+                "width_mm": 150,
+                "depth_mm": 300,
+                "main_bars": "6D13",
+                "stirrups_end": "D10-150",
+                "source_sheet": "set.pdf#58",
+            })
+        ],
+    )
+    monkeypatch.setattr(ai_features, "vision_json", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("offline")))
+
+    res = rebar_details.extract_rebar_details(pid, sheet_ids=["set.pdf#58"], auto_measure=False)
+    by_code = {m["code"]: m for m in res["members"]}
+    assert "S1" in by_code and by_code["S1"]["type"] == "slab"
+    assert "S1-TB" in by_code and by_code["S1-TB"]["type"] == "tie_beam"
+    assert by_code["S1-TB"]["plan_tag"] == "S1"
+
+
+def test_slab_shared_bay_and_cantilever_footing_hooks_pedestal_and_scale_guard():
+    # 1. Shared-bay slab partitioning (S1 + S2 in one 8m x 6m = 48m² bay) + perimeter cantilever S3 strip
+    v_grids = [0.10, 0.30, 0.50]  # dx=0.20 each -> with m_per_nx=40.0 => 8.0m bays
+    h_grids = [0.20, 0.50]        # dy=0.30 -> with m_per_ny=20.0 => 6.0m bay
+    m_nx, m_ny = 40.0, 20.0
+    hits = {
+        # Bay (0, 0): S1 only -> full 48 m²
+        # Bay (1, 0): 1x S1 + 1x S2 -> 24 m² each (no double-counting!)
+        "S1": [(0.20, 0.35), (0.35, 0.35)],
+        "S2": [(0.45, 0.35)],
+        # Cantilever S3 above top grid (y=0.165 -> 0.70m outside h_grids[0]=0.20): 2 tags in same 8m bay (0) + 1 corner
+        "S3": [(0.15, 0.165), (0.25, 0.165), (0.065, 0.165)],
+    }
+    res = rebar_details._measure_slabs_on_sheet_grids(hits, v_grids, h_grids, m_nx, m_ny, med_area_m2=48.0)
+    assert res["S1"][0] == pytest.approx(72.0, abs=0.2)
+    assert res["S2"][0] == pytest.approx(24.0, abs=0.2)
+    # Cantilever strip over bay 0: 8.0m * (1.4 * 0.70m = 0.98m) = 7.84 m² + corner (1.4*1.4=1.96 * 0.98 = 1.92 m²) << 3 * 48 m²!
+    assert 6.0 <= res["S3"][0] <= 15.0
+    assert res["S3"][2] is True
+
+    # 2. Double-mat deep pile cap uses ACI/SNI 12d hooks instead of full 2*(h-2*cov) on all 4 layers
+    pc3 = rebar_details.normalize_member({
+        "code": "PC3",
+        "type": "footing",
+        "width_mm": 2000,
+        "length_mm": 2000,
+        "depth_mm": 800,
+        "bot_x": "D19-150",
+        "bot_y": "D19-150",
+        "top_x": "D16-150",
+        "top_y": "D16-150",
+    })
+    m_pc3 = rebar_details.compute_member_metrics(pc3)
+    # Hooks should be realistic (~20-35% of net), NOT > 60% of net
+    assert 0.15 * m_pc3["net_kg_per_unit"] < m_pc3["hook_anchorage_kg_per_unit"] < 0.35 * m_pc3["net_kg_per_unit"]
+
+    # 3. Pedestal column preserves sub-story height (1.40 m) without clamping to 3.5 m
+    ped = rebar_details.normalize_member({
+        "code": "K1-PEDESTAL",
+        "type": "column",
+        "floor_tag": "PEDESTAL",
+        "width_mm": 550,
+        "depth_mm": 550,
+        "height_m": 1.4,
+        "main_bars": "24D25",
+        "stirrups_end": "D13-100",
+        "stirrups_mid": "D13-150",
+    })
+    assert ped["height_m"] == pytest.approx(1.4, abs=1e-3)
+
+    # 4. 25.4x INSUNITS=in scale guard catches 1:50 -> 1:1270 even when ann_upp < 1.0
+    eff = rebar_details._effective_sheet_upp(
+        {
+            "units_per_px": 0.7349537037,
+            "scale_origin": {
+                "via": "auto_cad_vision",
+                "selected_label": "1:1270",
+                "auto_read": {"where": "title block (SKALA 1:50)"},
+            },
+        },
+        None,
+    )
+    assert eff == pytest.approx(0.7349537037 / 25.4, rel=1e-4)
+
