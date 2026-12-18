@@ -17,9 +17,12 @@ revision of the first file that also supersedes the others; their takeoff moves 
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
+import json
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -146,6 +149,277 @@ def refuse_new_takeoff_on_superseded(project_id: str, previous: dict, body: dict
                                                  "message": f"{f} was superseded by {gone[f]} (a page edit); its takeoff moved there. Draw on {gone[f]}."})
 
 
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _carry_over_index_caches(
+    project_id: str,
+    project_dir: Path,
+    source_maps: list[tuple[str, str, dict[int, int]]],
+    new_name: str,
+    new_sha: str,
+    new_total: int,
+    *,
+    km: dict[str, str | None] | None = None,
+    rotated_sources: set[tuple[str, int]] | None = None,
+) -> dict[str, int]:
+    """Carry over AI Vision cache, vision scale cache, scale_reads.json, .cad_meta.json,
+    and cached page word observations for kept pages after a PDF page edit."""
+    rotated = rotated_sources or set()
+    stats = {"vision": 0, "vision_scale": 0, "scale_reads": 0, "cad_meta": 0, "pages": 0, "rebar_details": 0}
+    if not new_sha or new_total <= 0 or not source_maps:
+        return stats
+    index_dir = project_dir / "index"
+
+    # 1. AI Vision per-sheet cache (index/plan_index_vision_cache/{sha}_p{p}.v{ver}.json)
+    try:
+        try:
+            import local_plan_indexer
+            vision_dir_name = local_plan_indexer.VISION_CACHE_DIRNAME
+            compat_versions = tuple(local_plan_indexer.VISION_CACHE_COMPAT_VERSIONS)
+        except Exception:  # noqa: BLE001
+            vision_dir_name = "plan_index_vision_cache"
+            compat_versions = (3, 2)
+        vdir = index_dir / vision_dir_name
+        if vdir.is_dir():
+            for src_name, src_sha, pmap in source_maps:
+                if not src_sha:
+                    continue
+                for old_p, new_p in pmap.items():
+                    if new_p is None or (src_name, old_p) in rotated:
+                        continue
+                    for ver in compat_versions:
+                        src_file = vdir / f"{src_sha}_p{old_p}.v{ver}.json"
+                        if not src_file.is_file():
+                            continue
+                        try:
+                            doc = json.loads(src_file.read_text(encoding="utf-8"))
+                            if isinstance(doc, dict):
+                                doc["sheet"] = page_tools.sheet_key(new_name, new_p)
+                                dst_file = vdir / f"{new_sha}_p{new_p}.v{ver}.json"
+                                _atomic_write_bytes(dst_file, json.dumps(doc, ensure_ascii=False).encode("utf-8"))
+                                stats["vision"] += 1
+                        except Exception:  # noqa: BLE001
+                            log.debug("vision cache carry-over skipped for %s p%s", src_name, old_p, exc_info=True)
+                        break
+    except Exception:  # noqa: BLE001
+        log.debug("vision cache carry-over failed for %s", project_id, exc_info=True)
+
+    # 2. AI Vision scale cache (index/vision_scale_cache/{sha}_p{p}.*.json)
+    try:
+        vs_dir = index_dir / "vision_scale_cache"
+        if vs_dir.is_dir():
+            for src_name, src_sha, pmap in source_maps:
+                if not src_sha:
+                    continue
+                for old_p, new_p in pmap.items():
+                    if new_p is None or (src_name, old_p) in rotated:
+                        continue
+                    prefix = f"{src_sha}_p{old_p}."
+                    for src_file in vs_dir.glob(f"{prefix}*.json"):
+                        suffix = src_file.name[len(prefix):]
+                        dst_file = vs_dir / f"{new_sha}_p{new_p}.{suffix}"
+                        try:
+                            raw = src_file.read_bytes()
+                            try:
+                                doc = json.loads(raw)
+                                if isinstance(doc, dict) and "sheet" in doc:
+                                    doc["sheet"] = page_tools.sheet_key(new_name, new_p)
+                                    raw = json.dumps(doc, ensure_ascii=False).encode("utf-8")
+                            except Exception:  # noqa: BLE001
+                                pass
+                            _atomic_write_bytes(dst_file, raw)
+                            stats["vision_scale"] += 1
+                        except Exception:  # noqa: BLE001
+                            log.debug("vision scale cache carry-over skipped for %s", src_file.name, exc_info=True)
+    except Exception:  # noqa: BLE001
+        log.debug("vision scale cache carry-over failed for %s", project_id, exc_info=True)
+
+    # 3. scale_reads.json (index/scale_reads.json)
+    try:
+        sr_path = index_dir / "scale_reads.json"
+        if sr_path.is_file():
+            sr_doc = json.loads(sr_path.read_text(encoding="utf-8"))
+            reads = sr_doc.get("reads") if isinstance(sr_doc, dict) else None
+            if isinstance(reads, dict):
+                changed = False
+                for src_name, src_sha, pmap in source_maps:
+                    for old_p, new_p in pmap.items():
+                        if new_p is None:
+                            continue
+                        # Primary format: "<sha256>:<0-based-page>"
+                        old_sha_key = f"{src_sha}:{old_p - 1}" if src_sha else ""
+                        new_sha_key = f"{new_sha}:{new_p - 1}"
+                        if old_sha_key and old_sha_key in reads:
+                            reads[new_sha_key] = reads[old_sha_key]
+                            stats["scale_reads"] += 1
+                            changed = True
+                        # Legacy sheet-key fallback
+                        new_key = page_tools.sheet_key(new_name, new_p)
+                        candidates = [page_tools.sheet_key(src_name, old_p)]
+                        if old_p == 1:
+                            candidates.append(f"{src_name}#1")
+                        for old_key in candidates:
+                            if old_key in reads:
+                                reads[new_key] = reads[old_key]
+                                stats["scale_reads"] += 1
+                                changed = True
+                                break
+                if changed:
+                    _atomic_write_bytes(sr_path, json.dumps(sr_doc, ensure_ascii=False).encode("utf-8"))
+    except Exception:  # noqa: BLE001
+        log.debug("scale_reads carry-over failed for %s", project_id, exc_info=True)
+
+    # 4. .cad_meta.json sidecar (source/{new_stem}.cad_meta.json)
+    try:
+        loaded_meta: dict[str, dict[str, Any]] = {}
+        first_meta: dict[str, Any] | None = None
+        for src_name, _src_sha, _pmap in source_maps:
+            if src_name in loaded_meta:
+                continue
+            cm_path = store.cad_meta_path(project_id, src_name)
+            if cm_path and cm_path.is_file():
+                try:
+                    cm = json.loads(cm_path.read_text(encoding="utf-8"))
+                    if isinstance(cm, dict) and isinstance(cm.get("sheets"), list):
+                        loaded_meta[src_name] = cm
+                        if first_meta is None:
+                            first_meta = cm
+                except Exception:  # noqa: BLE001
+                    pass
+        if first_meta is not None:
+            new_sheets: list[dict[str, Any] | None] = [None] * new_total
+            for src_name, _src_sha, pmap in source_maps:
+                cm = loaded_meta.get(src_name)
+                if not cm:
+                    continue
+                old_sheets = cm.get("sheets") or []
+                for old_p, new_p in pmap.items():
+                    if new_p is None or not (1 <= new_p <= new_total) or not (1 <= old_p <= len(old_sheets)):
+                        continue
+                    entry = old_sheets[old_p - 1]
+                    if isinstance(entry, dict):
+                        new_sheets[new_p - 1] = {**entry, "frame_index": new_p - 1}
+                        stats["cad_meta"] += 1
+            final_sheets = [
+                sh if sh is not None else {"layout": "", "frame_index": idx}
+                for idx, sh in enumerate(new_sheets)
+            ]
+            out_meta = {**first_meta, "sheets": final_sheets}
+            dst_meta = project_dir / "source" / f"{Path(new_name).stem}.cad_meta.json"
+            _atomic_write_bytes(dst_meta, json.dumps(out_meta, ensure_ascii=False).encode("utf-8"))
+    except Exception:  # noqa: BLE001
+        log.debug("cad_meta carry-over failed for %s", project_id, exc_info=True)
+
+    # 5. Page word cache (index/pages/{new_sha}.v{INDEX_VERSION}{_reading_suffix()}.json.gz)
+    if not rotated:
+        try:
+            import plan_index
+            pages_by_sha: dict[str, dict[int, dict[str, Any]]] = {}
+            for _src_name, src_sha, _pmap in source_maps:
+                if not src_sha or src_sha in pages_by_sha:
+                    continue
+                plist = plan_index._pages_for(project_dir, src_sha)
+                if isinstance(plist, list):
+                    pages_by_sha[src_sha] = {
+                        int(pg.get("page") or (i + 1)): pg
+                        for i, pg in enumerate(plist)
+                        if isinstance(pg, dict)
+                    }
+            assembled: dict[int, dict[str, Any]] = {}
+            for _src_name, src_sha, pmap in source_maps:
+                by_p = pages_by_sha.get(src_sha)
+                if not by_p:
+                    continue
+                for old_p, new_p in pmap.items():
+                    if new_p is None or not (1 <= new_p <= new_total):
+                        continue
+                    pg = by_p.get(old_p)
+                    if pg is not None:
+                        assembled[new_p] = {**pg, "page": new_p}
+            if len(assembled) == new_total:
+                ordered = [assembled[p] for p in range(1, new_total + 1)]
+                dst_pages = plan_index._pages_path(project_dir, new_sha)
+                _atomic_write_bytes(dst_pages, gzip.compress(json.dumps({"pages": ordered}).encode("utf-8"), 6))
+                stats["pages"] = len(ordered)
+        except Exception:  # noqa: BLE001
+            log.debug("pages cache carry-over failed for %s", project_id, exc_info=True)
+
+    # 6. structural_rebar.json sheet-key remap (source_sheet, plan_lengths_m, plan_areas_m2, floor_breakdown)
+    if km:
+        try:
+            rd_path = project_dir / "structural_rebar.json"
+            if rd_path.is_file():
+                rd_doc = json.loads(rd_path.read_text(encoding="utf-8"))
+                members = rd_doc.get("members") if isinstance(rd_doc, dict) else None
+                if isinstance(members, list):
+                    def _remap_key(k: Any) -> tuple[bool, str | None]:
+                        s = str(k or "").strip()
+                        if not s:
+                            return False, s
+                        if s in km:
+                            return True, km[s]
+                        if s.endswith("#1") and s[:-2] in km:
+                            return True, km[s[:-2]]
+                        if "#" not in s and f"{s}#1" in km:
+                            return True, km[f"{s}#1"]
+                        return False, s
+
+                    rd_changed = False
+                    for m in members:
+                        if not isinstance(m, dict):
+                            continue
+                        hit, mapped = _remap_key(m.get("source_sheet"))
+                        if hit and mapped != m.get("source_sheet"):
+                            m["source_sheet"] = mapped or ""
+                            rd_changed = True
+                        for map_field in ("plan_lengths_m", "plan_areas_m2"):
+                            raw_map = m.get(map_field)
+                            if isinstance(raw_map, dict) and raw_map:
+                                new_map: dict[str, Any] = {}
+                                map_changed = False
+                                for sk, val in raw_map.items():
+                                    h_sk, m_sk = _remap_key(sk)
+                                    if h_sk:
+                                        map_changed = True
+                                        if m_sk:
+                                            new_map[m_sk] = val
+                                    else:
+                                        new_map[sk] = val
+                                if map_changed:
+                                    m[map_field] = new_map
+                                    rd_changed = True
+                        fb = m.get("floor_breakdown")
+                        if isinstance(fb, list) and fb:
+                            new_fb = []
+                            fb_changed = False
+                            for row in fb:
+                                if not isinstance(row, dict):
+                                    new_fb.append(row)
+                                    continue
+                                h_fb, m_fb = _remap_key(row.get("sheet_id"))
+                                if h_fb:
+                                    fb_changed = True
+                                    if m_fb:
+                                        new_fb.append({**row, "sheet_id": m_fb})
+                                else:
+                                    new_fb.append(row)
+                            if fb_changed:
+                                m["floor_breakdown"] = new_fb
+                                rd_changed = True
+                    if rd_changed:
+                        _atomic_write_bytes(rd_path, json.dumps(rd_doc, ensure_ascii=False, indent=2).encode("utf-8"))
+                        stats["rebar_details"] = len(members)
+        except Exception:  # noqa: BLE001
+            log.debug("rebar_details remap failed for %s", project_id, exc_info=True)
+
+    return stats
+
+
 def _add_revision(main, project_id: str, name: str, data: bytes) -> str:
     """Add `data` as a revision of `name`; returns the new file's name."""
     sha = hashlib.sha256(data).hexdigest()
@@ -178,6 +452,7 @@ def page_tool(project_id: str, body: PageToolBody, request: Request, _: None = D
     name = Path(body.file).name
     _entry(saved, name)
     data = _read_bytes(project_id, name)
+    old_sha = hashlib.sha256(data).hexdigest()
     total = pdf_page_tools.page_count(data)
     ann = main._read_annotations(project_id)
     if body.base_rev is not None and int(ann.get("rev") or 0) != body.base_rev:
@@ -236,6 +511,17 @@ def page_tool(project_id: str, body: PageToolBody, request: Request, _: None = D
             res = main.ingest_source_bytes(project_id, [(label, new)])
             sha = hashlib.sha256(new).hexdigest()
             row = next((s for s in res["source_files"] if isinstance(s, dict) and s.get("sha256") == sha), None)
+            if row and row.get("name"):
+                ext_map = {p: i + 1 for i, p in enumerate(pages)}
+                _carry_over_index_caches(
+                    project_id,
+                    store.PROJECTS_DIR / project_id,
+                    [(name, old_sha, ext_map)],
+                    row["name"],
+                    sha,
+                    len(pages),
+                    km=page_tools.key_map(name, ext_map, total, new_file=row["name"]),
+                )
             return {"op": "extract", "file": name, "new_file": row and row.get("name"), "pages": pages,
                     "moved": {}, "source_files": res["source_files"]}
         elif body.op in ("merge", "insert"):
@@ -267,10 +553,15 @@ def page_tool(project_id: str, body: PageToolBody, request: Request, _: None = D
     new_name = _add_revision(main, project_id, name, new)
     _mark_page_edit(project_id, {name} | {n for n, _, _ in others}, new_name)
     km = page_tools.key_map(name, mapping, total, new_file=new_name)
+    source_maps: list[tuple[str, str, dict[int, int]]] = [
+        (name, old_sha, {p: np for p, np in mapping.items() if np is not None})
+    ]
     if others:
         offset = at
-        for n, _b, cnt in others:
-            km.update(page_tools.key_map(n, {q: offset + q for q in range(1, cnt + 1)}, cnt, new_file=new_name))
+        for n, b_other, cnt in others:
+            other_map = {q: offset + q for q in range(1, cnt + 1)}
+            km.update(page_tools.key_map(n, other_map, cnt, new_file=new_name))
+            source_maps.append((n, hashlib.sha256(b_other).hexdigest(), other_map))
             offset += cnt
         with project_write_lock(project_id):   # the other files are superseded by the merged one too
             def mark(rec):
@@ -278,6 +569,16 @@ def page_tool(project_id: str, body: PageToolBody, request: Request, _: None = D
                     if isinstance(s, dict) and s.get("name") == new_name:
                         s["merged_from"] = [name] + [n for n, _, _ in others]
             store.mutate_project(project_id, mark)
+    _carry_over_index_caches(
+        project_id,
+        store.PROJECTS_DIR / project_id,
+        source_maps,
+        new_name,
+        hashlib.sha256(new).hexdigest(),
+        pdf_page_tools.page_count(new),
+        km=km,
+        rotated_sources={(name, p) for p in rotations_old},
+    )
     rotations_new = {page_tools.sheet_key(new_name, mapping[p]): a for p, a in rotations_old.items()}
     dims_new = {page_tools.sheet_key(new_name, mapping[p]): dims_before[p - 1] for p in rotations_old}
     with project_write_lock(project_id), main._ANN_LOCK:

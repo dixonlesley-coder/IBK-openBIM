@@ -136,7 +136,7 @@ export default function StructuralStage({ id, canEdit = true, onGo, onEstimateUp
   const totals = data?.totals || {};
   const sheets = data?.sheets_summary || [];
   const members = data?.members || [];
-  const barSummary = data?.diameter_summary || [];
+  const barSummary = data?.totals?.by_diameter || data?.diameter_summary || [];
 
   const unmeasuredMembers = useMemo(
     () => members.filter((m) => Number(m.measured_qty || 0) <= 0),

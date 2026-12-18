@@ -42,7 +42,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "cover_column_mm": 40.0,
     "cover_beam_mm": 40.0,
     "cover_tie_beam_mm": 50.0,
-    "cover_footing_mm": 50.0,
+    "cover_footing_mm": 75.0,
     "cover_slab_mm": 25.0,
     "beam_support_ratio": 0.5,
     "column_confine_ratio": 0.3333,
@@ -1457,14 +1457,25 @@ def _clean_bar_cell(val: Any) -> str:
     return s
 
 
-def _estimate_column_legs(main_bars: str) -> tuple[int, int]:
+def _estimate_column_legs(
+    main_bars: str,
+    width_mm: float = 0.0,
+    depth_mm: float = 0.0,
+    cover_mm: float = 40.0,
+) -> tuple[int, int]:
+    """Estimate column stirrup leg counts using ACI 318 / SNI 2847 §18.7.5.2(e) (hx <= 350 mm)."""
     specs = parse_bar_spec(main_bars)
     total = sum(int(s.get("count") or 0) for s in specs if s.get("kind") == "count")
-    if total >= 20:
-        return 5, 5
+    if total < 8:
+        return 2, 2
+    max_bars_side = max(2, (total // 4) + 1)
+    if width_mm > 0 and depth_mm > 0:
+        core_b = max(40.0, float(width_mm) - 2.0 * float(cover_mm or 40.0))
+        core_h = max(40.0, float(depth_mm) - 2.0 * float(cover_mm or 40.0))
+        lx = min(max_bars_side, max(2, int(math.ceil(core_b / 350.0)) + 1))
+        ly = min(max_bars_side, max(2, int(math.ceil(core_h / 350.0)) + 1))
+        return lx, ly
     if total >= 12:
-        return 4, 4
-    if total >= 8:
         return 3, 3
     return 2, 2
 
@@ -1516,7 +1527,12 @@ def _parse_indexed_structural_tables(sheet_id: str, cache_entry: Mapping[str, An
 
             def _flush_col() -> None:
                 if cur_col and cur_col.get("code") and (cur_col.get("main_bars") or cur_col.get("stirrups_end")):
-                    lx, ly = _estimate_column_legs(cur_col.get("main_bars") or "")
+                    lx, ly = _estimate_column_legs(
+                        cur_col.get("main_bars") or "",
+                        _num(cur_col.get("width_mm"), 0.0),
+                        _num(cur_col.get("depth_mm"), 0.0),
+                        _num(cur_col.get("cover_mm"), 40.0),
+                    )
                     cur_col.setdefault("legs_x", lx)
                     cur_col.setdefault("legs_y", ly)
                     extracted.append(normalize_member(cur_col, len(extracted)))
@@ -2434,14 +2450,25 @@ def _measure_beam_span_on_grids(
     enc_x = _enclosing(v_grids, cx)
     enc_y = _enclosing(h_grids, cy)
     on_grid_tol = 0.028
+    tight_grid_tol = 0.012
+    is_vertical_text = bool(w_norm > 0 and h_norm > w_norm * 1.15)
+    is_horizontal_text = bool(h_norm > 0 and w_norm > h_norm * 1.15)
 
-    # Primary beam sitting along a horizontal grid line
-    if enc_x is not None and best_h_dist <= on_grid_tol and best_h_dist <= best_v_dist:
+    # Primary beam sitting along a horizontal grid line (never snap clearly vertical text unless directly on grid)
+    if (
+        enc_x is not None
+        and best_h_dist <= (tight_grid_tol if is_vertical_text else on_grid_tol)
+        and best_h_dist <= best_v_dist
+    ):
         span_m = (enc_x[2] - enc_x[1]) * m_per_nx
         if 0.6 <= span_m <= 22.0:
             return span_m, ("H", best_h_idx, enc_x[0])
-    # Primary beam sitting along a vertical grid line
-    if enc_y is not None and best_v_dist <= on_grid_tol and best_v_dist < best_h_dist:
+    # Primary beam sitting along a vertical grid line (never snap clearly horizontal interior secondary tags to a V-grid!)
+    if (
+        enc_y is not None
+        and best_v_dist <= (tight_grid_tol if is_horizontal_text else on_grid_tol)
+        and best_v_dist < best_h_dist
+    ):
         span_m = (enc_y[2] - enc_y[1]) * m_per_ny
         if 0.6 <= span_m <= 22.0:
             return span_m, ("V", best_v_idx, enc_y[0])
@@ -2450,7 +2477,6 @@ def _measure_beam_span_on_grids(
     if enc_x is not None and enc_y is not None:
         span_x = (enc_x[2] - enc_x[1]) * m_per_nx
         span_y = (enc_y[2] - enc_y[1]) * m_per_ny
-        is_vertical_text = h_norm > w_norm * 1.15
         if is_vertical_text and 0.6 <= span_y <= 22.0:
             return span_y, ("IV", enc_x[0], enc_y[0], round(cx, 2))
         if not is_vertical_text and 0.6 <= span_x <= 22.0:
@@ -2495,6 +2521,63 @@ def _measure_slab_bay_on_grids(
     return None
 
 
+def _extract_void_x_boxes(
+    pdf_path: Path,
+    page_1based: int,
+    pw: float,
+    ph: float,
+    x_max_plan: float = 0.85,
+) -> list[tuple[float, float, float, float]]:
+    """Detect CAD void/opening 'X' cross rectangles (pairs of opposite-slope diagonal vectors sharing a bbox)."""
+    import pdfdoc
+
+    try:
+        with pdfdoc.open_pdf(pdf_path) as doc:
+            if not (1 <= page_1based <= len(doc)):
+                return []
+            pg = doc[page_1based - 1]
+            drawings = pg.get_drawings() or []
+    except Exception:  # noqa: BLE001
+        return []
+
+    diags: list[tuple[float, float, float, float, int]] = []
+    for d in drawings:
+        for it in d.get("items") or []:
+            if not it or it[0] != "l" or len(it) < 3:
+                continue
+            p_a, p_b = it[1], it[2]
+            x0, y0 = float(p_a.x) / pw, float(p_a.y) / ph
+            x1, y1 = float(p_b.x) / pw, float(p_b.y) / ph
+            dx, dy = abs(x1 - x0), abs(y1 - y0)
+            if dx < 0.025 or dy < 0.025 or max(x0, x1) > x_max_plan:
+                continue
+            slope_sign = 1 if (x1 - x0) * (y1 - y0) > 0 else -1
+            diags.append((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1), slope_sign))
+
+    void_boxes: list[tuple[float, float, float, float]] = []
+    for i, a in enumerate(diags):
+        if a[4] != 1:
+            continue
+        for b in diags:
+            if b[4] != -1:
+                continue
+            if (
+                abs(a[0] - b[0]) <= 0.015
+                and abs(a[1] - b[1]) <= 0.015
+                and abs(a[2] - b[2]) <= 0.015
+                and abs(a[3] - b[3]) <= 0.015
+            ):
+                box = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+                if not any(
+                    abs(box[0] - u[0]) < 0.015 and abs(box[1] - u[1]) < 0.015
+                    and abs(box[2] - u[2]) < 0.015 and abs(box[3] - u[3]) < 0.015
+                    for u in void_boxes
+                ):
+                    void_boxes.append(box)
+                break
+    return void_boxes
+
+
 def _measure_slabs_on_sheet_grids(
     hits_by_code: Mapping[str, list[tuple[float, float]]],
     v_grids: list[float],
@@ -2502,6 +2585,7 @@ def _measure_slabs_on_sheet_grids(
     m_per_nx: float,
     m_per_ny: float,
     med_area_m2: float,
+    void_boxes: list[tuple[float, float, float, float]] | None = None,
 ) -> dict[str, tuple[float, int, bool]]:
     """Measure slab m² across all slab types on one sheet using shared-bay partitioning + cantilever strip geometry.
 
@@ -2583,8 +2667,24 @@ def _measure_slabs_on_sheet_grids(
 
     out_area: dict[str, float] = {}
     out_cnt: dict[str, int] = {}
+    v_boxes = void_boxes or []
     for (ix, iy), cmap in bay_hits.items():
-        bay_area = (v_grids[ix + 1] - v_grids[ix]) * m_per_nx * (h_grids[iy + 1] - h_grids[iy]) * m_per_ny
+        bx0, bx1 = v_grids[ix], v_grids[ix + 1]
+        by0, by1 = h_grids[iy], h_grids[iy + 1]
+        bay_norm_area = max(1e-9, (bx1 - bx0) * (by1 - by0))
+        bay_area = (bx1 - bx0) * m_per_nx * (by1 - by0) * m_per_ny
+        # Deduct any CAD void 'X' opening partially occupying this grid bay (e.g. half-void mezzanine bay)
+        if v_boxes:
+            void_frac = 0.0
+            for vx0, vy0, vx1, vy1 in v_boxes:
+                ox = max(0.0, min(bx1, vx1) - max(bx0, vx0))
+                oy = max(0.0, min(by1, vy1) - max(by0, vy0))
+                if ox > 0 and oy > 0:
+                    f = (ox * oy) / bay_norm_area
+                    if f >= 0.08:
+                        void_frac += f
+            if 0.08 <= void_frac < 0.90:
+                bay_area *= max(0.1, 1.0 - min(0.85, void_frac))
         tot_h = sum(cmap.values())
         if tot_h <= 0:
             continue
@@ -3173,8 +3273,13 @@ def auto_count_plan_tags(project_id: str, sheet_ids: list[str] | None = None) ->
             elif mtype == "slab":
                 sheet_slab_hits[code] = [(cx, cy) for cx, cy, _wn, _hn in hits]
 
-        # Resolve all slab members on this sheet together (shared-bay partitioning + cantilever strips)
+        # Resolve all slab members on this sheet together (shared-bay partitioning + cantilever strips + void deduction)
         if sheet_slab_hits:
+            void_boxes = (
+                _extract_void_x_boxes(pdf_path, p_1based, pw, ph, x_max_plan=x_max_plan)
+                if has_calibrated_grids
+                else []
+            )
             slab_res = _measure_slabs_on_sheet_grids(
                 sheet_slab_hits,
                 v_grids if has_calibrated_grids else [],
@@ -3182,6 +3287,7 @@ def auto_count_plan_tags(project_id: str, sheet_ids: list[str] | None = None) ->
                 m_per_nx,
                 m_per_ny,
                 med_area_m2,
+                void_boxes=void_boxes,
             )
             for scode, (sheet_area, sheet_bays, used_grid) in slab_res.items():
                 acc_counts[scode][floor_name] = acc_counts[scode].get(floor_name, 0.0) + float(sheet_bays)
@@ -3279,6 +3385,17 @@ def auto_count_plan_tags(project_id: str, sheet_ids: list[str] | None = None) ->
             m["plan_lengths_m"] = acc_lengths.get(code) or {}
             if total_cnt > 0 and tot_len > 0 and not m.get("manual_edit"):
                 m["height_m"] = round(tot_len / total_cnt, 3)
+            if not m.get("manual_edit") and m.get("main_bars"):
+                est_lx, est_ly = _estimate_column_legs(
+                    str(m.get("main_bars") or ""),
+                    _num(m.get("width_mm"), 0.0),
+                    _num(m.get("depth_mm"), 0.0),
+                    _num(m.get("cover_mm"), 40.0),
+                )
+                if int(m.get("legs_x") or 2) > est_lx:
+                    m["legs_x"] = est_lx
+                if int(m.get("legs_y") or 2) > est_ly:
+                    m["legs_y"] = est_ly
         elif m["type"] in ("beam", "tie_beam"):
             tot_len = round(sum((acc_lengths.get(code) or {}).values()), 2)
             tot_sp = int(acc_spans.get(code) or total_cnt)

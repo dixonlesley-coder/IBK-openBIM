@@ -353,3 +353,45 @@ def test_cad_meta_normal_imperial_scale_still_agrees_with_vision():
     assert d is not None and d["decision"] == "apply"
     assert d["label"] == S14
     assert d["units_per_px"] == pytest.approx(upp_14, rel=1e-4)
+
+
+def test_heal_stale_cad_scales_fixes_25_4x_and_clears_nts_without_touching_human(monkeypatch):
+    import scale_labels
+    import scale_reads
+
+    upp_150 = scale_labels.label_upp("1:150")
+    sr_map = {
+        "set.pdf#15": {"label": "1:150", "upp": upp_150, "source": "plan"},
+        "set.pdf#9": {"label": "1:100", "upp": scale_labels.label_upp("1:100"), "source": "plan"},
+    }
+    monkeypatch.setattr(scale_reads, "lookup", lambda _pid, sid: (sid in sr_map, sr_map.get(sid)))
+
+    doc = {
+        "sheets": [
+            {
+                "sheet_id": "set.pdf#15",
+                "units_per_px": 2.2048611111,
+                "scale_origin": {"actor": "assistant", "via": "auto_cad_vision", "selected_label": "1:3810", "confirmed": True},
+            },
+            {
+                "sheet_id": "set.pdf#2",
+                "units_per_px": 2.2048611111,
+                "scale_origin": {"actor": "assistant", "via": "auto_cad", "single_source": True, "selected_label": "1:3810", "confirmed": True},
+            },
+            {
+                "sheet_id": "set.pdf#9",
+                "units_per_px": 2.2048611111,
+                "scale_origin": {"actor": "human", "via": "standard_select", "selected_label": "1:150", "confirmed": True},
+            },
+        ],
+        "shapes": [],
+    }
+
+    healed = auto_scale.heal_stale_cad_scales("p_heal", doc)
+    assert set(healed) == {"set.pdf#15", "set.pdf#2"}
+    by_id = {s["sheet_id"]: s for s in doc["sheets"]}
+    assert by_id["set.pdf#15"]["units_per_px"] == pytest.approx(upp_150, rel=1e-4)
+    assert by_id["set.pdf#15"]["scale_origin"]["selected_label"] == "1:150"
+    assert by_id["set.pdf#15"]["scale_origin"]["healed_unit_factor"] == pytest.approx(25.4, rel=1e-3)
+    assert "units_per_px" not in by_id["set.pdf#2"]
+    assert by_id["set.pdf#9"]["units_per_px"] == 2.2048611111  # human scale untouched!

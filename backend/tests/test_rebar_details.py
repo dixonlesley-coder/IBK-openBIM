@@ -790,3 +790,28 @@ def test_slab_shared_bay_and_cantilever_footing_hooks_pedestal_and_scale_guard()
     )
     assert eff == pytest.approx(0.7349537037 / 25.4, rel=1e-4)
 
+    # 5. ACI 318 / SNI 2847 hx <= 350mm column stirrup leg estimation
+    assert rebar_details._estimate_column_legs("24D25", 550, 550, 40) == (3, 3)
+    assert rebar_details._estimate_column_legs("8D25", 350, 350, 40) == (2, 2)
+    assert rebar_details._estimate_column_legs("8D16", 150, 400, 40) == (2, 2)
+    assert rebar_details._estimate_column_legs("24D25", 800, 800, 40) == (4, 4)
+
+    # 6. Horizontal secondary beam tag near a vertical grid must NOT snap to vertical grid span
+    b_res = rebar_details._measure_beam_span_on_grids(
+        cx=0.121, cy=0.35, w_norm=0.033, h_norm=0.021,
+        v_grids=[0.094, 0.218], h_grids=[0.290, 0.419],
+        m_per_nx=64.9, m_per_ny=46.5,
+    )
+    assert b_res is not None
+    assert b_res[0] == pytest.approx(8.05, abs=0.15)  # 8m horizontal span, NOT 6m vertical!
+
+    # 7. Partial void 'X' rectangle inside a grid bay deducts the void fraction from slab area
+    void_res = rebar_details._measure_slabs_on_sheet_grids(
+        {"S1": [(0.15, 0.35)]},
+        v_grids=[0.10, 0.30], h_grids=[0.20, 0.50],
+        m_per_nx=40.0, m_per_ny=20.0, med_area_m2=48.0,
+        void_boxes=[(0.20, 0.20, 0.30, 0.50)],  # right half (50%) is void
+    )
+    assert void_res["S1"][0] == pytest.approx(24.0, abs=0.2)
+
+

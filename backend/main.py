@@ -5465,7 +5465,10 @@ def canvas_sheets(project_id: str, _: None = Depends(require_auth)) -> dict:
     # the scale each sheet was set to on the canvas (a standard scale picked, or calibrated): the Documents list shows it
     # where no scale was read (owner decision 2026-11-21: "Scale not read" on a sheet set by hand misled the estimator)
     try:
-        hand = {str(s["sheet_id"]): float(s["units_per_px"]) for s in (_read_annotations(project_id).get("sheets") or [])
+        import auto_scale
+        ann_for_hand = _read_annotations(project_id)
+        auto_scale.heal_stale_cad_scales(project_id, ann_for_hand)
+        hand = {str(s["sheet_id"]): float(s["units_per_px"]) for s in (ann_for_hand.get("sheets") or [])
                 if isinstance(s, dict) and s.get("sheet_id") and isinstance(s.get("units_per_px"), (int, float)) and s["units_per_px"] > 0}
     except Exception:   # noqa: BLE001 - a label on the Documents list, never a reason to fail the sheet list
         hand = {}
@@ -5796,7 +5799,9 @@ def get_annotations(project_id: str, _: None = Depends(require_auth)) -> dict:
     # Every condition belongs to one suite (project_scope.assign_condition_packages). A READ never writes: the booking
     # is shown here on the copy being returned and is stored by the next write (_write_annotations), so reading the
     # document (a second tab, an agent, the MCP server) never moves the rev or draws the next save a 409.
+    import auto_scale
     import project_scope
+    auto_scale.heal_stale_cad_scales(project_id, doc)
     project_scope.assign_condition_packages(store.get_project(project_id) or {}, doc.get("conditions") or [])
     return {k: v for k, v in doc.items() if k not in (KEY, CANDIDATES, APPROVALS, FLOOR_JOBS)}
 

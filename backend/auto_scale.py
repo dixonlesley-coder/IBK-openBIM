@@ -790,6 +790,8 @@ def _decide_with_cad_meta(
 
     if lines:
         local_d = decide_from(lines, segs, W, H, None)
+        if local_d.get("reason") == "nts":
+            return local_d
         if local_d.get("decision") == "apply" and isinstance(local_d.get("units_per_px"), (int, float)) and local_d["units_per_px"] > 0:
             l_upp = float(local_d["units_per_px"])
             factor = _unit_mismatch_factor(cad_upp, l_upp)
@@ -916,11 +918,113 @@ def _origin_of(entry: dict | None) -> dict:
     return o if isinstance(o, dict) else {}
 
 
+def heal_stale_cad_scales(project_id: str, doc: dict) -> list[str]:
+    """Idempotently heal stale 25.4x (or 10x/100x/1000x) assistant auto_cad / auto_cad_vision scales in `doc`
+    in place, and clear bogus single-source auto_cad scales on N.T.S. sheets with no shapes.
+    Strictly never touches human-set scales or manual calibrations."""
+    if not isinstance(doc, dict):
+        return []
+    sheets = doc.get("sheets")
+    if not isinstance(sheets, list) or not sheets:
+        return []
+    import scale_labels
+    import scale_reads
+
+    sheets_with_shapes = {
+        str(sh.get("sheet_id") or "").removesuffix("#1")
+        for sh in (doc.get("shapes") or [])
+        if isinstance(sh, dict) and sh.get("sheet_id")
+    }
+    healed: list[str] = []
+    for entry in sheets:
+        if not isinstance(entry, dict):
+            continue
+        sid = str(entry.get("sheet_id") or "").strip()
+        if not sid:
+            continue
+        so = _origin_of(entry)
+        if so.get("actor") != "assistant" or so.get("via") not in (VIA_CAD, VIA_CAD_VISION):
+            continue
+        stored_upp = entry.get("units_per_px")
+        if not isinstance(stored_upp, (int, float)) or stored_upp <= 0:
+            continue
+        stored_upp = float(stored_upp)
+
+        sr = None
+        try:
+            got_sr = scale_reads.lookup(project_id, sid)
+            sr = got_sr[1] if isinstance(got_sr, tuple) and len(got_sr) == 2 else got_sr
+        except Exception:  # noqa: BLE001
+            sr = None
+
+        ref_upp: float | None = None
+        ref_lbl: str = ""
+        if isinstance(sr, dict) and isinstance(sr.get("upp"), (int, float)) and sr["upp"] > 0 and sr.get("label"):
+            ref_upp = float(sr["upp"])
+            ref_lbl = str(sr["label"])
+        else:
+            sel_lbl = str(so.get("selected_label") or "").strip()
+            if sel_lbl:
+                try:
+                    lu = scale_labels.label_upp(sel_lbl)
+                    if isinstance(lu, (int, float)) and lu > 0:
+                        ref_upp = float(lu)
+                        ref_lbl = sel_lbl
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if ref_upp is not None and ref_lbl:
+            factor = _unit_mismatch_factor(stored_upp, ref_upp)
+            if factor is not None:
+                fixed_upp = round(ref_upp, 10)
+                entry["units_per_px"] = fixed_upp
+                so["units_per_px"] = fixed_upp
+                so["selected_label"] = ref_lbl
+                so["healed_unit_factor"] = factor
+                entry["scale_origin"] = so
+                healed.append(sid)
+                continue
+
+        # Case 2: N.T.S. boilerplate sheet wrongly stamped by single-source auto_cad at 25.4x ratio
+        is_single_src = bool(
+            so.get("single_source")
+            or (isinstance(so.get("auto_read"), dict) and so["auto_read"].get("single_source"))
+        )
+        if (
+            so.get("via") == VIA_CAD
+            and is_single_src
+            and sr is None
+            and stored_upp > 1.0
+            and sid.removesuffix("#1") not in sheets_with_shapes
+        ):
+            entry.pop("units_per_px", None)
+            entry.pop("scale_origin", None)
+            healed.append(sid)
+
+    return healed
+
+
+def _persist_healed_cad_scales(project_id: str) -> list[str]:
+    """Run heal_stale_cad_scales under lock and persist via _write_annotations(server_state=True) if changed."""
+    import main
+    try:
+        with main.project_write_lock(project_id), main._ANN_LOCK:
+            doc = main._read_annotations(project_id)
+            healed = heal_stale_cad_scales(project_id, doc)
+            if healed:
+                main._write_annotations(project_id, doc, server_state=True)
+            return healed
+    except Exception:  # noqa: BLE001
+        log.debug("heal_stale_cad_scales persist skipped for %s", project_id, exc_info=True)
+        return []
+
+
 def ensure(project_id: str, sheet_id: str, *, sheet_label: str = "") -> dict | None:
     """Apply the printed / CAD / AI Vision scale to a sheet with none confirmed when decide() says apply.
     A confirmed scale (a person's, the agent's, an earlier auto one) is never overwritten."""
     import main
     sid = sheet_id.removesuffix("#1")
+    _persist_healed_cad_scales(project_id)
     with main.project_write_lock(project_id), main._ANN_LOCK:
         cur = next((x for x in main._read_annotations(project_id).get("sheets") or []
                     if isinstance(x, dict) and x.get("sheet_id") in (sid, sid + "#1")), None)
@@ -1053,6 +1157,8 @@ def survey(project_id: str, sheet_ids: list[str], *, apply: bool = True, person:
                     except Exception:  # noqa: BLE001
                         pass
 
+    if apply:
+        _persist_healed_cad_scales(project_id)
     applied, kept, ask = [], [], []
     for sid in sheet_ids:
         label = main._sheet_said_label(project_id, sid)

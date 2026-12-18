@@ -1402,13 +1402,16 @@ def compute_sheet_cad_meta(
             confidence = "high" if insunits_code != 0 else "medium"
             # Guard against AutoCAD mm drawings saved with default $INSUNITS=1 (inches),
             # which inflate Paper Space scale ratios by 25.4x (e.g. 1:150 -> 1:3810).
-            if insunits_code == 1 and cad_scale_ratio and cad_scale_ratio > 400.0:
+            if insunits_code == 1 and cad_scale_ratio and cad_scale_ratio >= 100.0:
                 corrected_ratio = cad_scale_ratio / 25.4
                 corrected_lbl = _snap_metric_scale_label(corrected_ratio, allow_arbitrary=False)
                 if corrected_lbl:
                     has_metric_text = any(
                         re.search(r"(?:SKALA|SCALE)\s*[:=]?\s*1\s*:\s*\d+", str(t.get("text") or ""), re.I)
                         for t in (texts or [])
+                    ) or (
+                        any(re.search(r"\b(?:SKALA|SCALE)\b", str(t.get("text") or ""), re.I) for t in (texts or []))
+                        and any(re.search(r"\b1\s*:\s*\d{1,4}\b", str(t.get("text") or "")) for t in (texts or []))
                     )
                     dim_vals = [float(dm["actual"]) for dm in dims if float(dm.get("actual") or 0) > 0]
                     has_imperial_dim = any(("'" in str(dm.get("text") or "") or '"' in str(dm.get("text") or "")) for dm in dims)

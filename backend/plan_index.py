@@ -232,6 +232,22 @@ def _reader_library_files(root: Path) -> list[Path]:
         return every
 
 
+def _package_lock_fingerprint(path: Path) -> bytes:
+    """Hash dependency lock state while ignoring the app's own release version bump."""
+    raw = path.read_bytes()
+    try:
+        doc = json.loads(raw)
+        if isinstance(doc, dict):
+            doc.pop("version", None)
+            pkgs = doc.get("packages")
+            if isinstance(pkgs, dict) and isinstance(pkgs.get(""), dict):
+                pkgs[""] = {k: v for k, v in pkgs[""].items() if k != "version"}
+            return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+    except Exception:  # noqa: BLE001
+        pass
+    return raw
+
+
 @lru_cache(maxsize=1)
 def _reading_suffix() -> str:
     """Off keeps historical cache names; a mode/source change cannot serve stale reads."""
@@ -242,7 +258,7 @@ def _reading_suffix() -> str:
     digest.update(os.environ.get("OTP_READ_ODL", SETTINGS.modes["vectorgrid"]).encode())
     digest.update(SETTINGS.python.encode())
     template_path = Path(SETTINGS.ink_templates)
-    digest.update(str(template_path).encode())
+    digest.update(template_path.name.encode())
     digest.update(template_path.read_bytes() if template_path.is_file() else b"missing")
     reading_root = Path(__file__).parent / "reading"
     # API-only evidence/tool schemas do not change extracted page observations.
@@ -267,7 +283,7 @@ def _reading_suffix() -> str:
         if path.suffix in {".mjs", ".ts"}:
             digest.update(path.name.encode())
             digest.update(path.read_bytes())
-    digest.update((root / "mcp/package-lock.json").read_bytes())
+    digest.update(_package_lock_fingerprint(root / "mcp/package-lock.json"))
     return ".reading-" + digest.hexdigest()[:16]
 
 

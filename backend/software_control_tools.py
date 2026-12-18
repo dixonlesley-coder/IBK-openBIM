@@ -20,6 +20,7 @@ def _tool(
     body_fixed: dict[str, Any] | None = None,
     body_from: str | None = None,
     body_rename: dict[str, str] | None = None,
+    timeout: int | float | None = None,
 ) -> dict[str, Any]:
     schema: dict[str, Any] = {"type": "object", "properties": properties or {}}
     if required:
@@ -45,6 +46,8 @@ def _tool(
         spec["body_from"] = body_from
     if body_rename:
         spec["body_rename"] = body_rename
+    if timeout is not None:
+        spec["timeout"] = timeout
     return spec
 
 
@@ -864,6 +867,7 @@ SOFTWARE_CONTROL_TOOLS: list[dict[str, Any]] = [
         kind="write",
         properties={"sheet_ids": _arr("string", "Optional list of sheet keys to extract from.")},
         body=("sheet_ids",),
+        timeout=180,
     ),
     _tool(
         "auto_count_rebar",
@@ -873,6 +877,7 @@ SOFTWARE_CONTROL_TOOLS: list[dict[str, Any]] = [
         kind="write",
         properties={"sheet_ids": _arr("string", "Optional list of sheet keys to scan.")},
         body=("sheet_ids",),
+        timeout=120,
     ),
     _tool(
         "sync_rebar_to_canvas",
