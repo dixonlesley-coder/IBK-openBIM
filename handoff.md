@@ -1,6 +1,6 @@
 # HANDOFF.md — IBK-openBIM: iSystem MEP Specialty + Bidirectional IFC4 + Full 3D BIM & MEP Authoring + Local Plan Indexer + Claude/Gemini Multimodal Vision + DWG 1-Sheet Pipeline + Structural Rebar BOQ + Layered Delta Updater
 
-> **Status: ALL 23 MILESTONES (M1 → M23) COMPLETE & VERIFIED (`v1.8.5`)**
+> **Status: ALL 23 MILESTONES (M1 → M23) COMPLETE & VERIFIED (`v1.8.6`)**
 > Updated after every milestone so any engineer or coding agent can verify, extend, or package the integrated platform with zero lost context.
 
 ---
@@ -113,7 +113,7 @@ cd ..
 for f in scripts/test_*.mjs; do node "$f"; done
 node --test mcp/test/unit/*.test.mjs
 (cd desktop/src-tauri && cargo test --no-default-features && cargo test --features updater --lib)
-python3 desktop/scripts/semver_check.py 1.8.5
+python3 desktop/scripts/semver_check.py 1.8.6
 pytest desktop/scripts/ -q
 
 # 4. Refresh desktop/requirements.lock before tagging a release if Python deps change:
