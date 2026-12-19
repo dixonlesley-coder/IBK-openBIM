@@ -85,8 +85,10 @@ _TYPE_WORDS = (("base", r"\b(COVE\s+BASE|RUBBER\s+BASE|VINYL\s+BASE|WALL\s+BASE|
                ("carpet_tile", r"\bCARPET\s+TILES?\b"), ("carpet", r"\b(CARPET|BROADLOOM)\b"),
                ("lvt", r"\b(LUXURY\s+VINYL|LVT|LVP)\b"), ("vct", r"\b(VCT|VINYL\s+COMPOSITION)\b"),
                ("sheet_vinyl", r"\bSHEET\s+VINYL\b"), ("rubber", r"\bRUBBER\s+(FLOOR|TILE|SHEET)"),
-               ("porcelain", r"\bPORCELAIN\b"), ("ceramic", r"\b(CERAMIC|QUARRY)\s+(FLOOR\s+)?TILE\b"),
-               ("hardwood", r"\b(WOOD|HARDWOOD)\s+FLOOR"))
+               ("porcelain", r"\b(PORCELAIN|HOMOGENOUS\s+TILE|HOMOGENEOUS\s+TILE|GRANIT\s+TILE)\b"),
+               ("ceramic", r"\b(CERAMIC|CERAMICS|QUARRY)\s+(FLOOR\s+)?TILE\b|\bKERAMIK\b"),
+               ("hardwood", r"\b(WOOD|HARDWOOD)\s+FLOOR|\b(?:PARKET|PARQUET)\b"),
+               ("stone", r"\b(PAVING\s+BLOCK|BATU\s+KORAL|BATU\s+SPLIT|RUMPUT\s+SINTETIS|ANDESIT)\b"))
 # A carpet row that sells by the tile ('Carpet ... 12" x 36" Tile', a hospital interiors set TCPT-1..4) is carpet tile, not roll goods.
 _CARPET_AS_TILE = re.compile(r"\bTILES?\b", re.I)
 _SOLD_BY_ROLL = re.compile(r"\b(BROADLOOM|ROLLS?|SHEET)\b", re.I)
@@ -635,9 +637,10 @@ def legend_role(code: str, ft: str, text: str, title: str) -> str:
     if ft:
         return "floor"
     words = f"{title} {text}"
-    if _WALL_TILE_FAMILY.match(_family_key(code)) or re.search(r"\bWALL\s+TILE\b", words, re.I):
+    if _WALL_TILE_FAMILY.match(_family_key(code)) or re.search(r"\b(WALL\s+TILE|KERAMIK\s+DINDING|DINDING\s+CERAMICS?|ANDESIT)\b", words, re.I):
         return "wall_tile"
-    if re.search(r"\bPAINT\b", title, re.I) or re.search(r"\b(PAINT|EGGSHELL|SEMI-?GLOSS|SATIN\s+FINISH)\b", text, re.I):
+    if re.search(r"\b(PAINT|PENGECATAN|CAT\s+DINDING|NOTASI\s+FINISHING\s+DINDING)\b", title, re.I) \
+            or re.search(r"\b(PAINT|EGGSHELL|SEMI-?GLOSS|SATIN\s+FINISH|PENGECATAN|CAT\s+DINDING|CAT\s+KAMPROT|PLESTER|ACIAN)\b", text, re.I):
         return "paint"
     return ""
 
@@ -671,7 +674,7 @@ def flooring_type(code: str, text: str = "") -> str:
                 if ft == "carpet" and _CARPET_AS_TILE.search(text) and not _SOLD_BY_ROLL.search(text):
                     return "carpet_tile"
                 return ft
-        if re.search(r"\b(SEALER|SEALED\s+CONCRETE|DENSIFIER|HARDENER|POLISHED\s+CONCRETE|EPOXY\s+FLOOR)", text, re.I):
+        if re.search(r"\b(SEALER|SEALED\s+CONCRETE|DENSIFIER|HARDENER|FLOOR\s+HARDENER|POLISHED\s+CONCRETE|EPOXY(?:\s+FLOOR)?)", text, re.I):
             return "sealed_concrete"
         return ""                         # the documents describe it and it is not a floor: never typed by its tag
     for ft, pat in _TAG_TYPES:

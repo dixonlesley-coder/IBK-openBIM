@@ -1,0 +1,170 @@
+"""Unit tests covering architectural AI Takeoff fixes:
+1. Dotted Indonesian floor codes (F.03..F.12) & SHX finish legend fallback
+2. Indonesian floor/wall material classification
+3. Metric door width labels & Indonesian door/window tags/headers
+4. Roofing outbuilding filter & Indonesian slope/spandek cues
+5. MCP run_takeoff models_ok & strict_sheets multi-sheet preservation
+6. MCP tool timeout bumps
+7. ai_takeoff_api._trade_sheets resolved sheet labels
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+import agent_tools
+import ai_takeoff_api
+import door_swings
+import doors_windows_takeoff as dwt
+import floor_auto
+import floor_model_check as fmc
+import roof_takeoff
+from procedures.engine import sheet_ok
+from procedures.measure import model_sheets
+from procedures.trades import REGISTRY
+from project_record import sheets as pr_sheets
+
+
+class FloorCodeAndLegendTests(unittest.TestCase):
+    def test_dotted_indonesian_floor_codes(self):
+        for good in ("F.03", "F.05", "F.06", "F.07", "F.08", "F.09", "F.10", "F.11", "F-F1", "CPT-01", "LVT1"):
+            with self.subTest(good=good):
+                self.assertRegex(good, fmc.FLOOR_CODE)
+        for bad in ("FTS-4", "TS-1", "TR-2", "FRP-1", "F.1234", "LOBBY", "GUDANG"):
+            with self.subTest(bad=bad):
+                self.assertNotRegex(bad, fmc.FLOOR_CODE)
+
+    def test_wall_code_regex(self):
+        for good in ("W.01", "W.14", "W15", "W-17", "WT-1", "PT-2"):
+            with self.subTest(good=good):
+                self.assertRegex(good, fmc.WALL_CODE)
+
+    def test_inline_floor_codes_on_finish_plan_without_searchable_legend(self):
+        from shapely.geometry import box
+        words = [{"text": "F.07", "bbox": [0.2, 0.2, 0.22, 0.22]}]
+        tags = [{"tag": "101", "x": 0.25, "y": 0.25}]
+        rooms = {"r1": box(0.1, 0.1, 0.4, 0.4)}
+        # Default (not finish plan): rejected because F.07 is not outside any room
+        self.assertEqual(fmc.inline_floor_codes(words, tags, rooms, {}), {})
+        # Explicit finish plan with SHX legend (no outside codes): accepted
+        got = fmc.inline_floor_codes(words, tags, rooms, {}, on_finish_plan=True)
+        self.assertEqual(got["101"]["floor"], "F.07")
+
+    def test_parse_indonesian_floor_legend_shx_sequential(self):
+        words = [
+            {"text": "NOTASI", "bbox": [0.86, 0.02, 0.88, 0.03]},
+            {"text": "FINISHING", "bbox": [0.881, 0.02, 0.90, 0.03]},
+            {"text": "LANTAI", "bbox": [0.901, 0.02, 0.915, 0.03]},
+            {"text": "KODE", "bbox": [0.865, 0.035, 0.875, 0.042]},
+            {"text": "MATERIAL", "bbox": [0.91, 0.035, 0.93, 0.042]},
+            {"text": "Paving Block", "bbox": [0.88, 0.045, 0.90, 0.052]},
+            {"text": "Batu Koral Sikat Putih", "bbox": [0.88, 0.060, 0.92, 0.067]},
+            {"text": "START POINT", "bbox": [0.88, 0.080, 0.90, 0.087]},
+        ]
+        leg = fmc.parse_indonesian_floor_legend(words)
+        self.assertEqual(leg.get("F.01"), "Paving Block")
+        self.assertEqual(leg.get("F.02"), "Batu Koral Sikat Putih")
+        self.assertNotIn("F.03", leg)
+
+
+class IndonesianMaterialsTests(unittest.TestCase):
+    def test_flooring_type_indonesian(self):
+        self.assertEqual(floor_auto.flooring_type("F.06", "Ceramics Tile 60x60 cm"), "ceramic")
+        self.assertEqual(floor_auto.flooring_type("F.07", "Homogenous Tile 60x60 cm"), "porcelain")
+        self.assertEqual(floor_auto.flooring_type("F.08", "Parket Kayu Jati"), "hardwood")
+        self.assertEqual(floor_auto.flooring_type("F.11", "Floor Hardener, Density = 3kg/m2"), "sealed_concrete")
+        self.assertEqual(floor_auto.flooring_type("F.01", "Paving Block"), "stone")
+
+    def test_legend_role_indonesian_walls(self):
+        self.assertEqual(floor_auto.legend_role("W14", "", "Cat Dinding Dalam White", ""), "paint")
+        self.assertEqual(floor_auto.legend_role("W16", "", "Dinding Ceramics Tile 30x60", ""), "wall_tile")
+        self.assertEqual(floor_auto.legend_role("W01", "", "Andesit Bakar", ""), "wall_tile")
+
+
+class DoorsWindowsIndonesianTests(unittest.TestCase):
+    def test_door_tag_and_metric_width(self):
+        for tag in ("P1", "P-2", "PA-1", "PB-1", "PS-1", "PJ-1", "D3", "101B"):
+            self.assertRegex(tag, door_swings.DOOR_TAG)
+        self.assertEqual(door_swings.width_label(36, 1, units="imperial"), "3'-0\"")
+        self.assertEqual(door_swings.width_label(36, 1, units="metric"), "900mm")
+        self.assertEqual(door_swings.width_label(36, 2, units="metric"), "PR 900mm")
+
+    def test_window_tag_indonesian(self):
+        for tag in ("J1", "J-2", "JA-1", "BV1", "TR1", "TR2", "PJ1", "W3", "SF 7"):
+            self.assertRegex(tag, dwt.WINDOW_TAG)
+
+    def test_group_plan_doors_metric(self):
+        res = dwt.group_plan_doors([{"width_in": 36, "leaves": 1, "tag": "P1", "kind": "swing"}], units="metric")
+        self.assertEqual(res["groups"][0]["size"], "900mm")
+
+
+class RoofingAndScopeTests(unittest.TestCase):
+    def test_outbuildings_excluded_from_roofing(self):
+        def sh(no, title):
+            return {
+                "key": f"ar.pdf#{no}",
+                "facts": {
+                    "number": no, "discipline": "architectural",
+                    "sheet_type": pr_sheets.sheet_type("", title),
+                    "title": title, "view_titles": [title], "levels": [],
+                },
+            }
+        self.assertTrue(sheet_ok(REGISTRY["roofing"], sh("A2-006", "DENAH RENCANA ATAP"))[0])
+        self.assertFalse(sheet_ok(REGISTRY["roofing"], sh("A9-101", "DENAH ATAP POS JAGA"))[0])
+        self.assertFalse(sheet_ok(REGISTRY["roofing"], sh("A9-102", "DENAH ATAP KANTIN"))[0])
+        self.assertFalse(sheet_ok(REGISTRY["roofing"], sh("A9-103", "DENAH ATAP RUANG UTILITAS"))[0])
+
+    def test_read_slopes_indonesian_spandek_and_degrees(self):
+        fake_page = MagicMock()
+        orig = roof_takeoff._lines
+        try:
+            roof_takeoff._lines = lambda _p: [
+                ((0, 0, 10, 10), "ATAP SPANDEK GALVALUME KEMIRINGAN 15°"),
+                ((0, 20, 10, 30), "NOK ATAP"),
+            ]
+            sl = roof_takeoff.read_slopes(fake_page)
+            self.assertTrue(sl["pitched"])
+            deg_entry = next(x for x in sl["pitched"] if x.get("degrees") == 15.0)
+            self.assertAlmostEqual(deg_entry["rise_in_12"], 3.22, places=1)
+        finally:
+            roof_takeoff._lines = orig
+
+    def test_trade_sheets_uses_resolved_label(self):
+        rec = MagicMock()
+        rec.sheets.return_value = [{
+            "key": "ar.pdf#48",
+            "facts": {"number": "", "discipline": "architectural", "sheet_type": "plans",
+                      "title": "DENAH PENEMPATAN KUSEN LANTAI LG", "view_titles": ["DENAH PENEMPATAN KUSEN LANTAI LG"],
+                      "levels": ["B1"]},
+        }]
+        rec.sheet_label.return_value = "A8-001 — DENAH PENEMPATAN KUSEN LANTAI LG (number from the drawing index)"
+        out = ai_takeoff_api._trade_sheets(REGISTRY["doors_windows"], rec)
+        self.assertEqual(out[0]["label"], "A8-001")
+
+
+class McpSchemaAndMeasureTests(unittest.TestCase):
+    def test_run_takeoff_has_models_ok_and_timeouts_raised(self):
+        rt = agent_tools.BY_NAME["run_takeoff"]
+        self.assertIn("models_ok", rt["input_schema"]["properties"])
+        self.assertGreaterEqual(agent_tools.BY_NAME["floor_takeoff"]["timeout"], 300.0)
+        self.assertGreaterEqual(agent_tools.BY_NAME["doors_windows_takeoff"]["timeout"], 240.0)
+        self.assertGreaterEqual(agent_tools.BY_NAME["confirm_printed_scales"]["timeout"], 120.0)
+
+    def test_model_sheets_preserves_multi_sheet_when_strict(self):
+        run = MagicMock()
+        run.sheets = ["a.pdf#1", "a.pdf#2", "a.pdf#3"]
+        run.asked = ["a.pdf#1", "a.pdf#2", "a.pdf#3"]
+        run.options = {"strict_sheets": True}
+        self.assertEqual(model_sheets(run), ["a.pdf#1", "a.pdf#2", "a.pdf#3"])
+        run.options = {"strict_sheets": False}
+        self.assertEqual(model_sheets(run), ["a.pdf#1"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

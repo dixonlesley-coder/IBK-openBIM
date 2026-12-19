@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 import config
 import store
-from deps import current_user, is_read_only, require_auth
+from deps import acting_name, current_user, is_read_only, require_auth
 
 log = logging.getLogger("spline.ai_takeoff")
 router = APIRouter()
@@ -40,7 +40,7 @@ router = APIRouter()
 MAX_SHEETS = 12          # procedures.engine.MAX_SHEETS: one run's sheets
 KEEP_RUNS = 20           # per project
 MAX_LIVE = 2             # runs at once per project
-ROLES = ("admin", "owner", "precon_manager", "estimator", "lead")   # main._ASSISTANT_ROLES + local/owner seats: run AI takeoff
+ROLES = ("admin", "precon_manager", "estimator", "lead")   # main._ASSISTANT_ROLES + local admin seats: run AI takeoff
 
 # The eight steps, as the person reads them while the run works (procedures.engine step names).
 STAGES = (("sheets", "Choosing the sheets"), ("scale", "Checking each sheet's scale"),
@@ -121,10 +121,11 @@ def _project(project_id: str, request: Request, *, write: bool = False) -> dict:
     if not can_access(project_id, u, "edit" if write else "read"):
         raise HTTPException(403, "you don't have access to this project")
     if write:
-        if u.get("role") not in ROLES:
-            raise HTTPException(403, {"code": "forbidden", "message": "AI takeoff runs from an estimator's seat."})
         if is_read_only(u):
             raise HTTPException(403, {"code": "forbidden", "message": "The read-only seat can't run AI takeoff."})
+        effective_role = u.get("person_role") if (u.get("role") == "agent" and u.get("on_behalf_of")) else u.get("role")
+        if effective_role not in ROLES and u.get("role") != "service":
+            raise HTTPException(403, {"code": "forbidden", "message": "AI takeoff runs from an estimator's seat."})
     return u
 
 
@@ -145,18 +146,23 @@ def _norm(sheet: str) -> str:
 
 # ── scope ───────────────────────────────────────────────────────────────────
 
-def _trade_sheets(spec, rec) -> list[dict]:
+def _trade_sheets(spec, rec, identities: dict | None = None) -> list[dict]:
     from procedures.engine import sheet_ok
     from procedures.record_view import RecordView
     out = []
     for s in rec.sheets():
         if sheet_ok(spec, s)[0]:
-            out.append({"sheet_id": s["key"], "label": s["facts"].get("number") or s["key"],
+            label = s["facts"].get("number") or ((identities or {}).get(s["key"]) or {}).get("number") or ""
+            if not label:
+                resolved = rec.sheet_label(s["key"])
+                if resolved and resolved != s["key"]:
+                    label = resolved.split(" — ")[0].strip()
+            out.append({"sheet_id": s["key"], "label": label or s["key"],
                         "title": (RecordView.titles(s) or [""])[0][:80], "levels": s["facts"].get("levels") or []})
     return out
 
 
-def _trades(rec, project: dict | None = None) -> list[dict]:
+def _trades(rec, project: dict | None = None, identities: dict | None = None) -> list[dict]:
     """Every trade this plan set has sheets for. `mine` marks the project's own trades (trade_catalog.procedure_selected):
     the launcher opens on those and lists the rest behind "All trades" (owner 2026-10-31: "we pull all the schedules, but
     that's why we have filters"; no other trade's takeoff is offered unasked)."""
@@ -164,7 +170,7 @@ def _trades(rec, project: dict | None = None) -> list[dict]:
     import trade_catalog
     rows = []
     for spec in REGISTRY.values():
-        sheets = _trade_sheets(spec, rec)
+        sheets = _trade_sheets(spec, rec, identities=identities)
         if not sheets:
             continue
         rows.append({"trade": spec.name, "label": spec.label[0].upper() + spec.label[1:], "sheets": sheets,
@@ -182,7 +188,12 @@ def scope(project_id: str, request: Request, _: None = Depends(require_auth)) ->
     rec = _record(project_id)
     if not rec.ready:
         return {"ready": False, "why": "The plans aren't read yet. AI takeoff starts once reading finishes.", "trades": []}
-    return {"ready": True, "trades": _trades(rec, store.get_project(project_id) or {}), "max_sheets": MAX_SHEETS}
+    try:
+        from project_record import api as pr_api
+        identities = pr_api.sheet_identities(project_id)
+    except Exception:   # noqa: BLE001
+        identities = {}
+    return {"ready": True, "trades": _trades(rec, store.get_project(project_id) or {}, identities=identities), "max_sheets": MAX_SHEETS}
 
 
 class _ScopePlatform:
@@ -274,7 +285,7 @@ class _Tracked:
 def _new_record(project_id, run_id, spec, sheets, rec, user) -> dict:
     return {"id": run_id, "project_id": project_id, "trade": spec.name, "label": spec.label[0].upper() + spec.label[1:],
             "sheets": [{"sheet_id": s, "label": rec.sheet_label(s)} for s in sheets], "state": "running",
-            "started_at": time.time(), "by": user.get("name", ""), "stages": [
+            "started_at": time.time(), "by": acting_name(user), "stages": [
                 {"name": n, "label": label, "state": "active" if i == 0 else "pending"} for i, (n, label) in enumerate(STAGES)],
             "sheet_states": {s: "queued" for s in sheets}, "waited_s": 0, "result": None, "text": ""}
 
@@ -352,7 +363,7 @@ def _hands(project_id: str, user: dict, sheets: list, base_url: str, stop: threa
     import agent_tokens
     import floor_auto
     from procedures.platform import ServerPlatform
-    loop = floor_auto.Loopback(project_id, user.get("name", ""), sheets, base_url)
+    loop = floor_auto.Loopback(project_id, acting_name(user), sheets, base_url)
     agent_tokens.lock_turn_sheets(loop.token, sheets)       # the floor areas land only on the chosen sheets
     agent_tokens.watch_stop(loop.token, stop.is_set)        # Stop ends the tools' writes too
     return ServerPlatform(project_id, loop), {}, loop.close
@@ -384,7 +395,7 @@ def _work(run_id: str, project_id: str, spec, sheets: list, user: dict, base_url
     close = None
     try:
         inner, extra, close = _hands(project_id, user, sheets, base_url, stop)
-        receipt = engine.run(project_id, spec, sheets, user.get("name"),
+        receipt = engine.run(project_id, spec, sheets, acting_name(user),
                              {**extra, **(approve or {}), "platform": _Tracked(inner, mark), "should_stop": stop.is_set,
                               "on_progress": progress, "strict_sheets": True})
     except Exception:   # noqa: BLE001 - the card says the run failed; the log keeps why
@@ -463,7 +474,7 @@ def start(project_id: str, body: StartBody, request: Request, _: None = Depends(
     record = _new_record(project_id, run_id, spec, sheets, rec, u)
     record["job_wide"] = bool(spec.job_wide)
     _save(record)
-    user = {k: u.get(k) for k in ("name", "email", "user_id", "role")}
+    user = {k: u.get(k) for k in ("name", "email", "user_id", "role", "on_behalf_of", "person_role")}
     base = agent_tools.self_base_url(request)
     try:
         approve = ({"models_ok": True, **({"approved_usd": float(body.max_usd)} if body.max_usd is not None else {})}

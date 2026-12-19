@@ -25,14 +25,14 @@ SHEETS_MAX = 10                # plan sheets read for tags, the ones adding the 
 SHEETS_MIN = 6                 # read at least these many when they tag marks at all (a mark's best sheet may be a later one)
 MIN_MARKS_ON_SHEET = 2         # a sheet that tags fewer distinct schedule marks is a detail or a note, not a plan
 _PLAN_LETTER = re.compile(r"^(A|AE|AD|AS|I|ID|G)", re.I)     # architectural / interiors; other disciplines skip
-_TYPE_HEADS = ("DOOR TYPE", "TYPE", "TYPE DOOR", "DR TYPE", "PANEL 1 TYPE", "PANEL TYPE")
-_FRAME_HEADS = ("FRAME TYPE", "FRAME", "FRAME TYPE/MATERIAL", "MAT'L FRAME", "FRAME MATERIAL", "FRAME MAT")
+_TYPE_HEADS = ("DOOR TYPE", "TYPE", "TYPE DOOR", "DR TYPE", "PANEL 1 TYPE", "PANEL TYPE", "TIPE", "KODE", "JENIS")
+_FRAME_HEADS = ("FRAME TYPE", "FRAME", "FRAME TYPE/MATERIAL", "MAT'L FRAME", "FRAME MATERIAL", "FRAME MAT", "KUSEN")
 _HW_HEADS = ("HARDWARE SET", "HDW SET", "HW SET", "HARDWARE", "HDW", "HW", "HARDWARE GROUP", "HDW GROUP", "HW GROUP", "SET",
              "DOOR HARDWARE", "HARDWARE SET NO", "HDW. SET", "HDWR SET", "HDWR")
 _RATING_HEADS = ("FIRE RATING", "RATING", "PANEL RATING", "DOOR RATING", "LABEL")
 _MATERIAL_HEADS = ("DOOR MATERIAL", "MAT'L DOOR", "PANEL MATERIAL", "MATERIAL", "DOOR MAT")
-_QTY_HEADS = ("QTY", "QUANTITY", "COUNT", "NO. REQ", "REQ")
-_DESC_HEADS = ("DESCRIPTION", "REMARKS", "NOTES", "NOTE", "OPERATION")
+_QTY_HEADS = ("QTY", "QUANTITY", "COUNT", "NO. REQ", "REQ", "JUMLAH")
+_DESC_HEADS = ("DESCRIPTION", "REMARKS", "NOTES", "NOTE", "OPERATION", "KETERANGAN")
 _NONE = re.compile(r"^\s*(-+|N/?A|NONE|NO|—)?\s*$", re.I)
 
 
@@ -465,7 +465,7 @@ ROW_MARK = re.compile(r"^[A-Z]{3}\d?$", re.I)
 MIN_SWINGS = 3            # a sheet with fewer swings is a detail or an elevation, not a floor plan
 SAME_DRAWING = 0.6        # a sheet whose swings sit where a kept sheet's do is the same floors drawn again (A-1.0 / A-1.1)
 TAGGED_SHARE = 0.5        # where most swings carry a door tag, an untagged swing is a stall, cabinet or gate: listed apart
-WINDOW_TAG = re.compile(r"^(SF|SFR|WIN|W)[- ]?(\d{1,2}[A-Z]?)$", re.I)     # never "WT": a wall type (Bank A-121 "WT 12")
+WINDOW_TAG = re.compile(r"^(SF|SFR|WIN|W|JA?|BV|TR|PJ)[- ]?(\d{1,2}[A-Z]?)$", re.I)     # never "WT": a wall type (Bank A-121 "WT 12")
 
 
 def _plan_fpp(source: Path, key: str, scale_for) -> float | None:
@@ -649,13 +649,13 @@ def plan_doors(project_dir, numbers: dict, prefer: list[str], *, lines_for=None,
     return {"doors": doors, "untagged": untagged, "sheets": [r["sheet_id"] for r in kept], "skipped": skipped}
 
 
-def group_plan_doors(doors: list[dict]) -> dict:
+def group_plan_doors(doors: list[dict], *, units: str = "imperial") -> dict:
     """Plan doors by leaf width (pairs apart) in the group_doors shape: type '' (no schedule says it), "sliding" for a
     sliding door's panel."""
     import door_swings
     groups: dict = {}
     for i, d in enumerate(doors):
-        size = door_swings.width_label(d["width_in"], d["leaves"])
+        size = door_swings.width_label(d["width_in"], d["leaves"], units=units)
         typ = "sliding" if d.get("kind") == "sliding" else ""
         g = groups.setdefault((typ, size), {"type": typ, "size": size, "count": 0, "marks": [], "frames": {}, "hardware_sets": {},
                                             "ratings": {}, "materials": {}, "refs": [], "from_plan": True})
@@ -718,7 +718,7 @@ def condition_tag(prefix: str, key: tuple) -> str:
 
 
 def analyze(project_dir, numbers: dict | None = None, sheet: str = "", *, lines_for=None, scale_for=None,
-            glass_for=None) -> dict:
+            glass_for=None, units: str = "imperial") -> dict:
     """The whole doors & windows reading of one project. Pure: nothing is written.
 
     -> {status, doors: {...group_doors..., "scheduled", "located", "unlocated"}, windows: [...], sheets, needs_you,
@@ -787,7 +787,7 @@ def analyze(project_dir, numbers: dict | None = None, sheet: str = "", *, lines_
             needs.append({"kind": "door_schedule_unreadable",
                           "why": f"the door schedule read as {read} row(s) of header words, not door numbers: counted from the plans"})
         return _from_plans(project_dir, graph, wrows, numbers, prefer, out, lines_for=lines_for, scale_for=scale_for,
-                           glass_for=glass_for)
+                           glass_for=glass_for, units=units)
 
     from project_record.door_suite import excluded_marks
     excluded = excluded_marks(project_dir)
@@ -848,7 +848,7 @@ def analyze(project_dir, numbers: dict | None = None, sheet: str = "", *, lines_
     drawn = _drawn_not_scheduled(project_dir, numbers, doors, unsched, set(dmarks) | excluded, unlocated, lines_for=lines_for,
                                  scale_for=scale_for)
     if drawn["doors"]:
-        grouped_drawn = group_plan_doors(drawn["doors"])
+        grouped_drawn = group_plan_doors(drawn["doors"], units=units)
         for g in grouped_drawn["groups"]:
             g.update(located=g["count"], unlocated=[], tag_sheets=[drawn["sheet"]], not_scheduled=True)
             out["doors"]["groups"].append(g)
@@ -1478,10 +1478,11 @@ def _windows_without_schedule(project_dir, sheets: list[str], needs: list, *, li
     return types
 
 
-def _from_plans(project_dir, graph, wrows, numbers, prefer, out, *, lines_for=None, scale_for=None, glass_for=None) -> dict:
+def _from_plans(project_dir, graph, wrows, numbers, prefer, out, *, lines_for=None, scale_for=None, glass_for=None,
+                units: str = "imperial") -> dict:
     needs = out["needs_you"]
     pd = plan_doors(project_dir, numbers, prefer, lines_for=lines_for, scale_for=scale_for)
-    grouped = group_plan_doors(pd["doors"])
+    grouped = group_plan_doors(pd["doors"], units=units)
     total = len(pd["doors"])
     located = {}
     openings: dict = {}
@@ -1583,7 +1584,7 @@ def model_view(reply: dict, limit: int) -> str | None:
 RESULT_VERSION = "2026-12-03-grid-bubbles"   # column grid bubbles are no door tags; one sheet reads its drawn doors (was: joined "DOOR DIMENSIONS W / HT" headers)
 
 
-def result_key(project_dir, numbers: dict, sheet: str, scales: dict) -> str:
+def result_key(project_dir, numbers: dict, sheet: str, scales: dict, *, units: str = "imperial") -> str:
     import hashlib
     import json as _json
     from pathlib import Path as _Path
@@ -1595,6 +1596,8 @@ def result_key(project_dir, numbers: dict, sheet: str, scales: dict) -> str:
                sorted((k, v) for k, v in (scales or {}).items() if k)]
     if review or model:
         payload.append({"review": review, "model": model})
+    if str(units or "").lower() == "metric":
+        payload.append({"units": "metric"})
     blob = _json.dumps(payload, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:32]
 

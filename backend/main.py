@@ -15400,7 +15400,9 @@ def doors_windows_analysis(project_id: str, sheet_id: str = "", one_sheet: bool 
     import doors_windows_takeoff as dwt
     numbers = _sheet_numbers_by_key(project_id)
     with project_write_lock(project_id), _ANN_LOCK:
-        upps = {s.get("sheet_id"): (uniform_upp(s) or None) for s in _read_annotations(project_id).get("sheets") or []}
+        _ann = _read_annotations(project_id)
+        upps = {s.get("sheet_id"): (uniform_upp(s) or None) for s in _ann.get("sheets") or []}
+        proj_units = str(_ann.get("units") or "imperial")
 
     def lines_for(key):     # outlined lettering lives only in the index's OCR lines (Bank)
         try:
@@ -15410,17 +15412,17 @@ def doors_windows_analysis(project_id: str, sheet_id: str = "", one_sheet: bool 
             return []
     pdir = store.PROJECTS_DIR / project_id
     kept_as = sheet_id + ("|one" if one_sheet and sheet_id else "")     # a one-page read is kept apart from the set's
-    key = dwt.result_key(pdir, numbers, kept_as, upps)
+    key = dwt.result_key(pdir, numbers, kept_as, upps, units=proj_units)
     res = dwt.stored_result(pdir, key)
     if res is not None:
         dwt.note_scales(pdir, numbers, kept_as, key, res, upps)   # a result kept before the note existed (demo template)
     else:
-        res = dwt.stored_for_scales(pdir, numbers, kept_as, upps)
+        res = dwt.stored_for_scales(pdir, numbers, kept_as, upps) if proj_units != "metric" else None
     if res is None:
         token = dwt.ONE_SHEET.set(sheet_id if one_sheet else "")
         try:
             res = dwt.analyze(pdir, numbers, sheet_id, lines_for=lines_for, scale_for=lambda k: upps.get(k),
-                              glass_for=lambda keys: _glass_openings(project_id, keys))
+                              glass_for=lambda keys: _glass_openings(project_id, keys), units=proj_units)
         finally:
             dwt.ONE_SHEET.reset(token)
         if res.get("status") != "nothing_found":
@@ -17718,8 +17720,17 @@ def _inline_floor_codes(project_id: str, sheet: str, tags: list, rooms: list, sc
         # the stack and its key read best off the page's own text layer (the index drops the key's labels); the index's
         # words (OCR of outlined lettering included) when the page has none
         native = floor_model_check.native_words(store.PROJECTS_DIR / project_id / "source", sheet)
+        # Detect if this sheet is explicitly a floor finish plan (e.g. "DENAH FINISHING LANTAI") so SHX-stroked
+        # legend codes without searchable PDF text outside rooms don't wipe out all inline room codes.
+        on_fin = False
+        try:
+            import finish_plan
+            joined_top = " ".join(str(w.get("text") or "") for w in (native or words))
+            on_fin = finish_plan.is_finish_plan(joined_top) or bool(floor_model_check.ID_FLOOR_LEGEND_HEAD.search(joined_top))
+        except Exception:  # noqa: BLE001
+            pass
         out = floor_model_check.stacked_tag_codes(native or words, tags, schedule)
-        out = {**floor_model_check.inline_floor_codes(words, tags, geo, {**out, **schedule}), **out}
+        out = {**floor_model_check.inline_floor_codes(words, tags, geo, {**out, **schedule}, on_finish_plan=on_fin), **out}
         left = [t for t in need if str(t["tag"]).strip().upper() not in out]
         read_rooms = [g for g in geo.values() if any(g.contains(Point(t["x"], t["y"])) for t in left)]
         if read_rooms:
@@ -18690,9 +18701,27 @@ async def _floor_takeoff_on(project_id: str, body: FloorTakeoffBody, request: Re
     # A new job has no conditions yet: create one per schedule floor code the rooms on this sheet use, from the documents
     # (the same idempotent add-condition the chat uses). A code naming two finishes ("CPT-01/CPT-02") stays a decision.
     codes = set()
+    # Rooms whose floor-model label itself is a valid floor finish code (e.g. hexagonal "F.07" / "F.06" / "F.09"
+    # tags read directly by the floor model on Indonesian finish plans with no English room schedule) map to that
+    # code instead of falling into UNASSIGNED FLOOR.
+    def _direct_room_code(r: dict) -> str:
+        raw = str(r.get("room") or r.get("label") or "").strip(".,;:()[] ").upper()
+        return raw if raw and floor_model_check.FLOOR_CODE.match(raw) else ""
+
     for r in rooms:
         for t in (r.get("check") or {}).get("tags", []):
             codes.update(_finish_codes((schedule.get(str(t["tag"]).strip().upper()) or {}).get("floor")))
+        if not any((schedule.get(str(t["tag"]).strip().upper()) or {}).get("floor") for t in (r.get("check") or {}).get("tags", [])):
+            dc = _direct_room_code(r)
+            if dc:
+                codes.add(dc)
+    id_legend = {}
+    if codes:
+        try:
+            _nw = await run_in_threadpool(floor_model_check.native_words, store.PROJECTS_DIR / project_id / "source", sheet)
+            id_legend = floor_model_check.parse_indonesian_floor_legend(_nw)
+        except Exception:  # noqa: BLE001
+            id_legend = {}
     with project_write_lock(project_id), _ANN_LOCK:
         conditions = _read_annotations(project_id).get("conditions") or []
     have = {floor_model_check._norm(c.get("finish_tag") or c.get("tag")) for c in conditions if isinstance(c, dict)}
@@ -18705,7 +18734,14 @@ async def _floor_takeoff_on(project_id: str, body: FloorTakeoffBody, request: Re
         if floor_model_check._norm(code) in have:
             continue
         try:
-            await run_in_threadpool(_add_condition_for, project_id, AddConditionBody(tag=code, work_package_id=floor_pkg), u)
+            leg_prod = id_legend.get(code.upper()) or ""
+            leg_ft = floor_auto.flooring_type(code, leg_prod) if leg_prod else ""
+            await run_in_threadpool(
+                _add_condition_for,
+                project_id,
+                AddConditionBody(tag=code, work_package_id=floor_pkg, product=leg_prod, flooring_type=leg_ft),
+                u,
+            )
             created.append(code)
         except HTTPException as error:
             log.warning("floor_takeoff could not add condition %s: %s", code, error.detail)
@@ -18853,10 +18889,20 @@ async def _floor_takeoff_on(project_id: str, body: FloorTakeoffBody, request: Re
                 no_floor_ids.append(r["candidate_id"])
             continue
         if verdict == "room":
+            dc = _direct_room_code(r)
+            if dc and not condition_for(rtags[0])[0]:
+                cond = cond_of(dc)
+                if cond:
+                    plan.setdefault(cond, []).append((r["candidate_id"], r.get("room") or rtags[0]))
+                    continue
             assign(r["candidate_id"], r.get("room") or rtags[0], rtags[0], r.get("area_sf"))
         elif verdict == "not_a_room":
             dropped.append({"room": r.get("room") or "", "sf": r.get("area_sf"), "why": c.get("why")})
         elif verdict == "untagged":
+            dc = _direct_room_code(r)
+            if dc and cond_of(dc):
+                plan.setdefault(cond_of(dc), []).append((r["candidate_id"], dc))
+                continue
             # Model first (live 2026-10-17, Restaurant A1.0: Haiku called the model's dining room "exterior strips" and
             # dropped 551 SF). A real-size untagged room is proposed under UNASSIGNED FLOOR for the chat to give a finish.
             if (r.get("area_sf") or 0) >= UNTAGGED_MIN_SF or r.get("candidate_id") in closet_sized:
@@ -18962,11 +19008,15 @@ async def _floor_takeoff_on(project_id: str, body: FloorTakeoffBody, request: Re
                                       "with different floor codes (the detector could not split it): proposed under the finish "
                                       "most of its rooms use, Decision raised; split it where the finish changes"})
                     elif not codes:
-                        # No tag inside has a floor code (live 2026-10-19, Coffee Shop Georgetown A-1.0: no finish schedule or
-                        # legend in the set; the dining room and kitchen, most of the floor, were only listed and 5 small
-                        # rooms of 460 SF went on the canvas). The area goes in as UNASSIGNED FLOOR with a Decision, as an
-                        # untagged room does.
-                        no_finish.append((r["candidate_id"], "/".join(rtags), r.get("area_sf"), rtags[0]))
+                        dc = _direct_room_code(r)
+                        if dc and cond_of(dc):
+                            plan.setdefault(cond_of(dc), []).append((r["candidate_id"], dc))
+                        else:
+                            # No tag inside has a floor code (live 2026-10-19, Coffee Shop Georgetown A-1.0: no finish schedule or
+                            # legend in the set; the dining room and kitchen, most of the floor, were only listed and 5 small
+                            # rooms of 460 SF went on the canvas). The area goes in as UNASSIGNED FLOOR with a Decision, as an
+                            # untagged room does.
+                            no_finish.append((r["candidate_id"], "/".join(rtags), r.get("area_sf"), rtags[0]))
                     else:
                         needs.append({"candidate_id": r["candidate_id"], "room": "/".join(rtags), "sf": r.get("area_sf"),
                                       "why": "merged rooms with different floor codes the detector could not split"})

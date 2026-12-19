@@ -64,6 +64,8 @@ Z_TOL = 3.0                   # plane heights (pt of run) agree within drafting 
 
 _SCALE = re.compile(r"(\d+(?:\s*-?\s*\d+/\d+)?|\d+/\d+)\s*(?:\"|”|'')\s*=\s*1\s*['’]\s*-?\s*0\s*(?:\"|”)?", re.I)
 _PITCH = re.compile(r"\b(\d{1,2}(?:\.\d+)?)\s*(?:/|:|\bIN\b)\s*12\b")
+_PITCH_DEG = re.compile(r"(?:KEMIRINGAN|SLOPE|PITCH|ATAP)?[^0-9\n]{0,20}(\d{1,2}(?:\.\d+)?)\s*(?:°|DEG(?:REES?)?\b|DERAJAT\b)", re.I)
+_ID_PITCHED_CUE = re.compile(r"\b(?:SPANDEK|GALVALUME|ATAP\s+GELOMBANG|GENTENG|BUBUNGAN|NOK\s+ATAP)\b", re.I)
 _LOW = re.compile(r"(1/8|1/4|3/8|1/2)\s*(?:\"|”|IN\.?|INCH)?\s*(?:PER\s+(?:FOOT|FT\.?)|/\s*(?:FT|FOOT)\b|:\s*12\b|/\s*12\b)", re.I)
 
 # what a tag or a keynote names -> the item it counts
@@ -123,11 +125,25 @@ def read_slopes(page) -> dict:
         u = t.upper()
         for m in _LOW.finditer(u):
             low.append({"in_per_ft": _inches(m.group(1)), "text": t.strip()[:80]})
-        if re.search(r"SLOPE|PITCH", u):
+        if re.search(r"SLOPE|PITCH|KEMIRINGAN", u):
             for m in _PITCH.finditer(u):
                 v = float(m.group(1))
                 if 1.0 <= v <= 24.0:
                     pitched.append({"rise_in_12": v, "text": t.strip()[:80]})
+            for m in _PITCH_DEG.finditer(u):
+                deg = float(m.group(1))
+                if 3.0 <= deg <= 60.0:
+                    rise = round(12.0 * math.tan(math.radians(deg)), 2)
+                    pitched.append({"rise_in_12": rise, "degrees": deg, "text": t.strip()[:80]})
+        elif _ID_PITCHED_CUE.search(u):
+            m = _PITCH_DEG.search(u)
+            if m:
+                deg = float(m.group(1))
+                if 3.0 <= deg <= 60.0:
+                    rise = round(12.0 * math.tan(math.radians(deg)), 2)
+                    pitched.append({"rise_in_12": rise, "degrees": deg, "text": t.strip()[:80]})
+            else:
+                pitched.append({"rise_in_12": None, "metal_cue": True, "text": t.strip()[:80]})
     return {"pitched": pitched, "low": low}
 
 
@@ -800,10 +816,10 @@ def takeoff_page(page, pt_per_ft: float | None = None, pitch_in_12: float | None
         return {"ok": False, "why": "no scale: " + sc.get("why", "set the sheet's scale first"), "withheld": []}
     slopes = read_slopes(page)
     if pitch_in_12 is None and slopes["pitched"]:
-        vals = sorted({s["rise_in_12"] for s in slopes["pitched"]})
+        vals = sorted({s["rise_in_12"] for s in slopes["pitched"] if s.get("rise_in_12") is not None})
         if len(vals) == 1:
             pitch_in_12 = vals[0]
-        else:
+        elif len(vals) > 1:
             withheld.append({"what": "pitch", "why": f"several pitches printed ({', '.join(f'{v:g}/12' for v in vals)}); "
                                                      "which plane has which is not read"})
     import pdfdoc

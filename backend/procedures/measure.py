@@ -794,6 +794,8 @@ def model_sheets(run) -> list[str]:
     THE SHEET ITS CALLED ON")."""
     sheets = list(run.sheets or [])
     asked = [k for k in sheets if k in set(run.asked or [])]
+    if run.options.get("strict_sheets") and len(asked) > 1:
+        return asked
     screen = str(run.options.get("screen_sheet") or "")
     return asked[:1] or ([screen] if screen else []) or sheets[:1]
 

@@ -232,11 +232,15 @@ def check(project_dir: Path, sheet_id: str, rows: list[dict]) -> dict | None:
             "tags_without_a_room": missing, "scheduled_rooms": len(schedule)}
 
 
-# A floor finish code as plans print it inside a room: "F-F1", "F-T2", "CPT-01", "LVT1", "VCT-2", "SC-1", "RF-1", "T-02" ...
+# A floor finish code as plans print it inside a room: "F-F1", "F.07", "F-T2", "CPT-01", "LVT1", "VCT-2", "SC-1", "RF-1", "T-02" ...
 # never a transition tag ("FTS-4", "TS-1", "TR-2": live 2026-10-19, Bank A-121's restrooms were booked as FTS-4) and never
 # FRP (a wall panel; Ice Cream Shop Fishers A115, 2026-10-19: the kitchen came back as 276 SF of floor under FRP-01)
-FLOOR_CODE = re.compile(r"^(?!FTS|TS-?\d|TR-?\d|FRP)(?:F(?:L|LR)?-?[A-Z]{0,3}-?\d{1,2}[A-Z]?|(?:CPT|LVT|VCT|VT|CT|PT|QT|RF|SC|EP|SV|RES|PC|ST|SVT|LVP|WD|TL|RS|T)"
-                        r"-?\d{1,2}[A-Z]?)$")
+FLOOR_CODE = re.compile(r"^(?!FTS|TS[-.]?\d|TR[-.]?\d|FRP)(?:F(?:L|LR)?[-.]?(?:[A-Z]{1,3}[-.]?)?\d{1,2}[A-Z]?|(?:CPT|LVT|VCT|VT|CT|PT|QT|RF|SC|EP|SV|RES|PC|ST|SVT|LVP|WD|TL|RS|T)"
+                        r"[-.]?\d{1,2}[A-Z]?)$")
+# A wall finish code as plans print it (including Indonesian W.01..W.17 / W01..W17 / W-01..W-17)
+WALL_CODE = re.compile(r"^(?:W(?:T|C|P)?|PT)[-.]?\d{1,2}[A-Z]?$", re.I)
+ID_FLOOR_LEGEND_HEAD = re.compile(r"\b(?:NOTASI|KETERANGAN|LEGENDA)\s+(?:FINISHING\s+)?LANTAI\b", re.I)
+_ID_NO_CODE = re.compile(r"^(?:KODE|CODE|NO\.?|MATERIAL|DESKRIPSI|DESCRIPTION|START\s+POINT)$", re.I)
 # The legend line printed beside a code names what it is: "PT-02 PAINT SHERWIN ...", "FRP-01 FRP CRANE ...", "T-02 QUARRY
 # TILE ...". A code whose legend line names a wall or ceiling finish and no floor is no floor code, whatever its prefix.
 LEGEND_NOT_FLOOR = re.compile(r"\b(PAINT|FRP|FIBERGLASS|WALL\s*COVERING|WALLCOVERING|VINYL\s+WALL|WAINSCOT|CEILING|ACOUSTIC)\b", re.I)
@@ -426,12 +430,70 @@ def ocr_floor_codes(source_dir: Path, sheet_id: str, rooms: list) -> list:
     return [(code, Point(*xy)) for code, xy in served_reading.ocr_floor_codes(path, page_no, rings)]
 
 
-def inline_floor_codes(words: list, tags: list, rooms: dict, schedule: dict, read: list | None = None) -> dict:
+def parse_indonesian_floor_legend(words: list) -> dict[str, str]:
+    """Parse an Indonesian floor finish legend block ('NOTASI FINISHING LANTAI' / 'KETERANGAN FINISHING LANTAI'
+    with KODE | MATERIAL columns) into {'F.01': 'Paving Block', ...}.
+
+    When the KODE column is drawn with AutoCAD SHX stroked paths (no searchable PDF text), rows of material
+    descriptions directly below the header are mapped sequentially to F.01, F.02, ... so floor conditions get
+    meaningful descriptions instead of blank placeholders."""
+    segs = _word_segments(words or [])
+    if not segs:
+        return {}
+    head_idx = next((i for i, s in enumerate(segs) if ID_FLOOR_LEGEND_HEAD.search(s["text"])), None)
+    if head_idx is None:
+        return {}
+    head = segs[head_idx]
+    col_x0 = head["x0"] - 4 * head["h"]
+    col_x1 = head["x1"] + 18 * head["h"]
+    below = [s for s in segs[head_idx + 1:] if s["y0"] > head["y0"] and col_x0 <= s["x0"] <= col_x1]
+    if not below:
+        return {}
+    # Group nearby y-baselines into rows within the legend block
+    rows: list[list[dict]] = []
+    last_y = head["y1"]
+    for s in sorted(below, key=lambda r: (r["y0"], r["x0"])):
+        if s["y0"] - last_y > 4.0 * head["h"]:
+            break
+        txt = s["text"].strip()
+        if re.match(r"^START\s+POINT\b", txt, re.I):
+            break
+        if rows and abs(((s["y0"] + s["y1"]) / 2) - ((rows[-1][0]["y0"] + rows[-1][0]["y1"]) / 2)) <= 0.65 * max(s["h"], rows[-1][0]["h"]):
+            rows[-1].append(s)
+        else:
+            rows.append([s])
+        last_y = max(last_y, s["y1"])
+    # Check if explicit F.xx codes appear in rows
+    out: dict[str, str] = {}
+    materials: list[str] = []
+    for row in rows:
+        row.sort(key=lambda r: r["x0"])
+        texts = [r["text"].strip() for r in row if r["text"].strip()]
+        if not texts or all(_ID_NO_CODE.match(t) for t in texts):
+            continue
+        code_hit = next((t.upper() for t in texts if FLOOR_CODE.match(t.strip(".,;:()[]").upper())), None)
+        if code_hit:
+            desc = " ".join(t for t in texts if t.upper() != code_hit).strip()
+            if desc:
+                out[code_hit.strip(".,;:()[]")] = desc
+        else:
+            desc = " ".join(t for t in texts if not _ID_NO_CODE.match(t)).strip()
+            # Skip tiny OCR artifacts like "ada³"
+            if len(desc) >= 5 and re.search(r"[A-Za-z]{3,}", desc):
+                materials.append(desc)
+    if out:
+        return out
+    return {f"F.{i + 1:02d}": desc for i, desc in enumerate(materials)}
+
+
+def inline_floor_codes(words: list, tags: list, rooms: dict, schedule: dict, read: list | None = None,
+                       *, on_finish_plan: bool = False) -> dict:
     """Room tag -> {"floor": code} from the floor finish codes printed INSIDE the rooms, for the tags the room finish
     schedule has no row for. Live 2026-10-19, Restaurant A120 (a fresh trial upload): no room schedule, each
     room carries its floor code as a boxed label ("F-F1" in the dining room, "F-F3" in the kitchen) defined in the
     sheet's own finish legend; every room came back UNASSIGNED. A code counts only when the same code is also printed
-    somewhere outside every room (its legend or schedule entry), so a stray note never becomes a finish. A room with
+    somewhere outside every room (its legend or schedule entry), so a stray note never becomes a finish — except on an
+    explicit finish plan whose legend codes are stroked SHX paths (no searchable text outside the rooms). A room with
     one code gives it to every tag in it; with several, each tag takes the code nearest to it.
 
     words: the plan index's words for the sheet ({text, bbox} in page fractions; text layer and OCR alike, since many
@@ -452,7 +514,10 @@ def inline_floor_codes(words: list, tags: list, rooms: dict, schedule: dict, rea
             outside.setdefault(text, []).append(b)
     not_floor = {code for code, boxes in outside.items()
                  if any(LEGEND_NOT_FLOOR.search(line) and not LEGEND_FLOOR.search(line) for line in _legend_lines(words, boxes))}
-    labels = [(code, c) for code, c in labels + list(read or []) if code in outside and code not in not_floor]
+    if outside or not on_finish_plan:
+        labels = [(code, c) for code, c in labels + list(read or []) if code in outside and code not in not_floor]
+    else:
+        labels = [(code, c) for code, c in labels + list(read or []) if code not in not_floor]
     out = {}
     for t in tags:
         key = str(t["tag"]).strip().upper()

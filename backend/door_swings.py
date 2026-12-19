@@ -8,7 +8,7 @@ import math
 import re
 
 ROUND_IN = 2                    # leaf widths round to this many inches (36", 34", 42")
-DOOR_TAG = re.compile(r"^\d{2,4}[A-Z]?(?:-\d)?$|^D-?\d{1,3}[A-Z]?$", re.I)   # "101B", "105", "D3"; never "SS-358"
+DOOR_TAG = re.compile(r"^\d{2,4}[A-Z]?(?:-\d)?$|^D-?\d{1,3}[A-Z]?$|^P(?:A|B|S|J|D)?-?\d{1,3}[A-Z]?$", re.I)   # "101B", "105", "D3", "P1", "PJ-1"
 
 
 def hand(hinge, open_tip, closed_tip) -> str:
@@ -24,9 +24,13 @@ def hand(hinge, open_tip, closed_tip) -> str:
     return "LH" if -cx * fy + cy * fx > 0 else "RH"   # the hinge (back along closed) on the facing direction's left
 
 
-def width_label(width_in: int, leaves: int) -> str:
-    ft, inch = divmod(int(width_in), 12)
-    one = f"{ft}'-{inch}\""
+def width_label(width_in: int, leaves: int, units: str = "imperial") -> str:
+    if str(units or "").lower() == "metric":
+        mm = int(round(int(width_in) * 25.4 / 50.0) * 50)
+        one = f"{mm}mm"
+    else:
+        ft, inch = divmod(int(width_in), 12)
+        one = f"{ft}'-{inch}\""
     return f"PR {one}" if leaves == 2 else one
 
 

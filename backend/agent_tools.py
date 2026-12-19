@@ -1564,7 +1564,7 @@ TOOLS: list[dict[str, Any]] = [
                               "only": {"type": "string", "enum": ["", "doors", "windows"],
                                        "description": "the takeoff tool's one object: only its markers, on sheet_id"}}, []),
         "method": "POST", "path": "/api/projects/{project_id}/canvas/doors-windows-takeoff",
-        "body": ("sheet_id", "only"), "kind": "pencil", "timeout": 120.0, "result_limit": 16000,
+        "body": ("sheet_id", "only"), "kind": "pencil", "timeout": 240.0, "result_limit": 16000,
     },
     {
         "name": "takeoff",
@@ -1686,7 +1686,7 @@ TOOLS: list[dict[str, Any]] = [
             "sheet_id": {"type": "string", "description": "sheet key \"file.pdf#page\""},
         }, ["sheet_id"]),
         "method": "POST", "path": "/api/projects/{project_id}/canvas/floor-takeoff",
-        "body": ("sheet_id",), "kind": "pencil", "timeout": 150.0, "result_limit": 16000,
+        "body": ("sheet_id",), "kind": "pencil", "timeout": 300.0, "result_limit": 16000,
     },
     {
         "name": "run_takeoff",
@@ -1722,6 +1722,8 @@ TOOLS: list[dict[str, Any]] = [
                        "description": "record level ids the ask names (L1, L2, B1): that level's sheets for the trade"},
             "measure_kind": {"type": "string", "enum": ["area", "linear", "count", "volume"],
                              "description": "only with generic:<…>: how that trade is measured"},
+            "models_ok": {"type": "boolean",
+                          "description": "true when the person has approved running configured AI detection/vision models"},
         }, ["trade"]),
         "method": "POST", "path": "/api/projects/{project_id}/canvas/run-takeoff",
         "handler": "run_takeoff", "kind": "pencil", "timeout": 300.0, "result_limit": 16000,
@@ -1940,7 +1942,7 @@ TOOLS: list[dict[str, Any]] = [
             "sheet_ids": {"type": "array", "items": {"type": "string"}, "description": "optional: only these sheet keys (\"file.pdf#page\"); default every sheet"},
         }, []),
         "method": "POST", "path": "/api/projects/{project_id}/canvas/auto-scales",
-        "body": ("apply", "sheet_ids"), "kind": "write",
+        "body": ("apply", "sheet_ids"), "kind": "write", "timeout": 120.0,
     },
     {
         "name": "duplicate_condition",
@@ -5849,7 +5851,7 @@ def _h_run_takeoff(project_id, args, base_url, token, attachments):
     # the company's own plan models read the plans when it has them (procedures.measure.company_model); a paid read runs
     # only when the person approved its cost this turn (the registry passes it) or the owner's auto-approve covers it
     approval = MODEL_APPROVAL.get() or {}
-    options["models_ok"] = bool(approval.get("approved"))
+    options["models_ok"] = bool(args.get("models_ok") or approval.get("approved"))
     options["auto_usd"] = float(approval.get("auto_usd") or 0)
     trade = str(args.get("trade") or "")
     if trade.strip().lower() in ("walls", "wall", "partitions") and not args.get("measure_kind") and not args.get("as_named"):

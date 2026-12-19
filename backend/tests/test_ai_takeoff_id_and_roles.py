@@ -34,11 +34,38 @@ def _fake_sheet(sheet_no: str, title: str) -> dict:
 
 
 class AiTakeoffRolesTests(unittest.TestCase):
-    def test_admin_and_owner_allowed_in_roles(self):
-        for role in ("admin", "owner", "precon_manager", "estimator", "lead"):
+    def test_admin_allowed_and_readonly_owner_blocked_in_roles(self):
+        for role in ("admin", "precon_manager", "estimator", "lead"):
             self.assertIn(role, ai_takeoff_api.ROLES)
-        for blocked in ("viewer", "read_only", "guest", ""):
+        for blocked in ("owner", "viewer", "read_only", "guest", ""):
             self.assertNotIn(blocked, ai_takeoff_api.ROLES)
+
+    def test_mcp_personal_agent_token_uses_person_role_and_acting_name(self):
+        from unittest.mock import MagicMock, patch
+        from fastapi import HTTPException
+        req = MagicMock()
+        with patch("project_access.can_access", return_value=True), \
+             patch("store.is_safe_id", return_value=True), \
+             patch("store.get_project", return_value={"id": "p1"}):
+            # Allowed: MCP personal agent acting for precon_manager
+            mcp_mgr = {"name": "AI Assistant", "role": "agent", "on_behalf_of": "Local estimator", "person_role": "precon_manager"}
+            with patch.object(ai_takeoff_api, "current_user", return_value=mcp_mgr):
+                u = ai_takeoff_api._project("p1", req, write=True)
+                self.assertEqual(ai_takeoff_api.acting_name(u), "Local estimator")
+            # Blocked: MCP personal agent acting for read-only owner
+            mcp_owner = {"name": "AI Assistant", "role": "agent", "on_behalf_of": "Boss", "person_role": "owner"}
+            with patch.object(ai_takeoff_api, "current_user", return_value=mcp_owner):
+                with self.assertRaises(HTTPException) as ctx:
+                    ai_takeoff_api._project("p1", req, write=True)
+                self.assertEqual(ctx.exception.status_code, 403)
+                self.assertIn("read-only", ctx.exception.detail["message"].lower())
+            # Blocked: MCP personal agent acting for viewer
+            mcp_viewer = {"name": "AI Assistant", "role": "agent", "on_behalf_of": "Guest", "person_role": "viewer"}
+            with patch.object(ai_takeoff_api, "current_user", return_value=mcp_viewer):
+                with self.assertRaises(HTTPException) as ctx:
+                    ai_takeoff_api._project("p1", req, write=True)
+                self.assertEqual(ctx.exception.status_code, 403)
+                self.assertIn("estimator's seat", ctx.exception.detail["message"].lower())
 
 
 class IndonesianSheetClassificationTests(unittest.TestCase):
