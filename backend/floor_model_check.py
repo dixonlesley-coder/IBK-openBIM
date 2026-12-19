@@ -477,7 +477,8 @@ def parse_indonesian_floor_legend(words: list) -> dict[str, str]:
             if desc:
                 out[code_hit.strip(".,;:()[]")] = desc
         else:
-            desc = " ".join(t for t in texts if not _ID_NO_CODE.match(t)).strip()
+            cleaned = [t for t in texts if not _ID_NO_CODE.match(t) and not re.match(r"^[A-Za-z]{1,4}[¹²³⁴⁵⁶⁷⁸⁹⁰]+$", t)]
+            desc = " ".join(cleaned).strip()
             # Skip tiny OCR artifacts like "ada³"
             if len(desc) >= 5 and re.search(r"[A-Za-z]{3,}", desc):
                 materials.append(desc)

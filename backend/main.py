@@ -18592,6 +18592,7 @@ async def _floor_takeoff_on(project_id: str, body: FloorTakeoffBody, request: Re
     matching one condition is proposed as pencil; then the open area left in the merged rooms is proposed under its
     floor code. What could not be placed comes back as candidate IDs with the reason, for the chat to finish."""
     import time as _clock
+    import floor_auto
     import floor_model
     import floor_model_check
     from shapely.geometry import Point
@@ -19075,7 +19076,6 @@ async def _floor_takeoff_on(project_id: str, body: FloorTakeoffBody, request: Re
         # No room tag or schedule row: the floor finish called out inside the room (live 2026-10-18, Multi-Trade A1.1 fresh
         # upload: no room numbers, only "T-M1 / B-M1" callout stacks, so all 5 model rooms, 1,408 SF, landed as UNASSIGNED
         # FLOOR and the schedule check, base and transitions found nothing to work on).
-        import floor_auto
         callouts = await run_in_threadpool(floor_auto.floor_callouts, store.PROJECTS_DIR / project_id, sheet)
         _floor_step(project_id, sheet, t0, "callouts read")
         callout_sheet = bool(callouts) and not schedule      # finishes given ONLY by callout: no room-finish schedule
