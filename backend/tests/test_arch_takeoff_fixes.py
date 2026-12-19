@@ -165,6 +165,51 @@ class McpSchemaAndMeasureTests(unittest.TestCase):
         run.options = {"strict_sheets": False}
         self.assertEqual(model_sheets(run), ["a.pdf#1"])
 
+    def test_stacked_two_line_sheet_number(self):
+        import local_plan_indexer as lpi
+
+        # Real-world pattern from 260722_SEB_DED_AR.pdf#48
+        items = [
+            ("DENAH", 0.127, 0.836, 0.160, 0.848),
+            ("A8", 0.293, 0.841, 0.297, 0.848),
+            ("001", 0.291, 0.858, 0.298, 0.865),
+        ]
+        sno, box = lpi._detect_sheet_number(None, items, [])
+        self.assertEqual(sno, "A8-001")
+        self.assertIsNotNone(box)
+
+        # Guard: far-apart or LT-prefixed stacked tokens are not joined
+        bad_items = [
+            ("LT1", 0.293, 0.841, 0.297, 0.848),
+            ("001", 0.291, 0.858, 0.298, 0.865),
+            ("A8", 0.100, 0.200, 0.110, 0.210),
+            ("002", 0.100, 0.220, 0.110, 0.230),
+        ]
+        sno2, _ = lpi._detect_sheet_number(None, bad_items, [])
+        self.assertIsNone(sno2)
+
+    def test_bim_arch_filters(self):
+        import bim_levels
+        import bim_builder
+
+        # Indonesian outbuildings are excluded from main building BIM levels & walls
+        for title in ("POS JAGA", "KANTIN SEKOLAH", "GAPURA UTAMA", "LAPANGAN UPACARA"):
+            self.assertTrue(bim_levels._is_auxiliary_sheet({"title": title, "file": "ar.pdf"}), title)
+            self.assertTrue(bim_builder._is_auxiliary_sheet({"title": title, "file": "ar.pdf"}), title)
+
+        # Ceiling/tile/roof/door-placement sheets excluded from vector wall extraction
+        for title in (
+            "DENAH PLAFOND LANTAI 1",
+            "DENAH FINISHING LANTAI LG",
+            "DENAH ATAP",
+            "DENAH PENEMPATAN KUSEN LANTAI 1",
+        ):
+            self.assertIsNotNone(bim_builder._NON_WALL_ARCH_PLAN_RE.search(title), title)
+
+        # Primary floor plans are NOT excluded
+        self.assertIsNone(bim_builder._NON_WALL_ARCH_PLAN_RE.search("DENAH LANTAI 1"))
+        self.assertIsNotNone(bim_builder._PRIMARY_ARCH_FLOOR_PLAN_RE.search("A2-001 DENAH LANTAI 1"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

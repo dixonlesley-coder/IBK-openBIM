@@ -11,6 +11,12 @@ import { Tx } from "../../i18n/Tx.jsx";
 // soffit depth, a ceiling module, a hanger spacing), the quantities they make from what this canvas measured, and one
 // button that writes them as build-up rows so they reach the estimate. Nothing is figured from a missing input: the card
 // names it instead. The rows are the same ones the Assistant's tools write (same source ids), so either updates the other.
+const ROOFING_FIELDS_METRIC = [
+  ["pitch", tx("Pitch (° or x/12)"), "15° or 4/12"],
+  ["waste_pct", tx("Waste %"), tx("suite allowance")],
+  ["ice_eave_m", tx("Ice & water at eaves, m"), tx("spec / code")],
+  ["ice_valley_m", tx("Ice & water in valleys, m"), tx("spec / code")],
+];
 const FIELDS = {
   siding: [["exposure_in", "Lap exposure, in", "product"], ["piece_length_ft", "Piece length, ft", "product"], ["waste_pct", "Waste %", "suite allowance"],
     ["outside_corner_lf", "Outside corner LF", "SD-OSC lines"], ["inside_corner_lf", "Inside corner LF", "SD-ISC lines"]],
@@ -119,7 +125,7 @@ export default function TradeQuantities({ cond, conditions, shapes, onAddSupport
   return (
     <section data-trade-quantities={suite} aria-label={`${S.label} quantities`} style={{ margin: "6px 10px 8px", padding: "6px 8px", border: "1px solid var(--ink-faint)", fontSize: 12 }}>
       <div style={{ fontWeight: 600, marginBottom: 4 }}>{S.label}{" "}{tx("quantities")}</div>
-      {metric && (
+      {metric && suite !== "roofing" && (
         <div data-trade-imperial role="note" style={{ margin: "0 0 4px", color: "var(--ink-muted)" }}>
           {tx("This project shows metric, but this card works in feet, inches, SF and LF: type inputs in feet / inches, and read its figures (and the rows it adds) as SF and LF, not m² or m.")}
         </div>
@@ -181,10 +187,10 @@ export default function TradeQuantities({ cond, conditions, shapes, onAddSupport
           </select>
         </label>
       )}
-      {(suite === "sitework" ? SITEWORK_FIELDS[siteworkKind(cond, inputs)] : suite === "concrete" ? concreteFields(fig.kind || "slab") : suite === "masonry" ? masonryFields() : suite === "insulation" ? INSULATION_FIELDS[insulationKind(cond, inputs)] : FIELDS[suite] || []).map(([k, label, hint]) => (
+      {(suite === "roofing" && metric ? ROOFING_FIELDS_METRIC : suite === "sitework" ? SITEWORK_FIELDS[siteworkKind(cond, inputs)] : suite === "concrete" ? concreteFields(fig.kind || "slab") : suite === "masonry" ? masonryFields() : suite === "insulation" ? INSULATION_FIELDS[insulationKind(cond, inputs)] : FIELDS[suite] || []).map(([k, label, hint]) => (
         <label key={k} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 2 }}>
           <span>{label}</span>
-          <input name={`trade-${k}`} aria-label={label} value={inputs[k] ?? ""} placeholder={k === "pitch" && Number(cond?.pitch_rise) > 0 ? `${cond.pitch_rise}/12 (condition)` : hint} onChange={(e) => set(k, e.target.value)}
+          <input name={`trade-${k}`} aria-label={label} value={inputs[k] ?? ""} placeholder={k === "pitch" && Number(cond?.pitch_rise) > 0 ? (metric ? `${Math.round((Math.atan(Number(cond.pitch_rise) / 12) * 1800) / Math.PI) / 10}° (${cond.pitch_rise}/12)` : `${cond.pitch_rise}/12 (condition)`) : hint} onChange={(e) => set(k, e.target.value)}
             style={{ width: 84, fontSize: 12, flexShrink: 0 }} />
         </label>
       ))}
@@ -249,7 +255,7 @@ export default function TradeQuantities({ cond, conditions, shapes, onAddSupport
           <legend style={{ fontWeight: 600 }}>{tx("Roof edges measured on")}</legend>
           {EDGE_ROLES.map((k) => (
             <label key={k} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 2 }}>
-              <span>{label[k]}{fig.sources?.[k]?.value ? " " + tx("· {{value}} LF plan", { value: fig.sources[k].value }) : ""}</span>
+              <span>{label[k]}{fig.sources?.[k]?.value ? " " + (metric ? tx("· {{value}} m plan", { value: Math.round(fig.sources[k].value * 0.3048 * 100) / 100 }) : tx("· {{value}} LF plan", { value: fig.sources[k].value })) : ""}</span>
               <select name={`trade-${k}_condition`} aria-label={tx("{{v1}} measured on", { v1: label[k] })} value={inputs[`${k}_condition`] === "none" ? "none" : ""}
                 onChange={(e) => {
                   const v = e.target.value;

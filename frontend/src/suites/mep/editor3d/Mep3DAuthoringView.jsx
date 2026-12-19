@@ -1071,8 +1071,12 @@ export default function Mep3DAuthoringView({
     const mount = mountRef.current;
     if (!mount) return undefined;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: "high-performance",
+      preserveDrawingBuffer: false,
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setClearColor(0x0f1419, 1);
     renderer.localClippingEnabled = false;
     mount.appendChild(renderer.domElement);
@@ -1084,10 +1088,16 @@ export default function Mep3DAuthoringView({
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = true;
     orbit.screenSpacePanning = true;
+    let isOrbiting = false;
     const onOrbitStart = () => {
+      isOrbiting = true;
       userInteractedRef.current = true;
     };
+    const onOrbitEnd = () => {
+      isOrbiting = false;
+    };
     orbit.addEventListener("start", onOrbitStart);
+    orbit.addEventListener("end", onOrbitEnd);
 
     const transform = new TransformControls(camera, renderer.domElement);
     transform.setMode("translate");
@@ -1217,11 +1227,17 @@ export default function Mep3DAuthoringView({
       return raycaster;
     };
 
+    let lastCursorTs = 0;
     const onPointerMove = (e) => {
+      if (isOrbiting || (e.buttons !== 0 && toolRef.current !== "draw") || transform.dragging) return;
+      const now = performance.now();
       const rc = rayAt(e.clientX, e.clientY);
       const sd = sceneDataRef.current;
       const hitPt = intersectWorkPlaneRaycaster(rc, workPlaneYRef.current);
-      if (hitPt) setCursor3d(hitPt);
+      if (hitPt && (toolRef.current === "draw" || now - lastCursorTs >= 80)) {
+        lastCursorTs = now;
+        setCursor3d(hitPt);
+      }
 
       if (toolRef.current === "draw") {
         const rState = routingRef.current;
@@ -1314,15 +1330,21 @@ export default function Mep3DAuthoringView({
         return;
       }
 
-      if (ud.bimPick && ud.bimId) {
-        setSelected({
-          type: "bim",
-          id: ud.bimId,
-          bimId: ud.bimId,
-          kind: ud.kind,
-          discipline: ud.discipline,
-        });
-        return;
+      if (ud.bimPick) {
+        const instMeta = top.object.isInstancedMesh && Number.isInteger(top.instanceId)
+          ? ud.pickMeta?.[top.instanceId]
+          : null;
+        const hitId = instMeta?.bimId || ud.bimId;
+        if (hitId) {
+          setSelected({
+            type: "bim",
+            id: hitId,
+            bimId: hitId,
+            kind: instMeta?.kind || ud.kind,
+            discipline: instMeta?.discipline || ud.discipline,
+          });
+          return;
+        }
       }
 
       setSelected({
@@ -1348,6 +1370,7 @@ export default function Mep3DAuthoringView({
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
       orbit.removeEventListener("start", onOrbitStart);
+      orbit.removeEventListener("end", onOrbitEnd);
       orbit.removeEventListener("change", onOrbitChange);
       transform.removeEventListener("change", onTransformChange);
       transform.dispose();
@@ -1622,7 +1645,6 @@ export default function Mep3DAuthoringView({
   }, [showMep, mepOpacity]);
 
   // ── Mount / Rebuild 3D BIM Group (Architectural + Finishes + Structural + Grids) ─
-  const selectedBimId = selected?.type === "bim" ? selected.id : null;
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -1642,7 +1664,7 @@ export default function Mep3DAuthoringView({
       wireframe: archWireframe,
       showGrids,
       showFinishes,
-      selectedBimId,
+      instanced: true,
     });
     eng.scene.add(bimGroup);
     bimGroupRef.current = bimGroup;
@@ -1659,7 +1681,7 @@ export default function Mep3DAuthoringView({
       fittedBimRef.current = true;
     }
     eng.requestRender?.();
-  }, [bimModel, bimSceneData, archOpacity, structOpacity, finishOpacity, archWireframe, showGrids, showFinishes, selectedBimId, fitCamera]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [bimModel, bimSceneData, archOpacity, structOpacity, finishOpacity, archWireframe, showGrids, showFinishes, fitCamera]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Work Plane Helper ────────────────────────────────────────────────────────
   useEffect(() => {

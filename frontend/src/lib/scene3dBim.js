@@ -1115,10 +1115,30 @@ export function computeBimElementDragPatch(elOrDesc, deltaWorld, { floorHeightM 
 
 // ── Three.js Geometry Builders ───────────────────────────────────────────────
 
-function makeBimMat(color, { opacity = 1, wireframe = false, doubleSide = false, selected = false, roughness = 0.6, metalness = 0.08 } = {}) {
+const _UNIT_BOX_CORNERS = [
+  [-0.5, -0.5, -0.5],
+  [0.5, -0.5, -0.5],
+  [0.5, 0.5, -0.5],
+  [-0.5, 0.5, -0.5],
+  [-0.5, -0.5, 0.5],
+  [0.5, -0.5, 0.5],
+  [0.5, 0.5, 0.5],
+  [-0.5, 0.5, 0.5],
+];
+const _UNIT_BOX_EDGE_PAIRS = [
+  [0, 1], [1, 2], [2, 3], [3, 0],
+  [4, 5], [5, 6], [6, 7], [7, 4],
+  [0, 4], [1, 5], [2, 6], [3, 7],
+];
+
+function makeBimMat(color, { opacity = 1, wireframe = false, doubleSide = false, selected = false, roughness = 0.6, metalness = 0.08 } = {}, cache = null) {
   const clamped = Math.max(0.05, Math.min(1, opacity));
   const transparent = clamped < 0.995;
-  return new THREE.MeshStandardMaterial({
+  const key = cache
+    ? `${color}|${clamped.toFixed(3)}|${wireframe ? 1 : 0}|${doubleSide ? 1 : 0}|${selected ? 1 : 0}|${roughness}|${metalness}`
+    : null;
+  if (cache && cache.has(key)) return cache.get(key);
+  const mat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(color),
     roughness,
     metalness,
@@ -1130,6 +1150,20 @@ function makeBimMat(color, { opacity = 1, wireframe = false, doubleSide = false,
     emissive: selected ? new THREE.Color(BIM_COLORS.selectedEmissive) : new THREE.Color(0x000000),
     emissiveIntensity: selected ? 0.35 : 0,
   });
+  if (cache) cache.set(key, mat);
+  return mat;
+}
+
+function makeLineMat(color, opacity = 0.65, cache = null) {
+  const key = cache ? `line|${color}|${opacity.toFixed(3)}` : null;
+  if (cache && cache.has(key)) return cache.get(key);
+  const mat = new THREE.LineBasicMaterial({
+    color: new THREE.Color(color),
+    transparent: opacity < 1,
+    opacity,
+  });
+  if (cache) cache.set(key, mat);
+  return mat;
 }
 
 function makePickUserData(el) {
@@ -1144,17 +1178,84 @@ function makePickUserData(el) {
   };
 }
 
-function addOutline(mesh, geo, color, opacity = 0.65) {
+function addOutline(mesh, geo, color, opacity = 0.65, matCache = null) {
   const edges = new THREE.LineSegments(
     new THREE.EdgesGeometry(geo, 28),
-    new THREE.LineBasicMaterial({
-      color: new THREE.Color(color),
-      transparent: opacity < 1,
-      opacity,
-    })
+    makeLineMat(color, opacity, matCache)
   );
   edges.userData.excludeFromPick = true;
   mesh.add(edges);
+}
+
+function computeInstancedBoxTransform(el) {
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3(1, 1, 1);
+  const yAxis = new THREE.Vector3(0, 1, 0);
+
+  if (el.kind === "wall") {
+    pos.set((el.x1 + el.x2) / 2, el.y0 + el.heightM / 2, (el.y1 + el.y2) / 2);
+    quat.setFromAxisAngle(yAxis, el.yawRad || 0);
+    scale.set(el.lengthM, el.heightM, el.thicknessM);
+  } else if (el.kind === "column") {
+    pos.set(el.center[0], el.center[1], el.center[2]);
+    if (el.rotationDeg) quat.setFromAxisAngle(yAxis, (-el.rotationDeg * Math.PI) / 180);
+    scale.set(el.widthM, el.heightM, el.depthM);
+  } else if (el.kind === "beam" || el.kind === "tie_beam") {
+    pos.set(el.center[0], el.center[1], el.center[2]);
+    quat.setFromAxisAngle(yAxis, el.yawRad || 0);
+    scale.set(el.lengthM, el.depthM, el.widthM);
+  } else if (el.kind === "footing") {
+    pos.set(el.center[0], el.center[1], el.center[2]);
+    if (el.rotationDeg) quat.setFromAxisAngle(yAxis, (-el.rotationDeg * Math.PI) / 180);
+    scale.set(el.widthM, el.depthM, el.lengthM);
+  }
+  const mat4 = new THREE.Matrix4();
+  mat4.compose(pos, quat, scale);
+  return mat4;
+}
+
+function buildMergedBoxEdges(matrices, color, opacity, matCache) {
+  const count = matrices.length;
+  const positions = new Float32Array(count * 12 * 2 * 3);
+  const corner = new THREE.Vector3();
+  const worldCorners = Array.from({ length: 8 }, () => new THREE.Vector3());
+  let ptr = 0;
+
+  for (let i = 0; i < count; i++) {
+    const m = matrices[i];
+    for (let c = 0; c < 8; c++) {
+      const [cx, cy, cz] = _UNIT_BOX_CORNERS[c];
+      corner.set(cx, cy, cz).applyMatrix4(m);
+      worldCorners[c].copy(corner);
+    }
+    for (let e = 0; e < 12; e++) {
+      const [a, b] = _UNIT_BOX_EDGE_PAIRS[e];
+      const pa = worldCorners[a];
+      const pb = worldCorners[b];
+      positions[ptr++] = pa.x;
+      positions[ptr++] = pa.y;
+      positions[ptr++] = pa.z;
+      positions[ptr++] = pb.x;
+      positions[ptr++] = pb.y;
+      positions[ptr++] = pb.z;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  const lines = new THREE.LineSegments(geo, makeLineMat(color, opacity, matCache));
+  lines.userData.excludeFromPick = true;
+  lines.frustumCulled = false;
+  return lines;
+}
+
+function boxMaterialSpec(bucketKind) {
+  if (bucketKind === "wall") return { color: BIM_COLORS.wall, roughness: 0.72, metalness: 0.05 };
+  if (bucketKind === "column") return { color: BIM_COLORS.column, roughness: 0.65, metalness: 0.1 };
+  if (bucketKind === "tie_beam") return { color: BIM_COLORS.tie_beam, roughness: 0.62, metalness: 0.12 };
+  if (bucketKind === "beam") return { color: BIM_COLORS.beam, roughness: 0.62, metalness: 0.12 };
+  return { color: BIM_COLORS.footing, roughness: 0.78, metalness: 0.05 };
 }
 
 /**
@@ -1718,6 +1819,7 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     finishOpacity = 1.0,
     wireframe = false,
     selectedBimId = null,
+    instanced = false,
   } = opts || {};
 
   const sceneData = bimModelOrData?.__isBimSceneData
@@ -1741,13 +1843,54 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
   structGroup.name = "bimStructural";
   structGroup.userData = { discipline: "structural" };
 
+  const matCache = new Map();
+  const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+  // key: `${discipline}|${bucketKind}|${reviewed ? 1 : 0}`
+  const instBuckets = new Map();
+  // key: `${discipline}|${reviewed ? 1 : 0}`
+  const edgeBuckets = new Map();
+
   for (const el of sceneData.elements) {
     if (!el.visible) continue;
     if (el.isCovering && !showFinishes) continue;
     const isStruct = el.discipline === "structural";
     const baseOpacity = el.isCovering ? finishOpacity : isStruct ? structOpacity : archOpacity;
     const selected = Boolean(selectedBimId && el.id === selectedBimId);
-    const buildOpts = { baseOpacity, wireframe, selected };
+    const buildOpts = { baseOpacity, wireframe, selected, matCache };
+
+    // Batch non-selected box-shaped elements into InstancedMesh + merged LineSegments when enabled
+    const isBatchableBox =
+      Boolean(instanced) &&
+      !selected &&
+      !el.isCovering &&
+      (el.kind === "column" ||
+        el.kind === "beam" ||
+        el.kind === "tie_beam" ||
+        el.kind === "footing" ||
+        (el.kind === "wall" && (!el.openings || el.openings.length === 0)));
+
+    if (isBatchableBox) {
+      const disc = isStruct ? "structural" : "architectural";
+      const revFlag = el.reviewed ? 1 : 0;
+      const bKey = `${disc}|${el.kind}|${revFlag}`;
+      let bucket = instBuckets.get(bKey);
+      if (!bucket) {
+        bucket = { discipline: disc, kind: el.kind, reviewed: Boolean(el.reviewed), baseOpacity, items: [], matrices: [] };
+        instBuckets.set(bKey, bucket);
+      }
+      const m4 = computeInstancedBoxTransform(el);
+      bucket.items.push(el);
+      bucket.matrices.push(m4);
+
+      const eKey = `${disc}|${revFlag}`;
+      let eBucket = edgeBuckets.get(eKey);
+      if (!eBucket) {
+        eBucket = { discipline: disc, reviewed: Boolean(el.reviewed), matrices: [] };
+        edgeBuckets.set(eKey, eBucket);
+      }
+      eBucket.matrices.push(m4);
+      continue;
+    }
 
     let obj = null;
     if (el.isCovering) obj = buildCoveringObject(el, buildOpts);
@@ -1763,6 +1906,51 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
       else archGroup.add(obj);
     }
   }
+
+  for (const bucket of instBuckets.values()) {
+    const spec = boxMaterialSpec(bucket.kind);
+    const effOpacity = bucket.reviewed ? bucket.baseOpacity : Math.min(bucket.baseOpacity, 0.55) * 0.85;
+    const mat = makeBimMat(
+      spec.color,
+      { opacity: effOpacity, wireframe, roughness: spec.roughness, metalness: spec.metalness },
+      matCache
+    );
+    const count = bucket.items.length;
+    const inst = new THREE.InstancedMesh(unitBoxGeo, mat, count);
+    inst.name = `bimInst_${bucket.discipline}_${bucket.kind}_${bucket.reviewed ? "rev" : "prop"}`;
+    for (let i = 0; i < count; i++) {
+      inst.setMatrixAt(i, bucket.matrices[i]);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.frustumCulled = false;
+    if (typeof inst.computeBoundingBox === "function") inst.computeBoundingBox();
+    if (typeof inst.computeBoundingSphere === "function") inst.computeBoundingSphere();
+    inst.userData = {
+      bimPick: true,
+      isInstancedBim: true,
+      discipline: bucket.discipline,
+      kind: bucket.kind,
+      pickMeta: bucket.items.map((el) => makePickUserData(el)),
+    };
+    if (bucket.discipline === "structural") structGroup.add(inst);
+    else archGroup.add(inst);
+  }
+
+  for (const eBucket of edgeBuckets.values()) {
+    if (!eBucket.matrices.length) continue;
+    const isStruct = eBucket.discipline === "structural";
+    const edgeColor = eBucket.reviewed
+      ? (isStruct ? BIM_COLORS.structEdge : BIM_COLORS.wallEdge)
+      : BIM_COLORS.proposalEdge;
+    const edgeOpacity = eBucket.reviewed ? (isStruct ? 0.7 : 0.5) : (isStruct ? 0.95 : 0.9);
+    const mergedEdges = buildMergedBoxEdges(eBucket.matrices, edgeColor, edgeOpacity, matCache);
+    mergedEdges.name = `bimEdges_${eBucket.discipline}_${eBucket.reviewed ? "rev" : "prop"}`;
+    if (isStruct) structGroup.add(mergedEdges);
+    else archGroup.add(mergedEdges);
+  }
+
+  // Only keep unitBoxGeo if at least one InstancedMesh used it
+  if (instBuckets.size === 0) unitBoxGeo.dispose();
 
   const gridsGroup = buildGridsGroup(showGrids ? sceneData.grids : []);
   root.add(archGroup, finishesGroup, structGroup, gridsGroup);

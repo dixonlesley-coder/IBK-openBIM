@@ -493,6 +493,42 @@ def _detect_sheet_number(
     if tb_cands:
         return tb_cands[0][1], tb_cands[0][2]
 
+    # 5. Stacked 2-line sheet-number callout (e.g. "A8" directly above "001" inside a bottom-left circle).
+    stacked_top_re = re.compile(r"^([A-Z]{1,3}\d{1,2})$")
+    stacked_bot_re = re.compile(r"^(\d{2,3}[A-Z]?)$")
+    stacked_exclude_prefixes = ("LT", "EL", "NO", "RT", "RW", "GL", "FL", "FF", "SS", "TO", "SL", "SC", "SK")
+    stacked_cands: list[tuple[float, str, list[float]]] = []
+    lower_items = [it for it in items if float(it[2]) >= 0.72 and str(it[0] or "").strip()]
+    for txt_t, tx0, ty0, tx1, ty1 in lower_items:
+        ts = txt_t.strip().upper()
+        if not stacked_top_re.match(ts):
+            continue
+        if any(ts.startswith(px) and ts[len(px):].isdigit() for px in stacked_exclude_prefixes):
+            continue
+        tcx = (tx0 + tx1) * 0.5
+        th = max(ty1 - ty0, 1e-4)
+        for txt_b, bx0, by0, bx1, by1 in lower_items:
+            bs = txt_b.strip().upper()
+            if not stacked_bot_re.match(bs):
+                continue
+            dy = by0 - ty0
+            if dy < 0.002 or dy > 0.040 or by0 < ty1 - 0.004:
+                continue
+            bcx = (bx0 + bx1) * 0.5
+            if abs(tcx - bcx) > 0.025:
+                continue
+            bh = max(by1 - by0, 1e-4)
+            ratio = bh / th
+            if ratio < 0.35 or ratio > 2.8:
+                continue
+            cand = f"{ts}-{bs}"
+            if _is_valid_sheet_no_token(cand) and _valid_vision_sheet_no(cand):
+                score = (ty0 * 2.0) - abs(tcx - bcx) * 20.0 + th * 10.0
+                stacked_cands.append((score, cand, [min(tx0, bx0), ty0, max(tx1, bx1), by1]))
+    if stacked_cands:
+        stacked_cands.sort(key=lambda c: -c[0])
+        return stacked_cands[0][1], stacked_cands[0][2]
+
     return None, None
 
 

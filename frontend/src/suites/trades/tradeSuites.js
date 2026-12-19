@@ -34,6 +34,8 @@ export const TRADE_SUITES = Object.freeze([
 const BY_ID = new Map(TRADE_SUITES.map((s) => [s.id, s]));
 export const EDGE_TAGS = { eave: "RF-EAVE", rake: "RF-RAKE", ridge: "RF-RIDGE", hip: "RF-HIP", valley: "RF-VALLEY" };
 const r2 = (n) => Math.round(n * 100) / 100;
+const M_PER_FT = 0.3048;
+const M2_PER_SF = 0.09290304;
 const norm = (t) => String(t ?? "").toUpperCase().replace(/[\s-]+/g, "");
 
 const tradeKey = (t) => String(t ?? "").toLowerCase().replace(/[_\s]+/g, " ").trim().replace(/s$/, "");   // "acoustical ceilings" is "acoustical ceiling"
@@ -148,9 +150,37 @@ const mult = (c) => (Number(c?.multiplier) > 0 ? Number(c.multiplier) : 1);   //
 const row = (r, item, role, unit, qty, how) => ({ row: r, item, role, unit, qty, how });
 const keep = (rows) => rows.filter((r) => r.qty && r.qty > 0);
 
+function formatRoofPitch(pitchStr, metric = false) {
+  if (!metric) return pitchStr;
+  const m = /^(\d+(?:\.\d+)?)\s*\/\s*12$/.exec(String(pitchStr || "").trim());
+  if (!m) return pitchStr;
+  const rise = Number(m[1]);
+  const deg = r2((Math.atan(rise / 12) * 180) / Math.PI);
+  return `${deg}° (${r2(rise)}/12)`;
+}
+
 // ── rows: the same as backend/suites/<suite>/__init__.py rows() ───────────
-export function roofRows(q) {
+export function roofRows(q, { metric = false } = {}) {
   const t = q.edges_true_lf;
+  if (metric) {
+    const pLbl = formatRoofPitch(q.pitch, true);
+    const out = [
+      row("covering", "Roof covering (m², waste included)", "finish", "m2",
+        r2(q.sloped_sf * (1 + q.waste_pct / 100) * M2_PER_SF),
+        `${r2(q.sloped_sf * M2_PER_SF)} m² sloped at ${pLbl} × (1 + ${q.waste_pct}% ${q.waste_source})`),
+      row("underlayment", "Underlayment", "material", "m2",
+        r2(q.underlayment_sf * M2_PER_SF), `sloped roof area at ${pLbl}`),
+      row("drip_edge", "Drip edge", "material", "m",
+        r2(q.drip_edge_lf * M_PER_FT), `eaves ${r2(t.eave * M_PER_FT)} + true rakes ${r2(t.rake * M_PER_FT)} m`),
+      row("starter", "Starter strip", "material", "m",
+        r2(q.starter_lf * M_PER_FT), `eaves ${r2(t.eave * M_PER_FT)} m`),
+      row("ridge_cap", "Ridge / hip cap", "material", "m",
+        r2(q.ridge_cap_lf * M_PER_FT), `ridges ${r2(t.ridge * M_PER_FT)} + true hips ${r2(t.hip * M_PER_FT)} m`),
+    ];
+    if (t.valley > 0) out.push(row("valley", "Valley flashing / lining", "material", "m", r2(t.valley * M_PER_FT), `true valleys at ${pLbl}`));
+    if (q.ice_water_sf) out.push(row("ice_water", "Ice & water shield", "material", "m2", r2(q.ice_water_sf * M2_PER_SF), "eave and valley bands as stated"));
+    return keep(out);
+  }
   const out = [
     row("covering", "Roof covering (squares, waste included)", "finish", "sq", q.squares_with_waste,
       `${q.sloped_sf} SF sloped at ${q.pitch} ÷ 100 × (1 + ${q.waste_pct}% ${q.waste_source})`),
@@ -480,6 +510,7 @@ function figureInsulation(out, cond, shapes, inputs) {
 // (a -50% waste, a hanger every 0 ft, 2.5 conductors) is named as a question and nothing is figured from it.
 const LIMITS = {
   waste_pct: ["Waste %", 0, 50], ice_eave_ft: ["Ice & water at eaves", 0, 20], ice_valley_ft: ["Ice & water in valleys", 0, 20],
+  ice_eave_m: ["Ice & water at eaves (m)", 0, 6], ice_valley_m: ["Ice & water in valleys (m)", 0, 6],
   overhang_in: ["Soffit depth", 0, 120, false, true], rake_overhang_in: ["Rake soffit depth", 0, 120, false, true],
   outside_corners: ["Outside corners", 0, 500, true], hanger_spacing_ft: ["Hanger spacing", 0, 20, false, true],
   main_piece_ft: ["Main runner piece", 0, 40, false, true], conductors: ["Conductors", 1, 50, true], sets: ["Sets", 1, 50, true],
@@ -554,10 +585,12 @@ export function figureCondition(cond, conditions, shapes, inputs = {}, ctx = {})
   // the card figures accepted takeoff, as the estimate counts it; suggestions only when asked (doors trade check)
   const inc = inputs.include_pencil === true;
   if (suite === "roofing") {
+    const metric = !!ctx.metric;
     const pitch = inputs.pitch != null && inputs.pitch !== "" ? parsePitch(inputs.pitch) : parsePitch(cond.pitch_rise ?? cond.params?.pitch_rise ?? null);
     if (pitch == null) {
-      out.needs.push(inputs.pitch != null && inputs.pitch !== "" ? `Roof pitch "${inputs.pitch}" is not one this tool reads (6/12, 1/4" per ft, 2%).`
-        : "Roof pitch: read the slope callout (6/12, 1/4\" per ft); none printed, raise an RFI.");
+      out.needs.push(inputs.pitch != null && inputs.pitch !== ""
+        ? (metric ? `Roof pitch "${inputs.pitch}" is not one this tool reads (15°, 22.5°, 2%, 4/12).` : `Roof pitch "${inputs.pitch}" is not one this tool reads (6/12, 1/4" per ft, 2%).`)
+        : (metric ? "Roof pitch: read the slope callout (15°, 22.5°, 2%, 4/12); none printed, raise an RFI." : "Roof pitch: read the slope callout (6/12, 1/4\" per ft); none printed, raise an RFI."));
       return out;
     }
     const field = shapesOf(shapes, cond, ["floor_area", "deduct"], inc);
@@ -571,9 +604,16 @@ export function figureCondition(cond, conditions, shapes, inputs = {}, ctx = {})
       sources[k] = c ? { condition: c.finish_tag, value: r2(edges[k]) } : { condition: null, value: 0, note: tx("no {{tag}} condition", { tag }) };
     }
     if (from.wall) { const wallLf = planLf(shapesOf(shapes, from.wall, ["linear"], inc)) * mult(from.wall); sources.wall = { condition: from.wall.finish_tag, value: r2(wallLf) }; }
-    const ice = { ...(num(inputs.ice_eave_ft) ? { eave_ft: num(inputs.ice_eave_ft) } : {}), ...(num(inputs.ice_valley_ft) ? { valley_ft: num(inputs.ice_valley_ft) } : {}) };
+    const iceEaveFt = num(inputs.ice_eave_m) != null ? num(inputs.ice_eave_m) / M_PER_FT : num(inputs.ice_eave_ft);
+    const iceValleyFt = num(inputs.ice_valley_m) != null ? num(inputs.ice_valley_m) / M_PER_FT : num(inputs.ice_valley_ft);
+    const ice = { ...(iceEaveFt ? { eave_ft: iceEaveFt } : {}), ...(iceValleyFt ? { valley_ft: iceValleyFt } : {}) };
     const q = roofQuantities({ pitch, plan_sf, edges, waste_pct: num(inputs.waste_pct), ...(Object.keys(ice).length ? { ice_water: ice } : {}) });
-    return { ...out, quantities: q, sources, rows: roofRows(q), needs: q.not_figured.map(cardWords) };
+    const needs = q.not_figured.map((s) => metric
+      ? String(s)
+        .replace(/pass ice_water\.eave_ft/g, tx("type \"{{v1}}\" above", { v1: tx("Ice & water at eaves, m") }))
+        .replace(/pass ice_water\.valley_ft/g, tx("type \"{{v1}}\" above", { v1: tx("Ice & water in valleys, m") }))
+      : cardWords(s));
+    return { ...out, quantities: q, sources, rows: roofRows(q, { metric }), needs };
   }
   if (suite === "soffit_fascia") {
     const overhang = num(inputs.overhang_in);

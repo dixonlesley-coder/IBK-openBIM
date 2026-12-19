@@ -116,13 +116,27 @@ _FLOOR_PLAN_EXPLICIT_RE = re.compile(
 _AUX_SHEET_RE = re.compile(
     r"\b(?:"
     r"SITE\s*PLAN|DENAH\s*SITUASI|"
-    r"POS\s*SATPAM|GUARD\s*HOUSE|SECURITY\s*POST|"
+    r"POS\s*(?:SATPAM|JAGA)|GUARD\s*HOUSE|SECURITY\s*POST|"
+    r"KANTIN|CANTEEN|GAPURA|LAPANGAN|"
     r"RUANG\s*UTILITAS|UTILITY\s*ROOM|"
     r"PAGAR|FENCE|"
     r"DENAH\s*TANGGA|DETAIL\s*TANGGA|"
     r"TITIK\s*PANCANG|PILING\s*PLAN|"
     r"RANGKA\s*ATAP"
     r")\b",
+    re.I,
+)
+_NON_WALL_ARCH_PLAN_RE = re.compile(
+    r"\b(?:"
+    r"PLAFON[D]?|CEILING|RCP|"
+    r"FINISHING\s*LANTAI|POLA\s*LANTAI|FLOOR\s*FINISH(?:ING)?|"
+    r"ATAP|ROOF|"
+    r"PENEMPATAN\s*KUSEN|KUSEN"
+    r")\b",
+    re.I,
+)
+_PRIMARY_ARCH_FLOOR_PLAN_RE = re.compile(
+    r"(?:^A[-_.]?2[-_.]?\d|\bDENAH\s+LANTAI\b|\bFLOOR\s+PLAN\b)",
     re.I,
 )
 
@@ -1700,13 +1714,25 @@ def _build_architectural_elements(
         return bool(_NON_PLAN_SHEET_RE.search(blob) and not _FLOOR_PLAN_EXPLICIT_RE.search(f"{ttl} {lay}"))
 
     sheets_with_walls = {page_tools.parse_key(str(w.get("source_sheet") or "")) for w in walls if w.get("source_sheet")}
-    for sh in target_sheets:
+    floors_with_primary_arch_walls: set[int] = set()
+
+    def _arch_sheet_priority(sh_row: Mapping[str, Any]) -> tuple[int, str]:
+        sno = str(sh_row.get("sheet_no") or "")
+        stitle = str(sh_row.get("title") or "")
+        slayout = str(sh_row.get("layout") or "")
+        blob = f"{sno} {stitle} {slayout}"
+        is_primary = bool(_PRIMARY_ARCH_FLOOR_PLAN_RE.search(blob) and not _NON_WALL_ARCH_PLAN_RE.search(blob))
+        return (0 if is_primary else 1, sno or str(sh_row.get("sheet_id") or ""))
+
+    for sh in sorted(target_sheets, key=_arch_sheet_priority):
         sid = str(sh["sheet_id"])
         sno = str(sh.get("sheet_no") or "")
         stitle = str(sh.get("title") or "")
         slayout = str(sh.get("layout") or "")
         combined = f"{sno} {stitle} {slayout} {sid}"
         if _is_non_plan(sh):
+            continue
+        if _NON_WALL_ARCH_PLAN_RE.search(f"{stitle} {slayout}"):
             continue
         if page_tools.parse_key(sid) in sheets_with_walls:
             continue
@@ -1718,6 +1744,9 @@ def _build_architectural_elements(
         align_method = str(align.get("method") or "sheet_origin").strip().lower()
         _align_method_cache[sid] = align_method
         fl_idx = int(_num(align.get("floor_index"), 0))
+        is_primary_arch = bool(_PRIMARY_ARCH_FLOOR_PLAN_RE.search(f"{sno} {stitle} {slayout}"))
+        if not is_primary_arch and fl_idx in floors_with_primary_arch_walls:
+            continue
         _elev_m, fl_h = bim_model.level_elevation_and_height(bim, fl_idx)
         vec_walls, vec_ops = _extract_cad_pdf_vector_walls(project_id, sid, align, fl_idx, fl_h, walls)
         # Guard pdf_vector walls against unaligned sheet_origin sheets and structural grid envelope outliers
@@ -1743,6 +1772,8 @@ def _build_architectural_elements(
                         or not _seg_outside_envelope(w["x1_m"], w["y1_m"], w["x2_m"], w["y2_m"], grid_env)
                     ]
         if vec_walls or not (has_strong_grid_alignment and align_method == "sheet_origin"):
+            if vec_walls and is_primary_arch:
+                floors_with_primary_arch_walls.add(fl_idx)
             walls.extend(vec_walls)
             candidate_openings.extend(vec_ops)
 
