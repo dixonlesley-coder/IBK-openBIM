@@ -266,6 +266,36 @@ def _parse_json_payload(raw_text: str, feature: str) -> dict[str, Any] | list[An
     )
 
 
+DEFAULT_VISION_CONCURRENCY = 20
+MAX_VISION_CONCURRENCY = 32
+
+
+def vision_concurrency(
+    total: int,
+    *,
+    env_var: str = "",
+    default: int = DEFAULT_VISION_CONCURRENCY,
+    cap: int = MAX_VISION_CONCURRENCY,
+) -> int:
+    """Return bounded concurrent per-sheet AI Vision worker count."""
+    n = int(total or 0)
+    if n <= 0:
+        return 0
+    raw = ""
+    if env_var:
+        raw = os.getenv(env_var, "").strip()
+    if not raw:
+        raw = os.getenv("OTP_VISION_CONCURRENCY", "").strip()
+    workers = int(default)
+    if raw:
+        try:
+            workers = int(raw)
+        except ValueError:
+            workers = int(default)
+    workers = max(1, min(int(cap), workers))
+    return min(n, workers)
+
+
 def vision_json(
     feature: str,
     image_bytes: bytes,

@@ -5,7 +5,8 @@ DOORS_WINDOWS = TradeSpec(
     name="doors_windows", label="doors, windows and hardware", condition_trade="doors_windows", package_trade="doors",
     aliases=("doors", "windows", "door", "window", "door_hardware", "hardware", "frames", "doors_and_windows"),
     also_trades=("doors", "windows"), families=("door_hw",), schedule_kinds=("door", "window", "hardware"),
-    title_any=r"\bFLOOR\b.*\bPLAN|\bDOOR", title_not=r"REFLECTED|\bRCP\b|\bROOF\b|ELECTRICAL|PLUMBING|MECHANICAL",
+    title_any=r"\bFLOOR\b.*\bPLAN|\bDOOR|\bDENAH\s+(?:LANTAI|PENEMPATAN\s+KUSEN|KUSEN)\b|PENEMPATAN\s+KUSEN|\bKUSEN\b|\bPINTU\b|\bJENDELA\b",
+    title_not=r"REFLECTED|\bRCP\b|\bROOF\b|\bATAP\b|ELECTRICAL|PLUMBING|MECHANICAL|\bSITE\b|\bBLOK\s+PLAN\b|FURNITURE|PLAFOND?",
     job_wide=True, needs_scale=False, measure="tool_job", measure_args={"tool": "doors_windows_takeoff"},
     measure_kind="count", assign=("mark", "tool"), quantity=("per_room",),
     reconcile=("rows_without_quantity", "quantity_without_row", "schedule_qty"))
@@ -14,7 +15,9 @@ GLAZING = TradeSpec(
     name="glazing", label="glazing, storefront and curtain wall", condition_trade="glazing", package_trade="glazing",
     aliases=("storefront", "curtain_wall", "glass"), schedule_kinds=("window",),
     code_words=r"STOREFRONT|CURTAIN\s*WALL|GLAZ|GLASS|\bSF-?\d|\bCW-?\d|WINDOW",
-    sheet_types=("plans", "elevations"), title_any=r"\bPLAN\b|ELEVATION", title_not=r"REFLECTED|\bRCP\b|ELECTRICAL|PLUMBING",
+    sheet_types=("plans", "elevations"),
+    title_any=r"\bPLAN\b|ELEVATION|\bDENAH\b|\bTAMPAK\b|PENEMPATAN\s+KUSEN|\bKUSEN\b|\bPINTU\b|\bJENDELA\b",
+    title_not=r"REFLECTED|\bRCP\b|ELECTRICAL|PLUMBING|\bSITE\b|\bBLOK\s+PLAN\b|FURNITURE|PLAFOND?",
     needs_scale=False, measure="count_marks", measure_kind="count", assign=("mark", "tool"),
     quantity=("schedule_area",), reconcile=("rows_without_quantity", "quantity_without_row", "schedule_qty"))
 

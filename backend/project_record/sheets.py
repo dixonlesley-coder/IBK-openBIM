@@ -73,12 +73,14 @@ _FLOOR = r"(?:FLOOR|FLR\.?|LEVEL|LVL\.?)"
 _LEVEL_WORD = re.compile(r"\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|GROUND)\s+" + _FLOOR + r"(?![A-Z])")
 _LEVEL_ORD = re.compile(r"\b(\d{1,2})\s*(?:ST|ND|RD|TH)\s+" + _FLOOR + r"(?![A-Z])")
 _LEVEL_NUM = re.compile(r"\b" + _FLOOR + r"\s*(?:NO\.?\s*)?(\d{1,2}|B\d?|P\d?|M)\b")
-_LEVEL_NAMED = re.compile(r"\b(BASEMENT|CELLAR|MEZZANINE|PENTHOUSE)\b|\bROOF\s+(?:PLAN|LEVEL|FRAMING|DECK)\b|\bLOWER\s+LEVEL\b")
+_LEVEL_ID_NUM = re.compile(r"\b(?:LANTAI|LT\.?)\s*[-.]?\s*(\d{1,2})\b")
+_LEVEL_NAMED = re.compile(r"\b(BASEMENT|CELLAR|MEZZANIN\w*|PENTHOUSE|LOWER\s+GROUND|UPPER\s+GROUND|\bLG\b|\bUG\b|ATAP|MEP)\b|\bROOF\s+(?:PLAN|LEVEL|FRAMING|DECK)\b|\bLOWER\s+LEVEL\b")
 
 
 def levels(*titles: str) -> list[str]:
-    """Normalized levels a sheet's titles name: "SECOND FLOOR", "LEVEL 2", "LEVEL 02", "2ND FLR" → L2; BASEMENT → B1;
-    MEZZANINE → MEZZ; "ROOF PLAN" → ROOF. A sheet with several (an overall plan of two floors) keeps all."""
+    """Normalized levels a sheet's titles name: "SECOND FLOOR", "LEVEL 2", "LEVEL 02", "2ND FLR", "LANTAI 2", "LT-2" → L2;
+    BASEMENT / LOWER GROUND / LG → B1; UPPER GROUND / UG → UG; MEZZANINE / MEZZANIN → MEZZ; ATAP / ROOF PLAN → ROOF;
+    MEP → MEP. A sheet with several (an overall plan of two floors) keeps all."""
     out = []
     for title in titles:
         text = " ".join(str(title or "").upper().split())
@@ -90,10 +92,22 @@ def levels(*titles: str) -> list[str]:
             v = m.group(1)
             out.append("L" + str(int(v)) if v.isdigit() else ("B" + (v[1:] or "1") if v[0] == "B" else
                                                               "MEZZ" if v == "M" else "P" + (v[1:] or "1")))
+        for m in _LEVEL_ID_NUM.finditer(text):
+            out.append("L" + str(int(m.group(1))))
         for m in _LEVEL_NAMED.finditer(text):
             word = m.group(0)
-            out.append("B1" if word in ("BASEMENT", "CELLAR", "LOWER LEVEL") else "MEZZ" if word == "MEZZANINE"
-                       else "PH" if word == "PENTHOUSE" else "ROOF")
+            if word in ("BASEMENT", "CELLAR", "LOWER LEVEL", "LOWER GROUND", "LG"):
+                out.append("B1")
+            elif word in ("UPPER GROUND", "UG"):
+                out.append("UG")
+            elif word.startswith("MEZZANIN"):
+                out.append("MEZZ")
+            elif word == "PENTHOUSE":
+                out.append("PH")
+            elif word == "MEP":
+                out.append("MEP")
+            else:
+                out.append("ROOF")
     return list(dict.fromkeys(v for v in out if v not in ("L0",)))
 
 
@@ -113,9 +127,13 @@ def view_titles(page: dict | None) -> list[str]:
 # not plans"; the title block read only the project name, so the "6" decided). A plan view on a sheet that also carries a
 # schedule is a plan; elevation views make it an elevations sheet.
 _DIGIT_ONLY = frozenset({"schedules_and_diagrams", "user_defined", "unknown", ""})
-_PLAN_VIEW = re.compile(r"\bPLANS?\b|\bRCP\b|\bDENAH\b", re.I)
+_PLAN_VIEW = re.compile(
+    r"\bPLANS?\b|\bRCP\b|\bDENAH\b|\bLANTAI\s+(?:LOWER|UPPER|GROUND|DASAR|MEZZANIN\w*|ATAP|MEP|\d)\b",
+    re.I,
+)
 _NOT_A_VIEW = re.compile(r"\bKEY\s+PLAN\b|\bPLAN\s+(?:NOTES?|LEGEND)\b", re.I)
 _ELEVATION = re.compile(r"\bELEVATIONS?\b|\bTAMPAK\b", re.I)
+_SECTION_OR_DETAIL = re.compile(r"\bPOTONGAN\b|\bSECTIONS?\b|\bDETAILS?\b", re.I)
 _ELEVATION_VIEW = re.compile(
     r"^\s*(?:[A-Z]?\d{1,2}\s+)?(?:(?:(?:INTERIOR|EXTERIOR|BUILDING|ENLARGED|CASEWORK|MILLWORK|"
     r"TOILET|RESTROOM|KITCHEN|WALL)\s+)*ELEVATIONS?\b|"
@@ -141,15 +159,13 @@ def sheet_type(number_type: str, *titles: str) -> str:
     (title block, view titles) name a drawing view: a plan view (not a key plan) -> plans, else an elevation ->
     elevations."""
     texts = [t for t in titles if t]
-    if number_type == "elevations" and texts:
-        # The number's "2" says elevations under the national CAD standard, but many offices number their floor plans
-        # A2.xx (live 2026-11-08, Fire Station by Wold: A2.01 MAIN LEVEL FLOOR PLAN and A2.02 FLOOR FINISH PLAN were
-        # filed as elevations, the floors procedure took off the cover sheet instead and offered its 3/16" scale). A plan
-        # view printed on the sheet, with no elevation view, makes it a plan sheet.
+    if texts and number_type in ("elevations", "details", "schedules_and_diagrams", "user_defined", "3d_representations", "unknown", ""):
+        # Many offices (including Indonesian A2-xxx / A5-xxx / A6-xxx / A8-xxx sets) number floor, finish,
+        # and door/window placement plans under digits 2/5/6/8. An explicit plan/denah title without
+        # elevation/section/detail indicators overrides the digit-based guess.
         plan = any(_PLAN_VIEW.search(_NOT_A_VIEW.sub(" ", t)) for t in texts)
-        # any title naming elevations too ("PLANS AND ELEVATIONS", an elevation view) keeps the number's answer
-        elevation_view = any(_ELEVATION.search(t) for t in texts)
-        if plan and not elevation_view:
+        non_plan = any(_ELEVATION.search(t) or _SECTION_OR_DETAIL.search(t) for t in texts)
+        if plan and not non_plan:
             return "plans"
     if number_type not in _DIGIT_ONLY:
         return number_type
@@ -166,7 +182,7 @@ def is_finish_plan(*titles: str) -> bool:
 
 
 # "REFLECTED CEILING" alone or hyphenated too (review 2026-12-03: a multifamily set's A105C file is "...-REFLECTED-CEILING-PLAN-...")
-_CEILING_PLAN = re.compile(r"\bREFLECTED[\s_-]+CEILING(?:[\s_-]+PLANS?)?\b|\bRCP\b|\bCEILING[\s_-]+(?:FINISH[\s_-]+)?PLANS?\b", re.I)
+_CEILING_PLAN = re.compile(r"\bREFLECTED[\s_-]+CEILING(?:[\s_-]+PLANS?)?\b|\bRCP\b|\bCEILING[\s_-]+(?:FINISH[\s_-]+)?PLANS?\b|\bPLAFOND?\b", re.I)
 _NOT_CEILING_PLAN = re.compile(r"\bDETAILS?\b|\bSECTIONS?\b|\bELEVATIONS?\b|\bLEGEND\b|\bNOTES?\b|\bSCHEDULE\b", re.I)
 
 

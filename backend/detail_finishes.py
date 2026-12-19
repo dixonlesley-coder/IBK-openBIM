@@ -20,6 +20,7 @@ import re
 import threading
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -939,27 +940,31 @@ def extract_project_detail_finishes(
     scanned_sheets: list[str] = []
     errors: list[str] = []
     provider_used = _active_vision_provider_name() if VISION_CALLER is None else "gemini"
+    slot_results: dict[int, dict[str, Any]] = {}
+    uncached: list[tuple[int, Mapping[str, Any], str]] = []
 
-    for sh in targets:
+    for idx_t, sh in enumerate(targets):
         sid = str(sh["sheet_id"])
         sha = _sheet_sha256(project_id, sh)
         cached_entry = cache.get(sid) if (not force and isinstance(cache.get(sid), Mapping)) else None
         if cached_entry and cached_entry.get("sha256") == sha:
-            scanned_sheets.append(sid)
-            for m in cached_entry.get("materials") or []:
-                if isinstance(m, Mapping):
-                    extracted_materials.append(normalize_material({**m, "source_sheet": sid}, len(extracted_materials)))
-            for a in cached_entry.get("assignments") or []:
-                if isinstance(a, Mapping):
-                    extracted_assignments.append(normalize_assignment({**a, "source_sheet": sid}, len(extracted_assignments)))
-            continue
+            slot_results[idx_t] = {
+                "kind": "cached",
+                "sid": sid,
+                "materials": list(cached_entry.get("materials") or []),
+                "assignments": list(cached_entry.get("assignments") or []),
+            }
+        else:
+            uncached.append((idx_t, sh, sha))
 
+    def _scan_one_sheet(item: tuple[int, Mapping[str, Any], str]) -> tuple[int, dict[str, Any]]:
+        idx_t, sh, sha = item
+        sid = str(sh["sheet_id"])
         try:
             png_bytes, _img_meta = sheet_image.render_sheet_image(src_dir, sid, px=1800)
         except Exception as exc:  # noqa: BLE001
             log.warning("detail_finishes: failed rendering sheet %s (%s): %s", sid, project_id, exc)
-            errors.append(f"{sid}: {exc}")
-            continue
+            return idx_t, {"kind": "error", "error": f"{sid}: {exc}"}
 
         fname = Path(str(sh.get("file") or page_tools.parse_key(sid)[0])).name
         page_1 = int(sh.get("page") or page_tools.parse_key(sid)[1])
@@ -989,37 +994,76 @@ def extract_project_detail_finishes(
                     max_tokens=6144,
                 )
         except ai_features.AiSignInRequired:
-            out = {
-                **existing,
-                "schema": SCHEMA_VERSION,
-                "status": "sign_in_required",
-                "sign_in_url": ai_features.SIGN_IN_URL,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }
-            p = _doc_path(project_id)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            with project_write_lock(project_id):
-                atomic_write(p, json.dumps(out, indent=2, ensure_ascii=False).encode("utf-8"))
-            return out
+            raise
         except Exception as exc:  # noqa: BLE001
             log.warning("detail_finishes: AI vision call failed on %s (%s): %s", sid, project_id, exc)
-            errors.append(f"{sid}: {exc}")
-            continue
+            return idx_t, {"kind": "error", "error": f"{sid}: {exc}"}
 
         if not isinstance(ans, Mapping):
+            return idx_t, {"kind": "skip"}
+        return idx_t, {
+            "kind": "ok",
+            "sid": sid,
+            "sha": sha,
+            "provider": str(ans.get("provider") or "").strip().lower(),
+            "materials": list(ans.get("materials") or []),
+            "assignments": list(ans.get("assignments") or []),
+        }
+
+    sign_in_exc: ai_features.AiSignInRequired | None = None
+    if uncached:
+        max_w = ai_features.vision_concurrency(len(uncached), env_var="OTP_VISION_FINISHES_CONCURRENCY")
+        with ThreadPoolExecutor(max_workers=max_w, thread_name_prefix="detail-finishes-vision") as pool:
+            futs = [pool.submit(_scan_one_sheet, item) for item in uncached]
+            try:
+                for fut in as_completed(futs):
+                    idx_t, res_t = fut.result()
+                    slot_results[idx_t] = res_t
+            except ai_features.AiSignInRequired as exc:
+                sign_in_exc = exc
+                for fut in futs:
+                    fut.cancel()
+
+    if sign_in_exc is not None:
+        out = {
+            **existing,
+            "schema": SCHEMA_VERSION,
+            "status": "sign_in_required",
+            "sign_in_url": ai_features.SIGN_IN_URL,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        p = _doc_path(project_id)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with project_write_lock(project_id):
+            atomic_write(p, json.dumps(out, indent=2, ensure_ascii=False).encode("utf-8"))
+        return out
+
+    for idx_t in range(len(targets)):
+        res_t = slot_results.get(idx_t)
+        if not res_t or res_t.get("kind") == "skip":
             continue
-        if ans.get("provider"):
-            provider_used = str(ans["provider"]).strip().lower()
-
-        raw_mats = [normalize_material({**m, "source_sheet": sid}, idx) for idx, m in enumerate(ans.get("materials") or []) if isinstance(m, Mapping)]
-        raw_asgns = [normalize_assignment({**a, "source_sheet": sid}, idx) for idx, a in enumerate(ans.get("assignments") or []) if isinstance(a, Mapping)]
-
+        if res_t.get("kind") == "error":
+            errors.append(str(res_t["error"]))
+            continue
+        sid = str(res_t["sid"])
+        if res_t.get("kind") == "cached":
+            scanned_sheets.append(sid)
+            for m in res_t.get("materials") or []:
+                if isinstance(m, Mapping):
+                    extracted_materials.append(normalize_material({**m, "source_sheet": sid}, len(extracted_materials)))
+            for a in res_t.get("assignments") or []:
+                if isinstance(a, Mapping):
+                    extracted_assignments.append(normalize_assignment({**a, "source_sheet": sid}, len(extracted_assignments)))
+            continue
+        if res_t.get("provider"):
+            provider_used = str(res_t["provider"])
+        raw_mats = [normalize_material({**m, "source_sheet": sid}, idx) for idx, m in enumerate(res_t.get("materials") or []) if isinstance(m, Mapping)]
+        raw_asgns = [normalize_assignment({**a, "source_sheet": sid}, idx) for idx, a in enumerate(res_t.get("assignments") or []) if isinstance(a, Mapping)]
         scanned_sheets.append(sid)
         extracted_materials.extend(raw_mats)
         extracted_assignments.extend(raw_asgns)
-
         cache[sid] = {
-            "sha256": sha,
+            "sha256": str(res_t["sha"]),
             "scanned_at": datetime.now(timezone.utc).isoformat(),
             "materials": raw_mats,
             "assignments": raw_asgns,

@@ -7,7 +7,7 @@ CASEWORK = TradeSpec(
     aliases=("millwork", "cabinets", "countertops", "counters"),
     code_words=r"CASEWORK|CABINET|MILLWORK|COUNTER|VANITY|\bSS-?\d|\bQTZ|SOLID\s+SURFACE|\bPL-?\d|SHELV",
     sheet_types=("plans", "elevations", "large_scale_views"),
-    title_any=r"\bPLAN\b|ELEVATION|CASEWORK|MILLWORK", title_not=r"REFLECTED|\bROOF\b|ELECTRICAL|PLUMBING|MECHANICAL",
+    title_any=r"\bPLAN\b|ELEVATION|CASEWORK|MILLWORK|\bDENAH\b|\bTAMPAK\b", title_not=r"REFLECTED|\bROOF\b|ELECTRICAL|PLUMBING|MECHANICAL",
     measure="composite", measure_args={"parts": [["count_marks", {}], ["canvas", {}]]}, measure_kind="count",
     assign=("mark", "tool", "single_code"), quantity=("waste",),
     reconcile=("rows_without_quantity", "quantity_without_row"))
@@ -18,14 +18,14 @@ SPECIALTIES = TradeSpec(
     schedule_kinds=("toilet_accessory",),
     code_words=r"PARTITION|GRAB\s+BAR|DISPENSER|MIRROR|TOILET|URINAL\s+SCREEN|HAND\s+DRYER|SOAP|NAPKIN|\bTA-?\d|\bTP-?\d",
     code_not=r"WALL\s+TYPE|STUD", sheet_types=("plans", "large_scale_views", "elevations"),
-    title_any=r"\bPLAN\b|ENLARGED|TOILET|RESTROOM", title_not=r"REFLECTED|\bROOF\b|ELECTRICAL|MECHANICAL",
+    title_any=r"\bPLAN\b|ENLARGED|TOILET|RESTROOM|\bDENAH\b", title_not=r"REFLECTED|\bROOF\b|ELECTRICAL|MECHANICAL",
     needs_scale=False, measure="count_marks", measure_kind="count", assign=("mark", "symbol", "tool"),
     quantity=("per_room",), reconcile=("rows_without_quantity", "quantity_without_row", "schedule_qty"))
 
 SIGNAGE = TradeSpec(
     name="signage", label="signage", condition_trade="signage", package_trade="signage",
     aliases=("signs", "room_signs", "wayfinding"), code_words=r"\bSIGN|SIGNAGE|WAYFINDING|\bS-?\d+\b",
-    legend_kinds=("symbol",), legend_title=r"SIGN", title_any=r"\bPLAN\b|SIGNAGE",
+    legend_kinds=("symbol",), legend_title=r"SIGN", title_any=r"\bPLAN\b|SIGNAGE|\bDENAH\b",
     title_not=r"REFLECTED|\bROOF\b|ELECTRICAL|MECHANICAL|PLUMBING", needs_scale=False,
     measure="composite", measure_args={"parts": [["count_marks", {}], ["legend_symbols", {}]]}, measure_kind="count",
     assign=("mark", "symbol", "single_code"), quantity=("per_room",),

@@ -2119,7 +2119,8 @@ def extract_rebar_details(
                 log.warning("rebar_details: vision extraction failed on %s: %s", sid_v, exc)
                 return sid_v, [], str(exc)
 
-        max_w = min(4, len(vision_jobs))
+        import ai_features
+        max_w = ai_features.vision_concurrency(len(vision_jobs), env_var="OTP_VISION_REBAR_CONCURRENCY")
         with ThreadPoolExecutor(max_workers=max_w, thread_name_prefix="rebar-vision") as pool:
             vision_outcomes = list(pool.map(_run_vision, vision_jobs))
 

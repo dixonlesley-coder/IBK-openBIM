@@ -1150,7 +1150,9 @@ def survey(project_id: str, sheet_ids: list[str], *, apply: bool = True, person:
             if not (found and isinstance(got, dict) and got.get("label")):
                 to_warm.append(sid)
         if len(to_warm) > 1:
-            with ThreadPoolExecutor(max_workers=min(4, len(to_warm)), thread_name_prefix="vision-scale") as pool:
+            import ai_features
+            max_w = ai_features.vision_concurrency(len(to_warm), env_var="OTP_VISION_SCALE_CONCURRENCY")
+            with ThreadPoolExecutor(max_workers=max_w, thread_name_prefix="vision-scale") as pool:
                 futs = [pool.submit(vision_parse_scale, project_id, sid) for sid in to_warm]
                 for fut in as_completed(futs):
                     try:

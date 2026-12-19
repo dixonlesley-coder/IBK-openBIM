@@ -40,7 +40,7 @@ router = APIRouter()
 MAX_SHEETS = 12          # procedures.engine.MAX_SHEETS: one run's sheets
 KEEP_RUNS = 20           # per project
 MAX_LIVE = 2             # runs at once per project
-ROLES = ("precon_manager", "estimator", "lead")   # main._ASSISTANT_ROLES: the seats that run AI takeoff
+ROLES = ("admin", "owner", "precon_manager", "estimator", "lead")   # main._ASSISTANT_ROLES + local/owner seats: run AI takeoff
 
 # The eight steps, as the person reads them while the run works (procedures.engine step names).
 STAGES = (("sheets", "Choosing the sheets"), ("scale", "Checking each sheet's scale"),

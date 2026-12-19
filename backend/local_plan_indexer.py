@@ -15,8 +15,10 @@ import logging
 import math
 import os
 from pathlib import Path
+import random
 import re
 import shutil
+import threading
 import time
 from typing import Any
 
@@ -336,6 +338,12 @@ def _valid_vision_sheet_no(raw: Any) -> str | None:
     if not s or len(s) > 24:
         return None
     if s.upper() in _VISION_SHEET_NO_PLACEHOLDERS or _PAGE_PLACEHOLDER_RE.match(s) or re.fullmatch(r"[A-Z]{1,2}\d+[msx]", s):
+        return None
+    # Reject elevation callouts (e.g. ELV-0.41, ELV-2.740, ELV-4.400, EL+3.50, FFL+0.00)
+    # without rejecting legitimate electrical sheet numbers like EL-101 or ELV-01.
+    if re.fullmatch(r"(?:ELV|EL|ELEV|FFL|SFL|TOC|TOS)\.?\s*[-+±]?\s*\d+[.,]\d+", s, re.I):
+        return None
+    if re.match(r"^(?:FFL|SFL|TOC|TOS|ELEV)[-.\s+±]?\d", s, re.I):
         return None
     if _SHEET_NO_RE.match(s) and any(c.isdigit() for c in s) and any(c.isalpha() for c in s):
         return s
@@ -2979,13 +2987,32 @@ def _vision_index_sheet(
         png = pdfdoc.render_png(pdf_path, page=page_1based, scale=render_scale)
     cad_hints = _load_cad_grounding_hints(pdf_path, page_1based)
     prompt = _vision_index_prompt_for_sheet(skey) + cad_hints
-    raw = ai_features.vision_json(
-        "plan_indexer",
-        png,
-        "image/png",
-        prompt,
-        max_tokens=4096,
-    )
+    raw = None
+    for attempt in range(2):
+        try:
+            raw = ai_features.vision_json(
+                "plan_indexer",
+                png,
+                "image/png",
+                prompt,
+                max_tokens=4096,
+            )
+            break
+        except ai_features.AiSignInRequired:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
+            low = str(exc).lower()
+            is_transient = (
+                status in (429, 503, 529)
+                or any(k in low for k in ("429", "rate limit", "rate_limit", "resource_exhausted", "overloaded", "quota"))
+            )
+            if attempt == 0 and is_transient and not (isinstance(status, int) and 400 <= status < 500 and status != 429):
+                delay = 1.5 + random.uniform(0.0, 1.5)
+                log.info("AI vision plan indexing transient limit on %s; retrying once in %.2fs", skey, delay)
+                time.sleep(delay)
+                continue
+            raise
     if not isinstance(raw, dict):
         return None
 
@@ -2993,7 +3020,7 @@ def _vision_index_sheet(
     cache_file = cache_dir / f"{sha}_p{page_1based}.v{VISION_CACHE_VERSION}.json"
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        tmp = cache_file.with_name(f".{cache_file.name}.{os.getpid()}.tmp")
+        tmp = cache_file.with_name(f".{cache_file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, cache_file)
     except OSError:
@@ -3747,7 +3774,8 @@ def index_drawings_locally(
             vision_done = 0
             _report_progress(on_progress, 0, vision_total, "ai_vision_indexing")
             cache_dir = _vision_cache_dir(project_dir)
-            max_workers = min(4, vision_total)
+            import ai_features
+            max_workers = ai_features.vision_concurrency(vision_total, env_var="OTP_VISION_INDEX_CONCURRENCY")
 
             def _run_one(target: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
                 try:
