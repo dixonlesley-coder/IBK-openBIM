@@ -338,7 +338,8 @@ Return ONLY a valid JSON object with this exact shape:
 
 Rules:
 - For "scale": return the primary plan scale cleanly (e.g. "1:100", "1:50", "1:200", '1/4" = 1\\'-0"', '1/8" = 1\\'-0"', '1" = 20\\'').
-- If the title block says "AS NOTED" / "SESUAI GAMBAR" / "VARIES" and there is a single main plan scale, return that main plan scale.
+- If the title block says "AS NOTED" / "SESUAI GAMBAR" / "TERLAMPIR" / "VARIES", prefer the main plan view title scale (e.g. "DENAH LANTAI 1 SKALA 1:100") as "scale".
+- IGNORE detail callout scales, key-plan mini-scales, and slope/gradient ratios (e.g. `1:100` drainage/pipe slope, `i = 1:100`, `2%` fall) — do NOT confuse them with the drawing scale.
 - If multiple views on the sheet use DIFFERENT scales, return each view in "scale_views" with normalized [x0, y0, x1, y1] coordinates in [0.0, 1.0] (top-left origin) and set "scale" to null unless one main plan scale applies to the whole sheet.
 - Set "is_not_to_scale": true and "scale": "NTS" when the sheet says NOT TO SCALE / NTS / TANPA SKALA or is a cover/drawing-list/notes/schedule sheet with no scaled drawing view.
 """

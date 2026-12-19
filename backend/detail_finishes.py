@@ -864,7 +864,9 @@ Return ONLY a valid JSON object with this exact schema:
 Rules:
 - Read vertical height bands carefully from sections/elevations (e.g. ceramic dado 0.0..2.4 m + upper paint 2.4..2.6 m or 3.0 m).
 - Read feature/accent walls cleanly into `faces`: use ["N"], ["S"], ["E"], ["W"], ["FEATURE"], or ["ALL"].
-- Convert cm/m dimensions consistently (thickness in mm, heights and risers in meters).
+- Convert cm/m dimensions consistently (thickness in mm, heights and risers in meters) and preserve exact printed units, thicknesses, and material dimensions in `spec_notes` (e.g. "600x600", "t=10mm").
+- Distinguish architectural finish tags/callouts (e.g. `HT-1`, `K-30`, `WT-3060`, `PT-WR`, `CLG-1`, `PL-1`, `WP-1`) from structural rebar tags (`D16`, `Ø10-150`, `M8-150`), structural grid bubbles (`A`, `B`, `1`, `2`), and elevation markers (`±0.00`, `FFL +3.50`); DO NOT extract structural tags as finish materials.
+- Ignore title block metadata, project stamps, revision tables, approval signatures, and general drafting boilerplate.
 - If this sheet contains NO architectural finish schedules, room material tags, or detail specs, return {"materials": [], "assignments": []}.
 """
 

@@ -1339,12 +1339,23 @@ Return ONLY a valid JSON object with this exact shape:
 
 Rules:
 - Convert all section dimensions to millimeters (e.g. 40x60 cm -> width_mm: 400, depth_mm: 600).
-- For beams & tie_beam: extract BOTH support (tumpuan) and mid-span (lapangan) top/bottom bars cleanly into top_support, top_mid, bot_support, bot_mid, plus stirrups_end and stirrups_mid. If only a single main bar row is given, put it in main_bars.
-- For columns: put main vertical bars in main_bars (e.g. "12D16") and hoop/tie spacing in stirrups_end / stirrups_mid (and count legs_x / legs_y from internal crossties drawn in the section).
-- For footings / pile caps: width_mm (B), length_mm (L), depth_mm (H), and mat bars in bot_x, bot_y, top_x, top_y.
-- For slabs: thickness_mm and mesh/bars in bot_x, bot_y, top_x, top_y (e.g. "M8-150" or "Ø10-150").
-- Preserve exact member codes (K1, K2, B1, TB1, PC1, S1, etc.).
-- If there are NO structural concrete member rebar details on this sheet, return {"members": []}."""
+- Bar type & mesh accuracy:
+  * Distinguish plain round bars (`Ø`/`P`, e.g. `Ø10-150`, `P8-100`) from deformed bars (`D`/`BJTD`, e.g. `D16`, `12D19`). Never silently swap `Ø`/`P` and `D`.
+  * Distinguish welded wiremesh (`M8-150`, `M10-150`) from loose spaced rebar (`Ø10-150`, `D13-150`).
+  * Distinguish single-layer vs double-layer (`2×` / `2 lapis` / `T&B` / top + bottom) slab mats; populate `top_x`/`top_y` as well as `bot_x`/`bot_y` when double-layer.
+- For beams & tie_beam:
+  * Preserve exact Indonesian/English beam schedule columns: `TUMPUAN` = support (`top_support`, `bot_support`, `stirrups_end`), `LAPANGAN` = mid-span (`top_mid`, `bot_mid`, `stirrups_mid`), `ATAS` = top, `BAWAH` = bottom, `SENGKANG`/`BEGEL` = stirrups (`stirrups_end`, `stirrups_mid`), `PINGGANG` = side web bars (`side_bars`).
+  * Handle merged/ditto cells carefully: `"` or a blank cell visually carried down in a merged row inherits the value above, whereas `-` / `—` / `none` means explicitly NO bar in that slot (leave empty `""`).
+  * If only a single main bar row is given, put it in `main_bars`.
+- For columns:
+  * Put main vertical bars in `main_bars` (e.g. "12D16") and hoop/tie spacing in `stirrups_end` / `stirrups_mid` (and count `legs_x` / `legs_y` from internal crossties drawn in the section).
+  * Capture floor-scoped column codes verbatim (e.g. `K1-LG`, `K1-1`, `K1-2`, `K1-M`) and note the applicable storey/floor range in `notes`.
+  * Clearly mark practical/stiffener columns (e.g. `KP`, `Kolom Praktis`) in `notes`.
+- For footings / pile caps: `width_mm` (B), `length_mm` (L), `depth_mm` (H), and mat bars in `bot_x`, `bot_y`, `top_x`, `top_y`.
+- For slabs: `thickness_mm` and mesh/bars in `bot_x`, `bot_y`, `top_x`, `top_y` (e.g. "M8-150" or "Ø10-150").
+- Preserve exact member codes (K1, K1-1, K2, KP, B1, TB1, PC1, S1, etc.).
+- DO NOT extract (skip): general/typical detailing notes, stair rebar (`Tangga`), canopies (`Kanopi`), fences (`Pagar`), GWT/STP tanks, and facade fins (`Sirip Fasad`).
+- If there are NO qualifying structural concrete member rebar details on this sheet, return {"members": []}."""
 
 _STRUCTURAL_HINT_RE = re.compile(
     r"\b(?:STRUCTUR\w*|STRUKTUR|KOLOM|BALOK|SLOOF|PONDASI|PILE\s*CAP|FOOTING|FOOTPLAT|"

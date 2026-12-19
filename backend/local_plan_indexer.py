@@ -2586,8 +2586,10 @@ Rules:
 - Read BOTH the title block (SCALE / SKALA) AND view titles under plans, elevations, sections, or details.
 - For "sheet_kind": classify as one of "plan", "section", "elevation", "detail", "schedule", or "cover" (use "section" for POTONGAN / SECTION, "elevation" for TAMPAK / ELEVATION, "plan" for DENAH / FLOOR PLAN / FRAMING / ROOF / MEP plans).
 - For "floor_name", "elevation_m", and "ceiling_height_m": extract the sheet's floor name, primary floor elevation in METERS (e.g. 0.0, 3.8, -3.2; convert millimeter elevations like EL. +3500 to 3.5 and feet/inches to meters), and clear/ceiling height in meters if printed; use null if not stated.
-- For "level_markers": extract EVERY floor/storey elevation callout visible on the sheet — ESPECIALLY on Section and Elevation sheets (POTONGAN A-A, TAMPAK, SECTION) as well as elevation callouts (+0.00, ±0.00, +4.00, -3.20, EL. +3500, FFL, SFL, TOC). Convert all elevations to meters (float).
-- For "grid_bubbles": on plan sheets, list every structural column grid bubble label along the plan axes with "axis": "v" for vertical grid lines (constant X, e.g. A, B, C) or "h" for horizontal grid lines (constant Y, e.g. 1, 2, 3), and "pos_norm" in [0.0, 1.0] (X fraction for "v", Y fraction for "h").
+- For "level_markers": extract ONLY primary building storey levels (Basement, LG, UG, Ground/Lantai Dasar, L1/L2/..., Mezzanine, MEP/Technical, Roof/Atap) with their elevations in meters (float), converting EL. +3500 to 3.5 and ft-in to meters.
+  * DO NOT extract stair landings (`bordes`), toilet/wet-area drop slabs, beam soffits, pile cutoffs, parapet copings, or duplicate SFL/TOC when FFL is already printed for that storey.
+  * DO NOT emit main-building storeys from auxiliary/outbuilding sections (`Ruang Utilitas`, `Pos Satpam`, `Pagar`, guardhouse, fence, pump house).
+- For "grid_bubbles": on plan sheets, extract ONLY circled structural column grid axis bubbles along the plan perimeter with "axis": "v" for vertical grid lines (constant X, e.g. A, B, C) or "h" for horizontal grid lines (constant Y, e.g. 1, 2, 3), and "pos_norm" in [0.0, 1.0] (X fraction for "v", Y fraction for "h"). Ignore room tags, door/window marks, section pointers, and detail callouts.
 - For "scale": return the primary plan scale cleanly (e.g. "1:100", "1:50", "1:200", '1/4" = 1\\'-0"', '1/8" = 1\\'-0"', '1" = 20\\''). If the title block says AS NOTED / SESUAI GAMBAR and there is one main plan view scale, return that main plan scale. If multiple views on the sheet have DIFFERENT scales, list EVERY scaled view in "scale_views" with its normalized [x0, y0, x1, y1] bounding box and set "scale" to null (unless one clear main plan scale applies).
 - Set "is_not_to_scale": true and "scale": "NTS" when the sheet says NTS / NOT TO SCALE / TANPA SKALA or is a cover/schedule/notes-only sheet with no scaled drawing view.
 - bbox coordinates MUST be normalized page fractions in [0.0, 1.0] with top-left origin [x0, y0, x1, y1].
@@ -2597,6 +2599,55 @@ Rules:
 - Do NOT include the sheet border title block as a schedule table (unless there is a standalone revision table).
 - If a field has no entries on this sheet, return an empty list [] (or null for scalar fields).
 """
+
+
+def _vision_index_prompt_for_sheet(sheet_hint: str = "") -> str:
+    """Return ``_VISION_INDEX_PROMPT`` with a concise sheet-kind focus block when ``sheet_hint`` matches."""
+    raw = str(sheet_hint or "").strip().lower()
+    if not raw:
+        return _VISION_INDEX_PROMPT
+    hint = re.sub(r"[_\-./#]+", " ", raw)
+
+    focus = ""
+    if re.search(r"\b(?:section|sections|potongan|elevation|elevations|tampak|facade|fasad)\b", hint):
+        focus = (
+            "\nSheet-kind focus (SECTION / ELEVATION):\n"
+            "- Prioritize primary building storey datum lines and elevations in `level_markers` (convert mm/ft-in to meters).\n"
+            "- Prefer FFL over duplicate SFL/TOC on the same storey, and skip stair landings (bordes), beam soffits, pile cutoffs, and parapet copings.\n"
+            "- Ignore auxiliary/outbuilding sections (Ruang Utilitas, Pos Satpam, Pagar) when listing main building storeys.\n"
+        )
+    elif re.search(
+        r"\b(?:rebar|reinforc\w*|tulangan|pembesian|penulangan|bar\s*bending|bbs|"
+        r"(?:column|beam|slab|footing|pile\s*cap|kolom|balok|pelat|plat|pondasi|sloof)\s*(?:schedule|detail|details|table|daftar|tabel)|"
+        r"(?:schedule|detail|details|table|daftar|tabel)\s*(?:of\s+)?(?:column|beam|slab|footing|pile\s*cap|kolom|balok|pelat|plat|pondasi|sloof))\b",
+        hint,
+    ):
+        focus = (
+            "\nSheet-kind focus (REBAR / STRUCTURAL SCHEDULE):\n"
+            "- Prioritize extracting EVERY schedule/table row verbatim without abbreviating or merging distinct member types.\n"
+            "- Preserve exact Indonesian/English column headers, bar notations (Ø/P/D/M), spacing, and floor-scoped member codes.\n"
+            "- Leave `rooms` and `level_markers` empty unless a true storey schedule/datum is explicitly printed.\n"
+        )
+    elif re.search(
+        r"\b(?:framing|struktur|structural|denah\s*(?:kolom|balok|sloof|pondasi|plat|pelat|atap|struktur)|"
+        r"column\s*plan|beam\s*plan|foundation\s*plan|slab\s*plan|footing\s*plan|pile\s*cap\s*plan|tie\s*beam)\b",
+        hint,
+    ):
+        focus = (
+            "\nSheet-kind focus (STRUCTURAL FRAMING PLAN):\n"
+            "- Prioritize circled perimeter structural column `grid_bubbles` (axis 'v' / 'h' and accurate `pos_norm`).\n"
+            "- Read the primary plan `scale` (and `scale_views` if multiple scaled views exist) plus the sheet's `floor_name` and `elevation_m`.\n"
+            "- Extract any accompanying member legend/schedule tables without confusing member tags (K1, B1, S1) with room tags.\n"
+        )
+    elif re.search(r"\b(?:denah|floor\s*plan|arch\w*|arsitektur|layout\s*plan|rcp|reflected\s*ceiling|plafon)\b", hint):
+        focus = (
+            "\nSheet-kind focus (ARCHITECTURAL PLAN):\n"
+            "- Prioritize `rooms` (tag/name/bbox), `grid_bubbles` along the plan perimeter, primary plan `scale`, and `floor_name`/`elevation_m`.\n"
+            "- Extract door/window/finish schedules and material `legends` completely with exact printed codes.\n"
+            "- Ignore detail callout bubbles, section pointers, and door/window marks when extracting `grid_bubbles`.\n"
+        )
+
+    return _VISION_INDEX_PROMPT + focus
 
 
 def _vision_indexing_enabled() -> bool:
@@ -2927,7 +2978,7 @@ def _vision_index_sheet(
     else:
         png = pdfdoc.render_png(pdf_path, page=page_1based, scale=render_scale)
     cad_hints = _load_cad_grounding_hints(pdf_path, page_1based)
-    prompt = _VISION_INDEX_PROMPT + cad_hints
+    prompt = _vision_index_prompt_for_sheet(skey) + cad_hints
     raw = ai_features.vision_json(
         "plan_indexer",
         png,

@@ -113,6 +113,28 @@ _FLOOR_PLAN_EXPLICIT_RE = re.compile(
     r"\b(?:FLOOR\s+PLAN|DENAH\s+(?:LANTAI|LT|PONDASI|BALOK|KOLOM|ATAP|ROOF))\b",
     re.I,
 )
+_AUX_SHEET_RE = re.compile(
+    r"\b(?:"
+    r"SITE\s*PLAN|DENAH\s*SITUASI|"
+    r"POS\s*SATPAM|GUARD\s*HOUSE|SECURITY\s*POST|"
+    r"RUANG\s*UTILITAS|UTILITY\s*ROOM|"
+    r"PAGAR|FENCE|"
+    r"DENAH\s*TANGGA|DETAIL\s*TANGGA|"
+    r"TITIK\s*PANCANG|PILING\s*PLAN|"
+    r"RANGKA\s*ATAP"
+    r")\b",
+    re.I,
+)
+
+
+def _is_auxiliary_sheet(sh_row: Mapping[str, Any]) -> bool:
+    """Return True for site/outbuilding/fence/stair/pile/truss sheets excluded from 3D floor plans."""
+    sno = str(sh_row.get("sheet_no") or "")
+    ttl = str(sh_row.get("title") or "")
+    lay = str(sh_row.get("layout") or "")
+    sid_s = str(sh_row.get("sheet_id") or "")
+    blob = f"{sno} {ttl} {lay} {sid_s}".strip()
+    return bool(_AUX_SHEET_RE.search(blob))
 _DOOR_TAG_WORD_RE = re.compile(r"^(?:D|DR|P|PJ)\s*[-.]?\s*\d{1,3}[A-Z]?$", re.I)
 _WINDOW_TAG_WORD_RE = re.compile(r"^(?:W|WIN|J|BV)\s*[-.]?\s*\d{1,3}[A-Z]?$", re.I)
 
@@ -1300,6 +1322,66 @@ def _extract_cad_pdf_vector_walls(
     return walls, openings
 
 
+def _snap_openings_to_walls(
+    walls: Sequence[dict[str, Any]],
+    candidate_openings: Sequence[Mapping[str, Any]],
+) -> int:
+    """Snap candidate door & window openings onto nearest wall on the same floor.
+
+    Returns the number of openings attached.
+    """
+    ordered = sorted(
+        candidate_openings,
+        key=lambda o: (0 if o.get("from_insert") else 1, -float(o.get("width_m") or 0.0)),
+    )
+    attached = 0
+    for oi, op in enumerate(ordered):
+        fl_idx = int(op["floor_index"])
+        cx, cy = float(op["x_m"]), float(op["y_m"])
+        op_w = float(op.get("width_m") or (0.9 if op.get("kind") == "door" else 1.2))
+        op_h = float(op.get("height_m") or (2.1 if op.get("kind") == "door" else 1.2))
+        op_sill = float(op.get("sill_m") or 0.0)
+        min_wall_len = max(0.35, min(op_w - 0.05, 0.55))
+        best_wall: dict[str, Any] | None = None
+        best_dist = 1e9
+        best_along = 0.0
+        best_len = 0.0
+        for w in walls:
+            if int(w["floor_index"]) != fl_idx:
+                continue
+            dist, along, wlen = _point_to_segment(cx, cy, w["x1_m"], w["y1_m"], w["x2_m"], w["y2_m"])
+            snap_tol = max(1.2, float(w.get("thickness_m") or 0.15) * 4.0)
+            if dist <= snap_tol and dist < best_dist and wlen >= min_wall_len:
+                best_dist = dist
+                best_wall = w
+                best_along = along
+                best_len = wlen
+        if best_wall is None:
+            continue
+        ow = min(op_w, max(0.3, best_len - 0.04))
+        oh = min(op_h, max(0.3, float(best_wall["height_m"]) - op_sill - 0.05))
+        offset_m = round(max(0.02, min(best_along - ow * 0.5, best_len - ow - 0.02)), 4)
+        new_mid = offset_m + ow * 0.5
+        # Deduplicate overlapping/close openings on the same wall
+        if any(
+            abs((float(ex["offset_m"]) + float(ex["width_m"]) * 0.5) - new_mid) < max(0.45, 0.45 * (float(ex["width_m"]) + ow))
+            for ex in best_wall["openings"]
+        ):
+            continue
+        best_wall["openings"].append(bim_model.normalize_opening({
+            "id": f"op_{_safe_id(best_wall['id'])}_{len(best_wall['openings']) + 1}",
+            "kind": op["kind"],
+            "offset_m": offset_m,
+            "width_m": ow,
+            "height_m": oh,
+            "sill_m": op_sill,
+            "tag": op.get("tag") or "",
+        }, oi))
+        best_wall["openings"].sort(key=lambda o: (o["offset_m"], o["id"]))
+        attached += 1
+    return attached
+
+
 def _build_architectural_elements(
     project_id: str,
     bim: Mapping[str, Any],
@@ -1314,6 +1396,22 @@ def _build_architectural_elements(
     candidate_openings: list[dict[str, Any]] = []
 
     target_keys = {page_tools.parse_key(str(s["sheet_id"])) for s in target_sheets}
+    aux_keys = {
+        page_tools.parse_key(str(s["sheet_id"]))
+        for s in target_sheets
+        if _is_auxiliary_sheet(s)
+    }
+    grid_env = _grid_envelope(bim)
+    has_strong_grid_alignment = grid_env is not None and _count_grid_aligned_sheets(bim) >= 2
+    _align_method_cache: dict[str, str] = {}
+
+    def _sheet_align_method(sid_s: str) -> str:
+        if not sid_s:
+            return "sheet_origin"
+        if sid_s not in _align_method_cache:
+            al = _resolve_sheet_alignment(project_id, sid_s, bim, ann, mechx)
+            _align_method_cache[sid_s] = str(al.get("method") or "sheet_origin").strip().lower()
+        return _align_method_cache[sid_s]
     conds = {
         str(c.get("id")): c
         for c in (ann.get("conditions") or [])
@@ -1465,7 +1563,8 @@ def _build_architectural_elements(
         import plan_models
         cached_walls = plan_models.cached(project_dir, "walls") or {}
         for sid, read in cached_walls.items():
-            if not isinstance(read, Mapping) or (target_keys and page_tools.parse_key(sid) not in target_keys):
+            sid_key = page_tools.parse_key(sid)
+            if not isinstance(read, Mapping) or (target_keys and sid_key not in target_keys) or sid_key in aux_keys:
                 continue
             align = _resolve_sheet_alignment(project_id, sid, bim, ann, mechx)
             fl_idx = int(_num(align.get("floor_index"), 0))
@@ -1520,7 +1619,8 @@ def _build_architectural_elements(
 
         cached_windows = plan_models.cached(project_dir, "windows") or {}
         for sid, read in cached_windows.items():
-            if not isinstance(read, Mapping) or (target_keys and page_tools.parse_key(sid) not in target_keys):
+            sid_key = page_tools.parse_key(sid)
+            if not isinstance(read, Mapping) or (target_keys and sid_key not in target_keys) or sid_key in aux_keys:
                 continue
             align = _resolve_sheet_alignment(project_id, sid, bim, ann, mechx)
             fl_idx = int(_num(align.get("floor_index"), 0))
@@ -1558,6 +1658,8 @@ def _build_architectural_elements(
         import door_detect
         for sh in target_sheets:
             sid = str(sh["sheet_id"])
+            if page_tools.parse_key(sid) in aux_keys:
+                continue
             doors = door_detect.indexed_doors(project_dir, sid)
             if not doors:
                 continue
@@ -1589,6 +1691,8 @@ def _build_architectural_elements(
 
     # 3. CAD / PDF Vector Wall Lines on architectural plan sheets lacking walls
     def _is_non_plan(sh_row: Mapping[str, Any]) -> bool:
+        if _is_auxiliary_sheet(sh_row):
+            return True
         ttl = str(sh_row.get("title") or "")
         lay = str(sh_row.get("layout") or "")
         sid_s = str(sh_row.get("sheet_id") or "")
@@ -1611,54 +1715,40 @@ def _build_architectural_elements(
         if not is_arch:
             continue
         align = _resolve_sheet_alignment(project_id, sid, bim, ann, mechx)
+        align_method = str(align.get("method") or "sheet_origin").strip().lower()
+        _align_method_cache[sid] = align_method
         fl_idx = int(_num(align.get("floor_index"), 0))
         _elev_m, fl_h = bim_model.level_elevation_and_height(bim, fl_idx)
         vec_walls, vec_ops = _extract_cad_pdf_vector_walls(project_id, sid, align, fl_idx, fl_h, walls)
-        walls.extend(vec_walls)
-        candidate_openings.extend(vec_ops)
+        # Guard pdf_vector walls against unaligned sheet_origin sheets and structural grid envelope outliers
+        if vec_walls and grid_env is not None:
+            pdf_vec_walls = [w for w in vec_walls if w.get("source") == "pdf_vector"]
+            if pdf_vec_walls:
+                if has_strong_grid_alignment and align_method == "sheet_origin":
+                    gx_min, gx_max, gy_min, gy_max, pad, _g_area = grid_env
+                    vxs = [c for w in pdf_vec_walls for c in (w["x1_m"], w["x2_m"])]
+                    vys = [c for w in pdf_vec_walls for c in (w["y1_m"], w["y2_m"])]
+                    outside_env = (
+                        min(vxs) < gx_min - pad
+                        or max(vxs) > gx_max + pad
+                        or min(vys) < gy_min - pad
+                        or max(vys) > gy_max + pad
+                    )
+                    if outside_env:
+                        vec_walls = [w for w in vec_walls if w.get("source") != "pdf_vector"]
+                else:
+                    vec_walls = [
+                        w for w in vec_walls
+                        if w.get("source") != "pdf_vector"
+                        or not _seg_outside_envelope(w["x1_m"], w["y1_m"], w["x2_m"], w["y2_m"], grid_env)
+                    ]
+        if vec_walls or not (has_strong_grid_alignment and align_method == "sheet_origin"):
+            walls.extend(vec_walls)
+            candidate_openings.extend(vec_ops)
 
     # 4. Snap candidate door & window openings onto nearest wall on the same floor
     # Prioritize explicit INSERT/native openings over generic text-tag guesses
-    candidate_openings.sort(key=lambda o: (0 if o.get("from_insert") else 1, -float(o.get("width_m") or 0.0)))
-    for oi, op in enumerate(candidate_openings):
-        fl_idx = int(op["floor_index"])
-        cx, cy = float(op["x_m"]), float(op["y_m"])
-        best_wall: dict[str, Any] | None = None
-        best_dist = 1e9
-        best_along = 0.0
-        best_len = 0.0
-        for w in walls:
-            if int(w["floor_index"]) != fl_idx:
-                continue
-            dist, along, wlen = _point_to_segment(cx, cy, w["x1_m"], w["y1_m"], w["x2_m"], w["y2_m"])
-            snap_tol = max(1.0, float(w.get("thickness_m") or 0.15) * 4.0)
-            if dist <= snap_tol and dist < best_dist and wlen >= float(op["width_m"]) - 0.05:
-                best_dist = dist
-                best_wall = w
-                best_along = along
-                best_len = wlen
-        if best_wall is None:
-            continue
-        ow = min(float(op["width_m"]), max(0.3, best_len - 0.04))
-        oh = min(float(op["height_m"]), max(0.3, float(best_wall["height_m"]) - float(op["sill_m"]) - 0.05))
-        offset_m = round(max(0.02, min(best_along - ow * 0.5, best_len - ow - 0.02)), 4)
-        new_mid = offset_m + ow * 0.5
-        # Deduplicate overlapping/close openings on the same wall
-        if any(
-            abs((float(ex["offset_m"]) + float(ex["width_m"]) * 0.5) - new_mid) < max(0.45, 0.45 * (float(ex["width_m"]) + ow))
-            for ex in best_wall["openings"]
-        ):
-            continue
-        best_wall["openings"].append(bim_model.normalize_opening({
-            "id": f"op_{_safe_id(best_wall['id'])}_{len(best_wall['openings']) + 1}",
-            "kind": op["kind"],
-            "offset_m": offset_m,
-            "width_m": ow,
-            "height_m": oh,
-            "sill_m": op["sill_m"],
-            "tag": op.get("tag") or "",
-        }, oi))
-        best_wall["openings"].sort(key=lambda o: (o["offset_m"], o["id"]))
+    _snap_openings_to_walls(walls, candidate_openings)
 
     # 5. Synthesize architectural floor footprint slab on any floor with >=3 walls and no arch slab
     slab_floors = {int(s["floor_index"]) for s in slabs}
@@ -1668,11 +1758,25 @@ def _build_architectural_elements(
     for fl_idx, fl_walls in walls_by_floor.items():
         if fl_idx in slab_floors or len(fl_walls) < 3:
             continue
-        xs = [coord for w in fl_walls for coord in (w["x1_m"], w["x2_m"])]
-        ys = [coord for w in fl_walls for coord in (w["y1_m"], w["y2_m"])]
+        slab_walls = fl_walls
+        if has_strong_grid_alignment and grid_env is not None:
+            slab_walls = [
+                w for w in fl_walls
+                if _sheet_align_method(str(w.get("source_sheet") or "")) != "sheet_origin"
+                or not _seg_outside_envelope(w["x1_m"], w["y1_m"], w["x2_m"], w["y2_m"], grid_env)
+            ]
+        if len(slab_walls) < 3:
+            continue
+        xs = [coord for w in slab_walls for coord in (w["x1_m"], w["x2_m"])]
+        ys = [coord for w in slab_walls for coord in (w["y1_m"], w["y2_m"])]
         if (max(xs) - min(xs)) >= 1.0 and (max(ys) - min(ys)) >= 1.0:
             x0, x1 = round(min(xs), 4), round(max(xs), 4)
             y0, y1 = round(min(ys), 4), round(max(ys), 4)
+            if grid_env is not None:
+                gx_min, gx_max, gy_min, gy_max, _pad, grid_area = grid_env
+                if (x1 - x0) * (y1 - y0) > 2.5 * grid_area:
+                    x0, x1 = round(gx_min, 4), round(gx_max, 4)
+                    y0, y1 = round(gy_min, 4), round(gy_max, 4)
             slabs.append(bim_model.normalize_element({
                 "id": f"arch_slab_auto_fl_{fl_idx}",
                 "kind": "slab",
@@ -1686,7 +1790,7 @@ def _build_architectural_elements(
                 "concrete_grade": "",
                 "rebar_code": "",
                 "source": "auto_footprint",
-                "source_sheet": fl_walls[0].get("source_sheet") or "",
+                "source_sheet": slab_walls[0].get("source_sheet") or "",
                 "manual_edit": False,
                 "reviewed": False,
             }))
@@ -1701,6 +1805,50 @@ def _grid_coords(bim: Mapping[str, Any]) -> tuple[list[float], list[float]]:
     xs = sorted({round(float(g["coord_m"]), 4) for g in (bim.get("grids") or []) if g.get("axis") == "x"})
     ys = sorted({round(float(g["coord_m"]), 4) for g in (bim.get("grids") or []) if g.get("axis") == "y"})
     return xs, ys
+
+
+def _grid_envelope(bim: Mapping[str, Any]) -> tuple[float, float, float, float, float, float] | None:
+    """Return ``(gx_min, gx_max, gy_min, gy_max, pad_m, grid_area_m2)`` when >=2 X and >=2 Y grids exist."""
+    xs_grid, ys_grid = _grid_coords(bim)
+    if len(xs_grid) < 2 or len(ys_grid) < 2:
+        return None
+    gx_min, gx_max = xs_grid[0], xs_grid[-1]
+    gy_min, gy_max = ys_grid[0], ys_grid[-1]
+    dx = max(0.0, gx_max - gx_min)
+    dy = max(0.0, gy_max - gy_min)
+    if dx <= 1e-6 or dy <= 1e-6:
+        return None
+    pad = max(12.0, 0.35 * max(dx, dy))
+    return gx_min, gx_max, gy_min, gy_max, pad, dx * dy
+
+
+def _count_grid_aligned_sheets(bim: Mapping[str, Any]) -> int:
+    aligns = bim.get("sheet_alignments") if isinstance(bim.get("sheet_alignments"), Mapping) else {}
+    count = 0
+    for entry in aligns.values():
+        if isinstance(entry, Mapping):
+            method = str(entry.get("method") or "").strip().lower()
+            if method and method != "sheet_origin" and _num(entry.get("meters_per_px")) > 0:
+                count += 1
+    return count
+
+
+def _seg_outside_envelope(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    envelope: tuple[float, float, float, float, float, float],
+) -> bool:
+    """Return True if segment ``(x1, y1)-(x2, y2)`` lies completely outside the padded grid bbox."""
+    gx_min, gx_max, gy_min, gy_max, pad, _area = envelope
+    px_min, px_max = gx_min - pad, gx_max + pad
+    py_min, py_max = gy_min - pad, gy_max + pad
+    if max(x1, x2) < px_min or min(x1, x2) > px_max:
+        return True
+    if max(y1, y2) < py_min or min(y1, y2) > py_max:
+        return True
+    return False
 
 
 def _snap_to_grid_intersection(
@@ -1737,6 +1885,124 @@ def _nearest_grid_bay_segment(
     return best_seg
 
 
+_PRACTICAL_COL_CODE_RE = re.compile(
+    r"^(?:KP|KL|KS|K[-_]?P)(?:[-_.]?\d+[A-Z]?)?(?:[-_][A-Z0-9]+)?$",
+    re.I,
+)
+_PRACTICAL_COL_NAME_RE = re.compile(
+    r"\b(?:praktis|practical|lintel|latei|stiffener|sisipan|non[-\s]?structural)\b",
+    re.I,
+)
+_SECONDARY_BEAM_CODE_RE = re.compile(
+    r"^(?:BA|BL|BP|BR|RB|BK)(?:\d|$|[-_.])",
+    re.I,
+)
+_SECONDARY_BEAM_NAME_RE = re.compile(
+    r"\b(?:balok\s+anak|child\s+beam|secondary\s+beam|lintel|latei|praktis|ring\s*balk)\b",
+    re.I,
+)
+_FLOOR_SUFFIX_RE = re.compile(
+    r"[-_\s]+(B\d+|LG|UG|GF|GRD|G|MZ|MEZZ?|RF|ROOF|ATAP|DAK|PH|LT\.?\s*\d+|FL\.?\s*\d+|L\d+|\d+|M|R)$",
+    re.I,
+)
+
+
+def _is_practical_column(code: str, name: str = "") -> bool:
+    return bool(
+        _PRACTICAL_COL_CODE_RE.match(str(code or "").strip())
+        or _PRACTICAL_COL_NAME_RE.search(str(name or ""))
+    )
+
+
+def _is_secondary_beam(code: str, name: str = "") -> bool:
+    return bool(
+        _SECONDARY_BEAM_CODE_RE.match(str(code or "").strip())
+        or _SECONDARY_BEAM_NAME_RE.search(str(name or ""))
+    )
+
+
+def _level_matches_floor_token(lv: Mapping[str, Any], token: str) -> bool:
+    tok = re.sub(r"[\s.]+", "", str(token or "").strip().upper())
+    name = str(lv.get("name") or "").strip().upper()
+    lcode = str(lv.get("code") or "").strip().upper()
+    combined = f"{lcode} {name}".strip()
+
+    if tok == "LG":
+        return bool(re.search(r"\b(?:LG|L\.G\.?|LOWER\s*GROUND)\b", combined))
+    if tok == "UG":
+        return bool(re.search(r"\b(?:UG|U\.G\.?|UPPER\s*GROUND)\b", combined))
+    if re.fullmatch(r"B\d+", tok):
+        n = tok[1:]
+        return bool(re.search(rf"\b(?:B\s*{n}|BASEMENT\s*{n}|BSMT\s*{n})\b", combined))
+    if tok in ("GF", "G", "GRD"):
+        if lv.get("is_ground"):
+            return True
+        return bool(re.search(r"\b(?:GF|G\.F\.?|GROUND(?:\s*FLOOR)?|DASAR|LT\.?\s*DASAR|LANTAI\s*DASAR)\b", combined))
+    if tok in ("M", "MZ", "MEZ", "MEZZ"):
+        if tok == "M":
+            return bool(re.search(r"\b(?:M|MZ|MEZ+|MEZZANINE)\b", combined))
+        return bool(re.search(r"\b(?:MZ|MEZ+|MEZZANINE)\b", combined))
+    if tok in ("R", "RF", "ROOF", "ATAP", "DAK"):
+        if tok == "R":
+            return bool(re.search(r"\b(?:R|RF|ROOF|ATAP|DAK|ROOFTOP)\b", combined))
+        return bool(re.search(r"\b(?:RF|ROOF|ATAP|DAK|ROOFTOP)\b", combined))
+    if tok == "PH":
+        return bool(re.search(r"\b(?:PH|PENTHOUSE)\b", combined))
+    m_num = re.fullmatch(r"(?:LT|FL|L)?(\d+)", tok)
+    if m_num:
+        n = m_num.group(1)
+        if lcode in (f"L{n}", f"LT{n}", f"FL{n}", n):
+            return True
+        return bool(
+            re.search(rf"\b(?:LANTAI|LT\.?|LEVEL|FLOOR|FL\.?|L)\s*{n}\b", combined)
+            or re.search(rf"\b{n}F\b", combined)
+        )
+    return False
+
+
+def _target_levels_for_member_code(
+    code: str,
+    member: Mapping[str, Any],
+    levels: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """Return the subset of ``levels`` matching a floor-scoped structural member code."""
+    if not levels:
+        return []
+    explicit_fl = member.get("floor_index")
+    if explicit_fl is not None and explicit_fl != "":
+        try:
+            fi = int(explicit_fl)
+            matched = [lv for lv in levels if int(lv.get("index") or 0) == fi]
+            return matched
+        except (TypeError, ValueError):
+            pass
+
+    m = _FLOOR_SUFFIX_RE.search(str(code or "").strip())
+    if not m:
+        return list(levels)
+
+    tok = m.group(1)
+    return [lv for lv in levels if _level_matches_floor_token(lv, tok)]
+
+
+def _beam_edge_key(
+    x1: float, y1: float, x2: float, y2: float
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    p1 = (round(float(x1), 1), round(float(y1), 1))
+    p2 = (round(float(x2), 1), round(float(y2), 1))
+    return (p1, p2) if p1 <= p2 else (p2, p1)
+
+
+def _is_point_occupied(
+    pts_by_floor: Mapping[int, list[tuple[float, float]]],
+    fl_idx: int,
+    x_m: float,
+    y_m: float,
+    tol_m: float = 0.35,
+) -> bool:
+    return any(math.hypot(x_m - px, y_m - py) <= tol_m for px, py in pts_by_floor.get(fl_idx, ()))
+
+
 def _build_structural_elements(
     project_id: str,
     bim: Mapping[str, Any],
@@ -1752,6 +2018,22 @@ def _build_structural_elements(
     elements: list[dict[str, Any]] = []
     members = [m for m in (rebar_data.get("members") or []) if isinstance(m, Mapping) and m.get("code")]
     target_keys = {page_tools.parse_key(str(s["sheet_id"])) for s in target_sheets}
+    aux_keys = {
+        page_tools.parse_key(str(s["sheet_id"]))
+        for s in target_sheets
+        if _is_auxiliary_sheet(s)
+    }
+    grid_env = _grid_envelope(bim)
+    has_strong_grid_alignment = grid_env is not None and _count_grid_aligned_sheets(bim) >= 2
+    _align_method_cache: dict[str, str] = {}
+
+    def _sheet_align_method(sid_s: str) -> str:
+        if not sid_s:
+            return "sheet_origin"
+        if sid_s not in _align_method_cache:
+            al = _resolve_sheet_alignment(project_id, sid_s, bim, ann, mechx)
+            _align_method_cache[sid_s] = str(al.get("method") or "sheet_origin").strip().lower()
+        return _align_method_cache[sid_s]
     conds = {
         str(c.get("id")): c
         for c in (ann.get("conditions") or [])
@@ -1921,11 +2203,12 @@ def _build_structural_elements(
     if unplaced_members:
         plan_sheets = [
             sh for sh in target_sheets
-            if not (
+            if not _is_auxiliary_sheet(sh)
+            and not (
                 _NON_PLAN_SHEET_RE.search(f"{sh.get('title') or ''} {sh.get('layout') or ''} {sh.get('sheet_id') or ''}")
                 and not _FLOOR_PLAN_EXPLICIT_RE.search(f"{sh.get('title') or ''} {sh.get('layout') or ''}")
             )
-        ] or list(target_sheets)
+        ] or [sh for sh in target_sheets if not _is_auxiliary_sheet(sh)]
         # Prefer structural plan sheets when present
         struct_sheets = [
             sh for sh in plan_sheets
@@ -1939,8 +2222,14 @@ def _build_structural_elements(
             for m in unplaced_members
         }
 
+        grid_env = _grid_envelope(bim)
+        aligned_count = _count_grid_aligned_sheets(bim)
+
         for sh in struct_sheets:
             sid = str(sh["sheet_id"])
+            align = _resolve_sheet_alignment(project_id, sid, bim, ann, mechx)
+            if grid_env is not None and aligned_count >= 2 and str(align.get("method") or "") == "sheet_origin":
+                continue
             pdf_path, page_1 = _sheet_pdf_path_and_page(project_id, sid)
             if not pdf_path.is_file():
                 continue
@@ -1956,7 +2245,6 @@ def _build_structural_elements(
                 continue
             if not words:
                 continue
-            align = _resolve_sheet_alignment(project_id, sid, bim, ann, mechx)
             fl_idx = int(_num(align.get("floor_index"), 0))
             _elev_m, fl_h = bim_model.level_elevation_and_height(bim, fl_idx)
             safe_sid = _safe_id(sid)
@@ -1984,6 +2272,10 @@ def _build_structural_elements(
                     cx_px = float(w[0] + w[2])
                     cy_px = float(w[1] + w[3])
                     wx, wy = _px_to_world_m(align, cx_px, cy_px)
+                    if grid_env is not None:
+                        gx_min, gx_max, gy_min, gy_max, _pad, _grid_area = grid_env
+                        if not (gx_min - 5.0 <= wx <= gx_max + 5.0 and gy_min - 5.0 <= wy <= gy_max + 5.0):
+                            continue
 
                     if mtype in ("column", "footing"):
                         sx, sy = _snap_to_grid_intersection(wx, wy, xs_grid, ys_grid)
@@ -2107,10 +2399,42 @@ def _build_structural_elements(
 
     # 3. Structural grid lattice synthesis fallback for remaining unplaced rebar members
     if len(xs_grid) >= 2 and len(ys_grid) >= 2:
+        occupied_col_pts: dict[int, list[tuple[float, float]]] = {}
+        occupied_ftg_pts: dict[int, list[tuple[float, float]]] = {}
+        occupied_beam_edges: set[tuple[int, tuple[tuple[float, float], tuple[float, float]]]] = set()
+        occupied_beam_floors: set[int] = set()
+        occupied_slab_floors: set[int] = set()
+
+        for el in elements:
+            ekind = str(el.get("kind") or "")
+            efl = int(_num(el.get("floor_index"), 0))
+            if ekind == "column":
+                occupied_col_pts.setdefault(efl, []).append((float(el["x_m"]), float(el["y_m"])))
+            elif ekind == "footing":
+                occupied_ftg_pts.setdefault(efl, []).append((float(el["x_m"]), float(el["y_m"])))
+            elif ekind in ("beam", "tie_beam"):
+                occupied_beam_edges.add((efl, _beam_edge_key(el["x1_m"], el["y1_m"], el["x2_m"], el["y2_m"])))
+                if ekind == "beam":
+                    occupied_beam_floors.add(efl)
+            elif ekind == "slab":
+                occupied_slab_floors.add(efl)
+
+        has_primary_columns = any(
+            str(m.get("type") or "").strip().lower() == "column"
+            and not _is_practical_column(str(m.get("code") or ""), str(m.get("name") or ""))
+            for m in members
+        )
+        has_primary_beams = any(
+            str(m.get("type") or "").strip().lower() == "beam"
+            and not _is_secondary_beam(str(m.get("code") or ""), str(m.get("name") or ""))
+            for m in members
+        )
+
         still_unplaced = [m for m in members if str(m["code"]).strip().upper() not in placed_codes]
         for m in still_unplaced:
             code = str(m["code"]).strip().upper()
             mtype = str(m["type"]).strip().lower()
+            mname = str(m.get("name") or "")
             grade = str(m.get("concrete_grade") or "K-300 / fc' 25 MPa")
             width_m = max(0.08, _num(m.get("width_mm"), 400.0) / 1000.0)
             depth_m = max(0.08, _num(m.get("depth_mm"), 400.0 if mtype == "column" else 500.0) / 1000.0)
@@ -2118,8 +2442,12 @@ def _build_structural_elements(
             thick_m = max(0.05, _num(m.get("thickness_mm"), 120.0) / 1000.0)
 
             if mtype == "footing":
+                placed_any = False
                 for ix, gx in enumerate(xs_grid):
                     for iy, gy in enumerate(ys_grid):
+                        if _is_point_occupied(occupied_ftg_pts, 0, gx, gy):
+                            continue
+                        occupied_ftg_pts.setdefault(0, []).append((gx, gy))
                         elements.append(bim_model.normalize_element({
                             "id": f"str_ftg_{_safe_id(code)}_g_{ix}_{iy}",
                             "kind": "footing",
@@ -2140,13 +2468,20 @@ def _build_structural_elements(
                             "manual_edit": False,
                             "reviewed": False,
                         }))
-                placed_codes.add(code)
+                        placed_any = True
+                if placed_any:
+                    placed_codes.add(code)
 
             elif mtype == "tie_beam":
                 tb_fl = ground_idx if 0 <= ground_idx < len(levels) else 0
                 seq = 0
+                placed_any = False
                 for gy in ys_grid:
                     for ix in range(len(xs_grid) - 1):
+                        ek = _beam_edge_key(xs_grid[ix], gy, xs_grid[ix + 1], gy)
+                        if (tb_fl, ek) in occupied_beam_edges:
+                            continue
+                        occupied_beam_edges.add((tb_fl, ek))
                         seq += 1
                         elements.append(bim_model.normalize_element({
                             "id": f"str_tie_beam_{_safe_id(code)}_g_{seq}",
@@ -2169,8 +2504,13 @@ def _build_structural_elements(
                             "manual_edit": False,
                             "reviewed": False,
                         }))
+                        placed_any = True
                 for gx in xs_grid:
                     for iy in range(len(ys_grid) - 1):
+                        ek = _beam_edge_key(gx, ys_grid[iy], gx, ys_grid[iy + 1])
+                        if (tb_fl, ek) in occupied_beam_edges:
+                            continue
+                        occupied_beam_edges.add((tb_fl, ek))
                         seq += 1
                         elements.append(bim_model.normalize_element({
                             "id": f"str_tie_beam_{_safe_id(code)}_g_{seq}",
@@ -2193,15 +2533,27 @@ def _build_structural_elements(
                             "manual_edit": False,
                             "reviewed": False,
                         }))
-                placed_codes.add(code)
+                        placed_any = True
+                if placed_any:
+                    placed_codes.add(code)
 
             elif mtype == "column":
-                for lv in levels:
+                # Do not stamp practical/lintel/stiffener columns across structural grid intersections
+                if _is_practical_column(code, mname) and (has_primary_columns or occupied_col_pts):
+                    continue
+                target_lvs = _target_levels_for_member_code(code, m, levels)
+                if not target_lvs:
+                    continue
+                placed_any = False
+                for lv in target_lvs:
                     fl_idx = int(lv.get("index") or 0)
                     fl_h = max(0.5, _num(lv.get("height_m"), 3.5))
                     col_h_m = _num(m.get("height_m"), 0.0) or fl_h
                     for ix, gx in enumerate(xs_grid):
                         for iy, gy in enumerate(ys_grid):
+                            if _is_point_occupied(occupied_col_pts, fl_idx, gx, gy):
+                                continue
+                            occupied_col_pts.setdefault(fl_idx, []).append((gx, gy))
                             elements.append(bim_model.normalize_element({
                                 "id": f"str_col_{_safe_id(code)}_f{fl_idx}_g_{ix}_{iy}",
                                 "kind": "column",
@@ -2223,16 +2575,30 @@ def _build_structural_elements(
                                 "manual_edit": False,
                                 "reviewed": False,
                             }))
-                placed_codes.add(code)
+                            placed_any = True
+                if placed_any:
+                    placed_codes.add(code)
 
             elif mtype == "beam":
-                for lv in levels:
+                # Do not flood every floor with secondary/child beams when primary beams exist
+                if _is_secondary_beam(code, mname) and (has_primary_beams or occupied_beam_floors):
+                    continue
+                target_lvs = _target_levels_for_member_code(code, m, levels)
+                if not target_lvs:
+                    continue
+                placed_any = False
+                for lv in target_lvs:
                     fl_idx = int(lv.get("index") or 0)
                     fl_h = max(0.5, _num(lv.get("height_m"), 3.5))
                     z_off = round(fl_h - depth_m, 4)
                     seq = 0
                     for gy in ys_grid:
                         for ix in range(len(xs_grid) - 1):
+                            ek = _beam_edge_key(xs_grid[ix], gy, xs_grid[ix + 1], gy)
+                            if (fl_idx, ek) in occupied_beam_edges:
+                                continue
+                            occupied_beam_edges.add((fl_idx, ek))
+                            occupied_beam_floors.add(fl_idx)
                             seq += 1
                             elements.append(bim_model.normalize_element({
                                 "id": f"str_beam_{_safe_id(code)}_f{fl_idx}_g_{seq}",
@@ -2255,8 +2621,14 @@ def _build_structural_elements(
                                 "manual_edit": False,
                                 "reviewed": False,
                             }))
+                            placed_any = True
                     for gx in xs_grid:
                         for iy in range(len(ys_grid) - 1):
+                            ek = _beam_edge_key(gx, ys_grid[iy], gx, ys_grid[iy + 1])
+                            if (fl_idx, ek) in occupied_beam_edges:
+                                continue
+                            occupied_beam_edges.add((fl_idx, ek))
+                            occupied_beam_floors.add(fl_idx)
                             seq += 1
                             elements.append(bim_model.normalize_element({
                                 "id": f"str_beam_{_safe_id(code)}_f{fl_idx}_g_{seq}",
@@ -2279,12 +2651,21 @@ def _build_structural_elements(
                                 "manual_edit": False,
                                 "reviewed": False,
                             }))
-                placed_codes.add(code)
+                            placed_any = True
+                if placed_any:
+                    placed_codes.add(code)
 
             elif mtype == "slab":
+                target_lvs = _target_levels_for_member_code(code, m, levels)
+                if not target_lvs:
+                    continue
                 poly = [[xs_grid[0], ys_grid[0]], [xs_grid[-1], ys_grid[0]], [xs_grid[-1], ys_grid[-1]], [xs_grid[0], ys_grid[-1]]]
-                for lv in levels:
+                placed_any = False
+                for lv in target_lvs:
                     fl_idx = int(lv.get("index") or 0)
+                    if fl_idx in occupied_slab_floors:
+                        continue
+                    occupied_slab_floors.add(fl_idx)
                     elements.append(bim_model.normalize_element({
                         "id": f"str_slab_{_safe_id(code)}_f{fl_idx}_grid",
                         "kind": "slab",
@@ -2302,7 +2683,9 @@ def _build_structural_elements(
                         "manual_edit": False,
                         "reviewed": False,
                     }))
-                placed_codes.add(code)
+                    placed_any = True
+                if placed_any:
+                    placed_codes.add(code)
 
     return elements, set(cond_to_member.keys()), set(rebar_by_code.keys())
 

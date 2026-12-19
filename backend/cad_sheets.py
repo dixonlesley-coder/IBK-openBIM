@@ -1309,6 +1309,52 @@ def _collect_cad_dimensions(doc, layout_name: str, bbox: tuple[float, float, flo
     return dims_out[:80]
 
 
+def _best_model_iso_scale(long_mm: float) -> tuple[float, int, float, str] | None:
+    best_iso: tuple[float, int, float, str] | None = None
+    for pref_idx, iso_w in enumerate((841.0, 420.0, 594.0, 1189.0, 297.0)):
+        est_r = long_mm / iso_w
+        snap = _snap_metric_scale_label(est_r, allow_arbitrary=False)
+        if snap:
+            std_val = float(snap.split(":", 1)[1])
+            err = abs(est_r - std_val) / std_val
+            cand = (round(err, 5), pref_idx, est_r, snap)
+            if best_iso is None or cand < best_iso:
+                best_iso = cand
+    return best_iso
+
+
+def _should_correct_insunits_in_to_mm(
+    texts: list[dict],
+    title_block_attribs: dict[str, str],
+    dims: list[dict],
+    plot_paper_units: int,
+    *,
+    long_mm: float | None = None,
+) -> bool:
+    """Return True when metric evidence indicates an $INSUNITS=1 (inches) drawing is actually mm."""
+    all_text_vals = [str(t.get("text") or "") for t in (texts or [])]
+    for tag, val in (title_block_attribs or {}).items():
+        v = str(val or "")
+        all_text_vals.append(v)
+        if re.search(r"\b(?:SKALA|SCALE)\b", str(tag or ""), re.I) and v:
+            all_text_vals.append(f"{tag}: {v}")
+    has_metric_text = any(
+        re.search(r"(?:SKALA|SCALE)\s*[:=]?\s*1\s*:\s*\d+", s, re.I)
+        for s in all_text_vals
+    ) or (
+        any(re.search(r"\b(?:SKALA|SCALE)\b", s, re.I) for s in all_text_vals)
+        and any(re.search(r"\b1\s*:\s*\d{1,4}\b", s) for s in all_text_vals)
+    )
+    dim_vals = [float(dm["actual"]) for dm in dims if float(dm.get("actual") or 0) > 0]
+    has_imperial_dim = any(("'" in str(dm.get("text") or "") or '"' in str(dm.get("text") or "")) for dm in dims)
+    has_mm_dims = bool(dim_vals and not has_imperial_dim and median(dim_vals) >= 400.0)
+    if plot_paper_units == 1 or has_metric_text or has_mm_dims:
+        return True
+    if long_mm is not None and long_mm > 500_000.0 and not has_imperial_dim:
+        return True
+    return False
+
+
 def compute_sheet_cad_meta(
     doc,
     layout,
@@ -1386,68 +1432,8 @@ def compute_sheet_cad_meta(
                 meters_per_unit = 0.001
                 inferred_unit = "frame_mm"
 
-    # Compute exact CAD scale (units_per_px in OpenTakeoff feet-per-canvas-pixel at PX_PER_PT = 2.0)
-    units_per_px: float | None = None
-    cad_scale_ratio: float | None = None
-    cad_scale_label: str | None = None
-    confidence = "low"
-
-    if meters_per_unit is not None and pdf_k > 0:
-        if layout.name != "Model" and viewport_ratio:
-            meters_per_pdf_pt = (viewport_ratio * meters_per_unit) / pdf_k
-            units_per_px = (meters_per_pdf_pt * FEET_PER_METER) / PX_PER_PT
-            paper_m_per_unit = (pdf_k / 72.0) * 0.0254
-            cad_scale_ratio = (viewport_ratio * meters_per_unit) / paper_m_per_unit
-            cad_scale_label = _snap_metric_scale_label(cad_scale_ratio)
-            confidence = "high" if insunits_code != 0 else "medium"
-            # Guard against AutoCAD mm drawings saved with default $INSUNITS=1 (inches),
-            # which inflate Paper Space scale ratios by 25.4x (e.g. 1:150 -> 1:3810).
-            if insunits_code == 1 and cad_scale_ratio and cad_scale_ratio >= 100.0:
-                corrected_ratio = cad_scale_ratio / 25.4
-                corrected_lbl = _snap_metric_scale_label(corrected_ratio, allow_arbitrary=False)
-                if corrected_lbl:
-                    has_metric_text = any(
-                        re.search(r"(?:SKALA|SCALE)\s*[:=]?\s*1\s*:\s*\d+", str(t.get("text") or ""), re.I)
-                        for t in (texts or [])
-                    ) or (
-                        any(re.search(r"\b(?:SKALA|SCALE)\b", str(t.get("text") or ""), re.I) for t in (texts or []))
-                        and any(re.search(r"\b1\s*:\s*\d{1,4}\b", str(t.get("text") or "")) for t in (texts or []))
-                    )
-                    dim_vals = [float(dm["actual"]) for dm in dims if float(dm.get("actual") or 0) > 0]
-                    has_imperial_dim = any(("'" in str(dm.get("text") or "") or '"' in str(dm.get("text") or "")) for dm in dims)
-                    has_mm_dims = bool(dim_vals and not has_imperial_dim and median(dim_vals) >= 400.0)
-                    if plot_paper_units == 1 or has_metric_text or has_mm_dims:
-                        meters_per_unit = 0.001
-                        inferred_unit = "mm (from in)"
-                        meters_per_pdf_pt = (viewport_ratio * meters_per_unit) / pdf_k
-                        units_per_px = (meters_per_pdf_pt * FEET_PER_METER) / PX_PER_PT
-                        cad_scale_ratio = corrected_ratio
-                        cad_scale_label = corrected_lbl
-                        confidence = "medium"
-        elif layout.name == "Model":
-            meters_per_pdf_pt = meters_per_unit / pdf_k
-            units_per_px = (meters_per_pdf_pt * FEET_PER_METER) / PX_PER_PT
-            # Estimate nominal ratio if frame matches an ISO sheet width * R (e.g. A1=841mm, A3=420mm)
-            long_mm = max(span_w, span_h) * meters_per_unit * 1000.0
-            best_iso: tuple[float, int, float, str] | None = None
-            for pref_idx, iso_w in enumerate((841.0, 420.0, 594.0, 1189.0, 297.0)):
-                est_r = long_mm / iso_w
-                snap = _snap_metric_scale_label(est_r, allow_arbitrary=False)
-                if snap:
-                    std_val = float(snap.split(":", 1)[1])
-                    err = abs(est_r - std_val) / std_val
-                    cand = (round(err, 5), pref_idx, est_r, snap)
-                    if best_iso is None or cand < best_iso:
-                        best_iso = cand
-            if best_iso is not None:
-                cad_scale_ratio = best_iso[2]
-                cad_scale_label = best_iso[3]
-            if insunits_code != 0 and (len(dims) >= 1 or cad_scale_label or split_mode == "model_frames"):
-                confidence = "high"
-            elif insunits_code != 0 or len(dims) >= 3:
-                confidence = "medium"
-
-    # Collect block & title-block attribute hints inside bbox
+    # Collect block & title-block attribute hints inside bbox before scale guard
+    # so metric evidence in title-block attributes is visible to the $INSUNITS=1 check.
     title_block_attribs: dict[str, str] = {}
     block_counts: dict[str, int] = {}
     try:
@@ -1469,6 +1455,74 @@ def compute_sheet_cad_meta(
                     title_block_attribs[tag] = val
     except Exception:  # noqa: BLE001
         pass
+
+    # Compute exact CAD scale (units_per_px in OpenTakeoff feet-per-canvas-pixel at PX_PER_PT = 2.0)
+    units_per_px: float | None = None
+    cad_scale_ratio: float | None = None
+    cad_scale_label: str | None = None
+    confidence = "low"
+
+    if meters_per_unit is not None and pdf_k > 0:
+        if layout.name != "Model" and viewport_ratio:
+            meters_per_pdf_pt = (viewport_ratio * meters_per_unit) / pdf_k
+            units_per_px = (meters_per_pdf_pt * FEET_PER_METER) / PX_PER_PT
+            paper_m_per_unit = (pdf_k / 72.0) * 0.0254
+            cad_scale_ratio = (viewport_ratio * meters_per_unit) / paper_m_per_unit
+            cad_scale_label = _snap_metric_scale_label(cad_scale_ratio)
+            confidence = "high" if insunits_code != 0 else "medium"
+            # Guard against AutoCAD mm drawings saved with default $INSUNITS=1 (inches),
+            # which inflate Paper Space scale ratios by 25.4x (e.g. 1:150 -> 1:3810).
+            if insunits_code == 1 and cad_scale_ratio and cad_scale_ratio >= 100.0:
+                corrected_ratio = cad_scale_ratio / 25.4
+                corrected_lbl = _snap_metric_scale_label(corrected_ratio, allow_arbitrary=False)
+                if corrected_lbl and _should_correct_insunits_in_to_mm(
+                    texts,
+                    title_block_attribs,
+                    dims,
+                    plot_paper_units,
+                ):
+                    meters_per_unit = 0.001
+                    inferred_unit = "mm (from in)"
+                    meters_per_pdf_pt = (viewport_ratio * meters_per_unit) / pdf_k
+                    units_per_px = (meters_per_pdf_pt * FEET_PER_METER) / PX_PER_PT
+                    cad_scale_ratio = corrected_ratio
+                    cad_scale_label = corrected_lbl
+                    confidence = "medium"
+        elif layout.name == "Model":
+            meters_per_pdf_pt = meters_per_unit / pdf_k
+            units_per_px = (meters_per_pdf_pt * FEET_PER_METER) / PX_PER_PT
+            # Estimate nominal ratio if frame matches an ISO sheet width * R (e.g. A1=841mm, A3=420mm)
+            long_mm = max(span_w, span_h) * meters_per_unit * 1000.0
+            best_iso = _best_model_iso_scale(long_mm)
+            if best_iso is not None:
+                cad_scale_ratio = best_iso[2]
+                cad_scale_label = best_iso[3]
+            if insunits_code != 0 and (len(dims) >= 1 or cad_scale_label or split_mode == "model_frames"):
+                confidence = "high"
+            elif insunits_code != 0 or len(dims) >= 3:
+                confidence = "medium"
+            # Guard against AutoCAD mm drawings saved with default $INSUNITS=1 (inches),
+            # which inflate Model Space frame spans by 25.4x (e.g. A1 1:100 -> 2,136,140 mm).
+            if insunits_code == 1:
+                corrected_long_mm = long_mm / 25.4
+                corrected_iso = _best_model_iso_scale(corrected_long_mm)
+                if corrected_iso is not None:
+                    std_val = float(corrected_iso[3].split(":", 1)[1])
+                    if 10.0 <= std_val <= 1000.0 and _should_correct_insunits_in_to_mm(
+                        texts,
+                        title_block_attribs,
+                        dims,
+                        plot_paper_units,
+                        long_mm=long_mm,
+                    ):
+                        meters_per_unit = 0.001
+                        inferred_unit = "mm (from in)"
+                        meters_per_pdf_pt = meters_per_unit / pdf_k
+                        units_per_px = (meters_per_pdf_pt * FEET_PER_METER) / PX_PER_PT
+                        long_mm = corrected_long_mm
+                        cad_scale_ratio = corrected_iso[2]
+                        cad_scale_label = corrected_iso[3]
+                        confidence = "medium"
 
     top_blocks = [
         {"name": n, "count": c}
