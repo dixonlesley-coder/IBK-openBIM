@@ -37,7 +37,8 @@ FLOORS = TradeSpec(
 WALLS = TradeSpec(
     name="walls", label="wall finishes", condition_trade="wall finishes", package_trade="wall_finish", also_trades=("drywall", "wall_finish"),
     aliases=("wall_finishes", "wall_finish", "wallcovering", "wall_tile"),
-    families=("wall",), schedule_kinds=("room_finish", "material"), code_not=r"\bPAINT|\bPT-?\d",
+    families=("wall",), schedule_kinds=("room_finish", "material"),
+    code_not=r"\bPAINT\b|\bPT-?\d|\bCAT\b|KAMPROT|DECORSHIELD|DECORLOTUS|WEATHERCOAT|DECOR\s+DAE|PROPAN|MOWILEX",
     title_any=_WALL_FINISH_PLAN, title_not=_NOT_WALL_FINISH, prefer=r"FINISH\s+PLAN|FINISHING\s+DINDING", one_per_level=True,
     measure="tool_sheet", measure_args={"tool": "wall_finish_takeoff", "rooms_first": True}, measure_kind="area",
     assign=("room_finish", "tool"), quantity=("openings", "waste"),
@@ -70,6 +71,8 @@ PAINT = TradeSpec(
     name="paint", label="paint (walls and painter trim)", condition_trade="paint", package_trade="paint",
     aliases=("painting", "painter", "painter_trim", "coatings"),
     families=("paint",), schedule_kinds=("room_finish", "material", "door"),
+    code_words=r"\bPAINT\b|\bPT-?\d|\bCAT\b|COATING|KAMPROT|DECORSHIELD|DECORLOTUS|WEATHERCOAT|DECOR\s+DAE|PROPAN|MOWILEX|DULUX|JOTUN|NIPPON",
+    code_not=r"\bPINTU\b|\bDOOR\b|ANDESIT|CERAMIC|KERAMIK|TILE|30\s*[x×]\s*60",
     title_any=_WALL_FINISH_PLAN, title_not=_NOT_WALL_FINISH, prefer=r"FINISH\s+PLAN|FINISHING\s+DINDING", one_per_level=True,
     measure="composite", measure_args={"parts": [["tool_sheet", {"tool": "wall_finish_takeoff", "rooms_first": True}],
                                                  ["tool_job", {"tool": "painter_trim_takeoff"}]]},

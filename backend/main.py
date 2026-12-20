@@ -14067,6 +14067,594 @@ async def agent_framing_takeoff(project_id: str, body: FramingTakeoffBody, reque
                      + "Do not re-measure these walls by hand.")}, refused, errors, "wall run", read_only=not body.propose)
 
 
+class MasonryTakeoffBody(BaseModel):
+    sheet_id: str = ""
+    beam_drop_m: float = 0.60
+    max_thickness_m: float = 0.40
+    parapet_height_m: float = 1.1
+    window_height_m: float = 1.55
+    include_parapets: bool = True
+    deduct_columns: bool = True
+    detect_pdf_windows: bool = True
+    tag: str = "M-AAC100"
+    parapet_tag: str = "M-PARAPET"
+
+
+_PARAPET_ROOM_RE = re.compile(r"\b(?:DAK\s+BETON|ATAP|ROOF|PARAPET)\b", re.I)
+_RAILING_ROOM_RE = re.compile(r"\b(?:CATWALK|GALLERY|RAILING|GUARDRAIL|BALUSTRADE)\b", re.I)
+
+
+def _bim_core_grid_bounds(bim: dict) -> tuple[float, float, float, float] | None:
+    """Return ``(xmin, xmax, ymin, ymax)`` from ``bim['grids']`` when >=2 X and >=2 Y grids exist."""
+    gx, gy = [], []
+    for g in (bim.get("grids") or []):
+        if not isinstance(g, dict) or g.get("coord_m") is None:
+            continue
+        ax = str(g.get("axis") or "").lower()
+        if ax == "x":
+            gx.append(float(g["coord_m"]))
+        elif ax == "y":
+            gy.append(float(g["coord_m"]))
+    if len(gx) >= 2 and len(gy) >= 2:
+        return (min(gx), max(gx), min(gy), max(gy))
+    return None
+
+
+def _bim_columns_for_floor(bim: dict, fl_idx: int) -> list[dict]:
+    """Collect structural column elements intersecting ``fl_idx`` (falling back to fl=0 base columns on LG)."""
+    cols = [
+        e for e in (bim.get("elements") or [])
+        if (e.get("kind") or e.get("type")) == "column" and e.get("floor_index") == fl_idx
+    ]
+    if fl_idx == 1 and len(cols) < 12:
+        seen = {(round(float(c.get("x_m") or 0), 1), round(float(c.get("y_m") or 0), 1)) for c in cols}
+        for e in (bim.get("elements") or []):
+            if (e.get("kind") or e.get("type")) == "column" and e.get("floor_index") == 0:
+                key = (round(float(e.get("x_m") or 0), 1), round(float(e.get("y_m") or 0), 1))
+                if key not in seen:
+                    seen.add(key)
+                    cols.append(e)
+    return cols
+
+
+def _wall_column_deductions(w: dict, h_m: float, columns: list[dict], sheet_id: str) -> list[dict]:
+    """Compute merged 1D wall-axis overlap deductions for structural columns intersecting ``w``."""
+    import math
+    if not columns:
+        return []
+    x1, y1 = float(w["x1_m"]), float(w["y1_m"])
+    x2, y2 = float(w["x2_m"]), float(w["y2_m"])
+    len_m = math.hypot(x2 - x1, y2 - y1)
+    if len_m < 1e-4:
+        return []
+    ux, uy = (x2 - x1) / len_m, (y2 - y1) / len_m
+    t_m = float(w.get("thickness_m") or 0.15)
+    intervals: list[tuple[float, float, dict]] = []
+    for c in columns:
+        cx = float(c.get("x_m") or 0.0)
+        cy = float(c.get("y_m") or 0.0)
+        cw = float(c.get("width_m") or c.get("diameter_m") or 0.25)
+        cd = float(c.get("depth_m") or c.get("diameter_m") or 0.25)
+        along = (cx - x1) * ux + (cy - y1) * uy
+        perp = abs((cx - x1) * (-uy) + (cy - y1) * ux)
+        col_along = abs(ux) * cw + abs(uy) * cd
+        col_perp = abs(uy) * cw + abs(ux) * cd
+        if perp > (col_perp + t_m) * 0.5 + 0.15:
+            continue
+        lo = max(0.0, along - col_along * 0.5)
+        hi = min(len_m, along + col_along * 0.5)
+        if hi - lo >= 0.05:
+            intervals.append((lo, hi, c))
+    if not intervals:
+        return []
+    # Merge overlapping intervals along [0, len_m] so no column width is deducted twice
+    intervals.sort(key=lambda item: (item[0], item[1]))
+    merged: list[list] = [[intervals[0][0], intervals[0][1], [intervals[0][2]]]]
+    for lo, hi, c in intervals[1:]:
+        if lo <= merged[-1][1] + 0.01:
+            merged[-1][1] = max(merged[-1][1], hi)
+            merged[-1][2].append(c)
+        else:
+            merged.append([lo, hi, [c]])
+    out: list[dict] = []
+    for lo, hi, cs in merged:
+        ov_m = hi - lo
+        c0 = cs[0]
+        mark = str(c0.get("code") or c0.get("name") or "COL")
+        out.append({
+            "mark": mark,
+            "kind": "column",
+            "w_ft": round(ov_m / 0.3048, 3),
+            "h_ft": round(h_m / 0.3048, 3),
+            "source": {
+                "kind": "bim_column",
+                "ref": f"BIM column {c0.get('id')} ({mark})",
+                "sheet": c0.get("source_sheet") or sheet_id,
+            },
+        })
+    return out
+
+
+def _load_pdf_glazing_panes(pdf_path: Path, page_1: int, al: dict) -> list[tuple[float, float, float, float, float]]:
+    """Extract candidate CAD window glazing pane line segments in world meters ``(x1, y1, x2, y2, len_m)``."""
+    import math
+    import bim_levels
+    import pdfdoc
+    if not pdf_path or not pdf_path.is_file() or page_1 < 1:
+        return []
+    panes: list[tuple[float, float, float, float, float]] = []
+    try:
+        with pdfdoc.open_pdf(pdf_path) as doc:
+            if page_1 > len(doc):
+                return []
+            drawings = doc[page_1 - 1].get_drawings() or []
+            for d in drawings:
+                lw = float(d.get("width") or 0.0)
+                if lw < 0.30 or lw > 0.65:
+                    continue
+                for it in d.get("items") or []:
+                    if it[0] != "l":
+                        continue
+                    p1, p2 = it[1], it[2]
+                    wx1, wy1 = bim_levels.sheet_px_to_world_m(al, float(p1.x) * 2.0, float(p1.y) * 2.0)
+                    wx2, wy2 = bim_levels.sheet_px_to_world_m(al, float(p2.x) * 2.0, float(p2.y) * 2.0)
+                    L = math.hypot(wx2 - wx1, wy2 - wy1)
+                    if 0.45 <= L <= 1.30:
+                        panes.append((wx1, wy1, wx2, wy2, L))
+    except Exception:   # noqa: BLE001 - graceful fallback when PDF unavailable
+        return []
+    return panes
+
+
+def _detect_pdf_exterior_windows(
+    wall: dict,
+    core_bounds: tuple[float, float, float, float] | None,
+    cached_panes: list[tuple[float, float, float, float, float]],
+) -> list[tuple[float, float, int]]:
+    """Cluster aligned PDF glazing panes along an exterior core wall into ``(center_m, win_width_m, pane_count)``."""
+    import math
+    if not cached_panes:
+        return []
+    x1, y1 = float(wall["x1_m"]), float(wall["y1_m"])
+    x2, y2 = float(wall["x2_m"]), float(wall["y2_m"])
+    wlen = math.hypot(x2 - x1, y2 - y1)
+    if wlen < 1.2:
+        return []
+    mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+    if core_bounds:
+        xmin, xmax, ymin, ymax = core_bounds
+        is_ext = (
+            (abs(y2 - y1) < 0.35 and (abs(my - ymin) <= 0.45 or abs(my - ymax) <= 0.45))
+            or (abs(x2 - x1) < 0.35 and (abs(mx - xmin) <= 0.45 or abs(mx - xmax) <= 0.45))
+        )
+        if not is_ext:
+            return []
+    ux, uy = (x2 - x1) / wlen, (y2 - y1) / wlen
+    t_m = float(wall.get("thickness_m") or 0.15)
+    perp_tol = max(0.18, t_m * 0.8 + 0.08)
+    ivals: list[tuple[float, float]] = []
+    for px1, py1, px2, py2, pL in cached_panes:
+        pux, puy = (px2 - px1) / pL, (py2 - py1) / pL
+        if abs(ux * pux + uy * puy) < 0.98:
+            continue
+        pmx, pmy = (px1 + px2) * 0.5, (py1 + py2) * 0.5
+        if abs((pmx - x1) * (-uy) + (pmy - y1) * ux) > perp_tol:
+            continue
+        a = (px1 - x1) * ux + (py1 - y1) * uy
+        b = (px2 - x1) * ux + (py2 - y1) * uy
+        lo, hi = max(0.0, min(a, b)), min(wlen, max(a, b))
+        if hi - lo >= 0.40:
+            ivals.append((lo, hi))
+    if not ivals:
+        return []
+    ivals.sort()
+    clusters: list[list] = [[ivals[0][0], ivals[0][1], 1]]
+    for lo, hi in ivals[1:]:
+        if lo <= clusters[-1][1] + 0.35:
+            clusters[-1][1] = max(clusters[-1][1], hi)
+            clusters[-1][2] += 1
+        else:
+            clusters.append([lo, hi, 1])
+    wins: list[tuple[float, float, int]] = []
+    for lo, hi, npanes in clusters:
+        span = hi - lo
+        if npanes == 1 and span < 0.60:
+            continue
+        win_w = min(wlen, round(span + 0.24, 2))
+        wins.append((round((lo + hi) * 0.5, 3), win_w, int(npanes)))
+    return wins
+
+
+def _extract_bim_masonry_runs(
+    project_id: str,
+    sheet_id: str,
+    *,
+    beam_drop_m: float = 0.60,
+    max_thickness_m: float = 0.40,
+    parapet_height_m: float = 1.1,
+    window_height_m: float = 1.55,
+    include_parapets: bool = True,
+    deduct_columns: bool = True,
+    detect_pdf_windows: bool = True,
+) -> tuple[list[dict], dict]:
+    """Extract masonry wall runs from ``bim_model.json`` for one architectural plan sheet.
+
+    Filters out oversized structural piers (``thickness_m > max_thickness_m``),
+    site fences/outbuildings (``source != "pdf_vector"``), cantilevered outer ledges/fins
+    outside the structural grid envelope, interior catwalk/gallery guardrails, and short
+    stubs (``< 0.25 m``). Separates ``DAK BETON`` / ``ATAP`` / ``ROOF`` parapet walls
+    (at ``parapet_height_m``) from full-height enclosed masonry walls (at
+    ``max(2.4, wall_h - beam_drop_m)``). Deducts BIM door/window openings AND structural
+    column intersections via ``wall_openings.run_quantities``.
+    """
+    import math
+    import bim_levels
+    import sheet_image
+    import wall_openings
+
+    pdir = store.PROJECTS_DIR / project_id
+    bim_path = pdir / "bim_model.json"
+    if not bim_path.is_file():
+        return [], {"why": "no bim_model.json found"}
+    bim = json.loads(bim_path.read_text(encoding="utf-8"))
+    als = bim.get("sheet_alignments") or {}
+    al = als.get(sheet_id) or {}
+    if not al or al.get("method") == "sheet_origin":
+        return [], {"why": f"no valid grid alignment for {sheet_id}"}
+    fl_idx = al.get("floor_index")
+    if fl_idx is None:
+        return [], {"why": f"no floor_index on alignment for {sheet_id}"}
+
+    W_pt, H_pt, _ = sheet_image.sheet_page_pt(pdir / "source", sheet_id)
+    W_px, H_px = float(W_pt) * 2.0, float(H_pt) * 2.0
+    if W_px <= 0 or H_px <= 0:
+        return [], {"why": f"invalid sheet page size for {sheet_id}"}
+    mpp = max(1e-6, float(al.get("meters_per_px") or 0.02))
+    is_roof_sheet = _sheet_floor_bucket(project_id, sheet_id) == "roof"
+    core_bounds = _bim_core_grid_bounds(bim)
+    floor_columns = _bim_columns_for_floor(bim, fl_idx) if deduct_columns else []
+    glazing_panes: list[tuple[float, float, float, float, float]] = []
+    if detect_pdf_windows:
+        fname, sep, pg_s = str(sheet_id or "").partition("#")
+        page_1 = int(pg_s) if sep and pg_s.isdigit() else 1
+        glazing_panes = _load_pdf_glazing_panes(pdir / "source" / Path(fname).name, page_1, al)
+
+    runs: list[dict] = []
+    skipped_thick = 0
+    skipped_source = 0
+    skipped_short = 0
+    skipped_outer_ledge = 0
+    skipped_railing = 0
+    pdf_windows_detected = 0
+    for w in bim.get("elements") or []:
+        if (w.get("kind") or w.get("type")) != "wall" or w.get("floor_index") != fl_idx:
+            continue
+        if w.get("source") != "pdf_vector":
+            skipped_source += 1
+            continue
+        t_m = float(w.get("thickness_m") or 0.15)
+        if t_m > max_thickness_m:
+            skipped_thick += 1
+            continue
+        x1, y1 = float(w["x1_m"]), float(w["y1_m"])
+        x2, y2 = float(w["x2_m"]), float(w["y2_m"])
+        len_m = math.hypot(x2 - x1, y2 - y1)
+        if len_m < 0.25:
+            skipped_short += 1
+            continue
+        room = str(w.get("room") or "").strip()
+        is_parapet = bool(is_roof_sheet or _PARAPET_ROOM_RE.search(room))
+        if is_parapet and not include_parapets:
+            continue
+        mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+        if core_bounds and not is_parapet:
+            xmin, xmax, ymin, ymax = core_bounds
+            if not (xmin - 0.45 <= mx <= xmax + 0.45 and ymin - 0.45 <= my <= ymax + 0.45):
+                skipped_outer_ledge += 1
+                continue
+            if _RAILING_ROOM_RE.search(room) and (xmin + 0.50 < mx < xmax - 0.50 and ymin + 0.50 < my < ymax - 0.50):
+                skipped_railing += 1
+                continue
+        raw_h = float(w.get("height_m") or 3.6)
+        h_m = float(parapet_height_m) if is_parapet else max(2.4, raw_h - float(beam_drop_m))
+        len_lf = round(len_m / 0.3048, 3)
+        h_ft = round(h_m / 0.3048, 3)
+
+        bim_doors: list[tuple[dict, float, float]] = []
+        bim_wins: list[tuple[dict, float, float, str]] = []
+        for op in w.get("openings") or []:
+            ow = float(op.get("width_m") or 0.0)
+            oh = float(op.get("height_m") or 0.0)
+            if ow <= 0 or oh <= 0:
+                continue
+            okind = str(op.get("kind") or "door").lower()
+            oid = str(op.get("id") or "")
+            omark = str(op.get("tag") or oid or okind)
+            off = float(op.get("offset_m") if op.get("offset_m") is not None else len_m * 0.5)
+            center = off + 0.5 * ow if off <= max(0.0, len_m - ow) + 0.25 else off
+            rec = {
+                "mark": omark,
+                "kind": okind,
+                "w_ft": round(ow / 0.3048, 3),
+                "h_ft": round(oh / 0.3048, 3),
+                "source": {
+                    "kind": "bim_model",
+                    "ref": f"BIM wall {w.get('id')} {omark}",
+                    "sheet": w.get("source_sheet") or sheet_id,
+                },
+            }
+            if okind == "window":
+                bim_wins.append((rec, center, ow, oid))
+            else:
+                bim_doors.append((rec, center, ow))
+
+        pdf_wins = _detect_pdf_exterior_windows(w, core_bounds, glazing_panes) if (detect_pdf_windows and not is_parapet) else []
+        ops: list[dict] = [r for r, _, _ in bim_doors]
+        if pdf_wins:
+            # Drop synthetic BIM placeholder windows & any BIM window overlapping a detected CAD window
+            for rec, bc, bw, oid in bim_wins:
+                if oid.startswith("op_win_"):
+                    continue
+                if any(abs(pc - bc) <= 0.5 * (pw + bw) + 0.40 for pc, pw, _ in pdf_wins):
+                    continue
+                ops.append(rec)
+            for idx_w, (pc, pw, npanes) in enumerate(pdf_wins, 1):
+                if any(abs(pc - dc) <= 0.5 * (pw + dw) + 0.20 for _, dc, dw in bim_doors):
+                    continue
+                pdf_windows_detected += 1
+                ops.append({
+                    "mark": f"W-VEC{idx_w}",
+                    "kind": "window",
+                    "w_ft": round(pw / 0.3048, 3),
+                    "h_ft": round(float(window_height_m) / 0.3048, 3),
+                    "source": {
+                        "kind": "pdf_vector_glazing",
+                        "ref": f"PDF glazing ({npanes} pane(s), {pw:.2f}m) on {sheet_id}",
+                        "sheet": sheet_id,
+                    },
+                })
+        else:
+            ops.extend(r for r, _, _, _ in bim_wins)
+        col_ops = _wall_column_deductions(w, h_m, floor_columns, sheet_id) if (deduct_columns and not is_parapet) else []
+        door_win_count = len(ops)
+        col_count = len(col_ops)
+        all_ops = ops + col_ops
+        q = wall_openings.run_quantities(len_lf, h_ft, all_ops)
+        # Single wall centerline length in computed.perimeter_lf so masonry_card & canvas compute single-face wall SF
+        q["perimeter_lf"] = round(len_lf, 3)
+        door_win_sf = round(sum(o["sf"] for o in q["openings"] if o.get("kind") != "column"), 2)
+        col_deduct_sf = round(sum(o["sf"] for o in q["openings"] if o.get("kind") == "column"), 2)
+
+        p1x, p1y = bim_levels.world_m_to_sheet_px(al, x1, y1)
+        p2x, p2y = bim_levels.world_m_to_sheet_px(al, x2, y2)
+        u1, v1 = p1x / W_px, p1y / H_px
+        u2, v2 = p2x / W_px, p2y / H_px
+        du, dv = u2 - u1, v2 - v1
+        dl = max(1e-6, math.hypot(du, dv))
+        half_w = max(0.0005, (t_m / mpp) / (2.0 * W_px))
+        nu, nv = -dv / dl * half_w, du / dl * half_w
+        verts = [
+            [round(u1 + nu, 6), round(v1 + nv, 6)],
+            [round(u2 + nu, 6), round(v2 + nv, 6)],
+            [round(u2 - nu, 6), round(v2 - nv, 6)],
+            [round(u1 - nu, 6), round(v1 - nv, 6)],
+        ]
+        runs.append({
+            "bim_wall_id": str(w.get("id") or ""),
+            "name": str(w.get("name") or ("Parapet" if is_parapet else "Masonry Wall")),
+            "room": room,
+            "is_parapet": is_parapet,
+            "thickness_m": round(t_m, 3),
+            "length_m": round(len_m, 3),
+            "height_m": round(h_m, 3),
+            "height_ft": h_ft,
+            "verts_norm": verts,
+            "computed": q,
+            "openings_count": door_win_count,
+            "column_count": col_count,
+            "door_win_sf": door_win_sf,
+            "column_deduct_sf": col_deduct_sf,
+        })
+    return runs, {
+        "floor_index": fl_idx,
+        "skipped_thick": skipped_thick,
+        "skipped_source": skipped_source,
+        "skipped_short": skipped_short,
+        "skipped_outer_ledge": skipped_outer_ledge,
+        "skipped_railing": skipped_railing,
+        "columns_checked": len(floor_columns),
+        "pdf_windows_detected": pdf_windows_detected,
+    }
+
+
+@app.post("/api/projects/{project_id}/canvas/masonry-takeoff")
+@_outlives_turn
+async def agent_masonry_takeoff(project_id: str, body: MasonryTakeoffBody, request: Request) -> dict:
+    """Automated masonry wall takeoff from BIM vector walls with clear below-beam heights,
+    outer-ledge & railing exclusion, parapet separation, structural column & opening deductions."""
+    from agent_runtime import receipts
+    u = _require_agent(request)
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(404, "project not found")
+
+    if body.sheet_id.strip():
+        target_sheets = [body.sheet_id.strip()]
+    else:
+        bim_path = store.PROJECTS_DIR / project_id / "bim_model.json"
+        if not bim_path.is_file():
+            return {"status": "no_bim_model", "proposed_count": 0, "next": "Build the 3D BIM model first so vector walls are available."}
+        bim = json.loads(bim_path.read_text(encoding="utf-8"))
+        seen_fl: set = set()
+        target_sheets = []
+        for w in bim.get("elements") or []:
+            if (w.get("kind") or w.get("type")) == "wall" and w.get("source") == "pdf_vector":
+                sh = str(w.get("source_sheet") or "")
+                fl = w.get("floor_index")
+                if sh and fl not in seen_fl:
+                    seen_fl.add(fl)
+                    target_sheets.append(sh)
+
+    SF_TO_M2 = 0.09290304
+    all_runs: list[tuple[str, dict]] = []
+    meta_by_sheet: dict[str, dict] = {}
+    for sh in target_sheets:
+        try:
+            await agent_open_sheet(project_id, OpenSheetBody(sheet_id=sh), request)
+        except HTTPException:
+            pass
+        runs, meta = await run_in_threadpool(
+            _extract_bim_masonry_runs,
+            project_id,
+            sh,
+            beam_drop_m=body.beam_drop_m,
+            max_thickness_m=body.max_thickness_m,
+            parapet_height_m=body.parapet_height_m,
+            window_height_m=body.window_height_m,
+            include_parapets=body.include_parapets,
+            deduct_columns=body.deduct_columns,
+            detect_pdf_windows=body.detect_pdf_windows,
+        )
+        meta_by_sheet[sh] = meta
+        for r in runs:
+            all_runs.append((sh, r))
+
+    if not all_runs:
+        return {"status": "nothing_to_place", "sheets": target_sheets, "proposed_count": 0, "meta": meta_by_sheet}
+
+    with project_write_lock(project_id), _ANN_LOCK:
+        ann = _read_annotations(project_id)
+    existing_ids = {
+        str((s.get("origin") or {}).get("bim_wall_id") or "")
+        for s in (ann.get("shapes") or [])
+        if not (s.get("origin") or {}).get("rejected") and (s.get("origin") or {}).get("bim_wall_id")
+    }
+
+    has_main = any(not r["is_parapet"] for _, r in all_runs)
+    has_parapet = any(r["is_parapet"] for _, r in all_runs)
+    created, refused, errors = [], [], []
+    cond_ids: dict[str, str] = {}
+    for key, tag, prod in (
+        ("main", body.tag, "Dinding Bata Ringan / AAC 10 cm (perekat mortar)"),
+        ("parapet", body.parapet_tag, "Dinding Parapet / Dak Beton Bata Ringan 10 cm"),
+    ):
+        if (key == "main" and not has_main) or (key == "parapet" and not has_parapet):
+            continue
+        added = await run_in_threadpool(
+            _trade_condition,
+            project_id,
+            AddConditionBody(tag=tag, trade="masonry", measure_kind="area", product=prod,
+                             remarks="Automated BIM vector wall masonry takeoff (openings & columns deducted)"),
+            u,
+            errors,
+        )
+        if added is None:
+            refused.append({"tag": tag, "why": errors[-1]["why"] if errors else "condition creation failed"})
+            continue
+        cond_ids[key] = added["condition_id"]
+        if not added.get("already"):
+            created.append(tag)
+        # Ensure condition trade is explicitly persisted as "masonry"
+        with project_write_lock(project_id), _ANN_LOCK:
+            doc = _read_annotations(project_id)
+            for c in doc.get("conditions") or []:
+                if c.get("id") == added["condition_id"] and not c.get("trade"):
+                    c["trade"] = "masonry"
+                    _write_annotations(project_id, doc, server_state=True)
+                    break
+
+    shapes: list[dict] = []
+    run_payloads: list[dict] = []
+    skipped_existing = 0
+    for sh, r in all_runs:
+        ckey = "parapet" if r["is_parapet"] else "main"
+        if ckey not in cond_ids:
+            continue
+        if r["bim_wall_id"] and r["bim_wall_id"] in existing_ids:
+            skipped_existing += 1
+            continue
+        lbl = f"{r['room']} - {r['name']}" if r["room"] else r["name"]
+        shapes.append({
+            "sheet_id": sh,
+            "condition_id": cond_ids[ckey],
+            "measure_role": "surface_area",
+            "verts_norm": r["verts_norm"],
+            "label": lbl[:120],
+            "height_ft": r["height_ft"],
+        })
+        run_payloads.append(r)
+
+    shape_ids: list[str] = []
+    if shapes:
+        op_id = f"{receipts.operation_id(request) or uuid.uuid4().hex}:masonry"
+        shape_ids = await _propose_or_refuse(project_id, shapes, request, u, refused, cap=1000, operation_id_override=op_id)
+
+    gross_sf = openings_sf = door_win_sf = column_deduct_sf = net_sf = parapet_sf = 0.0
+    door_win_count = column_deduct_count = 0
+    if shape_ids:
+        with _annotation_mutation(project_id):
+            doc = _read_annotations(project_id)
+            byid = dict(zip(shape_ids, run_payloads))
+            for s in doc.get("shapes") or []:
+                r = byid.get(s.get("id"))
+                if r is None:
+                    continue
+                q = dict(r["computed"])
+                s["computed"] = q
+                o = s.setdefault("origin", {})
+                o["bim_wall_id"] = r["bim_wall_id"]
+                if q["openings_sf"] > 0:
+                    o["derived"] = {
+                        "openings_sf": q["openings_sf"],
+                        "gross_sf": q["wall_sf"],
+                        "openings": [op["mark"] for op in q["openings"]],
+                    }
+                if r["is_parapet"]:
+                    parapet_sf += q["wall_sf_net"]
+                else:
+                    gross_sf += q["wall_sf"]
+                    openings_sf += q["openings_sf"]
+                    door_win_sf += float(r.get("door_win_sf") or 0.0)
+                    column_deduct_sf += float(r.get("column_deduct_sf") or 0.0)
+                    net_sf += q["wall_sf_net"]
+                    door_win_count += int(r.get("openings_count") or 0)
+                    column_deduct_count += int(r.get("column_count") or 0)
+            _write_annotations(project_id, doc, server_state=True)
+
+    net_m2 = net_sf * SF_TO_M2
+    parapet_m2 = parapet_sf * SF_TO_M2
+    status = "done" if shape_ids else ("already_placed" if skipped_existing else "none_proposed")
+    return _receipt({
+        "status": status,
+        "sheets": target_sheets,
+        "proposed_count": len(shape_ids),
+        "skipped_existing": skipped_existing,
+        "conditions_created": created,
+        "gross_sf": round(gross_sf, 2),
+        "openings_sf": round(openings_sf, 2),
+        "net_sf": round(net_sf, 2),
+        "gross_m2": round(gross_sf * SF_TO_M2, 2),
+        "openings_m2": round(openings_sf * SF_TO_M2, 2),
+        "door_win_deduct_m2": round(door_win_sf * SF_TO_M2, 2),
+        "column_deduct_m2": round(column_deduct_sf * SF_TO_M2, 2),
+        "net_m2": round(net_m2, 2),
+        "parapet_m2": round(parapet_m2, 2),
+        "openings_count": door_win_count + column_deduct_count,
+        "door_win_count": door_win_count,
+        "column_deduct_count": column_deduct_count,
+        "derived": {
+            "plaster_two_faces_m2": round(net_m2 * 2.0, 2),
+            "practical_column_m": round(net_m2 / 12.0, 2),
+        },
+        "meta": meta_by_sheet,
+        "next": (
+            f"masonry_takeoff placed {len(shape_ids)} masonry wall run(s) "
+            f"({net_m2:.2f} m² net AAC masonry, {door_win_sf * SF_TO_M2:.2f} m² door/win openings & "
+            f"{column_deduct_sf * SF_TO_M2:.2f} m² structural columns deducted, "
+            f"{parapet_m2:.2f} m² parapet)."
+        ),
+    }, refused, errors, "masonry wall")
+
+
 _WALL_HEADS = ("WALLS", "WALL", "WALL FINISH", "WALL FINISHES")
 # A schedule that finishes each wall separately prints NORTH/EAST/SOUTH/WEST columns (SET04-03 A-601); the reader keys
 # them by the compass word. Reading only a WALL column took the north wall alone and dropped the other three.
@@ -14234,7 +14822,7 @@ def _wall_trade(code: str, legend: dict | None = None, pages: list[str] | None =
         return "drywall"
     if wall_tile_code(code, legend, pages):
         return "flooring"
-    if re.match(r"^(P|PT|PNT|EP)[-\d]", c):
+    if paint_role(code, legend):
         return "paint"
     return "wall finishes"
 
@@ -14290,7 +14878,7 @@ def wall_tile_code(code: str, legend: dict | None = None, pages: list[str] | Non
             return True
         if row.get("role") == "paint" or re.search(r"\bPAINT\b", row.get("text") or "", re.I):
             return False
-        if _TILE_TEXT.search(row.get("text") or ""):
+        if _TILE_TEXT.search(row.get("text") or "") or re.search(r"\b(ANDESIT|KERAMIK|30\s*[x×]\s*60)\b", row.get("text") or "", re.I):
             return True
     return bool(_TILE_FAMILY.match(floor_auto._family_key(code)))
 
@@ -14299,9 +14887,25 @@ def wall_tile_code(code: str, legend: dict | None = None, pages: list[str] | Non
 WALL_HEIGHT_ALLOWANCE_FT = float(os.environ.get("OTP_WALL_HEIGHT_ALLOWANCE_FT", "9") or 9)
 
 
-def paint_role(code: str) -> bool:
-    """A paint code by its letters (PT, PTL, PNT, P-): the elevations' paint runs above the wall tile."""
-    return bool(re.match(r"^(P|PT|PTL|PNT|EP)[-\d]", str(code or "").upper()))
+_PAINT_TEXT_RX = re.compile(
+    r"\b(?:PAINT|COATING|CAT|KAMPROT|DECORSHIELD|DECORLOTUS|WEATHERCOAT|DECOR\s+DAE|"
+    r"PROPAN|MOWILEX|DULUX|JOTUN|NIPPON|EGGSHELL|SEMI-?GLOSS|SATIN\s+FINISH|PENGECATAN)\b",
+    re.I,
+)
+
+
+def paint_role(code: str, legend: dict | None = None) -> bool:
+    """A paint code by its letters (PT, PTL, PNT, P-) or by its legend role/description (e.g. W.05 Cat Putih)."""
+    if re.match(r"^(P|PT|PTL|PNT|EP)[-\d]", str(code or "").upper()):
+        return True
+    if legend:
+        import floor_auto
+        row = legend.get(floor_auto._norm(code)) or {}
+        if row.get("role") == "paint":
+            return True
+        if row.get("role") != "wall_tile" and _PAINT_TEXT_RX.search(str(row.get("text") or "")):
+            return True
+    return False
 
 
 class WallCodeIn(BaseModel):
@@ -14640,6 +15244,522 @@ def _wall_finish_no_rooms(project_id: str, sheet: str) -> dict:
                         "now with elevation_wall_area on that sheet, without rooms." if names else ""))}
 
 
+def _sheet_floor_bucket(project_id: str, sheet: str) -> str:
+    """Normalized floor bucket for matching same-floor AR sheets (e.g. A6-001 <-> A5-001 = 'lg', A6-002 <-> A5-002 = '1')."""
+    import hashlib
+    pdir = store.PROJECTS_DIR / project_id
+    fname, sep, pg_s = str(sheet or "").partition("#")
+    page_no = int(pg_s) if sep and pg_s.isdigit() else 1
+    title, sheet_no = "", ""
+    # Check sheet_index JSONs first (fast, already cached)
+    si_dir = pdir / "sheet_index"
+    if si_dir.is_dir():
+        for fp in si_dir.glob("*.json"):
+            try:
+                rows = json.loads(fp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(rows, list):
+                continue
+            # Match by PDF sha256 if possible, else by page count/title
+            for r in rows:
+                if isinstance(r, dict) and r.get("page") == page_no:
+                    if not title and r.get("title"):
+                        t_cand = str(r["title"]).upper()
+                        if any(k in t_cand for k in ("DINDING", "LANTAI", "KUSEN", "MEZZ", "MEP", "ATAP", "LOWER GROUND", "LANTAI 1", "LANTAI 2")):
+                            title = t_cand
+                            sheet_no = str(r.get("sheet_no") or "").upper()
+                            break
+    # Prefer exact vision-cache entry for the source PDF hash
+    vc_dir = pdir / "index" / "plan_index_vision_cache"
+    src_pdf = pdir / "source" / Path(fname).name
+    if vc_dir.is_dir() and src_pdf.is_file():
+        try:
+            h = hashlib.sha256()
+            with open(src_pdf, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            sha = h.hexdigest()
+            vp = vc_dir / f"{sha}_p{page_no}.v3.json"
+            if vp.is_file():
+                vc = json.loads(vp.read_text(encoding="utf-8"))
+                title = f"{vc.get('sheet_title') or ''} {vc.get('floor_name') or ''}".upper()
+                sheet_no = str(vc.get("sheet_no") or "").upper()
+        except (OSError, ValueError):
+            pass
+    # Map sheet title / floor name to canonical bucket
+    if re.search(r"\b(?:ATAP|ROOF)\b", title):
+        return "roof"
+    if re.search(r"\bMEP\b", title):
+        return "mep"
+    if re.search(r"\bMEZZANIN", title):
+        return "mezz"
+    if re.search(r"\b(?:LOWER\s+GROUND|\bLG\b)\b", title):
+        return "lg"
+    if re.search(r"\b(?:LANTAI|LT\.?|LEVEL|FLOOR)\s*[-\s]*2\b", title):
+        return "2"
+    if re.search(r"\b(?:LANTAI|LT\.?|LEVEL|FLOOR)\s*[-\s]*1\b", title):
+        return "1"
+    m = re.fullmatch(r"A[2568]-00([1-6])", sheet_no)
+    if m:
+        return {"1": "lg", "2": "1", "3": "2", "4": "mezz", "5": "mep", "6": "roof"}[m.group(1)]
+    return ""
+
+
+def _same_floor_rooms(project_id: str, ann: dict, sheet: str) -> tuple[list[dict], str]:
+    """Reuse room polygons (floor_area shapes) from a same-floor finish/floor plan when a wall-finish sheet has none."""
+    bucket = _sheet_floor_bucket(project_id, sheet)
+    if not bucket:
+        return [], ""
+    by_sheet: dict[str, list[dict]] = {}
+    for s in ann.get("shapes") or []:
+        if s.get("measure_role") == "floor_area" and len(s.get("verts_norm") or []) >= 3 and s.get("sheet_id") != sheet:
+            by_sheet.setdefault(s["sheet_id"], []).append(s)
+    best_sh, best_rows = "", []
+    for cand_sh, rows in by_sheet.items():
+        if _sheet_floor_bucket(project_id, cand_sh) == bucket and len(rows) > len(best_rows):
+            best_sh, best_rows = cand_sh, rows
+    return best_rows, best_sh
+
+
+def _wall_plan_vision_context(project_id: str, sheet: str, legend: dict) -> tuple[dict, list[dict], dict]:
+    """Enrich legend & resolve vision-cache rooms/ceiling height for a sheet (e.g. A6-001..A6-006 where SHX text isn't selectable)."""
+    import hashlib
+    import floor_auto
+    pdir = store.PROJECTS_DIR / project_id
+    fname, sep, pg_s = str(sheet or "").partition("#")
+    page_no = int(pg_s) if sep and pg_s.isdigit() else 1
+    vc_dir = pdir / "index" / "plan_index_vision_cache"
+    src_pdf = pdir / "source" / Path(fname).name
+    vc: dict = {}
+    if vc_dir.is_dir() and src_pdf.is_file():
+        try:
+            h = hashlib.sha256()
+            with open(src_pdf, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            vp = vc_dir / f"{h.hexdigest()}_p{page_no}.v3.json"
+            if vp.is_file():
+                vc = json.loads(vp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            vc = {}
+    enriched = dict(legend or {})
+    title = str(vc.get("sheet_title") or "")
+    for lg in vc.get("legends") or []:
+        if not isinstance(lg, dict):
+            continue
+        code = str(lg.get("code") or "").strip()
+        desc = str(lg.get("description") or "").strip()
+        if not code or not desc:
+            continue
+        nk = floor_auto._norm(code)
+        if nk in enriched and enriched[nk].get("role"):
+            continue
+        ft = floor_auto._legend_type(code, desc, title)
+        role = floor_auto.legend_role(code, ft, desc, title)
+        if role:
+            enriched[nk] = {"code": code, "text": desc[:400], "type": ft, "role": role, "sheet": sheet, "table": title, "roll": {}}
+    rooms = [r for r in (vc.get("rooms") or []) if isinstance(r, dict) and isinstance(r.get("bbox"), list) and len(r["bbox"]) == 4]
+    return enriched, rooms, vc
+
+
+def _bim_sheet_height_ft(project_id: str, sheet: str, vc: dict | None = None) -> tuple[float | None, str]:
+    """Return realistic clear wall height (ft) from bim_model.json or vision cache before falling back to generic allowance."""
+    bucket = _sheet_floor_bucket(project_id, sheet)
+    if bucket == "roof":
+        return round(1.1 / 0.3048, 2), "roof parapet height (1.1 m)"
+    bim_path = store.PROJECTS_DIR / project_id / "bim_model.json"
+    if bim_path.is_file():
+        try:
+            bim = json.loads(bim_path.read_text(encoding="utf-8"))
+            al = (bim.get("sheet_alignments") or {}).get(sheet) or {}
+            fi = al.get("floor_index")
+            levels = bim.get("levels") or []
+            lv = None
+            if bucket:
+                name_map = {"lg": "semi basement", "1": "level 1", "2": "level 2", "mezz": "mezzanine", "mep": "mep"}
+                want = name_map.get(bucket, "")
+                if want:
+                    lv = next((x for x in levels if want in str(x.get("name") or "").lower()), None)
+            if lv is None and fi is not None:
+                lv = next((x for x in levels if x.get("index") == fi), None)
+            if lv:
+                ch = lv.get("ceiling_height_m")
+                hm = lv.get("height_m")
+                clear_m = float(ch) if isinstance(ch, (int, float)) and ch >= 2.2 else (max(2.4, float(hm) - 0.55) if isinstance(hm, (int, float)) and hm > 2.5 else None)
+                if clear_m:
+                    return round(clear_m / 0.3048, 2), f"BIM storey {lv.get('name')} ({clear_m:.2f} m)"
+        except (OSError, ValueError):
+            pass
+    ch_vc = (vc or {}).get("ceiling_height_m")
+    if isinstance(ch_vc, (int, float)) and 1.5 <= ch_vc <= 10.0:
+        return round(float(ch_vc) / 0.3048, 2), f"vision cache ceiling height ({float(ch_vc):.2f} m)"
+    return None, ""
+
+
+def _resolve_room_name_from_vision(verts_norm: list, vc_rooms: list[dict], fallback: str) -> str:
+    """Resolve room name for a floor polygon by max bbox overlap against vision-cache rooms."""
+    if not vc_rooms or not verts_norm:
+        return fallback
+    from shapely.geometry import Polygon, box as sbox
+    try:
+        poly = Polygon(verts_norm).buffer(0)
+    except Exception:   # noqa: BLE001
+        return fallback
+    if poly.is_empty or poly.area <= 0:
+        return fallback
+    best_name, best_score = "", 0.0
+    for r in vc_rooms:
+        x0, y0, x1, y1 = r["bbox"]
+        rb = sbox(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        if rb.area <= 0:
+            continue
+        inter = poly.intersection(rb).area
+        score = inter / min(poly.area, rb.area)
+        if score > best_score and score >= 0.25:
+            best_score = score
+            best_name = str(r.get("name") or r.get("tag") or "").strip().upper()
+    return best_name or fallback
+
+
+def _pick_wall_legend_defaults(legend: dict, *, is_roof: bool = False) -> dict:
+    """Pick deterministic default wall finish codes from the sheet's legend (paint & ceramic tile)."""
+    def _find(role, rx, exclude=None):
+        for v in sorted((legend or {}).values(), key=lambda x: str(x.get("code") or "")):
+            if v.get("role") != role:
+                continue
+            txt = f"{v.get('code') or ''} {v.get('text') or ''}"
+            if exclude and re.search(exclude, txt, re.I):
+                continue
+            if re.search(rx, txt, re.I):
+                return v["code"]
+        return None
+    tile = _find("wall_tile", r"ALPHA\s+BIANCO|30\s*[x×]\s*60|KERAMIK|CERAMIC|WALL\s+TILE", exclude=r"ANDESIT")
+    if not tile:
+        tile = _find("wall_tile", r".", exclude=r"ANDESIT")
+    stone = _find("wall_tile", r"ANDESIT|BATU\s+ALAM|STONE\s+CLAD|CLADDING")
+    int_std = _find("paint", r"ES\s*9101") or _find(
+        "paint", r"WHITE\s+9101|DW-500", exclude=r"KAMPROT|PUTIH|ABU|BIRU|TOSCA|UNGU|MERAH|KUNING|HIJAU|ORANGE|DAE-560"
+    )
+    int_wash = _find("paint", r"DECORLOTUS|LOW\s+SHEEN|DLI-480|EGGSHELL|SATIN")
+    int_util = _find("paint", r"DAE-560|DECOR\s+DAE")
+    ext_main = _find("paint", r"KAMPROT\s+CAT\s+PUTIH|WHITE\s+9101" if is_roof else r"CAT\s+PUTIH|WHITE\s+9101", exclude=r"ES\s*9101|KAMPROT" if not is_roof else None)
+    if not ext_main:
+        ext_main = _find("paint", r"KAMPROT|WEATHERCOAT|EXTERIOR")
+    if not int_std:
+        int_std = _find("paint", r"WHITE|PUTIH|INTERIOR", exclude=r"KAMPROT|EXTERIOR") or _find("paint", r".")
+    return {
+        "tile": tile,
+        "stone": stone,
+        "int_std": int_std,
+        "int_wash": int_wash or int_std,
+        "int_util": int_util or int_std,
+        "ext_main": ext_main or int_std,
+    }
+
+
+def _is_wet_room(resolved_name: str, floor_shape: dict, cond_tag_map: dict, legend: dict) -> bool:
+    """True when a room is a wet area by its name OR by its floor condition finish tag (e.g. F.09 Alpha Bianco 30x30)."""
+    import floor_auto
+    if re.search(r"\b(?:TOILET|WC|KM|WUDHU|PANTRY|JANITOR|SHOWER|LAV|RESTROOM|BATH)\b", str(resolved_name or "").upper()):
+        return True
+    cond_code = str(cond_tag_map.get(floor_shape.get("condition_id")) or "").strip().upper()
+    if cond_code == "F.09" or re.fullmatch(r"F\.?0?9", cond_code):
+        return True
+    desc = str((legend.get(floor_auto._norm(cond_code)) or {}).get("text") or "")
+    if desc and re.search(r"\b(?:ALPHA\s+BIANCO|30\s*[x×]\s*30|ANTI[-\s]?SLIP|NON[-\s]?SLIP|WET\s+AREA|TOILET|KAMAR\s+MANDI|KM\s*/\s*WC)\b", desc, re.I):
+        return True
+    return False
+
+
+def _wet_room_interior_wall_runs(
+    project_id: str,
+    room_source_sheet: str,
+    wet_floors: list[tuple[dict, str]],
+    tile_h_ft: float,
+) -> list[tuple[dict, str, float, float]]:
+    """Find interior BIM partition/cubicle walls inside wet-room polygons.
+
+    Returns list of ``(shape_dict, label, height_ft, perim_lf)`` where ``perim_lf``
+    accounts for BOTH faces of each interior partition wall segment.
+    """
+    if not wet_floors or not room_source_sheet:
+        return []
+    import math
+    import bim_levels
+    import sheet_image
+    from shapely.geometry import LineString, Polygon
+
+    pdir = store.PROJECTS_DIR / project_id
+    bim_path = pdir / "bim_model.json"
+    if not bim_path.is_file():
+        return []
+    try:
+        bim = json.loads(bim_path.read_text(encoding="utf-8"))
+        al = (bim.get("sheet_alignments") or {}).get(room_source_sheet) or {}
+        if not al or al.get("method") == "sheet_origin":
+            return []
+        fl_idx = al.get("floor_index")
+        W_pt, H_pt, _ = sheet_image.sheet_page_pt(pdir / "source", room_source_sheet)
+        W_px, H_px = float(W_pt) * 2.0, float(H_pt) * 2.0
+        if W_px <= 0 or H_px <= 0:
+            return []
+    except Exception:   # noqa: BLE001 - advisory enrichment
+        return []
+
+    walls = [
+        e for e in (bim.get("elements") or [])
+        if (e.get("kind") or e.get("type")) == "wall" and e.get("floor_index") == fl_idx
+    ]
+    if not walls:
+        return []
+
+    out: list[tuple[dict, str, float, float]] = []
+    seen_segs: list[tuple[float, float, float, float, float]] = []
+    for f, rname in wet_floors:
+        ring = f.get("verts_norm") or []
+        if len(ring) < 3:
+            continue
+        try:
+            poly = Polygon(ring).buffer(0).buffer(-0.003)
+        except Exception:   # noqa: BLE001
+            continue
+        if poly.is_empty or poly.area <= 0:
+            continue
+        for w in walls:
+            try:
+                x1, y1 = float(w["x1_m"]), float(w["y1_m"])
+                x2, y2 = float(w["x2_m"]), float(w["y2_m"])
+                wlen_m = math.hypot(x2 - x1, y2 - y1)
+                if wlen_m < 0.35:
+                    continue
+                p1x, p1y = bim_levels.world_m_to_sheet_px(al, x1, y1)
+                p2x, p2y = bim_levels.world_m_to_sheet_px(al, x2, y2)
+                ls = LineString([(p1x / W_px, p1y / H_px), (p2x / W_px, p2y / H_px)])
+                if ls.length < 1e-6:
+                    continue
+                inter = ls.intersection(poly)
+                if inter.is_empty:
+                    continue
+                parts = [inter] if inter.geom_type == "LineString" else (
+                    [g for g in getattr(inter, "geoms", []) if g.geom_type == "LineString"]
+                )
+                for seg in parts:
+                    seg_len_m = wlen_m * (seg.length / ls.length)
+                    if seg_len_m < 0.35:
+                        continue
+                    c = list(seg.coords)
+                    (u1, v1), (u2, v2) = c[0], c[-1]
+                    mx, my = (u1 + u2) * 0.5, (v1 + v2) * 0.5
+                    ang = math.atan2(v2 - v1, u2 - u1) % math.pi
+                    # Deduplicate parallel double-face wall representations within ~0.25m (~0.004 norm)
+                    dup = False
+                    for smx, smy, sang, _su, _sv in seen_segs:
+                        if abs(ang - sang) < 0.15 or abs(abs(ang - sang) - math.pi) < 0.15:
+                            if math.hypot(mx - smx, my - smy) < 0.004:
+                                dup = True
+                                break
+                    if dup:
+                        continue
+                    seen_segs.append((mx, my, ang, u1, v1))
+                    # Build a thin closed 4-point ribbon around the partition segment so len(verts_norm) >= 3
+                    dx, dy = u2 - u1, v2 - v1
+                    dl = max(1e-6, math.hypot(dx, dy))
+                    nx, ny = -dy / dl * 0.0004, dx / dl * 0.0004
+                    ribbon = [
+                        [round(u1 + nx, 6), round(v1 + ny, 6)],
+                        [round(u2 + nx, 6), round(v2 + ny, 6)],
+                        [round(u2 - nx, 6), round(v2 - ny, 6)],
+                        [round(u1 - nx, 6), round(v1 - ny, 6)],
+                    ]
+                    perim_lf = round(2.0 * seg_len_m / 0.3048, 3)
+                    part_id = f"wet-part-{w.get('id')}-{len(out)}"
+                    out.append((
+                        {"id": part_id, "sheet_id": room_source_sheet, "verts_norm": ribbon},
+                        f"{rname} - PARTITION",
+                        tile_h_ft,
+                        perim_lf,
+                    ))
+            except Exception:   # noqa: BLE001
+                continue
+    return out
+
+
+_DOOR_WIDTH_MM_RE = re.compile(r"\bDR\s*(PR)?\s*(\d{3,4})\s*MM\b", re.I)
+
+
+def _bim_and_canvas_openings(
+    project_id: str,
+    ann: dict,
+    sheet: str,
+    room_source_sheet: str,
+    target_shapes: list[dict],
+) -> tuple[dict[str, list[dict]], dict]:
+    """Match BIM wall openings + same-floor canvas door/window markers to room polygons and exterior envelope.
+
+    Returns ``(by_shape_id, stats)``.
+    """
+    import math
+    import bim_levels
+    import sheet_image
+    from shapely.geometry import Point, Polygon
+
+    if not target_shapes:
+        return {}, {"bim_candidates": 0, "canvas_candidates": 0, "matched": 0, "rooms": 0}
+
+    pdir = store.PROJECTS_DIR / project_id
+    candidates: list[dict] = []
+    bim_count = 0
+    canvas_count = 0
+
+    # Source 1: bim_model.json wall openings projected via room_source_sheet's grid_vision alignment
+    bim_path = pdir / "bim_model.json"
+    al = None
+    W_px = H_px = 0.0
+    if bim_path.is_file():
+        try:
+            bim = json.loads(bim_path.read_text(encoding="utf-8"))
+            als = bim.get("sheet_alignments") or {}
+            cand_al = als.get(room_source_sheet) or als.get(sheet)
+            if cand_al and cand_al.get("method") != "sheet_origin":
+                al = cand_al
+            else:
+                bucket = _sheet_floor_bucket(project_id, room_source_sheet or sheet)
+                if bucket:
+                    for ash, av in als.items():
+                        if isinstance(av, dict) and av.get("method") != "sheet_origin" and _sheet_floor_bucket(project_id, ash) == bucket:
+                            al = av
+                            break
+            if al:
+                ref_sh = al.get("sheet_id") or room_source_sheet or sheet
+                W_pt, H_pt, _ = sheet_image.sheet_page_pt(pdir / "source", ref_sh)
+                W_px, H_px = float(W_pt) * 2.0, float(H_pt) * 2.0
+                fl_idx = al.get("floor_index")
+                if W_px > 0 and H_px > 0 and fl_idx is not None:
+                    for w in bim.get("elements") or []:
+                        if (w.get("kind") or w.get("type")) != "wall" or w.get("floor_index") != fl_idx:
+                            continue
+                        ops = w.get("openings") or []
+                        if not ops:
+                            continue
+                        x1, y1 = float(w["x1_m"]), float(w["y1_m"])
+                        x2, y2 = float(w["x2_m"]), float(w["y2_m"])
+                        L = math.hypot(x2 - x1, y2 - y1)
+                        if L < 1e-4:
+                            continue
+                        ux, uy = (x2 - x1) / L, (y2 - y1) / L
+                        for op in ops:
+                            off = float(op.get("offset_m") if op.get("offset_m") is not None else L * 0.5)
+                            wm = float(op.get("width_m") or 0.9)
+                            hm = float(op.get("height_m") or 2.1)
+                            if wm <= 0 or hm <= 0:
+                                continue
+                            ox_m, oy_m = x1 + ux * off, y1 + uy * off
+                            px, py = bim_levels.world_m_to_sheet_px(al, ox_m, oy_m)
+                            u, v = px / W_px, py / H_px
+                            if not (-0.05 <= u <= 1.05 and -0.05 <= v <= 1.05):
+                                continue
+                            kind = str(op.get("kind") or "door").lower()
+                            mark = str(op.get("tag") or op.get("id") or kind)
+                            candidates.append({
+                                "mark": mark,
+                                "kind": kind,
+                                "w_ft": round(wm / 0.3048, 3),
+                                "h_ft": round(hm / 0.3048, 3),
+                                "at": [round(u, 5), round(v, 5)],
+                                "source": {
+                                    "kind": "bim_model",
+                                    "ref": f"BIM wall {w.get('id')} {mark}",
+                                    "sheet": w.get("source_sheet") or ref_sh,
+                                },
+                            })
+                            bim_count += 1
+        except Exception:   # noqa: BLE001 - fall back to canvas markers
+            pass
+
+    # Source 2: same-floor canvas door/window count markers (deduplicated against BIM openings)
+    conds = {c.get("id"): c for c in (ann.get("conditions") or []) if isinstance(c, dict)}
+    same_sheets = {s for s in (sheet, room_source_sheet) if s}
+    for s in ann.get("shapes") or []:
+        if s.get("sheet_id") not in same_sheets:
+            continue
+        if (s.get("origin") or {}).get("rejected"):
+            continue
+        c = conds.get(s.get("condition_id")) or {}
+        tr = str(c.get("trade") or "").lower()
+        tag = str(c.get("finish_tag") or c.get("tag") or c.get("name") or "").strip()
+        tag_up = tag.upper()
+        is_door = "door" in tr or bool(_DOOR_WIDTH_MM_RE.search(tag_up))
+        is_win = "window" in tr or "glaz" in tr or "WINDOW" in tag_up or "STOREFRONT" in tag_up
+        if not (is_door or is_win):
+            continue
+        pts = s.get("verts_norm") or []
+        if not pts:
+            continue
+        u = sum(float(p[0]) for p in pts) / len(pts)
+        v = sum(float(p[1]) for p in pts) / len(pts)
+        # Skip if close to an already collected BIM opening
+        if any(math.hypot(u - ex["at"][0], v - ex["at"][1]) <= 0.018 for ex in candidates):
+            continue
+        if is_door:
+            m = _DOOR_WIDTH_MM_RE.search(tag_up)
+            if m:
+                wm = float(m.group(2)) / 1000.0 * (2.0 if m.group(1) else 1.0)
+            else:
+                wm = 0.9
+            hm = 2.1
+            kind = "door"
+        else:
+            wm, hm, kind = (2.4, 2.4, "window") if "STOREFRONT" in tag_up else (1.8, 1.4, "window")
+        candidates.append({
+            "mark": tag or kind,
+            "kind": kind,
+            "w_ft": round(wm / 0.3048, 3),
+            "h_ft": round(hm / 0.3048, 3),
+            "at": [round(u, 5), round(v, 5)],
+            "source": {"kind": "canvas_marker", "ref": f"canvas {tag or kind}", "sheet": s.get("sheet_id")},
+        })
+        canvas_count += 1
+
+    if not candidates:
+        return {}, {"bim_candidates": bim_count, "canvas_candidates": canvas_count, "matched": 0, "rooms": 0}
+
+    by_shape: dict[str, list[dict]] = {}
+    matched_ids: set[int] = set()
+    for f in target_shapes:
+        fid = f.get("id")
+        ring = f.get("verts_norm") or []
+        if not fid or len(ring) < 3:
+            continue
+        try:
+            poly = Polygon(ring).buffer(0)
+        except Exception:   # noqa: BLE001
+            continue
+        if poly.is_empty or poly.area <= 0:
+            continue
+        ext = poly.exterior
+        for idx, op in enumerate(candidates):
+            pt = Point(op["at"][0], op["at"][1])
+            if ext.distance(pt) <= 0.015:
+                by_shape.setdefault(fid, []).append({
+                    "mark": op["mark"],
+                    "kind": op["kind"],
+                    "w_ft": op["w_ft"],
+                    "h_ft": op["h_ft"],
+                    "sf": round(op["w_ft"] * op["h_ft"], 2),
+                    "at": op["at"],
+                    "source": op["source"],
+                })
+                matched_ids.add(idx)
+
+    return by_shape, {
+        "bim_candidates": bim_count,
+        "canvas_candidates": canvas_count,
+        "matched": len(matched_ids),
+        "rooms": len(by_shape),
+    }
+
+
 @app.post("/api/projects/{project_id}/canvas/wall-finish-takeoff")
 @_outlives_turn
 async def agent_wall_finish_takeoff(project_id: str, body: WallFinishTakeoffBody, request: Request) -> dict:
@@ -14666,20 +15786,45 @@ async def agent_wall_finish_takeoff(project_id: str, body: WallFinishTakeoffBody
     sheet = _canon_sheet(ann, sheet)
     floors = [s for s in ann.get("shapes") or [] if s.get("sheet_id") == sheet and s.get("measure_role") == "floor_area"
               and len(s.get("verts_norm") or []) >= 3]
+    room_source_sheet = sheet
     if not floors:
-        return await run_in_threadpool(_wall_finish_no_rooms, project_id, sheet)
+        reused_floors, src_sh = await run_in_threadpool(_same_floor_rooms, project_id, ann, sheet)
+        if reused_floors:
+            floors = reused_floors
+            room_source_sheet = src_sh
+        else:
+            return await run_in_threadpool(_wall_finish_no_rooms, project_id, sheet)
     rooms = await run_in_threadpool(_room_wall_rows, project_id)
     import floor_auto
     import plan_finishes
     import plan_index as _plan_index
     graph = await run_in_threadpool(_plan_graph, store.PROJECTS_DIR / project_id)
     legend = floor_auto.finish_legend(graph)
+    legend, vc_rooms, vc_meta = await run_in_threadpool(_wall_plan_vision_context, project_id, sheet, legend)
+    if not vc_rooms and room_source_sheet != sheet:
+        legend, src_vc_rooms, src_vc_meta = await run_in_threadpool(_wall_plan_vision_context, project_id, room_source_sheet, legend)
+        vc_rooms = list(src_vc_rooms or [])
+        if not vc_meta:
+            vc_meta = src_vc_meta
+    if graph and room_source_sheet:
+        graph_rooms = [
+            r for r in (graph.get("rooms") or [])
+            if isinstance(r, dict) and r.get("sheet") == room_source_sheet
+            and isinstance(r.get("bbox"), list) and len(r["bbox"]) == 4
+            and (r.get("name") or r.get("tag"))
+        ]
+        if graph_rooms:
+            vc_rooms = list(vc_rooms or []) + graph_rooms
+    bim_h_ft, bim_h_why = await run_in_threadpool(_bim_sheet_height_ft, project_id, sheet, vc_meta)
+    is_roof_wall_sheet = _sheet_floor_bucket(project_id, sheet) == "roof"
+    wall_defaults = _pick_wall_legend_defaults(legend, is_roof=is_roof_wall_sheet)
+    has_wall_legend = bool(wall_defaults.get("int_std") or wall_defaults.get("tile"))
     plan_tags = (plan_finishes.plan_codes(graph, legend, sheet), plan_finishes.rooms_on(graph, sheet)) if graph else None
     index = await run_in_threadpool(lambda: floor_model_check.sheet_index(store.PROJECTS_DIR / project_id, sheet,
                                                                           graph=_plan_graph(store.PROJECTS_DIR / project_id)))
     tags = (index or ([], [], {}))[0]
     heights = [r["height_ft"] for r in rooms.values() if r.get("height_ft")]
-    typical = max(set(heights), key=heights.count) if heights else None
+    typical = max(set(heights), key=heights.count) if heights else bim_h_ft
     rcp = None if heights else await run_in_threadpool(_rcp_ceiling_height, project_id)
     # each room's own ceiling from the RCP's tags when the schedule gives none (Office Building A141A: offices 9'-0", restrooms
     # 8'-0", boardroom 10'-0")
@@ -14707,6 +15852,7 @@ async def agent_wall_finish_takeoff(project_id: str, body: WallFinishTakeoffBody
     conds: dict = {}
     plan, needs, totals = [], [], {}
     starts_at: dict = {}     # (code, floor shape id) -> ft above the floor a band starts (paint above wall tile)
+    wet_floors: list[tuple[dict, str]] = []
     infos = []          # every room on the sheet, for codes[] (wall finishes the schedule does not list)
     for f in floors:
         ring = [tuple(p) for p in f["verts_norm"]]
@@ -14748,11 +15894,48 @@ async def agent_wall_finish_takeoff(project_id: str, body: WallFinishTakeoffBody
             if room_elev and room_elev["paint"]:
                 codes = sorted(room_elev["paint"])      # the elevations name this room's paint
             if not codes and not (room_elev and room_elev["tile"]):
-                needs.append({"room": name, "why": "no room finish schedule row with WALL finishes for this room, and no "
-                                                   "wall paint in its tag box on the plan"})
-                continue
-            needs.append({"room": name, "why": f"walls {' / '.join(codes)} from the room's tag box on the plan (no room "
-                                               "finish schedule): whole perimeter"})
+                if not has_wall_legend:
+                    needs.append({"room": name, "why": "no room finish schedule row with WALL finishes for this room, and no "
+                                                       "wall paint in its tag box on the plan"})
+                    continue
+                # SHX wall-finish plan fallback (e.g. A6-001..A6-006): resolve room name from vision cache and assign legend defaults
+                resolved_name = _resolve_room_name_from_vision(f["verts_norm"], vc_rooms, name)
+                name = resolved_name
+                r_upper = resolved_name.upper()
+                if is_roof_wall_sheet:
+                    codes = [wall_defaults["ext_main"]] if wall_defaults.get("ext_main") else []
+                    needs.append({"room": name, "why": f"roof parapet paint {wall_defaults['ext_main']} from wall-finish legend ({sheet})"})
+                elif _is_wet_room(resolved_name, f, cond_tag, legend):
+                    wet_floors.append((f, name))
+                    if wall_defaults.get("tile"):
+                        tile_h_m = 3.0
+                        tile_h_ft = round(tile_h_m / 0.3048, 2)
+                        h_room = bim_h_ft or WALL_HEIGHT_ALLOWANCE_FT
+                        applied_tile_h = min(tile_h_ft, h_room)
+                        plan.append((wall_defaults["tile"], f, name, applied_tile_h, perim))
+                        if h_room > tile_h_ft + 0.3 and wall_defaults.get("int_std"):
+                            starts_at[(wall_defaults["int_std"], f.get("id"))] = tile_h_ft
+                            plan.append((wall_defaults["int_std"], f, name, round(h_room - tile_h_ft, 2), perim))
+                        needs.append({"room": name, "why": f"wet room: {wall_defaults['tile']} wall tile to {min(tile_h_m, h_room * 0.3048):.2f} m ({sheet})"})
+                        continue
+                    codes = [wall_defaults["int_std"]] if wall_defaults.get("int_std") else []
+                elif wall_defaults.get("stone") and re.search(r"\b(?:LOBBY|RECEPTION|AMPHI|ART\s*WORK|TERAS\s+UTAMA|MAIN\s+ENTRANCE)\b", r_upper):
+                    codes = [wall_defaults["stone"]]
+                    needs.append({"room": name, "why": f"feature wall stone cladding {wall_defaults['stone']} from wall-finish legend ({sheet})"})
+                elif re.search(r"\b(?:PANEL|MEP|GUDANG|SHAFT|UTILIT|STORAGE)\b", r_upper):
+                    codes = [wall_defaults["int_util"]] if wall_defaults.get("int_util") else []
+                    needs.append({"room": name, "why": f"utility room paint {codes[0]} from wall-finish legend ({sheet})"})
+                elif re.search(r"\b(?:KORIDOR|CORRIDOR|LOBBY|TANGGA|STAIR|RECEPTION|SELASAR|AKSES|VOID|BORDES)\b", r_upper):
+                    codes = [wall_defaults["int_wash"]] if wall_defaults.get("int_wash") else []
+                    needs.append({"room": name, "why": f"circulation/washable paint {codes[0]} from wall-finish legend ({sheet})"})
+                else:
+                    codes = [wall_defaults["int_std"]] if wall_defaults.get("int_std") else []
+                    needs.append({"room": name, "why": f"interior paint {codes[0]} from wall-finish legend ({sheet})"})
+                if not codes:
+                    continue
+            else:
+                needs.append({"room": name, "why": f"walls {' / '.join(codes)} from the room's tag box on the plan (no room "
+                                                   "finish schedule): whole perimeter"})
         else:
             codes = list(dict.fromkeys(c for k in keys for c in rooms[k]["walls"]))
         if keys and not codes:
@@ -14818,13 +16001,42 @@ async def agent_wall_finish_takeoff(project_id: str, body: WallFinishTakeoffBody
                 needs.append({"room": name, "why": f"{tcode} trim at the top of the wall tile ({room_elev['sheet']}): one "
                                                    "run round the room, linear"})
         for code in codes:
-            paint_h = h - tile_h if tile_h and paint_role(code) and h > tile_h else h
+            paint_h = h - tile_h if tile_h and paint_role(code, legend) and h > tile_h else h
             if paint_h != h:
                 needs.append({"room": name, "why": f"{code} paint above the {tile_h:g} ft wall tile: {paint_h:g} ft of "
                                                    f"wall to the {h:g} ft ceiling"})
                 # the paint band starts at the tile top, not the floor (3D drew it over the tile, live Office Building A161A)
                 starts_at[(code, f.get("id"))] = tile_h
             plan.append((code, f, name, paint_h, perim))
+    # Interior wet-room partition/cubicle walls tiled on both faces (e.g. W.16 inside F.09 toilets)
+    if has_wall_legend and wall_defaults.get("tile") and wet_floors and not is_roof_wall_sheet:
+        part_tile_h = min(round(3.0 / 0.3048, 2), bim_h_ft or WALL_HEIGHT_ALLOWANCE_FT)
+        wet_parts = await run_in_threadpool(_wet_room_interior_wall_runs, project_id, room_source_sheet, wet_floors, part_tile_h)
+        for pshape, pname, ph, pperim in wet_parts:
+            plan.append((wall_defaults["tile"], pshape, pname, ph, pperim))
+        if wet_parts:
+            needs.append({"room": "wet-room partitions", "why": f"{len(wet_parts)} interior wet-room partition wall(s) tiled on both faces with {wall_defaults['tile']} ({room_source_sheet})"})
+    # Exterior perimeter wall-paint envelope on cross-sheet wall-finish plans (e.g. A6-001..A6-005)
+    if has_wall_legend and wall_defaults.get("ext_main") and not is_roof_wall_sheet and room_source_sheet != sheet and floors:
+        try:
+            from shapely.ops import unary_union
+            polys = [Polygon(fl["verts_norm"]).buffer(0.0025) for fl in floors if len(fl.get("verts_norm") or []) >= 3]
+            polys = [p for p in polys if not p.is_empty and p.area > 0]
+            if polys:
+                hull = unary_union(polys).buffer(-0.0025)
+                if hull.geom_type == "MultiPolygon":
+                    hull = max(hull.geoms, key=lambda g: g.area)
+                if hull.geom_type == "Polygon" and not hull.is_empty and hull.area > 0:
+                    ext_verts = [[round(float(x), 6), round(float(y), 6)] for x, y in list(hull.exterior.coords)[:-1]]
+                    if len(ext_verts) >= 3:
+                        ext_shape = {"id": f"ext-env-{room_source_sheet}", "sheet_id": room_source_sheet, "verts_norm": ext_verts}
+                        ext_perim = _shape_perimeter_lf(project_id, ann, ext_shape)
+                        ext_h = bim_h_ft or WALL_HEIGHT_ALLOWANCE_FT
+                        if ext_perim > 0:
+                            plan.append((wall_defaults["ext_main"], ext_shape, "EXTERIOR PERIMETER", ext_h, ext_perim))
+                            needs.append({"room": "EXTERIOR PERIMETER", "why": f"exterior paint {wall_defaults['ext_main']} around building envelope ({room_source_sheet})"})
+        except Exception:   # noqa: BLE001 - interior runs still stand
+            pass
     # Wall finishes the schedule does not list (open-model eval v4, Multifamily: WT5 wall tile to 6'-8" on all four walls of
     # the restrooms, from enlarged plan ID181 and elevation ID206/09; the call answered nothing_to_place). A room the
     # schedule already gives that code keeps the schedule's run.
@@ -14922,6 +16134,27 @@ async def agent_wall_finish_takeoff(project_id: str, body: WallFinishTakeoffBody
         needs.append({"room": "openings", "why": f"{sum(len(v) for v in swung.values())} door(s) in {len(swung)} room(s) "
                       f"read off the door swings (no schedule row placed them): width from the swing, height carried at "
                       f"{SWING_DOOR_H_FT:g}'-0\"; confirm"})
+    # Cross-sheet BIM wall openings + same-floor canvas door/window markers for any run still missing openings
+    missing_op_shapes = [
+        f for f in {id(f): f for _c, f, *_ in plan}.values()
+        if not (opened.get("by_shape") or {}).get(f.get("id"))
+        and not str(f.get("id") or "").startswith("wet-part-")
+    ]
+    if missing_op_shapes:
+        bim_ops, bim_op_stats = await run_in_threadpool(
+            _bim_and_canvas_openings, project_id, ann, sheet, room_source_sheet, missing_op_shapes
+        )
+        if bim_ops:
+            opened = {**opened, "by_shape": {**(opened.get("by_shape") or {}), **bim_ops}}
+            total_matched = sum(len(v) for v in bim_ops.values())
+            needs.append({
+                "room": "openings",
+                "why": (
+                    f"{total_matched} door/window opening(s) across {len(bim_ops)} run(s) deducted from "
+                    f"BIM model ({bim_op_stats['bim_candidates']} cand.) and canvas markers "
+                    f"({bim_op_stats['canvas_candidates']} cand.) on {room_source_sheet}"
+                ),
+            })
     created = []
     refused, errors = [], []        # writes the server refused / its own failures (_receipt)
     set_pages = None                # the set's page text, read once when a code needs it
@@ -17347,7 +18580,7 @@ def _finish_codes(code) -> list[str]:
     if not code:
         return []
     parts = [p.strip() for p in re.split(r"\s*(?:/|,|&|\bOR\b|\bAND\b)\s*", str(code), flags=re.I) if p.strip()]
-    return [p for p in parts if len(p) <= 24 and re.fullmatch(r"[A-Z]{1,6}[- ]?\d{0,3}[A-Z]?(?:[- ]\d{1,3})?|\d{3,4}[A-Z]?", p, re.I)]
+    return [p for p in parts if len(p) <= 24 and re.fullmatch(r"[A-Z]{1,6}[-. ]?\d{0,3}[A-Z]?(?:[-. ]\d{1,3})?|\d{3,4}[A-Z]?", p, re.I)]
 
 
 def _condition_failed(errors: list, code: str, error: HTTPException, failed: dict | None = None) -> None:

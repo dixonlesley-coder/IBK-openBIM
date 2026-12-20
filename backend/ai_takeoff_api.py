@@ -53,7 +53,7 @@ _STEP_STATE = {"done": "done", "partial": "done", "differences": "done", "empty"
 # Trades shown first in the picker (the rest follow by label).
 ORDER = ("floors", "walls", "ceilings", "paint", "framing", "doors_windows", "electrical", "plumbing_fixtures",
          "fire_alarm", "roofing")
-MEASURE_TOOLS = {"floor_takeoff", "wall_finish_takeoff", "ceiling_takeoff", "framing_takeoff", "count_takeoff",
+MEASURE_TOOLS = {"floor_takeoff", "wall_finish_takeoff", "ceiling_takeoff", "framing_takeoff", "masonry_takeoff", "count_takeoff",
                  "trade_takeoff", "roof_takeoff", "electrical_takeoff", "painter_trim_takeoff", "symbol_sweep",
                  "propose_symbol_count", "measure_systems", "list_systems"}
 

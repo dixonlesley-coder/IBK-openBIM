@@ -595,6 +595,23 @@ def finish_legend(graph: dict) -> dict:
             out[_norm(codes[0])] = {"code": codes[0], "text": text[:400], "type": ft, "role": legend_role(codes[0], ft, text, str(title)),
                                    "sheet": r.get("sheet") or t.get("sheet"), "table": title or "",
                                    "roll": roll_spec(text) if ft in ROLL_TYPES else {}}
+    # Also scan symbol/material legend rows (e.g. Indonesian "NOTASI FINISHING DINDING" W.01..W.17)
+    for lg in graph.get("legends") or []:
+        if not isinstance(lg, dict):
+            continue
+        raw_code = lg.get("code") or lg.get("tag") or ""
+        codes = finish_codes(raw_code)
+        if len(codes) != 1 or _norm(codes[0]) in out:
+            continue
+        text = str(lg.get("description") or lg.get("text") or "").strip()
+        title = str(lg.get("legend_title") or lg.get("title") or "").strip()
+        if not text:
+            continue
+        ft = "transition" if re.search(r"TRANSITION|THRESHOLD", title, re.I) else _legend_type(codes[0], text, title)
+        out[_norm(codes[0])] = {"code": codes[0], "text": text[:400], "type": ft,
+                                "role": legend_role(codes[0], ft, text, title),
+                                "sheet": lg.get("sheet") or lg.get("sheet_id") or "", "table": title,
+                                "roll": roll_spec(text) if ft in ROLL_TYPES else {}}
     return out
 
 
@@ -635,13 +652,27 @@ def legend_role(code: str, ft: str, text: str, title: str) -> str:
         return ""
     if ft in ("base", "transition"):
         return ft
+    words = f"{title} {text}"
+    is_wall_code = bool(_WALL_TILE_FAMILY.match(_family_key(code)) or re.match(r"^W\.\d+", str(code or "").strip(), re.I))
+    is_wall_table = bool(re.search(r"\b(DINDING|WALL\s+FINISH|WALL\s+TILE)\b", title or "", re.I))
+    if (is_wall_code or is_wall_table) and re.search(
+        r"\b(WALL\s+TILE|KERAMIK|CERAMICS?|ANDESIT|BATU\s+ALAM|STONE\s+CLAD|CLADDING|30\s*[x×]\s*60)\b", words, re.I
+    ):
+        return "wall_tile"
     if ft:
         return "floor"
-    words = f"{title} {text}"
-    if _WALL_TILE_FAMILY.match(_family_key(code)) or re.search(r"\b(WALL\s+TILE|KERAMIK\s+DINDING|DINDING\s+CERAMICS?|ANDESIT)\b", words, re.I):
+    if _WALL_TILE_FAMILY.match(_family_key(code)) or re.search(
+        r"\b(WALL\s+TILE|KERAMIK\s+DINDING|DINDING\s+CERAMICS?|ANDESIT|30\s*[x×]\s*60)\b", words, re.I
+    ):
         return "wall_tile"
-    if re.search(r"\b(PAINT|PENGECATAN|CAT\s+DINDING|NOTASI\s+FINISHING\s+DINDING)\b", title, re.I) \
-            or re.search(r"\b(PAINT|EGGSHELL|SEMI-?GLOSS|SATIN\s+FINISH|PENGECATAN|CAT\s+DINDING|CAT\s+KAMPROT|PLESTER|ACIAN)\b", text, re.I):
+    if re.search(r"\bHABITAT\b", text, re.I) and re.search(r"\b(DINDING|WALL)\b", f"{title} {code}", re.I):
+        return "wall_tile"
+    if re.search(r"\b(PAINT|COATING|PENGECATAN|CAT\s+DINDING|NOTASI\s+FINISHING\s+DINDING)\b", title, re.I) \
+            or re.search(
+                r"\b(?:PAINT|COATING|CAT|KAMPROT|DECORSHIELD|DECORLOTUS|WEATHERCOAT|DECOR\s+DAE|"
+                r"PROPAN|MOWILEX|DULUX|JOTUN|NIPPON|EGGSHELL|SEMI-?GLOSS|SATIN\s+FINISH|"
+                r"PENGECATAN|PLESTER|ACIAN)\b", text, re.I
+            ):
         return "paint"
     return ""
 

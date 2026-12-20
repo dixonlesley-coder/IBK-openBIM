@@ -451,5 +451,467 @@ class TakeoffEngineSheetAndDedupTests(unittest.TestCase):
         self.assertAlmostEqual(res["others"][0].area / sf, 375.0, delta=10.0)
 
 
+class WallPaintTakeoffFixTests(unittest.TestCase):
+    def test_finish_codes_accept_dotted_codes(self):
+        import main
+        self.assertEqual(main._finish_codes("W.01"), ["W.01"])
+        self.assertEqual(main._finish_codes("W.14 / W.15"), ["W.14", "W.15"])
+        self.assertEqual(main._finish_codes("F.06"), ["F.06"])
+
+    def test_legend_role_classifies_indonesian_paint_and_wall_tile(self):
+        import floor_auto
+        self.assertEqual(
+            floor_auto.legend_role("W.01", "", "Andesit Bakar", "NOTASI FINISHING DINDING"),
+            "wall_tile",
+        )
+        self.assertEqual(
+            floor_auto.legend_role("W.16", "", "Alpha Bianco 30x60 ex. HABITAT", "NOTASI FINISHING DINDING"),
+            "wall_tile",
+        )
+        for code, desc in [
+            ("W.02", "Cat Abu, White Mountain OW 058 ex. PROPAN DECORSHIELD DW-500"),
+            ("W.03", "Kamprot Cat Abu, White Mountain OW 058 ex. PROPAN DECORSHIELD DW-500"),
+            ("W.05", "Cat Putih, White 9101 ex. PROPAN DECORSHIELD DW-500"),
+            ("W.14", "White ES 9101 ex. PROPAN DECORSHIELD DW-500"),
+            ("W.15", "White Mountain OW 058 DECORLOTUS DLI-480 (Low Sheen Finish Lock)"),
+            ("W.17", "DECOR DAE-560 WB White"),
+        ]:
+            self.assertEqual(
+                floor_auto.legend_role(code, "", desc, "NOTASI FINISHING DINDING"),
+                "paint",
+                msg=f"{code} should be paint",
+            )
+
+    def test_paint_role_and_wall_trade_with_legend(self):
+        import main
+        legend = {
+            "W14": {"code": "W.14", "role": "paint", "text": "White ES 9101 ex. PROPAN DECORSHIELD DW-500"},
+            "W05": {"code": "W.05", "role": "paint", "text": "Cat Putih, White 9101 ex. PROPAN DECORSHIELD DW-500"},
+            "W16": {"code": "W.16", "role": "wall_tile", "text": "Alpha Bianco 30x60 ex. HABITAT"},
+            "W01": {"code": "W.01", "role": "wall_tile", "text": "Andesit Bakar"},
+        }
+        self.assertTrue(main.paint_role("W.14", legend))
+        self.assertTrue(main.paint_role("W.05", legend))
+        self.assertFalse(main.paint_role("W.16", legend))
+        self.assertEqual(main._wall_trade("W.14", legend), "paint")
+        self.assertEqual(main._wall_trade("W.05", legend), "paint")
+        self.assertEqual(main._wall_trade("W.16", legend), "flooring")
+        self.assertEqual(main._wall_trade("W.01", legend), "flooring")
+
+    def test_build_scope_paint_includes_w_paint_and_excludes_doors_and_tile(self):
+        import ai_takeoff_api
+        from procedures import engine
+        from procedures.trades import REGISTRY
+        pid = "erlass-bhexman-school-cipayung-61fefc"
+        rec = ai_takeoff_api._record(pid)
+        if not rec.ready:
+            self.skipTest("live project record not available")
+        run = engine.Run(pid, REGISTRY["paint"], ai_takeoff_api._ScopePlatform(pid), {"propose": False}, [])
+        run.record = rec
+        run.sheets = [f"260722_SEB_DED_AR.pdf#{p}" for p in range(42, 48)]
+        engine.build_scope(run)
+        labels = {v["label"] for v in run.scope.values()}
+        for expected in ("W.02", "W.03", "W.04", "W.05", "W.06", "W.14", "W.15", "W.17"):
+            self.assertIn(expected, labels)
+        for excluded in ("W.01", "W.16", "P2", "P3", "P4", "P5"):
+            self.assertNotIn(excluded, labels)
+
+    def test_andesit_w01_legend_role_is_wall_tile_not_floor(self):
+        import floor_auto
+        import main
+        self.assertEqual(
+            floor_auto.legend_role("W.01", "stone", "Andesit Bakar", "NOTASI FINISHING DINDING"),
+            "wall_tile",
+        )
+        legend = {
+            "W01": {"code": "W.01", "role": "wall_tile", "text": "Andesit Bakar"},
+            "W16": {"code": "W.16", "role": "wall_tile", "text": "Alpha Bianco 30x60 ex. HABITAT"},
+            "W14": {"code": "W.14", "role": "paint", "text": "White ES 9101 ex. PROPAN DECORSHIELD DW-500"},
+        }
+        defaults = main._pick_wall_legend_defaults(legend)
+        self.assertEqual(defaults["stone"], "W.01")
+        self.assertEqual(defaults["tile"], "W.16")
+
+    def test_wet_room_detected_by_f09_floor_condition_tag(self):
+        import main
+        cond_tag = {"c-f09": "F.09", "c-f07": "F.07"}
+        legend = {
+            "F09": {"code": "F.09", "text": "Alpha Bianco 30x30cm ex. HABITAT"},
+            "F07": {"code": "F.07", "text": "Angelo 60x60cm ex. HABITAT"},
+        }
+        self.assertTrue(main._is_wet_room("F.09", {"condition_id": "c-f09"}, cond_tag, legend))
+        self.assertTrue(main._is_wet_room("TOILET", {"condition_id": "c-f07"}, cond_tag, legend))
+        self.assertFalse(main._is_wet_room("RUANG BELAJAR", {"condition_id": "c-f07"}, cond_tag, legend))
+
+    def test_bim_opening_deduction_reduces_wall_sf_net(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+        import main
+        import wall_openings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "proj1"
+            (pdir / "source").mkdir(parents=True)
+            bim = {
+                "levels": [{"index": 1, "name": "Level 1", "height_m": 4.0, "ceiling_height_m": 3.0}],
+                "sheet_alignments": {
+                    "plan.pdf#1": {
+                        "sheet_id": "plan.pdf#1",
+                        "floor_index": 1,
+                        "origin_x_px": 0.0,
+                        "origin_y_px": 0.0,
+                        "meters_per_px": 0.01,
+                        "rotation_deg": 0.0,
+                        "method": "grid_vision",
+                    }
+                },
+                "elements": [
+                    {
+                        "id": "w1",
+                        "kind": "wall",
+                        "floor_index": 1,
+                        "x1_m": 1.0,
+                        "y1_m": 1.0,
+                        "x2_m": 5.0,
+                        "y2_m": 1.0,
+                        "openings": [
+                            {"id": "d1", "kind": "door", "offset_m": 2.0, "width_m": 0.9, "height_m": 2.1, "tag": "D1"},
+                        ],
+                    }
+                ],
+            }
+            (pdir / "bim_model.json").write_text(json.dumps(bim), encoding="utf-8")
+            # Page 500x500 pt -> 1000x1000 px at 2px/pt; mpp=0.01 -> world [1..5]m = [100..500]px = [0.1..0.5] norm
+            room = {
+                "id": "r1",
+                "sheet_id": "plan.pdf#1",
+                "verts_norm": [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5], [0.1, 0.5]],
+            }
+            with patch.object(main.store, "PROJECTS_DIR", Path(tmp)), \
+                 patch("sheet_image.sheet_page_pt", return_value=(500.0, 500.0, 0)):
+                by_sh, stats = main._bim_and_canvas_openings("proj1", {"conditions": [], "shapes": []}, "plan.pdf#1", "plan.pdf#1", [room])
+            self.assertEqual(stats["bim_candidates"], 1)
+            self.assertEqual(stats["matched"], 1)
+            ops = by_sh.get("r1") or []
+            self.assertEqual(len(ops), 1)
+            q = wall_openings.run_quantities(52.49, 9.84, ops)
+            self.assertGreater(q["openings_sf"], 19.0)
+            self.assertAlmostEqual(q["wall_sf_net"], q["wall_sf"] - q["openings_sf"], places=2)
+            self.assertEqual(q["area_sf"], q["wall_sf_net"])
+
+
+class MasonryTakeoffFixTests(unittest.TestCase):
+    def _sheet(self, key: str, no: str, title: str):
+        return {
+            "key": key,
+            "facts": {
+                "number": no,
+                "discipline": "architectural",
+                "sheet_type": pr_sheets.sheet_type("", title),
+                "title": title,
+                "view_titles": [title],
+                "levels": [],
+            },
+        }
+
+    def test_masonry_spec_matches_indonesian_codes_and_excludes_non_wall_sheets(self):
+        import re
+        spec = REGISTRY["masonry"]
+        for word in ("BATA RINGAN", "AAC", "HEBEL", "PLESTER", "ACIAN", "M-AAC100", "M-PARAPET"):
+            self.assertIsNotNone(re.search(spec.code_words, word, re.I), word)
+        self.assertEqual(spec.measure, "masonry_walls")
+
+        a2_001 = self._sheet("ar.pdf#6", "A2-001", "DENAH LOWER GROUND")
+        a2_007 = self._sheet("ar.pdf#12", "A2-007", "DENAH FURNITURE (LG)")
+        a5_001 = self._sheet("ar.pdf#35", "A5-001", "DENAH FINISHING LANTAI, LG")
+        a6_001 = self._sheet("ar.pdf#42", "A6-001", "DENAH FINISHING DINDING, LG")
+        self.assertTrue(sheet_ok(spec, a2_001)[0])
+        self.assertFalse(sheet_ok(spec, a2_007)[0])
+        self.assertFalse(sheet_ok(spec, a5_001)[0])
+        self.assertFalse(sheet_ok(spec, a6_001)[0])
+
+    def test_extract_bim_masonry_runs_filters_thickness_parapets_and_deducts_openings(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+        import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "proj_m"
+            (pdir / "source").mkdir(parents=True)
+            bim = {
+                "levels": [{"index": 1, "name": "Level 1", "height_m": 4.0, "ceiling_height_m": 3.0}],
+                "grids": [
+                    {"axis": "x", "label": "A", "coord_m": 0.0},
+                    {"axis": "x", "label": "B", "coord_m": 20.0},
+                    {"axis": "y", "label": "1", "coord_m": 0.0},
+                    {"axis": "y", "label": "2", "coord_m": -15.0},
+                ],
+                "sheet_alignments": {
+                    "ar.pdf#6": {
+                        "sheet_id": "ar.pdf#6",
+                        "floor_index": 1,
+                        "origin_x_px": 0.0,
+                        "origin_y_px": 0.0,
+                        "meters_per_px": 0.02,
+                        "rotation_deg": 0.0,
+                        "method": "grid_vision",
+                    }
+                },
+                "elements": [
+                    {
+                        "id": "col_k1",
+                        "kind": "column",
+                        "code": "K1",
+                        "floor_index": 1,
+                        "x_m": 5.0, "y_m": 0.0,
+                        "width_m": 0.40, "depth_m": 0.40, "height_m": 4.0,
+                    },
+                    {
+                        "id": "col_k2",
+                        "kind": "column",
+                        "code": "K2",
+                        "floor_index": 1,
+                        "x_m": 15.0, "y_m": -5.0,
+                        "width_m": 0.40, "depth_m": 0.40, "height_m": 4.0,
+                    },
+                    {
+                        "id": "w_aac",
+                        "kind": "wall",
+                        "source": "pdf_vector",
+                        "floor_index": 1,
+                        "room": "RUANG KELAS",
+                        "x1_m": 0.0, "y1_m": 0.0, "x2_m": 10.0, "y2_m": 0.0,
+                        "thickness_m": 0.15, "height_m": 4.0,
+                        "openings": [
+                            {"id": "d1", "kind": "door", "offset_m": 3.0, "width_m": 0.9, "height_m": 2.1, "tag": "D1"},
+                        ],
+                    },
+                    # Two split walls meeting at col_k2 center (15.0, -5.0): each deducts half-width (0.20 m)
+                    {
+                        "id": "w_split_a",
+                        "kind": "wall",
+                        "source": "pdf_vector",
+                        "floor_index": 1,
+                        "room": "RUANG A",
+                        "x1_m": 11.0, "y1_m": -5.0, "x2_m": 15.0, "y2_m": -5.0,
+                        "thickness_m": 0.15, "height_m": 4.0,
+                        "openings": [],
+                    },
+                    {
+                        "id": "w_split_b",
+                        "kind": "wall",
+                        "source": "pdf_vector",
+                        "floor_index": 1,
+                        "room": "RUANG B",
+                        "x1_m": 15.0, "y1_m": -5.0, "x2_m": 19.0, "y2_m": -5.0,
+                        "thickness_m": 0.15, "height_m": 4.0,
+                        "openings": [],
+                    },
+                    # Core 0.35 m perimeter wall: KEPT
+                    {
+                        "id": "w_core_35",
+                        "kind": "wall",
+                        "source": "pdf_vector",
+                        "floor_index": 1,
+                        "room": "KORIDOR",
+                        "x1_m": 0.0, "y1_m": -14.8, "x2_m": 5.0, "y2_m": -14.8,
+                        "thickness_m": 0.35, "height_m": 4.0,
+                        "openings": [],
+                    },
+                    # Oversized >0.40 m pier: SKIPPED
+                    {
+                        "id": "w_thick_rc",
+                        "kind": "wall",
+                        "source": "pdf_vector",
+                        "floor_index": 1,
+                        "room": "SHAFT",
+                        "x1_m": 2.0, "y1_m": -1.0, "x2_m": 7.0, "y2_m": -1.0,
+                        "thickness_m": 0.50, "height_m": 4.0,
+                        "openings": [],
+                    },
+                    # Cantilevered outer balcony/planter ledge outside grid: SKIPPED
+                    {
+                        "id": "w_outer_ledge",
+                        "kind": "wall",
+                        "source": "pdf_vector",
+                        "floor_index": 1,
+                        "room": "BALCONY",
+                        "x1_m": -1.2, "y1_m": -10.0, "x2_m": -1.2, "y2_m": -2.0,
+                        "thickness_m": 0.15, "height_m": 4.0,
+                        "openings": [],
+                    },
+                    # Interior catwalk guardrail strictly inside grid: SKIPPED
+                    {
+                        "id": "w_cw_rail",
+                        "kind": "wall",
+                        "source": "pdf_vector",
+                        "floor_index": 1,
+                        "room": "CATWALK",
+                        "x1_m": 6.0, "y1_m": -2.0, "x2_m": 14.0, "y2_m": -2.0,
+                        "thickness_m": 0.15, "height_m": 4.0,
+                        "openings": [],
+                    },
+                    # Exterior catwalk perimeter wall on grid edge: KEPT
+                    {
+                        "id": "w_cw_ext",
+                        "kind": "wall",
+                        "source": "pdf_vector",
+                        "floor_index": 1,
+                        "room": "CATWALK",
+                        "x1_m": 10.0, "y1_m": 0.1, "x2_m": 18.0, "y2_m": 0.1,
+                        "thickness_m": 0.15, "height_m": 4.0,
+                        "openings": [],
+                    },
+                    {
+                        "id": "w_site_fence",
+                        "kind": "wall",
+                        "source": "site_structures",
+                        "floor_index": 1,
+                        "room": "",
+                        "x1_m": 0.0, "y1_m": -2.0, "x2_m": 20.0, "y2_m": -2.0,
+                        "thickness_m": 0.15, "height_m": 2.2,
+                        "openings": [],
+                    },
+                    {
+                        "id": "w_parapet",
+                        "kind": "wall",
+                        "source": "pdf_vector",
+                        "floor_index": 1,
+                        "room": "DAK BETON",
+                        "x1_m": 0.0, "y1_m": -3.0, "x2_m": 8.0, "y2_m": -3.0,
+                        "thickness_m": 0.15, "height_m": 3.15,
+                        "openings": [],
+                    },
+                ],
+            }
+            (pdir / "bim_model.json").write_text(json.dumps(bim), encoding="utf-8")
+            with patch.object(main.store, "PROJECTS_DIR", Path(tmp)), \
+                 patch("sheet_image.sheet_page_pt", return_value=(500.0, 500.0, 0)):
+                runs, meta = main._extract_bim_masonry_runs(
+                    "proj_m", "ar.pdf#6", beam_drop_m=0.60, max_thickness_m=0.40, parapet_height_m=1.1, deduct_columns=True
+                )
+
+        self.assertEqual(meta["skipped_thick"], 1)
+        self.assertEqual(meta["skipped_source"], 1)
+        self.assertEqual(meta["skipped_outer_ledge"], 1)
+        self.assertEqual(meta["skipped_railing"], 1)
+        by_id = {r["bim_wall_id"]: r for r in runs}
+        self.assertIn("w_core_35", by_id)
+        self.assertIn("w_cw_ext", by_id)
+        self.assertNotIn("w_outer_ledge", by_id)
+        self.assertNotIn("w_cw_rail", by_id)
+
+        aac = by_id["w_aac"]
+        self.assertFalse(aac["is_parapet"])
+        self.assertAlmostEqual(aac["height_m"], 3.4, places=2)
+        self.assertEqual(aac["openings_count"], 1)
+        self.assertEqual(aac["column_count"], 1)
+        q = aac["computed"]
+        self.assertAlmostEqual(q["wall_sf_net"], q["wall_sf"] - q["openings_sf"], places=2)
+        self.assertEqual(q["area_sf"], q["wall_sf_net"])
+        # Door (0.9x2.1 = 1.89 m2 = 20.34 SF) + Column K1 (0.4x3.4 = 1.36 m2 = 14.64 SF) -> ~34.98 SF
+        self.assertAlmostEqual(q["openings_sf"], 34.98, delta=0.2)
+
+        # Split walls meeting at col_k2 center deduct 0.20 + 0.20 = 0.40 m total (no double deduction)
+        sa, sb = by_id["w_split_a"], by_id["w_split_b"]
+        col_ded_m2 = (sa["column_deduct_sf"] + sb["column_deduct_sf"]) * 0.09290304
+        self.assertAlmostEqual(col_ded_m2, 0.40 * 3.4, delta=0.02)
+
+        par = by_id["w_parapet"]
+        self.assertTrue(par["is_parapet"])
+        self.assertAlmostEqual(par["height_m"], 1.1, places=2)
+
+    def test_masonry_card_consumes_masonry_takeoff_shapes(self):
+        from suites import masonry
+        face = masonry.parse_unit("600x200mm", metric=True)
+        face["length_in"] += 3.0 / 25.4
+        face["height_in"] += 3.0 / 25.4
+        q = masonry.quantities({
+            "gross_sf": 365.97,
+            "openings_sf": 20.34,
+            "unit_length_in": face["length_in"],
+            "unit_height_in": face["height_in"],
+            "waste_pct": 5.0,
+            "runs": [{"length_lf": 32.808, "height_ft": 11.155}],
+            "opening_widths_ft": [2.953],
+            "lintel_bearing_in": 6.0,
+        })
+        self.assertAlmostEqual(q["net_sf"], 345.63, places=2)
+        self.assertGreater(q["unit_count"], 250)
+        self.assertEqual(q["lintels"]["count"], 1)
+
+    def test_detect_pdf_exterior_windows_clusters_panes_and_replaces_synthetic_placeholder(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+        import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "proj_w"
+            (pdir / "source").mkdir(parents=True)
+            bim = {
+                "levels": [{"index": 4, "name": "Level 2", "height_m": 4.0, "ceiling_height_m": 3.0}],
+                "grids": [
+                    {"axis": "x", "label": "A", "coord_m": 0.0},
+                    {"axis": "x", "label": "B", "coord_m": 10.0},
+                    {"axis": "y", "label": "1", "coord_m": 0.0},
+                    {"axis": "y", "label": "2", "coord_m": -10.0},
+                ],
+                "sheet_alignments": {
+                    "ar.pdf#8": {
+                        "sheet_id": "ar.pdf#8",
+                        "floor_index": 4,
+                        "origin_x_px": 0.0,
+                        "origin_y_px": 0.0,
+                        "meters_per_px": 0.02,
+                        "rotation_deg": 0.0,
+                        "method": "grid_vision",
+                    }
+                },
+                "elements": [
+                    {
+                        "id": "w_ext_n",
+                        "kind": "wall",
+                        "source": "pdf_vector",
+                        "floor_index": 4,
+                        "room": "AULA",
+                        "x1_m": 0.0, "y1_m": 0.0, "x2_m": 10.0, "y2_m": 0.0,
+                        "thickness_m": 0.15, "height_m": 4.0,
+                        "openings": [
+                            {"id": "op_win_fl4_1", "kind": "window", "offset_m": 4.0, "width_m": 2.4, "height_m": 1.4, "tag": "W1"},
+                        ],
+                    },
+                ],
+            }
+            (pdir / "bim_model.json").write_text(json.dumps(bim), encoding="utf-8")
+            fake_panes = [
+                # Window 1: 3 panes spanning [1.0..3.35] -> 2.35 + 0.24 = 2.59 m
+                (1.0, 0.0, 1.65, 0.0, 0.65),
+                (1.85, 0.0, 2.50, 0.0, 0.65),
+                (2.70, 0.0, 3.35, 0.0, 0.65),
+                # Window 2: 3 panes spanning [5.5..7.85] -> 2.35 + 0.24 = 2.59 m
+                (5.5, 0.0, 6.15, 0.0, 0.65),
+                (6.35, 0.0, 7.00, 0.0, 0.65),
+                (7.20, 0.0, 7.85, 0.0, 0.65),
+            ]
+            with patch.object(main.store, "PROJECTS_DIR", Path(tmp)), \
+                 patch("sheet_image.sheet_page_pt", return_value=(500.0, 500.0, 0)), \
+                 patch.object(main, "_load_pdf_glazing_panes", return_value=fake_panes):
+                runs, meta = main._extract_bim_masonry_runs(
+                    "proj_w", "ar.pdf#8", beam_drop_m=0.60, max_thickness_m=0.40,
+                    deduct_columns=False, detect_pdf_windows=True, window_height_m=1.55,
+                )
+        self.assertEqual(meta["pdf_windows_detected"], 2)
+        self.assertEqual(len(runs), 1)
+        r = runs[0]
+        self.assertEqual(r["openings_count"], 2)
+        q = r["computed"]
+        # 2 * 2.59 m * 1.55 m = 8.029 m2 = 86.42 SF (synthetic op_win_fl4_1 dropped)
+        self.assertAlmostEqual(q["openings_sf"] * 0.09290304, 8.03, delta=0.1)
+        self.assertAlmostEqual(q["wall_sf_net"], q["wall_sf"] - q["openings_sf"], places=2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

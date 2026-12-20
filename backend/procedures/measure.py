@@ -517,9 +517,30 @@ def m_composite(run, args):
     return uniq
 
 
+def m_masonry_walls(run, args):
+    """Masonry: extract wall runs from BIM vector walls with opening deductions and parapet separation,
+    falling back to canvas shapes if no BIM walls exist on the selected sheets."""
+    ann = run.platform.canvas()
+    before = shape_ids(ann)
+    placed = 0
+    for sheet in run.sheets:
+        if run.stopped():
+            return []
+        try:
+            res = _call(run, "masonry_takeoff", {"sheet_id": sheet})
+        except ToolFailed:
+            res = {}
+        placed += int((res or {}).get("proposed_count") or 0)
+    if placed:
+        ann = run.platform.canvas()
+        return items_from_shapes(ann, trade_shapes(run, ann, run.sheets, before), before, "masonry_takeoff")
+    return m_canvas(run, args)
+
+
 ADAPTERS = {"floor_takeoff": m_floor_takeoff, "tool_sheet": m_tool_sheet, "tool_job": m_tool_job,
             "trade_takeoff": m_trade_takeoff, "count_marks": m_count_marks, "legend_symbols": m_legend_symbols,
-            "systems": m_systems, "canvas": m_canvas, "pours": m_pours, "composite": m_composite}
+            "systems": m_systems, "canvas": m_canvas, "pours": m_pours, "masonry_walls": m_masonry_walls,
+            "composite": m_composite}
 
 
 def measure(run) -> list[dict]:

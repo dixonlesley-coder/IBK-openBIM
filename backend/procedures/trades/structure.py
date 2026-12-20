@@ -14,10 +14,15 @@ CONCRETE = TradeSpec(
 
 MASONRY = TradeSpec(
     name="masonry", label="masonry", condition_trade="masonry", package_trade="masonry",
-    aliases=("cmu", "brick", "block"), legend_kinds=("walltype", "hatch"),
-    code_words=r"\bCMU\b|MASONRY|\bBRICK|CONCRETE\s+BLOCK|STONE\s+VENEER|\bMU-?\d",
-    sheet_types=("plans", "elevations"), title_any=r"\bPLAN\b|ELEVATION|\bDENAH\b|\bTAMPAK\b|\bDINDING\b", title_not=r"DETAIL|SCHEDULE|REFLECTED|POTONGAN",
-    measure="canvas", measure_kind="area", assign=("hatch", "tool", "single_code"), quantity=("openings", "waste"),
+    aliases=("cmu", "brick", "block", "aac", "bata_ringan"), legend_kinds=("walltype", "hatch"),
+    code_words=(
+        r"\bCMU\b|MASONRY|\bBRICK|CONCRETE\s+BLOCK|STONE\s+VENEER|\bMU-?\d|"
+        r"BATA(?:\s+RINGAN)?|\bHEBEL\b|\bAAC\b|DINDING\s+BATA|PAS\.?\s*DINDING|PLESTER|ACIAN|M-AAC|M-PARAPET"
+    ),
+    sheet_types=("plans", "elevations"),
+    title_any=r"\bPLAN\b|ELEVATION|\bDENAH\b|\bTAMPAK\b|\bDINDING\b",
+    title_not=r"DETAIL|SCHEDULE|REFLECTED|POTONGAN|FURNITURE|FINISHING\s+LANTAI|FINISHING\s+DINDING|PLAFOND|CEILING|KUSEN|ATAP|ROOF|SITE|BLOK|BLOCK\s+PLAN",
+    measure="masonry_walls", measure_kind="area", assign=("hatch", "tool", "single_code"), quantity=("openings", "waste"),
     reconcile=("rows_without_quantity", "quantity_without_row"))
 
 STEEL = TradeSpec(

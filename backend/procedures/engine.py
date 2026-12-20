@@ -519,16 +519,20 @@ def build_scope(run) -> None:
             for lg in legends) and (not words or bool(words.search(text)))
         by_words = bool(words and words.search(text))
         if fam:     # a trade of record families: its family, or a legend / word hit on a code of no finer family
-            hit = family in fam or ((by_legend or by_words) and family in fam | {"other"})
+            allowed_extra = fam | {"other", "wall"} if "paint" in fam else fam | {"other"}
+            hit = family in fam or ((by_legend or by_words) and family in allowed_extra)
         else:
             hit = by_kind or by_legend or by_words
         if not hit or (not_ and not_.search(text)):
             continue
+        desc = next((" ".join(str(v) for k, v in (r["facts"].get("cells") or {}).items() if v and canonical(v) != c["key"])
+                     for r in rows), "") or next((lg["facts"].get("description") for lg in legends), "") or ""
+        # Bare P2/P3/P4/P5 labels with no paint description are door tags ("Pintu"), not paint codes.
+        if "paint" in fam and re.fullmatch(r"P\d+[A-Z]?", str(c.get("label") or "").strip().upper()) and not by_words and not desc.strip():
+            continue
         rooms = rec.code_rooms(c["id"])
         here = rec.code_sheets(c["id"]) & sheets
         rooms_here = [r["key"] for r in rooms if any(s.get("sheet_id") in sheets for s in r.get("sources") or [])]
-        desc = next((" ".join(str(v) for k, v in (r["facts"].get("cells") or {}).items() if v and canonical(v) != c["key"])
-                     for r in rows), "") or next((lg["facts"].get("description") for lg in legends), "") or ""
         scope[c["id"]] = {"id": c["id"], "key": c["key"].split("@")[0], "label": c["label"], "family": c["facts"].get("family"),
                           "description": desc[:200], "rows": [r["id"] for r in rows], "legends": [lg["id"] for lg in legends],
                           "sheets": rec.code_sheets(c["id"]), "rooms": len(rooms), "rooms_here": rooms_here,

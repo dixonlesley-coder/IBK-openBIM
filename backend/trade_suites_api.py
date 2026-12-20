@@ -1131,7 +1131,7 @@ async def masonry_card(project_id: str, body: MasonryCardBody, request: Request)
             h = h or (g / length if length > 0 else 0)
             gross += g
             finish_open_sf += float(c.get("openings_sf") or 0)
-            widths += [float(o["w_ft"]) for o in c.get("openings") or [] if isinstance(o, dict) and o.get("w_ft")]
+            widths += [float(o["w_ft"]) for o in c.get("openings") or [] if isinstance(o, dict) and o.get("w_ft") and o.get("kind") != "column"]
             runs.append({"length_lf": length, "height_ft": h})
         elif role == "floor_area":
             a = _plan_sf(s, scale)
