@@ -322,12 +322,13 @@ const anchorOf = (s) => {
  * to the sheets on screen. Returns { groups, items } (items = the flat walk).
  */
 export function reviewQueue(shapes, conditions, { condId = "", sheetKeys = null } = {}) {
+  const targetCondId = condId && !/^(all|1|true)$/i.test(String(condId).trim()) ? condId : "";
   const only = sheetKeys ? new Set(sheetKeys) : null;
   const order = new Map((conditions || []).map((c, i) => [c.id, i]));
   const byCond = new Map();
   for (const s of shapes || []) {
     if (!isSuggestion(s)) continue;
-    if (condId && s.condition_id !== condId) continue;
+    if (targetCondId && s.condition_id !== targetCondId) continue;
     if (only && !only.has(s.sheet_id)) continue;
     const list = byCond.get(s.condition_id) || [];
     list.push(s);
@@ -507,4 +508,109 @@ export function reviewRowLabel(s, tag, n, sheet = "") {
   if (label && s?.origin?.sweep && /^\d/.test(label)) return tx("Tag {{label}}{{at}}", { label, at });
   if (label && !/^\d/.test(label) && label !== tag) return `${label}${at}`;
   return `${tag}${at} #${n}`;
+}
+
+const FINISH_TRADES = new Set(["flooring", "wall finishes", "tile", "paint", "ceiling", "finishes"]);
+const PLACEHOLDER_TAGS = new Set(["unassigned floor", "unassigned"]);
+
+function condTradeOf(c) {
+  return String(c?.trade || "flooring").trim().toLowerCase();
+}
+
+function condKindOf(c) {
+  if (c?.measure_kind) return String(c.measure_kind).trim().toLowerCase();
+  if (c?.flooring_type === "transition") return "linear";
+  if ((c?.buildup || []).some((b) => b && (b.role === "transition" || b.basis === "perimeter_lf"))) return "linear";
+  return "area";
+}
+
+function shapeKindOf(s) {
+  const r = String(s?.measure_role || "floor_area").trim().toLowerCase();
+  if (r === "count") return "count";
+  if (r === "linear") return "linear";
+  if (r === "surface_area") return "surface_area";
+  return "area";
+}
+
+function cleanFinishDesc(raw) {
+  return String(raw || "").replace(/[\s\-–—]+$/g, "").replace(/\s+/g, " ").trim();
+}
+
+function conditionFinishDesc(c) {
+  const bu = Array.isArray(c?.buildup) ? c.buildup : [];
+  const finishRow = bu.find((b) => b && b.role === "finish" && cleanFinishDesc(b.item));
+  const raw = finishRow ? finishRow.item : (c?.description || c?.material || "");
+  return cleanFinishDesc(raw);
+}
+
+function fullLabelOf(c) {
+  const tag = String(c?.finish_tag || "").trim() || tx("Untitled");
+  const desc = conditionFinishDesc(c);
+  if (!desc || desc.toLowerCase() === tag.toLowerCase()) return tag;
+  return `${tag} — ${desc}`;
+}
+
+function shortLabelOf(c) {
+  const tag = String(c?.finish_tag || "").trim() || tx("Untitled");
+  const desc = conditionFinishDesc(c);
+  if (!desc || desc.toLowerCase() === tag.toLowerCase()) return tag;
+  const clipped = desc.length > 42 ? `${desc.slice(0, 41).trimEnd()}…` : desc;
+  return `${tag} — ${clipped}`;
+}
+
+/**
+ * Filter and label condition choices for a selected suggestion(s) picker so
+ * flooring areas show only available flooring finishes (e.g. "F.03 — Moscow Gray 60x60cm…")
+ * instead of dumping roofing, doors, and windows into the dropdown.
+ */
+export function conditionPickerMeta(shapes, conditions, currentConditionId = "") {
+  const list = Array.isArray(conditions) ? conditions.filter(Boolean) : [];
+  const sel = Array.isArray(shapes) ? shapes.filter(Boolean) : [];
+  if (!list.length) {
+    return { isFinish: false, placeholder: tx("Change condition…"), options: [] };
+  }
+  const byId = new Map(list.map((c) => [c.id, c]));
+  const curId = currentConditionId || (sel.length === 1 ? sel[0].condition_id : "");
+  const curCond = (curId && byId.get(curId)) || (sel[0] && byId.get(sel[0].condition_id)) || null;
+
+  const kinds = new Set(sel.map(shapeKindOf));
+  const targetKind = kinds.size === 1 ? [...kinds][0] : (curCond ? condKindOf(curCond) : null);
+  const targetTrade = curCond ? condTradeOf(curCond) : null;
+
+  let filtered = list.filter((c) => {
+    if (targetKind && condKindOf(c) !== targetKind) return false;
+    if (targetTrade && condTradeOf(c) !== targetTrade) return false;
+    return true;
+  });
+
+  // Drop placeholder tags (e.g. "UNASSIGNED FLOOR") when real finishes exist.
+  const nonPlaceholder = filtered.filter((c) => {
+    const tag = String(c?.finish_tag || "").trim().toLowerCase();
+    return !PLACEHOLDER_TAGS.has(tag) || c.id === curId;
+  });
+  if (nonPlaceholder.some((c) => c.id !== curId)) filtered = nonPlaceholder;
+
+  // Fallback: if this trade has no sibling choices, show other conditions of the same measure kind.
+  if (!filtered.some((c) => c.id !== curId) && targetKind) {
+    const sameKind = list.filter((c) => condKindOf(c) === targetKind);
+    if (sameKind.some((c) => c.id !== curId)) filtered = sameKind;
+  }
+
+  filtered.sort((a, b) => String(a.finish_tag || "").localeCompare(String(b.finish_tag || ""), undefined, { numeric: true, sensitivity: "base" }));
+
+  const isFinish = (targetTrade && FINISH_TRADES.has(targetTrade))
+    || filtered.some((c) => (c.buildup || []).some((b) => b && b.role === "finish" && cleanFinishDesc(b.item)));
+
+  return {
+    isFinish,
+    placeholder: isFinish ? tx("Select finish…") : tx("Change condition…"),
+    options: filtered
+      .filter((c) => c.id !== curId)
+      .map((c) => ({
+        id: c.id,
+        finish_tag: c.finish_tag || tx("Untitled"),
+        label: shortLabelOf(c),
+        title: fullLabelOf(c),
+      })),
+  };
 }

@@ -49,7 +49,7 @@ class OffscreenCanvasFactory {
   create(width, height) {
     if (width <= 0 || height <= 0) throw new Error("Invalid canvas size");
     const canvas = new OffscreenCanvas(width, height);
-    return { canvas, context: canvas.getContext("2d", { willReadFrequently: true }) };
+    return { canvas, context: canvas.getContext("2d") };
   }
   reset(cc, width, height) {
     if (!cc.canvas) throw new Error("Canvas is not specified");

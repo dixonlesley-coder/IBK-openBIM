@@ -50,7 +50,7 @@ function cardSpot(pair, panels, tf, box) {
   return { left, top };
 }
 
-const CanvasQualityLayer = forwardRef(function CanvasQualityLayer({ projectId, panels, transform: tf, shapes, conditions, me, collab, canEdit, onTrim, onReviewChange }, ref) {
+const CanvasQualityLayer = forwardRef(function CanvasQualityLayer({ projectId, panels, transform: tf, shapes, conditions, me, collab, canEdit, onTrim, onReviewChange, saveState = "" }, ref) {
   const rootRef = useRef(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [warn, setWarn] = useState(null);           // { pair, mine }
@@ -69,6 +69,8 @@ const CanvasQualityLayer = forwardRef(function CanvasQualityLayer({ projectId, p
   const shapesRef = useRef(shapes); shapesRef.current = shapes;
   const condRef = useRef(conditions); condRef.current = conditions;
   const pending = useRef(new Set()), timer = useRef(0), ticket = useRef(0);
+  const pendingSaveRefresh = useRef(false);
+  const prevSaveState = useRef(saveState);
 
   useEffect(() => {
     const el = rootRef.current;
@@ -88,9 +90,26 @@ const CanvasQualityLayer = forwardRef(function CanvasQualityLayer({ projectId, p
     const t = setInterval(() => { if (document.visibilityState === "visible") loadQa(); }, 15000);
     return () => clearInterval(t);
   }, [collab, loadQa]);
-  // the list follows the takeoff (a teammate's shape, an undo, a trim), a few seconds behind, never per keystroke
-  const sig = useMemo(() => `${shapes.length}|${shapes.at(-1)?.id || ""}`, [shapes]);
+  // the list follows the takeoff (a teammate's shape, an undo, an in-place trim), never per keystroke
+  const sig = useMemo(() => {
+    let vCount = 0, sumA = 0, sumL = 0;
+    for (const s of shapes) {
+      vCount += (s.verts_norm?.length || 0);
+      sumA += Number(s.computed?.area_sf || 0);
+      sumL += Number(s.computed?.perimeter_lf || 0);
+    }
+    return `${shapes.length}|${shapes.at(-1)?.id || ""}|${vCount}|${Math.round(sumA * 10)}|${Math.round(sumL * 10)}`;
+  }, [shapes]);
   useEffect(() => { const t = setTimeout(loadList, 4000); return () => clearTimeout(t); }, [sig, loadList]);
+  // Refresh as soon as autosave commits so in-place trims never race ahead of PUT /annotations
+  useEffect(() => {
+    const wasSaving = prevSaveState.current === "saving";
+    prevSaveState.current = saveState;
+    if (saveState === "saved" && (wasSaving || pendingSaveRefresh.current)) {
+      pendingSaveRefresh.current = false;
+      loadList();
+    }
+  }, [saveState, loadList]);
   // a warned shape that was undone or deleted takes its warning with it
   useEffect(() => { if (warn && !shapes.some((s) => s.id === warn.mine)) setWarn(null); }, [shapes, warn]);
 
@@ -149,7 +168,28 @@ const CanvasQualityLayer = forwardRef(function CanvasQualityLayer({ projectId, p
     if (r.ok) {
       toast(r.message, { tone: "positive", key: `trim-${pair.key}` });
       if (warn?.pair.key === pair.key) setWarn(null);
-      setTimeout(() => { pending.current.add(mineId); run(); loadList(); }, 400);
+      // Optimistically clear the trimmed pair so the warning disappears immediately
+      setDc((prev) => {
+        if (!prev || !Array.isArray(prev.overlaps)) return prev;
+        const nextOverlaps = prev.overlaps.filter((p) => p.key !== pair.key);
+        const openItems = nextOverlaps.filter((p) => p.status === "open");
+        const byUnit = {};
+        for (const p of openItems) {
+          if (p.unit) byUnit[p.unit] = (byUnit[p.unit] || 0) + Number(p.overlap || 0);
+        }
+        return {
+          ...prev,
+          overlaps: nextOverlaps,
+          summary: {
+            ...(prev.summary || {}),
+            open: openItems.length,
+            sure: openItems.filter((p) => !p.possible).length,
+            by_unit: byUnit,
+          },
+        };
+      });
+      pendingSaveRefresh.current = true;
+      setTimeout(() => { pending.current.add(mineId); run(); loadList(); }, 1400);
     } else toast.warn(r.message, { key: `trim-${pair.key}` });
   };
   const show = (pair, list) => {

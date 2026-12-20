@@ -313,6 +313,7 @@ import EditFlagsTray, { useEditFlags } from "../components/EditFlagsTray.jsx";
 import { lockedByOther, lockedSheetsTouched, lockedKeysChanged, freeOfLocks, conditionLockedSheets, changedConditionIds, lockedMessage, lockToastUpdate, claimWarning } from "../lib/sheetLocks.js";
 import { recordForeign, stampEntry, teammateChanges, withoutShapes, skippedMessage } from "../lib/honestUndo.js";
 import CanvasQualityLayer from "../components/CanvasQualityLayer.jsx";   // double-count guard + QA review (quantity QA)
+import SheetFloorNav from "../components/SheetFloorNav.jsx";
 import { diffAnnotations, applyCanvasOps, sameCanvasValue } from "../lib/canvasOps.js";
 import { useAuth } from "../auth.jsx";
 import { createSaveGate, contentSig } from "../lib/autosaveGate.js";
@@ -1597,9 +1598,13 @@ export default function TakeoffCanvas() {
   // ── AI review on the canvas (UI rewrite 2026-10-30, workstream C) ──────────────
   // review: the walker (components/ReviewModePanel.jsx) — null when closed, else { condId } ("" = every condition).
   // ?review=<conditionId>[&sheet=<key>] opens it filtered to that condition (the estimate's "Review" link).
+  const normalizeReviewCond = (v) => {
+    const s = String(v || "").trim();
+    return (!s || /^(all|1|true)$/i.test(s)) ? "" : s;
+  };
   const [review, setReview] = useState(() => {
     const q = new URLSearchParams(window.location.search);
-    return q.has("review") ? { condId: q.get("review") || "" } : null;
+    return q.has("review") ? { condId: normalizeReviewCond(q.get("review")) } : null;
   });
   const [reviewOpened, setReviewOpened] = useState(() => new URLSearchParams(window.location.search).has("review"));   // suggested-only conditions join the list once review has been opened
   const [onlySuggestions, setOnlySuggestions] = useState(false);   // the legend's lens: kept work dimmed
@@ -1907,6 +1912,15 @@ export default function TakeoffCanvas() {
   const rubberCasingRef = useRef(null); // casing under-stroke twin of the rubber band (mounted only when DS.casing — Site Glass)
   const closeRef = useRef(null);       // ring tools' close-preview ghost edge (mounted only when DS.closePreview — Contemporary)
   const dragRef = useRef(null);        // {kind:'move'|'vertex', shapeId, vIndex?, start:[x,y], orig:verts_norm}
+  const lockedAreaPressRef = useRef(null); // {x, y, notified} — warns once if user tries dragging a locked area
+  const renderAuthHeadersRef = useRef({});
+  const isAreaShape = (s) => {
+    const r = s?.measure_role || "floor_area";
+    return r === "floor_area" || r === "deduct";
+  };
+  const [areasUnlocked, setAreasUnlocked] = useState(false);
+  const areasUnlockedRef = useRef(false);
+  useEffect(() => { areasUnlockedRef.current = areasUnlocked; }, [areasUnlocked]);
   const lastPtrRef = useRef(null);     // last pointer CLIENT coords — paste targets the sheet under the cursor
   const ghostRef = useRef(null);       // zone-paste ghost group <g> — its transform follows the cursor imperatively (no React render per move)
   const proposalRef = useRef(null);    // live mirror of the one-click proposal — the voice-deixis raster continuation re-validates against it (the closed-over `proposal` is stale across an await)
@@ -2049,6 +2063,11 @@ export default function TakeoffCanvas() {
     if (t.file !== active) setActive(t.file);
     setPage(t.page);
     setSheetGroup([]);
+  }
+  function openSheetSideBySide(key) {
+    if (!key || key === curSheetKey) return;
+    setOpenTabs((t) => (t.includes(key) ? t : [...t, key]));
+    toggleInGroup(key);
   }
   // ── stitches (OT #161 port): open / create / delete ────────────────────────
   function openStitch(id) {
@@ -3209,6 +3228,28 @@ export default function TakeoffCanvas() {
     return { url, httpHeaders: await authHeaders() };
   }, [id]);
   const tileSourceFor = (file) => (pagesByFileRef.current.get(file) === 1 ? bytesFor(file) : sourceFor(file));
+  const pageInfoFor = useCallback((file) => {
+    if (!session.pageInfos) session.pageInfos = new Map();
+    const sha = shaByFileRef.current.get(file) || "";
+    const key = `${file}@${sha}`;
+    let prom = session.pageInfos.get(key);
+    if (!prom) {
+      prom = api.canvasPageInfo(id, file, sha)
+        .then((info) => (info && Array.isArray(info.pages) && info.pages.length ? info : null))
+        .catch(() => null);
+      session.pageInfos.set(key, prom);
+    }
+    return prom;
+  }, [id, session]);
+  const renderSpecFor = useCallback((file, pageNum) => {
+    const sha = shaByFileRef.current.get(file) || "";
+    const headers = renderAuthHeadersRef.current || {};
+    return {
+      headers,
+      fullUrl: (w, h, dark) => new URL(api.canvasRenderUrl(id, file, { page: pageNum, w, h, dark, v: sha }), window.location.origin).href,
+      cropUrl: (scale, x, y, w, h, dark) => new URL(api.canvasRenderUrl(id, file, { page: pageNum, scale, x, y, w, h, dark, v: sha }), window.location.origin).href,
+    };
+  }, [id]);
 
   // Raw PDF bytes for the tile workers (they own their own pdf.js instances —
   // a Document can't cross threads). Cached per FILE as a Uint8Array master
@@ -3245,7 +3286,7 @@ export default function TakeoffCanvas() {
     // Cached dimensions can let the evidence effect frame before this new
     // render's fitToView runs. Re-arm it so ready frames the source again.
     decisionZoomedRef.current = "";
-    setStatus("rendering"); setErr(""); clearPoly(); setCalib([]); setPendingLen(""); setCheck([]); setCheckStated(""); setScaleGuide(null); setSelectedIds([]); setProposal(null);
+    setStatus("rendering"); setErr(""); clearPoly(); setCalib([]); setPendingLen(""); setCheck([]); setCheckStated(""); setScaleGuide(null); setSelectedIds([]); setProposal(null); setAreasUnlocked(false);
     setCadSelectedIds([]); setCadPickRoomActive(false); setCadScaleWizard(null);
     for (const [, rt] of renderTasksRef.current) { try { rt.cancel(); } catch { /* done */ } }
     renderTasksRef.current.clear();
@@ -3301,6 +3342,16 @@ export default function TakeoffCanvas() {
           }
           return { key: memberKey, file, pageNum: pn, isCad: true, cadScene: scene, rs: RENDER_SCALE, w: lw, h: lh, wf: lw, hf: lh };
         }
+        const info = await pageInfoFor(file); if (stale()) return null;
+        if (info && info.pages?.length) {
+          const total = info.num_pages || info.pages.length;
+          if (file === active) setPageCount(total);
+          const pageNum = Math.min(Math.max(1, pn), info.pages.length);
+          const pg = info.pages[pageNum - 1];
+          const w = pg.w * RENDER_SCALE;
+          const h = pg.h * RENDER_SCALE;
+          return { key: memberKey, file, pageNum, pageObj: null, pdfDoc: null, viewport: { width: w, height: h }, rs: RENDER_SCALE, w, h, wf: w, hf: h, pageInfo: info, fastRender: true };
+        }
         const pdf = await docFor(file); if (stale()) return null;
         if (file === active) setPageCount(pdf.numPages || 1);
         const pageNum = Math.min(Math.max(1, pn), pdf.numPages || 1);
@@ -3317,13 +3368,9 @@ export default function TakeoffCanvas() {
       // geometry below registers under the STITCH key — the only key the input
       // model sees.
       const metas = [];
-      // each sheet's tile worker starts reading the file now, not after the dimensions below
-      for (const key of groupKeys) {
-        if (stitchById[key] || isStitchKey(key)) continue;
-        const { file } = parseSheetKey(key);
-        if (isCadSheet(file)) continue;
-        if (pagesByFileRef.current.get(file) !== 1) getCompositor().preload(key, sourceFor(file), `${file}@${shaByFileRef.current.get(file) || ""}`);
-      }
+      // Cache auth headers once so native PDFium sheet renders can fire immediately after page-info.
+      try { renderAuthHeadersRef.current = await authHeaders(); } catch { renderAuthHeadersRef.current = {}; }
+      if (stale()) return;
       for (const key of groupKeys) {
         const st = stitchById[key];
         if (st) {
@@ -3354,7 +3401,7 @@ export default function TakeoffCanvas() {
       // the drawPanels expansion). Sheets are independent pdf.js docs in the
       // pool, so there's no reason to serialize left-to-right.
       await Promise.all(metas.flatMap((m) => m.sources.filter((s) => !s.isCad).map(async (s) => {
-        getCompositor().openSheet(s.drawKey, s.pageNum, tileSourceFor(s.file), s.w, s.h, `${s.file}@${shaByFileRef.current.get(s.file) || ""}`);
+        getCompositor().openSheet(s.drawKey, s.pageNum, tileSourceFor(s.file), s.w, s.h, `${s.file}@${shaByFileRef.current.get(s.file) || ""}`, s.fastRender ? renderSpecFor(s.file, s.pageNum) : null);
         let canvas = panelCanvasRefs.current.get(s.drawKey);
         for (let t = 0; !canvas && t < 10; t++) {
           await new Promise((r) => requestAnimationFrame(r)); if (stale()) return;
@@ -3389,7 +3436,18 @@ export default function TakeoffCanvas() {
         // targets nor walls off the one-click mask (lib/stitches.js).
         if (m.stitch) {
           const clips = seamClips(m.stitch.members, m.dims, m.stitch.seams);
-          Promise.all(m.sources.map((s) => s.pageObj.getOperatorList().then((ol) => ({ s, g: extractVectorGeometry(ol, s.viewport.transform, pdfjsLib.OPS) })))).then((parts) => {
+          Promise.all(m.sources.map(async (s) => {
+            let po = s.pageObj;
+            let vpTransform = s.viewport?.transform;
+            if (!po) {
+              const pdf = await docFor(s.file); if (stale()) throw new Error("stale");
+              po = await pdf.getPage(s.pageNum); if (stale()) throw new Error("stale");
+              pageObjsRef.current.set(s.key, po);
+              vpTransform = po.getViewport({ scale: RENDER_SCALE }).transform;
+            }
+            const ol = await po.getOperatorList();
+            return { s, g: extractVectorGeometry(ol, vpTransform, pdfjsLib.OPS) };
+          })).then((parts) => {
             if (stale()) return;
             const byIdx = parts.map(({ s, g }, i) => ({
               points: g.points, segs: g.segs, meta: g.meta, imageArea: g.imageArea,
@@ -3424,11 +3482,26 @@ export default function TakeoffCanvas() {
           return;
         }
         const exT0 = performance.now();
-        // snap-to-vector index per panel (best-effort; off until the user enables it)
-        m.pageObj.getOperatorList().then(async (ol) => {
-          if (stale()) return;
+        // snap-to-vector index per panel (best-effort; hydrated asynchronously so first paint stays instant)
+        (async () => {
+          let po = m.pageObj;
+          let pdfDoc = m.pdfDoc;
+          let vpTransform = m.viewport?.transform;
+          if (!po) {
+            pdfDoc = await docFor(m.file);
+            if (stale()) return null;
+            po = await pdfDoc.getPage(m.pageNum);
+            if (stale()) return null;
+            pageObjsRef.current.set(m.key, po);
+            vpTransform = po.getViewport({ scale: RENDER_SCALE }).transform;
+          }
+          const ol = await po.getOperatorList();
+          return { ol, pdfDoc, vpTransform };
+        })().then(async (pack) => {
+          if (!pack || stale()) return;
+          const { ol, pdfDoc: resolvedPdf, vpTransform } = pack;
           if (window.__SPLINE_SWITCH_DEBUG) console.log(`[switch] ${m.key} oplist in ${Math.round(performance.now() - exT0)} ms`);
-          const { points, segs, meta, lum, imageArea, layerOf, layerIds, subpaths, forms } = extractVectorGeometry(ol, m.viewport.transform, pdfjsLib.OPS);
+          const { points, segs, meta, lum, imageArea, layerOf, layerIds, subpaths, forms } = extractVectorGeometry(ol, vpTransform, pdfjsLib.OPS);
           snapGridsRef.current.set(m.key, buildSnapGrid(points, SNAP_CELL));
           vectorSegsRef.current.set(m.key, segs);
           notifyVectorReady(value=>value+1);
@@ -3450,7 +3523,7 @@ export default function TakeoffCanvas() {
           // built during this await gets rebuilt WITH roles on the next click.)
           if (layerIds && layerIds.length) {
             try {
-              const cfg = await m.pdfDoc.getOptionalContentConfig();
+              const cfg = resolvedPdf ? await resolvedPdf.getOptionalContentConfig() : null;
               if (stale()) return;
               const groups = cfg ? cfg.getGroups() : null;
               const byId = new Map();
@@ -3493,15 +3566,22 @@ export default function TakeoffCanvas() {
       // page of the file a screen-size preview, nearest first — after a short while on a set, any
       // sheet clicked paints immediately. A switch stops it and the next sheet starts its own.
       for (const m of metas) {
-        if (m.stitch || !m.pdfDoc) continue;
-        const total = m.pdfDoc.numPages || 1;
+        if (m.stitch || (!m.pdfDoc && !m.pageInfo)) continue;
+        const total = m.pageInfo?.num_pages || m.pageInfo?.pages?.length || m.pdfDoc?.numPages || 1;
         const keyOf = (n) => (n > 1 ? `${m.file}#${n}` : m.file);
         const order = [];
         for (let d = 1; d < total; d++) for (const n of [m.pageNum + d, m.pageNum - d]) if (n >= 1 && n <= total) order.push(n);
-        const items = order.filter((n) => !groupKeys.includes(keyOf(n))).map((n, i) => ({
+        const items = order.filter((n) => !groupKeys.includes(keyOf(n))).slice(0, m.fastRender ? 4 : order.length).map((n, i) => ({
           sheetKey: keyOf(n), pageNum: n, dataPromise: tileSourceFor(m.file),
           docKey: `${m.file}@${shaByFileRef.current.get(m.file) || ""}`,
-          dims: () => m.pdfDoc.getPage(n).then((pg) => { const vp = pg.getViewport({ scale: RENDER_SCALE }); return { w: vp.width, h: vp.height }; }),
+          renderSpec: m.fastRender ? renderSpecFor(m.file, n) : null,
+          dims: () => {
+            if (m.pageInfo?.pages?.[n - 1]) {
+              const pg = m.pageInfo.pages[n - 1];
+              return Promise.resolve({ w: pg.w * RENDER_SCALE, h: pg.h * RENDER_SCALE });
+            }
+            return m.pdfDoc.getPage(n).then((pg) => { const vp = pg.getViewport({ scale: RENDER_SCALE }); return { w: vp.width, h: vp.height }; });
+          },
           sharp: i < 2 && Math.abs(n - m.pageNum) === 1,
         }));
         getCompositor().warm(items, darkModeRef.current);
@@ -5382,7 +5462,7 @@ export default function TakeoffCanvas() {
     if (selectedId) {
       const sel = shapes.find((s) => s.id === selectedId);
       const sp = sel && panelKeySet.has(sel.sheet_id) ? panelByKey(sel.sheet_id) : null;
-      if (sel && sp && sel.measure_role !== "count") {
+      if (sel && sp && sel.measure_role !== "count" && (!isAreaShape(sel) || areasUnlockedRef.current)) {
         const pts = sel.verts_norm.map(([nx, ny]) => [nx * sp.img.w + sp.xOffset, ny * sp.img.h]);
         const closed = sel.measure_role !== "linear" && sel.measure_role !== "surface_area";
         for (let i = 0; i < pts.length; i++) {
@@ -5453,6 +5533,10 @@ export default function TakeoffCanvas() {
         return hitShapeC(s, p[0] - sp.xOffset, p[1], sp.img.w, sp.img.h, thr);
       });
       if (hitSel) {
+        if (members.some(isAreaShape) && !areasUnlockedRef.current) {
+          lockedAreaPressRef.current = { x: e.clientX, y: e.clientY, notified: false };
+          return;
+        }
         const mp0 = panelByKey(members[0].sheet_id);
         dragRef.current = { kind: "move", start: p, origs: new Map(members.map((s) => [s.id, s.verts_norm])),
                             prevs: new Map(members.map((s) => [s.id, geomSnapshot(s)])),sources:new Map(members.map(s=>[s.id,s])),
@@ -5465,6 +5549,10 @@ export default function TakeoffCanvas() {
     setSelectedIds(hit ? [hit.id] : []);
     if (hit) {
       setSelectedMarkupId(null);
+      if (isAreaShape(hit) && !areasUnlockedRef.current) {
+        lockedAreaPressRef.current = { x: e.clientX, y: e.clientY, notified: false };
+        return;
+      }
       const hp = panelByKey(hit.sheet_id);
       dragRef.current = { kind: "move", start: p, origs: new Map([[hit.id, hit.verts_norm]]),
                           prevs: new Map([[hit.id, geomSnapshot(hit)]]),sources:new Map([[hit.id,hit]]),
@@ -6055,6 +6143,8 @@ export default function TakeoffCanvas() {
     if (!el) return;
     const off = () => { el.style.display = "none"; };
     if (tool !== "select" || panRef.current || dragRef.current || pendingClickRef.current || status !== "ready") return off();
+    const selForGhost = selectedId ? shapes.find((s) => s.id === selectedId) : null;
+    if (selForGhost && isAreaShape(selForGhost) && !areasUnlockedRef.current) return off();
     const hit = edgeInsertHitAt(toImage(e.clientX, e.clientY));
     if (!hit) return off();
     const t = tfRef.current;
@@ -6209,6 +6299,12 @@ export default function TakeoffCanvas() {
         if (containerRef.current) containerRef.current.style.cursor = "grabbing";
       }
     }
+    if (lockedAreaPressRef.current && !lockedAreaPressRef.current.notified) {
+      if (Math.hypot(e.clientX - lockedAreaPressRef.current.x, e.clientY - lockedAreaPressRef.current.y) > 6) {
+        lockedAreaPressRef.current.notified = true;
+        toast.info(tx("Areas are locked in place — click Unlock to drag or reshape."), { key: "areas-locked" });
+      }
+    }
     updateHover(e);
     if (tool === "select") updateInsGhost(e);
     if (dragRef.current) {
@@ -6353,6 +6449,7 @@ export default function TakeoffCanvas() {
       try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* gone */ }
       return;
     }
+    lockedAreaPressRef.current = null;
     if (pendingClickRef.current) {
       const pc = pendingClickRef.current;
       pendingClickRef.current = null;
@@ -13366,7 +13463,7 @@ export default function TakeoffCanvas() {
     } catch { /* the URL is a convenience; review works without it */ }
   };
   const openReview = (condId = "", sheet = "") => {
-    const r = { condId, sheet };
+    const r = { condId: normalizeReviewCond(condId), sheet };
     setReview(r); setReviewOpened(true); setAnnounce(null); setView("canvas"); setReviewTicks([]); setSubsetFrame(null);
     syncReviewUrl(r);
   };
@@ -16868,6 +16965,18 @@ export default function TakeoffCanvas() {
                 <span className="cv-tool-primary" data-tour="canvas-measure" role="group" aria-label={tx("Main tools")}>
                   {PRIMARY.map(primaryTile)}
                 </span>
+                {!readOnly && (
+                  <button type="button" className="cv-tile" name="dock-area-lock"
+                    data-armed={areasUnlocked ? "" : undefined}
+                    aria-pressed={areasUnlocked}
+                    aria-label={areasUnlocked ? tx("Lock areas") : tx("Unlock areas")}
+                    onClick={() => setAreasUnlocked((v) => !v)}
+                    title={areasUnlocked
+                      ? tx("Areas unlocked — drag to move or reshape. Click to lock areas in place.")
+                      : tx("Areas locked in place — click to unlock dragging and reshaping.")}>
+                    <Icon name={areasUnlocked ? "unlock" : "lock"} size={16} />
+                  </button>
+                )}
                 <span className="cv-tool-sep" aria-hidden="true" />
                 {/* one ⋯: every other tool — More tools, Mark up, Scale, Aids — in the tray the bar grows into */}
                 {(() => {
@@ -17092,7 +17201,7 @@ export default function TakeoffCanvas() {
           {view === "canvas" && <AgentActivityChip projectId={id} sheetLabel={sheetLabel} />}
           <ChangeTints projectId={id} enabled={!!syncSeed?.collab && view === "canvas"} sheetKey={focusKey || sheetKey} panels={panels} transform={tf} />
           <CanvasQualityLayer ref={qaLayerRef} projectId={id} panels={panels} transform={tf} shapes={shapes} conditions={conditions}
-            me={authUser?.user_id || ""} collab={!!syncSeed?.collab} canEdit={!readOnly} onTrim={trimOverlap} onReviewChange={setQaReviewOpen} />
+            me={authUser?.user_id || ""} collab={!!syncSeed?.collab} canEdit={!readOnly} onTrim={trimOverlap} onReviewChange={setQaReviewOpen} saveState={saveState} />
           {tool === "runpick" && <RunPickPanel pick={netPick} liking={netLiking} condTag={aCond?.finish_tag} conditions={conditions} activeCond={activeCond} units={units}
             onAcceptBySystem={() => acceptNetPick(null, true)}
             onToggle={(nid) => setNetPick((t) => t && { ...t, items: t.items.map((it) => it.id === nid ? { ...it, on: !it.on } : it) })}
@@ -17484,7 +17593,7 @@ export default function TakeoffCanvas() {
                     {/* vertex handles for the selected shape (drag to reshape) */}
                     {selectedId && (() => {
                       const sel = pShapes.find((s) => s.id === selectedId);
-                      if (!sel || sel.measure_role === "count") return null;
+                      if (!sel || sel.measure_role === "count" || (isAreaShape(sel) && !areasUnlocked)) return null;
                       const qs = dn(sel.verts_norm);
                       const closed = sel.measure_role !== "linear" && sel.measure_role !== "surface_area";
                       const hs = 4.5 / tf.scale, ms = 3 / tf.scale;
@@ -18397,6 +18506,19 @@ export default function TakeoffCanvas() {
               coordinates. Right/middle/Space presses still bubble so a pan can
               start on top of the stack; dblclick stops too so rapid clicks
               can't finishShape(). */}
+          <div className="cv-left-stack">
+            {!quick && view === "canvas" && !show3d && sheetEntries.length > 1 && (
+              <SheetFloorNav
+                sheetEntries={sheetEntries}
+                indexedByKey={indexedByKey}
+                shapes={shapes}
+                activeKey={curSheetKey}
+                openGroupKeys={sheetGroup}
+                onSelectSheet={goToSheet}
+                onSplitSheet={openSheetSideBySide}
+                isSuggestion={isSuggestion}
+              />
+            )}
           <div data-tour="canvas-zoom" {...viewDrag.props} role="toolbar" aria-label={tx("View controls")}
             title={tx("View controls — drag up or down to move them; double-click to put them back")}
             onPointerDown={(e) => { if (e.button === 0 && !spaceRef.current) { e.stopPropagation(); viewDrag.props.onPointerDown(e); } }}
@@ -18448,6 +18570,7 @@ export default function TakeoffCanvas() {
                 style={{ width: 34, height: 34, borderRadius: "var(--cv-r, 0)", border: `1px solid ${rollPanelOpen ? "var(--cobalt)" : "var(--ink-faint)"}`, background: rollPanelOpen ? "var(--cobalt)" : "var(--paper-bright)", color: rollPanelOpen ? "#fff" : "var(--ink)", cursor: "pointer", fontSize: 15 }}>≡</button>
             )}
           </div>
+          </div>
 
           {view === "canvas" && mepMode && mep.heatmapOn && !show3d && (
             <MepHeatmapLegend
@@ -18490,7 +18613,12 @@ export default function TakeoffCanvas() {
           <div style={{ position: "absolute", left: review ? 72 : 0, right: review ? 362 : 0, bottom: focusMode ? 44 : 0, height: 0, zIndex: 9 }}>
             <SuggestionCard key={selectedIds.join("|")} count={selSuggestions.length} readout={selSuggestions.length === 1 ? describeShape(selSuggestions[0]) : ""}
               evidence={cardEvidence} conditionId={selSuggestions.length === 1 ? selSuggestions[0].condition_id : ""}
-              conditions={readOnly ? [] : railConds.length ? scopeConds : conditions} projectId={id} tools={suggestionTools}
+              conditions={readOnly ? [] : railConds.length ? scopeConds : conditions}
+              selShapes={selSuggestions}
+              hasArea={!readOnly && selSuggestions.some(isAreaShape)}
+              areasUnlocked={areasUnlocked}
+              onToggleAreasUnlocked={() => setAreasUnlocked((v) => !v)}
+              projectId={id} tools={suggestionTools}
               position={review && reviewQ.items.length ? (() => { const i = reviewQ.items.findIndex((s) => s.id === selectedIds[0]); return i >= 0 && selectedIds.length === 1 ? { i, n: reviewQ.items.length } : null; })() : null}
               onKeep={() => (review && selectedIds.length === 1 ? reviewKeep(selectedIds, (reviewQ.items[reviewQ.items.findIndex((s) => s.id === selectedIds[0]) + 1] || null)?.id || null) : keepSelectedSuggestions())}
               onDismiss={deleteSelected}
@@ -18639,6 +18767,18 @@ export default function TakeoffCanvas() {
                   {sub2(units === "metric" ? `${fl(lf)} perim` : tx("{{num}} SY  ·  {{num2}} LF perim", { num: num(a / 9), num2: num(lf) }))}
                   {lxw && <div data-shape-lxw style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginTop: 2 }}
                     title={tx("Smallest rectangle around the shape: length × width")}>{fmtCheckLen(lxw.w, units)} × {fmtCheckLen(lxw.h, units)} <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>{tx("L × W")}</span></div>}
+                  {!readOnly && (
+                    <div style={{ marginTop: 6 }}>
+                      <button type="button" name="readout-area-lock"
+                        className={`ot-btn ot-btn-sm rv-lock-btn${areasUnlocked ? " is-unlocked" : ""}`}
+                        aria-pressed={areasUnlocked}
+                        onClick={() => setAreasUnlocked((v) => !v)}
+                        title={areasUnlocked ? tx("Areas unlocked — drag to move or reshape. Click to lock back in place.") : tx("Areas are locked in place — click to unlock dragging and corner editing.")}>
+                        <Icon name={areasUnlocked ? "unlock" : "lock"} size={12} />
+                        {areasUnlocked ? tx("Lock area") : tx("Unlock area")}
+                      </button>
+                    </div>
+                  )}
                   {foot}
                 </>
               );

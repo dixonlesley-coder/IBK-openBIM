@@ -20,7 +20,7 @@ import { createPortal } from "react-dom";
 import { Icon } from "../brand/icons.jsx";
 import ToolMenu from "./ToolMenu.jsx";
 import SourcePeek, { usePeek } from "./SourcePeek.jsx";
-import { keepAllLabel, keepHereLabel, mainReviewTarget } from "../lib/suggestions.js";
+import { keepAllLabel, keepHereLabel, mainReviewTarget, conditionPickerMeta } from "../lib/suggestions.js";
 import { reviewState } from "../lib/reviewState.js";
 import { REVIEW, plural } from "../lib/vocabulary.js";
 import "../styles/review.css";
@@ -136,13 +136,29 @@ const BAND_KEY = { supported: "supported", review: "review", unchecked: "uncheck
  *   conditions [{ id, finish_tag }] the "Change condition" choices
  *   tools      [{ id, label, title, onSelect }] repair / split / merge for this selection
  */
-export function SuggestionCard({ count, readout, evidence, conditionId = "", conditions = [], projectId, tools = [], onKeep, onDismiss,
+export function SuggestionCard({ count, readout, evidence, conditionId = "", conditions = [], selShapes = null,
+  hasArea = false, areasUnlocked = false, onToggleAreasUnlocked = null,
+  projectId, tools = [], onKeep, onDismiss,
   onChangeCondition, onOpenSource, position = null }) {
   const peek = usePeek(200);
   const [flagsOpen, setFlagsOpen] = useState(false);
   if (!count) return null;
   const band = evidence ? reviewState(BAND_KEY[evidence.band] || "review") : null;
   const flags = evidence?.flags || [];
+  const picker = onChangeCondition
+    ? (selShapes
+        ? conditionPickerMeta(selShapes, conditions, conditionId)
+        : {
+            isFinish: false,
+            placeholder: tx("Change condition…"),
+            options: conditions.filter((c) => c.id !== conditionId).map((c) => ({
+              id: c.id,
+              finish_tag: c.finish_tag || tx("Untitled"),
+              label: c.finish_tag || tx("Untitled"),
+              title: c.finish_tag || tx("Untitled"),
+            })),
+          })
+    : { isFinish: false, placeholder: tx("Change condition…"), options: [] };
   return (
     <div data-suggestion-card className="rv-card" role="group" aria-label={REVIEW.by} data-band={evidence?.band || undefined}
       onPointerDown={(e) => e.stopPropagation()}>
@@ -173,12 +189,26 @@ export function SuggestionCard({ count, readout, evidence, conditionId = "", con
       <div className="rv-card-body">
         <span className="rv-card-qty" title={readout}>{count > 1 ? tx("{{countN}} suggestions selected", { countN: count }) : readout}</span>
         <div className="rv-card-actions">
-          {onChangeCondition && conditions.length > 1 && (
-            <select className="rv-select" name="change-condition" aria-label={count > 1 ? tx("Change condition of {{countN}} suggestions", { countN: count }) : tx("Change condition")}
+          {hasArea && onToggleAreasUnlocked && (
+            <button type="button" name="toggle-area-lock"
+              className={`ot-btn ot-btn-sm rv-lock-btn${areasUnlocked ? " is-unlocked" : ""}`}
+              aria-pressed={areasUnlocked}
+              onClick={onToggleAreasUnlocked}
+              title={areasUnlocked
+                ? tx("Areas unlocked — drag to move or reshape. Click to lock back in place.")
+                : tx("Areas are locked in place — click to unlock dragging and corner editing.")}>
+              <Icon name={areasUnlocked ? "unlock" : "lock"} size={13} />
+              {areasUnlocked ? tx("Lock") : tx("Unlock")}
+            </button>
+          )}
+          {onChangeCondition && picker.options.length > 0 && (
+            <select className="rv-select" name="change-condition" aria-label={count > 1 ? (picker.isFinish ? tx("Select finish for {{countN}} suggestions", { countN: count }) : tx("Change condition of {{countN}} suggestions", { countN: count })) : (picker.isFinish ? tx("Select finish") : tx("Change condition"))}
               value="" onChange={(e) => { if (e.target.value) onChangeCondition(e.target.value); }}
-              title={tx("Move the selection to another condition — it stays suggested until you keep it")}>
-              <option value="">{tx("Change condition…")}</option>
-              {conditions.filter((c) => c.id !== conditionId).map((c) => <option key={c.id} value={c.id}>{c.finish_tag || tx("Untitled")}</option>)}
+              title={picker.isFinish
+                ? tx("Assign another available finish — it stays suggested until you keep it")
+                : tx("Move the selection to another condition — it stays suggested until you keep it")}>
+              <option value="">{picker.placeholder}</option>
+              {picker.options.map((c) => <option key={c.id} value={c.id} title={c.title}>{c.label}</option>)}
             </select>
           )}
           {tools.length > 0 && (

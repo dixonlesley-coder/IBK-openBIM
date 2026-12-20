@@ -5547,6 +5547,71 @@ async def canvas_thumb(project_id: str, name: str, page: int = 1, w: int = 640,
     return Response(data, media_type="image/webp", headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
+@app.get("/api/projects/{project_id}/canvas/page-info/{name}")
+async def canvas_page_info(project_id: str, name: str, _: None = Depends(require_auth)) -> JSONResponse:
+    """Native PDFium page count and dimensions (pt) so the canvas can paint before downloading the full PDF."""
+    import sheet_render
+    if not store.is_safe_id(project_id):
+        raise HTTPException(status_code=404, detail="not found")
+    path = store.PROJECTS_DIR / project_id / "source" / Path(name).name
+    if path.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=404, detail="sheet not found")
+
+    def run():
+        local = path
+        if shared_workspace.enabled():
+            local = shared_workspace.materialize(path)
+        return sheet_render.page_info(local)
+
+    try:
+        info = await run_in_threadpool(run)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="sheet not found")
+    return JSONResponse(info, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+@app.get("/api/projects/{project_id}/canvas/render/{name}")
+async def canvas_render_sheet(
+    project_id: str,
+    name: str,
+    page: int = 1,
+    w: int = 1800,
+    h: int = 1200,
+    scale: float = 0.0,
+    x: int = 0,
+    y: int = 0,
+    dark: int = 0,
+    _: None = Depends(require_auth),
+) -> Response:
+    """Fast native PDFium full-sheet or viewport-crop render, cached by source content hash."""
+    import sheet_render
+    import sheet_thumbs
+    if not store.is_safe_id(project_id) or page < 1:
+        raise HTTPException(status_code=404, detail="not found")
+    project_dir = store.PROJECTS_DIR / project_id
+    path = project_dir / "source" / Path(name).name
+    if path.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=404, detail="sheet not found")
+
+    def run():
+        local = path
+        if shared_workspace.enabled():
+            local = shared_workspace.materialize(path)
+        st = local.stat()
+        key = sheet_thumbs.source_key(store.get_project(project_id) or {}, path.name, st)
+        if scale > 0:
+            return sheet_render.render_crop(local, key, page, scale=scale, x=x, y=y, w=w, h=h, dark=bool(dark))
+        return sheet_render.render_sheet(project_dir, local, key, page, w=w, h=h, dark=bool(dark))
+
+    try:
+        data, media = await run_in_threadpool(run)
+    except (FileNotFoundError, IndexError):
+        raise HTTPException(status_code=404, detail="sheet not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return Response(data, media_type=media, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
 # ── Takeoff canvas Phase 1: persistence + commit-to-Measure ──────────────────
 # Annotations (scales, conditions, drawn shapes) persist per project in
 # workspace/projects/{id}/takeoff_canvas/annotations.json — geometry + quantities

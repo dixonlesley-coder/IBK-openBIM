@@ -43,8 +43,10 @@
 .rv-card-qty { font: var(--fs-xs)/1.3 var(--f-mono); color: var(--ink-soft); flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rv-card-actions { display: flex; align-items: center; gap: var(--sp-1); flex-wrap: wrap; }
 .rv-kbd { font: 10px/1 var(--f-mono); opacity: .75; margin-left: 2px; }
-.rv-select { font: var(--fs-xs) var(--f-body); padding: 4px 6px; max-width: 170px; border: 1px solid var(--ink-faint);
+.rv-select { font: var(--fs-xs) var(--f-body); padding: 4px 6px; max-width: 240px; border: 1px solid var(--ink-faint);
   background: var(--paper-bright); color: var(--ink); border-radius: var(--r-1); min-height: 28px; }
+.rv-lock-btn { display: inline-flex; align-items: center; gap: 4px; }
+.rv-lock-btn.is-unlocked { border-color: var(--cobalt); color: var(--cobalt); background: color-mix(in srgb, var(--cobalt) 10%, transparent); }
 .rv-link { border: 0; background: none; color: var(--cobalt); cursor: pointer; font: 600 var(--fs-xs)/1.3 var(--f-body); padding: 4px 2px; text-decoration: underline dotted; }
 .rv-link:focus-visible { outline: none; box-shadow: var(--ring); }
 

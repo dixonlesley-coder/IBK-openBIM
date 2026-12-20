@@ -1008,6 +1008,21 @@ function makeApi(sendRequest = req) {
   canvasTraceFills: (id, body, options = {}) => sendRequest(`/projects/${id}/canvas/trace-fills`, { ...options, method: "POST", body: JSON.stringify(body) }),
   // v = source sha256 — cache-buster that lets the browser hold the PDF as immutable
   canvasSourceUrl: (id, name, v = "") => `/api/projects/${id}/canvas/source/${encodeURIComponent(name)}${v ? `?v=${v}` : ""}`,
+  canvasPageInfo: (id, name, v = "") => sendRequest(`/projects/${id}/canvas/page-info/${encodeURIComponent(name)}${v ? `?v=${v}` : ""}`),
+  canvasRenderUrl: (id, name, { page = 1, w, h, scale = 0, x = 0, y = 0, dark = false, v = "" } = {}) => {
+    const q = new URLSearchParams();
+    q.set("page", String(page));
+    q.set("w", String(Math.round(w)));
+    q.set("h", String(Math.round(h)));
+    if (scale > 0) {
+      q.set("scale", String(scale));
+      q.set("x", String(Math.round(x)));
+      q.set("y", String(Math.round(y)));
+    }
+    if (dark) q.set("dark", "1");
+    if (v) q.set("v", v);
+    return `/api/projects/${id}/canvas/render/${encodeURIComponent(name)}?${q.toString()}`;
+  },
   getProjectChanges: (id, seq) => sendRequest(`/projects/${id}/live/changes?last_seq=${seq}`),
   getProjectState: (id) => sendRequest(`/projects/${id}/state`),
   // sheet claims and hard sheet locks (backend collab/claims.py); files mode answers enabled: false

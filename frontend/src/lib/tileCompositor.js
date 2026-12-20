@@ -88,6 +88,8 @@ export function createTileCompositor({ onSheetError } = {}) {
   const baseDensityBySheet = new Map();
   const opened = new Map();       // sheetKey → docKey, oldest use first (LRU order)
   let current = new Set();         // sheets opened since the last resetAll: never evicted
+  const renderSpecs = new Map();   // sheetKey → { fullUrl, cropUrl, headers } (native PDFium fast path)
+  const openArgs = new Map();      // sheetKey → { pageNum, dataPromise, docKey } (lazy worker fallback)
   const baseCache = new Map();     // `${sheetKey}|${dark}` → { bitmap, density, bytes }, oldest first
   let baseBytes = 0;
   const previewCache = new Map(); // `${sheetKey}|${dark}` → { bitmap, density, bytes }, oldest first
@@ -161,48 +163,78 @@ export function createTileCompositor({ onSheetError } = {}) {
   function closeSheet(sheetKey) {
     pool.closeSheet(sheetKey);
     opened.delete(sheetKey);
+    renderSpecs.delete(sheetKey);
+    openArgs.delete(sheetKey);
     readyBySheet.delete(sheetKey);
     levelsBySheet.delete(sheetKey);
     dimsBySheet.delete(sheetKey);
   }
+
+  async function fetchBitmap(url, headers, signal) {
+    const res = await fetch(url, { credentials: "same-origin", headers: headers || {}, signal });
+    if (!res.ok) throw new Error(`native render ${res.status}`);
+    const blob = await res.blob();
+    const bitmap = await createImageBitmap(blob);
+    return { bitmap, blob };
+  }
+
+  function ensureWorkerOpen(sheetKey) {
+    const args = openArgs.get(sheetKey);
+    if (!args) return readyBySheet.get(sheetKey) || Promise.resolve();
+    const existing = readyBySheet.get(sheetKey);
+    if (existing && existing !== fastReadySentinel) return existing;
+    const ready = Promise.resolve().then(() => {
+      if (readyBySheet.get(sheetKey) !== ready) throw new Error("sheet closed");
+      return pool.openSheet(sheetKey, args.pageNum, () => args.dataPromise.then((data) => {
+        if (readyBySheet.get(sheetKey) !== ready) throw new Error("sheet closed");
+        return data instanceof Uint8Array ? data.slice().buffer : data;
+      }), args.docKey);
+    }).catch((err) => {
+      if (String(err?.message) === "sheet closed") return;
+      if (readyBySheet.get(sheetKey) === ready) closeSheet(sheetKey);
+      console.error(`[tiles] sheet failed to open: ${sheetKey}`, err);
+      if (!String(err?.message || "").includes("tile pool disposed")) onSheetError?.(sheetKey, err);
+    });
+    readyBySheet.set(sheetKey, ready);
+    return ready;
+  }
+  const fastReadySentinel = Promise.resolve();
 
   /** Idempotent per sheetKey and `docKey` (the file and its sha256: a
    *  re-uploaded file reopens and drops its cached renders, and sheets of one
    *  file share one parse per worker). `dataPromise` must resolve to
    *  bytes the worker can own — a Uint8Array is sliced to a fresh copy before
    *  transfer (so a caller-side per-file cache survives multiple pages of the
-   *  same file); a bare ArrayBuffer is transferred as-is and detached. */
-  function openSheet(sheetKey, pageNum, dataPromise, imgW, imgH, docKey = sheetKey) {
+   *  same file); a bare ArrayBuffer is transferred as-is and detached.
+   *  When `renderSpec` is supplied, native backend PDFium rendering serves
+   *  base & detail images directly without parsing the full PDF in JS. */
+  function openSheet(sheetKey, pageNum, dataPromise, imgW, imgH, docKey = sheetKey, renderSpec = null) {
     if (opened.has(sheetKey) && opened.get(sheetKey) !== docKey) { closeSheet(sheetKey); dropBase(sheetKey); }
     const dims = dimsBySheet.get(sheetKey);
     if (dims && (dims.w !== imgW || dims.h !== imgH)) { levelsBySheet.delete(sheetKey); dropBase(sheetKey); }
     levelsFor(sheetKey, imgW, imgH);
     current.add(sheetKey);
-    if (opened.has(sheetKey)) { opened.delete(sheetKey); opened.set(sheetKey, docKey); return; }
+    if (renderSpec) renderSpecs.set(sheetKey, renderSpec);
+    else renderSpecs.delete(sheetKey);
+    openArgs.set(sheetKey, { pageNum, dataPromise, docKey });
+    if (opened.has(sheetKey)) {
+      opened.delete(sheetKey); opened.set(sheetKey, docKey);
+      if (renderSpec && !readyBySheet.has(sheetKey)) readyBySheet.set(sheetKey, fastReadySentinel);
+      return;
+    }
     opened.set(sheetKey, docKey);
     for (const k of opened.keys()) {
       if (opened.size <= KEEP_OPEN) break;
       if (!current.has(k)) closeSheet(k);
     }
+    if (renderSpec) {
+      // Fast path: do NOT spin up pdfTile.worker.js or download the full PDF.
+      readyBySheet.set(sheetKey, fastReadySentinel);
+      return;
+    }
     // The bytes are only fetched and copied when the sheet's worker does not already hold this file
     // (tilePool tracks it): every page of a 27MB set used to slice and transfer the whole PDF again.
-    const ready = Promise.resolve().then(() => {
-      if (readyBySheet.get(sheetKey) !== ready) throw new Error("sheet closed");
-      return pool.openSheet(sheetKey, pageNum, () => dataPromise.then((data) => {
-        // evicted or reopened while the bytes were on their way: opening it now would leak it in the worker
-        if (readyBySheet.get(sheetKey) !== ready) throw new Error("sheet closed");
-        return data instanceof Uint8Array ? data.slice().buffer : data;
-      }), docKey);
-    }).catch((err) => {
-      if (String(err?.message) === "sheet closed") return;
-      if (readyBySheet.get(sheetKey) === ready) closeSheet(sheetKey);
-      // A sheet that never opens is a permanently blank panel, not a
-      // recoverable/expected case (unlike a superseded/cancelled render) —
-      // this must be visible, or the failure mode is silent forever.
-      console.error(`[tiles] sheet failed to open: ${sheetKey}`, err);
-      if (!String(err?.message || "").includes("tile pool disposed")) onSheetError?.(sheetKey, err);
-    });
-    readyBySheet.set(sheetKey, ready);
+    ensureWorkerOpen(sheetKey);
   }
 
   /** Cancels every in-flight render — call on group/sheet-set change. The
@@ -224,10 +256,37 @@ export function createTileCompositor({ onSheetError } = {}) {
    *  while `myGen` is current, but finished pixels are cached either way — a sheet flicked past is
    *  never rendered twice. */
   async function paintWhole(canvas, sheetKey, imgW, imgH, density, dark, myGen, mode) {
-    try { await readyBySheet.get(sheetKey); } catch { return; } // sheet failed to open
-    if (myGen !== generation) return;
     const { w: lw, h: lh } = levelDims(imgW, imgH, density);
     const sharp = mode === "sharp";
+    const key = `${sheetKey}|${dark ? 1 : 0}`;
+    const spec = renderSpecs.get(sheetKey);
+    if (spec && spec.fullUrl) {
+      const ac = new AbortController();
+      const cancel = () => ac.abort();
+      inflightBase.set(sheetKey, cancel);
+      try {
+        const { bitmap, blob } = await fetchBitmap(spec.fullUrl(lw, lh, !!dark), spec.headers, ac.signal);
+        if (sharp && blob) keepPacked(key, blob, density);
+        if (myGen === generation) {
+          canvas.width = bitmap.width; canvas.height = bitmap.height;
+          canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+          baseDensityBySheet.set(sheetKey, density);
+        }
+        if (mode === "preview") keepPreview(key, bitmap, density);
+        else if (sharp) keepBase(key, bitmap, density);
+        else bitmap.close();
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        console.warn(`[tiles] native base render failed for ${sheetKey}, falling back to pdf.js:`, err);
+        renderSpecs.delete(sheetKey);
+        if (myGen !== generation) return;
+      } finally {
+        if (inflightBase.get(sheetKey) === cancel) inflightBase.delete(sheetKey);
+      }
+    }
+    try { await ensureWorkerOpen(sheetKey); } catch { return; } // sheet failed to open
+    if (myGen !== generation) return;
     const { promise, blob, cancel } = pool.requestTile({
       sheetKey, scale: RENDER_SCALE * density, rect: { x: 0, y: 0, w: lw, h: lh }, dark, encode: sharp,
     });
@@ -247,7 +306,6 @@ export function createTileCompositor({ onSheetError } = {}) {
     } finally {
       if (inflightBase.get(sheetKey) === cancel) inflightBase.delete(sheetKey);
     }
-    const key = `${sheetKey}|${dark ? 1 : 0}`;
     if (sharp) blob?.then((b) => { if (b) keepPacked(key, b, density); });
     if (myGen === generation) {
       canvas.width = lw; canvas.height = lh;
@@ -340,7 +398,9 @@ export function createTileCompositor({ onSheetError } = {}) {
    *  Warming never evicts a preview the estimator looked at, and a switch (resetAll) stops it. */
   async function warm(items, dark) {
     const myGen = prefetchGen;
-    for (const it of items) {
+    const hasNative = items.some((it) => it && it.renderSpec && it.renderSpec.fullUrl);
+    const list = hasNative ? items.slice(0, 4) : items;
+    for (const it of list) {
       while (sharpInflight.size) {
         await Promise.allSettled([...sharpInflight]);
         if (myGen !== prefetchGen) return;
@@ -356,13 +416,29 @@ export function createTileCompositor({ onSheetError } = {}) {
       const sharp = it.sharp || pd >= bd;
       const { w: pw, h: ph } = levelDims(dims.w, dims.h, pd);
       if (!sharp && previewBytes + pw * ph * 4 > PREVIEW_CACHE_BYTES) continue;
+      const density = sharp ? bd : pd;
+      const { w, h } = levelDims(dims.w, dims.h, density);
+      if (it.renderSpec && it.renderSpec.fullUrl) {
+        const ac = new AbortController();
+        const cancel = () => ac.abort();
+        inflightPrefetch.set(it.sheetKey, cancel);
+        try {
+          const { bitmap, blob } = await fetchBitmap(it.renderSpec.fullUrl(w, h, !!dark), it.renderSpec.headers, ac.signal);
+          if (!sharp) { keepPreview(key, bitmap, pd); continue; }
+          if (blob) keepPacked(key, blob, bd);
+          if (pd < bd && !previewCache.has(key)) {
+            try { keepPreview(key, await createImageBitmap(bitmap, { resizeWidth: pw, resizeHeight: ph, resizeQuality: "medium" }), pd); } catch { /* packed alone serves */ }
+          }
+          bitmap.close();
+        } catch { /* cancelled or unavailable */ }
+        finally { if (inflightPrefetch.get(it.sheetKey) === cancel) inflightPrefetch.delete(it.sheetKey); }
+        continue;
+      }
       const wasCurrent = current.has(it.sheetKey);
       openSheet(it.sheetKey, it.pageNum, it.dataPromise, dims.w, dims.h, it.docKey);
       if (!wasCurrent) current.delete(it.sheetKey);   // a warmed sheet is evicted like any other open sheet
       try { await readyBySheet.get(it.sheetKey); } catch { continue; }
       if (myGen !== prefetchGen) return;
-      const density = sharp ? bd : pd;
-      const { w, h } = levelDims(dims.w, dims.h, density);
       const req = pool.requestTile({ sheetKey: it.sheetKey, scale: RENDER_SCALE * density, rect: { x: 0, y: 0, w, h }, dark, encode: sharp });
       inflightPrefetch.set(it.sheetKey, req.cancel);
       try {
@@ -448,37 +524,39 @@ export function createTileCompositor({ onSheetError } = {}) {
     const bctx = back.getContext("2d");
     if (!bctx) return { cancel() {} };
 
-    const req = pool.requestTile({
-      sheetKey,
-      scale: RENDER_SCALE * targetDensity,
-      rect: { x: Math.round(x0 * targetDensity), y: Math.round(y0 * targetDensity), w: bw, h: bh },
-      dark,
-    });
-    req.promise.then(({ bitmap }) => {
+    const reveal = (bitmap) => {
       if (!live || myGen !== generation) { bitmap.close(); return; }
-      // The ONLY path that touches the visible canvas.
       bctx.drawImage(bitmap, 0, 0);
-      bitmap.close(); // one-off: nothing else will ever close it
-      // POSITION, SIZE AND PIXELS LAND TOGETHER, in one task, or not at all.
-      // This function owns all three; the caller must never pre-place the
-      // canvas. Moving/resizing the visible box here first — which is what the
-      // first port of this file left the sync loop doing — slides and STRETCHES
-      // the previous crop's pixels into the new region's rectangle and parks
-      // them there for the hundreds of ms until this render lands. The content
-      // visibly leaps and rescales, then snaps back when the crop arrives: once
-      // per settle, i.e. every time a pan or pinch stops. Reported as "the
-      // screen jumps ... when i pan and zoom even slightly". Measured off the
-      // recording: mean frame-to-frame pixel delta ~10/255 with ~0px of pure
-      // translation at 0.08 correlation confidence — the signature of a stretch,
-      // not a move. #113 fixed the sharp->blurry->sharp half of this; the
-      // geometry half stayed eager. (OpenTakeoff carries the same rule.)
+      bitmap.close();
       canvas.width = bw; canvas.height = bh;
       canvas.style.left = `${panelXOffset + x0}px`; canvas.style.top = `${panelYOffset + y0}px`;
       canvas.style.width = `${x1 - x0}px`; canvas.style.height = `${y1 - y0}px`;
       canvas.style.display = "block";
       canvas.getContext("2d")?.drawImage(back, 0, 0);
       onDone();
-    }).catch((err) => {
+    };
+
+    const spec = renderSpecs.get(sheetKey);
+    if (spec && spec.cropUrl) {
+      const ac = new AbortController();
+      fetchBitmap(
+        spec.cropUrl(RENDER_SCALE * targetDensity, Math.round(x0 * targetDensity), Math.round(y0 * targetDensity), bw, bh, !!dark),
+        spec.headers,
+        ac.signal,
+      ).then(({ bitmap }) => reveal(bitmap)).catch((err) => {
+        if (err?.name === "AbortError") return;
+        if (live && myGen === generation) console.warn("[tiles] native detail crop failed — keeping the previous crop:", err);
+      });
+      return { cancel() { live = false; ac.abort(); } };
+    }
+
+    const req = pool.requestTile({
+      sheetKey,
+      scale: RENDER_SCALE * targetDensity,
+      rect: { x: Math.round(x0 * targetDensity), y: Math.round(y0 * targetDensity), w: bw, h: bh },
+      dark,
+    });
+    req.promise.then(({ bitmap }) => reveal(bitmap)).catch((err) => {
       // Deliberately does NOT touch the canvas. A failed crop means we have
       // nothing better than what is already on screen, and revealing anything
       // coarser would blur a view the user could still read.
@@ -495,7 +573,7 @@ export function createTileCompositor({ onSheetError } = {}) {
     for (const e of previewCache.values()) e.bitmap.close?.();
     previewCache.clear(); previewBytes = 0;
     packedCache.clear(); packedBytes = 0;
-    opened.clear(); readyBySheet.clear(); levelsBySheet.clear(); dimsBySheet.clear();
+    opened.clear(); renderSpecs.clear(); openArgs.clear(); readyBySheet.clear(); levelsBySheet.clear(); dimsBySheet.clear();
     pool.dispose();
   }
 
