@@ -241,6 +241,65 @@ class McpSchemaAndMeasureTests(unittest.TestCase):
         self.assertTrue(bool(re.match(r"^(?:A|AR)[-._\s]?\d", "A2-005", re.I)))
         self.assertFalse(bool(re.match(r"^(?:A|AR)[-._\s]?\d", "M-101", re.I)))
 
+    def test_format_floor_decision_room_units(self):
+        import main
+
+        self.assertEqual(main._format_floor_decision_room("F.05", 255.0, metric=False), "F.05 (255 SF)")
+        self.assertEqual(main._format_floor_decision_room("F.05", 255.0, metric=True), "F.05 (23.7 m²)")
+        self.assertEqual(main._format_floor_decision_room("F.06", 1154.0, metric=True), "F.06 (107 m²)")
+
+    def test_clear_stale_floor_questions_selective(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        import questions_api
+
+        q_stale_match = SimpleNamespace(
+            id="q1", status="open", reviewed=False, choice="",
+            title="Floor finish for F.05 (255 SF): not given on the plans",
+            relates_to={"sheet_id": "ar.pdf#35"}, citations=[], options=[],
+        )
+        q_stale_via_opt = SimpleNamespace(
+            id="q2", status="open", reviewed=False, choice="",
+            title="Floor finish for untagged (49 SF): not given on the plans",
+            relates_to={}, citations=[],
+            options=[SimpleNamespace(citations=[SimpleNamespace(sheet_id="ar.pdf#35")])],
+        )
+        q_other_sheet = SimpleNamespace(
+            id="q3", status="open", reviewed=False, choice="",
+            title="Floor finish for F.06 (500 SF): not given on the plans",
+            relates_to={"sheet_id": "ar.pdf#36"}, citations=[], options=[],
+        )
+        q_reviewed = SimpleNamespace(
+            id="q4", status="open", reviewed=True, choice="",
+            title="Floor finish for F.07 (200 SF): not given on the plans",
+            relates_to={"sheet_id": "ar.pdf#35"}, citations=[], options=[],
+        )
+        q_decided = SimpleNamespace(
+            id="q5", status="decided", reviewed=False, choice="A",
+            title="Floor finish for F.08 (300 SF): not given on the plans",
+            relates_to={"sheet_id": "ar.pdf#35"}, citations=[], options=[],
+        )
+        q_non_floor = SimpleNamespace(
+            id="q6", status="open", reviewed=False, choice="",
+            title="Grout for the tile — product selection unresolved",
+            relates_to={"sheet_id": "ar.pdf#35"}, citations=[], options=[],
+        )
+        fake_model = SimpleNamespace(
+            questions=[q_stale_match, q_stale_via_opt, q_other_sheet, q_reviewed, q_decided, q_non_floor]
+        )
+        rec_mock = MagicMock()
+        with patch("modules.estimator_guide.pipeline.load_model", return_value=fake_model), \
+             patch("modules.estimator_guide.pipeline.record_and_project", rec_mock), \
+             patch("questions_api.current_user", return_value={"name": "tester", "role": "estimator"}), \
+             patch("questions_api.actor_fields", return_value={"by": "tester", "role": "estimator"}):
+            removed = questions_api.clear_stale_floor_questions("demo-proj", "ar.pdf#35", MagicMock())
+        self.assertEqual(removed, 2)
+        sent_records = rec_mock.call_args.args[1]
+        self.assertEqual(sent_records, [
+            {"target": "question_delete", "id": "q1"},
+            {"target": "question_delete", "id": "q2"},
+        ])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

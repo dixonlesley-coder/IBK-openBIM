@@ -137,6 +137,60 @@ def _same_question(model, fields: dict) -> str | None:
     return None
 
 
+def clear_stale_floor_questions(project_id: str, sheet_id: str, request: Request) -> int:
+    """Delete unreviewed, open, unanswered ``Floor finish for ...`` draft questions for ``sheet_id``.
+
+    Called at the start of ``_raise_floor_decisions`` when ``floor_takeoff`` re-runs a sheet so old
+    pre-fix/superseded draft questions never pile up beside the new run's output. Never touches
+    decided, answered, reviewed, non-floor-finish, or other-sheet questions.
+    """
+    import page_tools
+    from modules.estimator_guide import pipeline
+
+    target_key = page_tools.parse_key(str(sheet_id or "").strip())
+    if not target_key[0]:
+        return 0
+
+    def _matches_sheet(q) -> bool:
+        rel = getattr(q, "relates_to", None) or {}
+        if isinstance(rel, dict) and rel.get("sheet_id"):
+            if page_tools.parse_key(str(rel["sheet_id"])) == target_key:
+                return True
+        for cit in (getattr(q, "citations", None) or []):
+            sid = getattr(cit, "sheet_id", None) or (cit.get("sheet_id") if isinstance(cit, dict) else "")
+            if sid and page_tools.parse_key(str(sid)) == target_key:
+                return True
+        for opt in (getattr(q, "options", None) or []):
+            cits = getattr(opt, "citations", None) if not isinstance(opt, dict) else opt.get("citations")
+            for cit in (cits or []):
+                sid = getattr(cit, "sheet_id", None) or (cit.get("sheet_id") if isinstance(cit, dict) else "")
+                if sid and page_tools.parse_key(str(sid)) == target_key:
+                    return True
+        return False
+
+    with project_write_lock(project_id):
+        model = pipeline.load_model(project_id)
+        if model is None:
+            return 0
+        records = []
+        for q in (getattr(model, "questions", None) or []):
+            if getattr(q, "status", "open") != "open":
+                continue
+            if getattr(q, "reviewed", False):
+                continue
+            if str(getattr(q, "choice", "") or "").strip():
+                continue
+            if not str(getattr(q, "title", "") or "").startswith("Floor finish for "):
+                continue
+            if _matches_sheet(q):
+                records.append({"target": "question_delete", "id": q.id})
+        if not records:
+            return 0
+        u = current_user(request)
+        pipeline.record_and_project(project_id, records, actor=actor_fields(u))
+        return len(records)
+
+
 def raise_questions(project_id: str, bodies: list[RaiseBody], request: Request) -> dict:
     """Publish related questions together, including one pending initial model.
 

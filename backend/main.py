@@ -17318,11 +17318,30 @@ async def _unassigned_condition(project_id: str, u: dict, created: list, errors:
         return None
 
 
+def _format_floor_decision_room(room_label: str, sf: float | None, *, metric: bool) -> str:
+    """Format a floor-finish decision's room label with area in m² (metric projects) or SF (imperial)."""
+    val_sf = float(sf or 0.0)
+    if metric:
+        m2 = val_sf * 0.09290304
+        area_str = f"{round(m2)} m²" if m2 >= 100 else f"{m2:.1f} m²"
+        return f"{room_label} ({area_str})"
+    return f"{room_label} ({round(val_sf)} SF)"
+
+
 async def _raise_floor_decisions(project_id: str, request: Request, sheet: str, decisions: list, by_tag: dict,
                                  tags: list, plan: dict) -> list:
     """Each open finish choice becomes a cited Decision with option A carried; returns the titles raised."""
-    from questions_api import RaiseBody, raise_questions
+    from questions_api import RaiseBody, clear_stale_floor_questions, raise_questions
     from modules.estimator_guide import questions as Q
+    # Clear stale unreviewed draft floor-finish questions on this sheet before writing fresh ones
+    try:
+        removed = await run_in_threadpool(clear_stale_floor_questions, project_id, sheet, request)
+        if removed:
+            log.info("floor_takeoff cleared %d stale draft floor-finish question(s) on %s", removed, sheet)
+    except Exception:   # never block fresh floor proposals on stale-question cleanup
+        log.warning("floor_takeoff could not clear stale draft questions on %s", sheet, exc_info=True)
+    proj = store.get_project(project_id) or {}
+    is_metric = str(proj.get("units") or "").strip().lower() == "metric"
     at = {t["tag"]: (t["x"], t["y"]) for t in tags}
     finishes = sorted({by_tag[c] for c in plan if c in by_tag and by_tag[c] != UNASSIGNED_TAG})
     out, bodies = [], []
@@ -17335,7 +17354,7 @@ async def _raise_floor_decisions(project_id: str, request: Request, sheet: str, 
         cite = {"sheet_id": sheet, "bbox_norm": [max(0, x - .04), max(0, y - .04), min(1, x + .04), min(1, y + .04)],
                 "highlights": [[max(0, x - .008), max(0, y - .005), min(1, x + .008), min(1, y + .005)]],
                 "text": d["room"], "ref": f"room {d['room']} on the plan"}
-        room = f"{d['room']} ({round(d['sf'] or 0)} SF)"
+        room = _format_floor_decision_room(d["room"], d.get("sf"), metric=is_metric)
         if d["kind"] == "two_finishes":
             title = f"Floor finish for {room}: the schedule lists {d['code']}"
             options = [{"label": f"{code} for the whole room", "citations": [cite]} for code in d["options"]]
