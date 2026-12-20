@@ -225,10 +225,18 @@ const MEASURE_FROM = { canvas: "from canvas", takeoff: "from takeoff", manual: "
 // A scope row's quantity: the scope item's OWN committed measure (what the estimate prices),
 // never re-summed from shapes. "" when nothing is measured. Wall SF already rides area_sf
 // on a canvas commit, so it is shown only when there is no area.
-export function scopeQuantity(si) {
+export function scopeQuantity(si, units = "imperial") {
   const m = si?.measure || {};
-  const parts = [[m.area_sf, "SF"], [Number(m.area_sf) > 0 ? 0 : m.wall_sf, "SF wall"], [m.perimeter_lf, "LF"], [m.count, "EA"]]
-    .filter(([v]) => Number(v) > 0).map(([v, u]) => `${fmt(v)} ${u}`);
+  const metric = units === "metric";
+  const area = Number(m.area_sf) > 0 ? (metric ? Number(m.area_sf) * 0.09290304 : m.area_sf) : 0;
+  const wall = Number(m.area_sf) > 0 ? 0 : (Number(m.wall_sf) > 0 ? (metric ? Number(m.wall_sf) * 0.09290304 : m.wall_sf) : 0);
+  const perim = Number(m.perimeter_lf) > 0 ? (metric ? Number(m.perimeter_lf) * 0.3048 : m.perimeter_lf) : 0;
+  const parts = [
+    [area, metric ? "m²" : "SF"],
+    [wall, metric ? "m² wall" : "SF wall"],
+    [perim, metric ? "m" : "LF"],
+    [m.count, "EA"],
+  ].filter(([v]) => Number(v) > 0).map(([v, u]) => `${fmt(v)} ${u}`);
   if (!parts.length) return "";
   const from = MEASURE_FROM[m.source];
   return `${parts.join(" · ")}${from ? ` ${from}` : ""}`;
@@ -236,8 +244,8 @@ export function scopeQuantity(si) {
 
 // The Quantity cell of a scope row. An item drawn on the canvas whose measure has not reached the estimate says so in
 // words a person reads ("Drawn · not sent" read as a mail problem) and offers Bring in (drywall trade test, 2026-11-21).
-export function scopeQuantityCell(si, xtag) {
-  const qty = scopeQuantity(si);
+export function scopeQuantityCell(si, xtag, units = "imperial") {
+  const qty = scopeQuantity(si, units);
   const drawn = !qty && Number(xtag?.canvas?.shape_count) > 0;
   return { text: qty || (drawn ? tx("Measured, not in the estimate yet") : "—"), bringIn: drawn, drawn };
 }

@@ -1530,6 +1530,17 @@ def export_unified_ifc(
             if len(pts_ifc) < 3:
                 continue
             pts_2d = [(float(p[0]), float(p[1])) for p in pts_ifc]
+            holes_2d: list[list[tuple[float, float]]] = []
+            for raw_h in el.get("holes_m") or []:
+                if not isinstance(raw_h, list) or len(raw_h) < 3:
+                    continue
+                h_pts = [
+                    (float(hp[0]), float(hp[1]))
+                    for pt in raw_h
+                    if len(pt) >= 2 and (hp := origin.sheet_m_to_ifc_world((float(pt[0]), float(pt[1]), z_bot))) is not None
+                ]
+                if len(h_pts) >= 3:
+                    holes_2d.append(h_pts)
             thick_m = max(0.03, float(el.get("thickness_m") or 0.12))
             mat = np.eye(4, dtype=float)
             mat[2, 3] = float(pts_ifc[0][2])
@@ -1540,9 +1551,129 @@ def export_unified_ifc(
             except Exception:
                 pass
             ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[slab_ent])
-            _assign_extruded_polygon(ifc, body_ctx, slab_ent, pts_2d, thick_m, mat)
+            _assign_extruded_polygon(ifc, body_ctx, slab_ent, pts_2d, thick_m, mat, holes_2d=holes_2d or None)
             if disc == "structural":
                 _attach_structural_rebar_pset(ifc, slab_ent, el, rebar_by_code)
+
+        elif kind == "stair":
+            flights = el.get("flights") or []
+            landings = el.get("landings") or []
+            if not flights:
+                x0 = float(el.get("x_m") or 0.0)
+                y0 = float(el.get("y_m") or 0.0)
+                z0 = float(el.get("z_offset_m") or 0.0)
+                run_m = max(0.5, float(el.get("run_m") or 3.0))
+                rise_m = max(0.3, float(el.get("rise_m") or 3.5))
+                rot_rad = math.radians(float(el.get("rotation_deg") or 0.0))
+                flights = [{
+                    "x1_m": x0, "y1_m": y0, "z1_m": z0,
+                    "x2_m": x0 + run_m * math.cos(rot_rad),
+                    "y2_m": y0 + run_m * math.sin(rot_rad),
+                    "z2_m": z0 + rise_m,
+                    "width_m": float(el.get("width_m") or 1.2),
+                    "risers": int(el.get("risers") or 20),
+                    "tread_m": float(el.get("tread_m") or 0.28),
+                    "riser_m": float(el.get("riser_m") or 0.175),
+                }]
+            for fi, fl_seg in enumerate(flights):
+                if not isinstance(fl_seg, Mapping):
+                    continue
+                z1 = elev_m + float(fl_seg.get("z1_m") or 0.0)
+                z2 = elev_m + float(fl_seg.get("z2_m") or 0.0)
+                wa = np.asarray(origin.sheet_m_to_ifc_world((float(fl_seg.get("x1_m") or 0.0), float(fl_seg.get("y1_m") or 0.0), z1)), dtype=float)
+                wb = np.asarray(origin.sheet_m_to_ifc_world((float(fl_seg.get("x2_m") or 0.0), float(fl_seg.get("y2_m") or 0.0), z2)), dtype=float)
+                mat, horiz_len = _wall_or_beam_basis(wa, wb)
+                if horiz_len < 0.2:
+                    continue
+                width_m = max(0.4, float(fl_seg.get("width_m") or el.get("width_m") or 1.2))
+                risers = max(1, int(fl_seg.get("risers") or 10))
+                rise_seg = abs(float(wb[2] - wa[2]))
+                tread_m = float(fl_seg.get("tread_m") or (horiz_len / max(1, risers - 1)))
+                riser_m = float(fl_seg.get("riser_m") or (rise_seg / risers))
+                fl_name = f"{ename}_F{fi + 1}" if len(flights) > 1 else ename
+                sf_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcStairFlight", name=fl_name)
+                try:
+                    sf_ent.NumberOfRisers = risers
+                    sf_ent.NumberOfTreads = max(1, risers - 1)
+                    sf_ent.RiserHeight = round(riser_m, 4)
+                    sf_ent.TreadLength = round(tread_m, 4)
+                except Exception:
+                    pass
+                ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[sf_ent])
+                _assign_shifted_box(ifc, body_ctx, sf_ent, horiz_len, width_m, max(0.2, rise_seg), mat, center_xy=(horiz_len * 0.5, 0.0))
+                _add_pset(ifc, sf_ent, "Pset_StairFlightCommon", {
+                    "Reference": str(el.get("tag") or "ST"),
+                    "NumberOfRiser": risers,
+                    "RiserHeight": round(riser_m, 4),
+                    "TreadLength": round(tread_m, 4),
+                })
+            for li, ln in enumerate(landings):
+                if not isinstance(ln, Mapping):
+                    continue
+                lpoly = ln.get("polygon_m") or []
+                if len(lpoly) < 3:
+                    continue
+                lz_top = elev_m + float(ln.get("z_m") or 0.0)
+                lthick = max(0.05, float(ln.get("thickness_m") or 0.15))
+                lpts_ifc = [origin.sheet_m_to_ifc_world((float(pt[0]), float(pt[1]), lz_top - lthick)) for pt in lpoly if len(pt) >= 2]
+                if len(lpts_ifc) < 3:
+                    continue
+                lmat = np.eye(4, dtype=float)
+                lmat[2, 3] = float(lpts_ifc[0][2])
+                ln_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcSlab", name=f"{ename}_Landing{li + 1}")
+                try:
+                    ln_ent.PredefinedType = "LANDING"
+                except Exception:
+                    pass
+                ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[ln_ent])
+                _assign_extruded_polygon(ifc, body_ctx, ln_ent, [(float(p[0]), float(p[1])) for p in lpts_ifc], lthick, lmat)
+
+        elif kind == "roof":
+            poly_m = el.get("polygon_m") or []
+            if len(poly_m) < 3:
+                continue
+            pts_ifc = [origin.sheet_m_to_ifc_world((float(pt[0]), float(pt[1]), z_bot)) for pt in poly_m if len(pt) >= 2]
+            if len(pts_ifc) < 3:
+                continue
+            pts_2d = [(float(p[0]), float(p[1])) for p in pts_ifc]
+            thick_m = max(0.03, float(el.get("thickness_m") or 0.15))
+            slope_deg = float(el.get("slope_deg") or 0.0)
+            rstyle = str(el.get("roof_style") or "").strip().lower()
+            mat = np.eye(4, dtype=float)
+            mat[2, 3] = float(pts_ifc[0][2])
+
+            roof_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcRoof", name=ename)
+            try:
+                if slope_deg <= 0.5 or rstyle == "flat":
+                    roof_ent.PredefinedType = "FLAT_ROOF"
+                elif rstyle == "hip":
+                    roof_ent.PredefinedType = "HIP_ROOF"
+                elif rstyle == "shed":
+                    roof_ent.PredefinedType = "SHED_ROOF"
+                else:
+                    roof_ent.PredefinedType = "GABLE_ROOF"
+            except Exception:
+                pass
+            ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[roof_ent])
+            _assign_extruded_polygon(ifc, body_ctx, roof_ent, pts_2d, thick_m, mat)
+
+        elif kind == "landscape":
+            poly_m = el.get("polygon_m") or []
+            if len(poly_m) < 3:
+                continue
+            pts_ifc = [origin.sheet_m_to_ifc_world((float(pt[0]), float(pt[1]), z_bot)) for pt in poly_m if len(pt) >= 2]
+            if len(pts_ifc) < 3:
+                continue
+            pts_2d = [(float(p[0]), float(p[1])) for p in pts_ifc]
+            thick_m = max(0.02, float(el.get("thickness_m") or 0.12))
+            mat = np.eye(4, dtype=float)
+            mat[2, 3] = float(pts_ifc[0][2])
+            try:
+                ls_ent = ifcopenshell.api.run("root.create_entity", ifc, ifc_class="IfcGeographicElement", name=ename)
+                ifcopenshell.api.run("spatial.assign_container", ifc, relating_structure=st_ent, products=[ls_ent])
+                _assign_extruded_polygon(ifc, body_ctx, ls_ent, pts_2d, thick_m, mat)
+            except Exception:
+                pass
 
         elif kind == "column":
             w_xyz = np.asarray(origin.sheet_m_to_ifc_world((float(el.get("x_m") or 0.0), float(el.get("y_m") or 0.0), z_bot)), dtype=float)

@@ -42,6 +42,8 @@ export default function SheetFloorNav({
     };
     const onKey = (e) => {
       if (e.key === "Escape") {
+        e.stopImmediatePropagation();
+        e.preventDefault();
         setOpenFloorId(null);
         setQuery("");
       }

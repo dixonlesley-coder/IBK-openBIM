@@ -52,7 +52,7 @@ const CHECK = {
   not_in_documents: ["Not in the documents", "Measured on the canvas, but no document this scope was read from names this tag — check the spelling, or that it belongs in the bid"],
 };
 
-export default function ScopeTab({ dupGroups, editScope, flooringOn, id, mergeScopeDupes, merging, model, packages, removedOpen, scopeOpen, setRemovedOpen, setScopeOpen, planIndex, onBringIn, bringing }) {
+export default function ScopeTab({ dupGroups, editScope, flooringOn, id, mergeScopeDupes, merging, model, packages, removedOpen, scopeOpen, setRemovedOpen, setScopeOpen, planIndex, onBringIn, bringing, units = "imperial" }) {
   // ONE list: the scope items, each joined (read-only, by tag) to the cross-reference —
   // its schedule detail, its canvas conditions and the document check. The schedule
   // card below lists only what this list does not already show.
@@ -111,9 +111,9 @@ export default function ScopeTab({ dupGroups, editScope, flooringOn, id, mergeSc
         const removedScope = model.scope_items.filter((si) => si.excluded);
         const scopeRow = (si, i, arr) => {
           const x = xByTag.get(ntag(si.finish_tag));
-          const qty = scopeQuantity(si);
+          const qty = scopeQuantity(si, units);
           const rooms = scopeRooms(si, x);
-          const cell = scopeQuantityCell(si, x);
+          const cell = scopeQuantityCell(si, x, units);
           const drawn = cell.drawn;
           const check = !si.excluded && CHECK[x?.check];
           const status = scopeStatusKey(si, x);   // agrees with the check: no "On plans" for a canvas-only tag

@@ -16,6 +16,7 @@ import { buildLaneLayer, lineInside, clipBox } from "../frontend/src/lib/scene3d
 import { tileGridOf, piecePolygon, surfaceLayout, TILE_LAYOUT_SCHEMA, groutColorOf, clipRegion, clipPiece } from "../frontend/src/lib/scene3dTile.js";
 import { getPattern } from "../frontend/src/lib/tile/tilePatterns/index.js";
 import { buildSplineScene } from "../frontend/src/lib/scene3dSpline.js";
+import { buildBimSceneData, buildBimThreeGroup, buildStairGeometry } from "../frontend/src/lib/scene3dBim.js";
 import { slabGeometry, ribbonGeometry, planSkinMesh, fitToContent, cameraPreset, quadsGeometry, barsGeometry, flatsGeometry, polysGeometry } from "../frontend/src/lib/scene3dThree.js";
 import { buildWallModel } from "../frontend/src/lib/wallModel.js";
 import { figureRollPlans, seamLfForStrips, computeRollLayout, rollConfigFromSetup, defaultRollSetup } from "../frontend/src/lib/rollgoods.js";
@@ -632,6 +633,136 @@ test("a fur-down / soffit run hangs from its documented underside up to the ceil
   const r2 = noTop.ribbons.find(x => x.shapeId === "fd");
   ok(r2.z0 === 7 && r2.z1 > 7 && r2.translucent, "no ceiling height: a nominal band above the underside, translucent");
   ok(noTop.notes.some(x => x.text.includes("underside at")), "the nominal band is said");
+});
+
+test("BIM slab holes_m: void punched via shape.holes, net area & volume reduced", () => {
+  const bim = {
+    schema: "ibk.bim_model.v1",
+    ground_index: 0,
+    levels: [{ index: 0, name: "L1", elevation_m: 0, height_m: 3.5 }],
+    elements: [
+      {
+        id: "slab_mezz",
+        kind: "slab",
+        discipline: "structural",
+        floor_index: 0,
+        thickness_m: 0.2,
+        polygon_m: [[0, 0], [10, 0], [10, 8], [0, 8]],
+        holes_m: [[[2, 2], [6, 2], [6, 5], [2, 5]]],
+      },
+    ],
+  };
+  const sd = buildBimSceneData(bim);
+  const el = sd.byId.get("slab_mezz");
+  ok(el && el.holesM.length === 1, "slab carries holesM");
+  near(el.grossAreaM2, 80, "gross area 10x8", 1e-4);
+  near(el.openingsAreaM2, 12, "void area 4x3", 1e-4);
+  near(el.netAreaM2, 68, "net area 80 - 12", 1e-4);
+  near(el.volumeM3, 68 * 0.2, "volume from net area", 1e-4);
+  const grp = buildBimThreeGroup(sd, { instanced: false });
+  const slabMesh = grp.getObjectByName("bimSlab_slab_mezz");
+  ok(slabMesh && slabMesh.geometry.attributes.position.count > 0, "slab mesh built");
+  const pos = slabMesh.geometry.attributes.position.array;
+  // Verify top-face triangle area matches net area (68 m²), not gross (80 m²)
+  let topArea = 0;
+  for (let i = 0; i < pos.length; i += 9) {
+    const y0 = pos[i + 1], y1 = pos[i + 4], y2 = pos[i + 7];
+    if (Math.abs(y0 - 0.2) < 1e-4 && Math.abs(y1 - 0.2) < 1e-4 && Math.abs(y2 - 0.2) < 1e-4) {
+      topArea += Math.abs((pos[i + 3] - pos[i]) * (pos[i + 8] - pos[i + 2]) - (pos[i + 6] - pos[i]) * (pos[i + 5] - pos[i + 2])) / 2;
+    }
+  }
+  near(topArea, 68, "extruded top face excludes hole area", 1e-2);
+});
+
+test("BIM stairs: multi-flight with landing + single-flight fallback, instanced & named", () => {
+  const bim = {
+    schema: "ibk.bim_model.v1",
+    ground_index: 0,
+    levels: [{ index: 0, name: "L1", elevation_m: 0, height_m: 3.6 }],
+    elements: [
+      {
+        id: "st_main",
+        kind: "stair",
+        discipline: "structural",
+        tag: "ST-1",
+        floor_index: 0,
+        flights: [
+          { x1_m: 0, y1_m: 0, z1_m: 0, x2_m: 3.0, y2_m: 0, z2_m: 1.8, width_m: 1.4, risers: 10, tread_m: 0.3, riser_m: 0.18 },
+          { x1_m: 3.0, y1_m: 1.5, z1_m: 1.8, x2_m: 0, y2_m: 1.5, z2_m: 3.6, width_m: 1.4, risers: 10, tread_m: 0.3, riser_m: 0.18 },
+        ],
+        landings: [
+          { polygon_m: [[3.0, -0.7], [4.4, -0.7], [4.4, 2.2], [3.0, 2.2]], z_m: 1.8, thickness_m: 0.16 },
+        ],
+      },
+      {
+        id: "st_simple",
+        kind: "stair",
+        discipline: "architectural",
+        tag: "ST-2",
+        floor_index: 0,
+        x_m: 10,
+        y_m: 0,
+        width_m: 1.2,
+        run_m: 2.8,
+        rise_m: 2.0,
+        risers: 10,
+      },
+    ],
+  };
+  const sd = buildBimSceneData(bim);
+  eq(sd.counts.stairs, 2, "two stairs counted");
+  const stMain = sd.byId.get("st_main");
+  eq([stMain.flights.length, stMain.landings.length, stMain.risers], [2, 1, 20], "flights, landing, risers normalized");
+  ok(stMain.volumeM3 > 0, "stair volume computed");
+  const gMain = buildStairGeometry(stMain);
+  ok(gMain.attributes.position.count > 100, "stepped multi-flight + landing geometry generated");
+  gMain.dispose();
+
+  const stSimple = sd.byId.get("st_simple");
+  eq(stSimple.flights.length, 1, "fallback single straight flight synthesized");
+  const grpNamed = buildBimThreeGroup(sd, { instanced: false });
+  ok(grpNamed.getObjectByName("bimStair_st_main") && grpNamed.getObjectByName("bimStair_st_simple"), "named stair meshes emitted");
+  const grpInst = buildBimThreeGroup(sd, { instanced: true });
+  let foundStairMerged = false;
+  grpInst.traverse((o) => {
+    if (o.isMesh && o.userData?.pickRanges?.some((r) => r.meta?.kind === "stair")) foundStairMerged = true;
+  });
+  ok(foundStairMerged, "instanced mode merges stairs with pickRanges");
+});
+
+test("BIM site structures: excludeFromFit, grouped under bimLandscapeGroup, pickable", () => {
+  const bim = {
+    schema: "ibk.bim_model.v1",
+    ground_index: 0,
+    levels: [{ index: 0, name: "L1", elevation_m: 0, height_m: 3.5 }],
+    elements: [
+      { id: "main_wall", kind: "wall", discipline: "architectural", floor_index: 0, x1_m: 0, y1_m: 0, x2_m: 10, y2_m: 0, height_m: 3.5, thickness_m: 0.2 },
+      { id: "kantin_wall", kind: "wall", discipline: "architectural", floor_index: 0, x1_m: 50, y1_m: 0, x2_m: 58, y2_m: 0, height_m: 3.0, thickness_m: 0.15, site_structure: true, building: "canteen" },
+      { id: "pos_jaga", kind: "wall", discipline: "architectural", floor_index: 0, x1_m: -40, y1_m: 20, x2_m: -36, y2_m: 20, height_m: 2.8, thickness_m: 0.15, site_structure: true, building: "guardhouse" },
+      { id: "pagar_portal", kind: "wall", discipline: "architectural", floor_index: 0, x1_m: -40, y1_m: 25, x2_m: 60, y2_m: 25, height_m: 2.0, thickness_m: 0.2, site_structure: true, building: "fence" },
+    ],
+  };
+  const sd = buildBimSceneData(bim);
+  eq(sd.counts.siteStructures, 3, "site structures counted");
+  ok(sd.bounds.max[0] < 20 && sd.bounds.min[0] > -10, "site structures excluded from main building fit bounds");
+
+  const grpOff = buildBimThreeGroup(sd, { instanced: true, showLandscape: false });
+  const lsOff = grpOff.getObjectByName("bimLandscapeGroup");
+  ok(lsOff && lsOff.visible === false, "showLandscape=false hides site structures");
+  let siteInArch = false;
+  grpOff.getObjectByName("bimArchitectural")?.traverse((o) => {
+    if (o.userData?.pickMeta?.some((m) => m.siteStructure)) siteInArch = true;
+  });
+  ok(!siteInArch, "site structures not placed in main bimArchitectural group");
+
+  const grpOn = buildBimThreeGroup(sd, { instanced: true, showLandscape: true });
+  const lsOn = grpOn.getObjectByName("bimLandscapeGroup");
+  ok(lsOn && lsOn.visible === true, "showLandscape=true shows site structures");
+  let sitePickable = false;
+  lsOn.traverse((o) => {
+    if (o.isMesh && o.userData?.bimPick && o.userData?.pickMeta?.some((m) => m.siteStructure && m.building === "canteen")) sitePickable = true;
+  });
+  ok(sitePickable, "site structure meshes are pickable with building metadata");
 });
 
 console.log(`test_scene3d: ${n} assertions passed`);

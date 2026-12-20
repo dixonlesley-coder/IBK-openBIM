@@ -39,12 +39,15 @@ BIM_FILENAME = "bim_model.json"
 OBSTACLE_SOURCE_BIM = "bim_model"
 OBSTACLE_ID_PREFIX = "bim_obs_"
 
-VALID_KINDS: tuple[str, ...] = ("wall", "slab", "column", "beam", "tie_beam", "footing", "covering")
+VALID_KINDS: tuple[str, ...] = ("wall", "slab", "roof", "landscape", "stair", "column", "beam", "tie_beam", "footing", "covering")
 VALID_DISCIPLINES: tuple[str, ...] = ("architectural", "structural")
 
 _KIND_TO_IFC_CLASS: dict[str, str] = {
     "wall": "IfcWall",
     "slab": "IfcSlab",
+    "roof": "IfcRoof",
+    "landscape": "IfcGeographicElement",
+    "stair": "IfcStairFlight",
     "column": "IfcColumn",
     "beam": "IfcBeam",
     "tie_beam": "IfcBeam",
@@ -247,7 +250,49 @@ def _preserve_finish_meta(out: dict[str, Any], raw: Mapping[str, Any]) -> dict[s
     for key in ("room", "room_id", "adjacent_rooms", "finishes", "room_finishes", "finish_metadata"):
         if key in raw and raw[key] is not None:
             out[key] = copy.deepcopy(raw[key])
+    if raw.get("site_structure") is not None:
+        out["site_structure"] = bool(raw.get("site_structure"))
+    bldg = str(raw.get("building") or "").strip().lower()
+    if bldg:
+        out["building"] = bldg
     return out
+
+
+def _normalize_holes_m(raw_holes: Any) -> list[list[list[float]]]:
+    if not isinstance(raw_holes, Sequence) or isinstance(raw_holes, (str, bytes)):
+        return []
+    holes: list[list[list[float]]] = []
+    for h in raw_holes:
+        hp = _normalize_xy_poly(h)
+        if len(hp) >= 3:
+            holes.append(hp)
+    return holes
+
+
+def _normalize_stair_flight(raw: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "x1_m": _r4(raw.get("x1_m"), 0.0),
+        "y1_m": _r4(raw.get("y1_m"), 0.0),
+        "z1_m": _r4(raw.get("z1_m"), 0.0),
+        "x2_m": _r4(raw.get("x2_m"), 1.0),
+        "y2_m": _r4(raw.get("y2_m"), 0.0),
+        "z2_m": _r4(raw.get("z2_m"), 1.75),
+        "width_m": _pos(raw.get("width_m"), 1.2, minimum=0.4),
+        "risers": max(1, int(_num(raw.get("risers"), 10))),
+        "tread_m": _pos(raw.get("tread_m"), 0.28, minimum=0.15),
+        "riser_m": _pos(raw.get("riser_m"), 0.175, minimum=0.08),
+    }
+
+
+def _normalize_stair_landing(raw: Mapping[str, Any]) -> dict[str, Any] | None:
+    poly = _normalize_xy_poly(raw.get("polygon_m"))
+    if len(poly) < 3:
+        return None
+    return {
+        "polygon_m": poly,
+        "z_m": _r4(raw.get("z_m"), 0.0),
+        "thickness_m": _pos(raw.get("thickness_m"), 0.15, minimum=0.05),
+    }
 
 
 def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
@@ -257,7 +302,7 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
     if kind not in VALID_KINDS:
         raise ValueError(f"unsupported BIM element kind: {kind!r}")
 
-    default_disc = "architectural" if kind in ("wall", "covering") else "structural"
+    default_disc = "architectural" if kind in ("wall", "roof", "landscape", "stair", "covering") else "structural"
     disc = str(raw.get("discipline") or default_disc).strip().lower()
     if disc not in VALID_DISCIPLINES:
         disc = default_disc
@@ -384,12 +429,119 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
             "reviewed": reviewed,
         }, raw)
 
+    if kind == "landscape":
+        subtype = str(raw.get("subtype") or "lawn").strip().lower()
+        poly = _normalize_xy_poly(raw.get("polygon_m"))
+        out_ls: dict[str, Any] = {
+            "id": eid,
+            "kind": "landscape",
+            "discipline": "architectural",
+            "name": str(raw.get("name") or subtype.title()).strip(),
+            "subtype": subtype,
+            "floor_index": floor_index,
+            "z_offset_m": _r4(raw.get("z_offset_m"), 0.0),
+            "thickness_m": _pos(raw.get("thickness_m"), 0.12, minimum=0.02),
+            "color_hex": str(raw.get("color_hex") or "").strip(),
+            "material": str(raw.get("material") or subtype.title()).strip(),
+            "source": source,
+            "source_sheet": source_sheet,
+            "manual_edit": manual_edit,
+            "reviewed": reviewed,
+        }
+        if poly:
+            out_ls["polygon_m"] = poly
+        if subtype == "tree" or raw.get("x_m") is not None:
+            out_ls["x_m"] = _r4(raw.get("x_m"), 0.0)
+            out_ls["y_m"] = _r4(raw.get("y_m"), 0.0)
+            out_ls["radius_m"] = _pos(raw.get("radius_m"), 1.8, minimum=0.3)
+            out_ls["height_m"] = _pos(raw.get("height_m"), 5.0, minimum=0.8)
+        return _preserve_finish_meta(out_ls, raw)
+
+    if kind == "stair":
+        risers = max(1, int(_num(raw.get("risers"), 20)))
+        rise_m = _pos(raw.get("rise_m"), 3.5, minimum=0.3)
+        tread_m = _pos(raw.get("tread_m"), 0.28, minimum=0.15)
+        riser_m = _pos(raw.get("riser_m"), round(rise_m / risers, 4), minimum=0.08)
+        run_m = _pos(raw.get("run_m"), round(tread_m * max(1, risers - 1), 4), minimum=0.5)
+        width_m = _pos(raw.get("width_m"), 1.2, minimum=0.4)
+        flights = [
+            _normalize_stair_flight(fl)
+            for fl in (raw.get("flights") or [])
+            if isinstance(fl, Mapping)
+        ]
+        landings = [
+            nl for ln in (raw.get("landings") or [])
+            if isinstance(ln, Mapping) and (nl := _normalize_stair_landing(ln)) is not None
+        ]
+        out_st: dict[str, Any] = {
+            "id": eid,
+            "kind": "stair",
+            "discipline": disc,
+            "name": str(raw.get("name") or f"Stair {index + 1}").strip(),
+            "tag": str(raw.get("tag") or "ST").strip(),
+            "floor_index": floor_index,
+            "x_m": _r4(raw.get("x_m"), 0.0),
+            "y_m": _r4(raw.get("y_m"), 0.0),
+            "z_offset_m": _r4(raw.get("z_offset_m"), 0.0),
+            "rotation_deg": _r4(raw.get("rotation_deg"), 0.0),
+            "width_m": width_m,
+            "run_m": run_m,
+            "rise_m": rise_m,
+            "risers": risers,
+            "tread_m": tread_m,
+            "riser_m": riser_m,
+            "waist_thickness_m": _pos(raw.get("waist_thickness_m"), 0.15, minimum=0.05),
+            "landing_depth_m": _pos(raw.get("landing_depth_m"), width_m, minimum=0.5),
+            "material": str(raw.get("material") or "Reinforced Concrete").strip(),
+            "source": source,
+            "source_sheet": source_sheet,
+            "manual_edit": manual_edit,
+            "reviewed": reviewed,
+        }
+        if flights:
+            out_st["flights"] = flights
+        if landings:
+            out_st["landings"] = landings
+        return _preserve_finish_meta(out_st, raw)
+
+    if kind == "roof":
+        poly = _normalize_xy_poly(raw.get("polygon_m"))
+        thickness_m = _pos(raw.get("thickness_m"), 0.15, minimum=0.03)
+        z_off = _r4(raw.get("z_offset_m"), 0.0)
+        slope_deg = round(max(0.0, min(60.0, _num(raw.get("slope_deg"), 0.0))), 2)
+        raw_style = str(raw.get("roof_style") or ("flat" if slope_deg <= 0.5 else "hip")).strip().lower()
+        roof_style = raw_style if raw_style in ("flat", "gable", "hip", "shed") else ("flat" if slope_deg <= 0.5 else "hip")
+        raw_axis = str(raw.get("ridge_axis") or "auto").strip().lower()
+        ridge_axis = raw_axis if raw_axis in ("auto", "x", "y") else "auto"
+        code = str(raw.get("code") or raw.get("tag") or "").strip().upper()
+        return _preserve_finish_meta({
+            "id": eid,
+            "kind": "roof",
+            "discipline": disc,
+            "name": str(raw.get("name") or (f"Roof {code}" if code else f"Roof {index + 1}")).strip(),
+            "tag": str(raw.get("tag") or code or "RF").strip(),
+            "code": code,
+            "floor_index": floor_index,
+            "polygon_m": poly,
+            "thickness_m": thickness_m,
+            "z_offset_m": z_off,
+            "slope_deg": slope_deg,
+            "roof_style": roof_style,
+            "ridge_axis": ridge_axis,
+            "material": str(raw.get("material") or "Metal Roof").strip(),
+            "source": source,
+            "source_sheet": source_sheet,
+            "manual_edit": manual_edit,
+            "reviewed": reviewed,
+        }, raw)
+
     if kind == "slab":
         poly = _normalize_xy_poly(raw.get("polygon_m"))
+        holes = _normalize_holes_m(raw.get("holes_m"))
         thickness_m = _pos(raw.get("thickness_m"), 0.12 if disc == "structural" else 0.15, minimum=0.03)
         z_off = _r4(raw.get("z_offset_m"), -thickness_m) if raw.get("z_offset_m") is not None else round(-thickness_m, 4)
         code = str(raw.get("code") or raw.get("rebar_code") or "").strip().upper()
-        return _preserve_finish_meta({
+        out_slab: dict[str, Any] = {
             "id": eid,
             "kind": "slab",
             "discipline": disc,
@@ -405,11 +557,17 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
             "source_sheet": source_sheet,
             "manual_edit": manual_edit,
             "reviewed": reviewed,
-        }, raw)
+        }
+        if holes:
+            out_slab["holes_m"] = holes
+        for area_k in ("gross_area_m2", "void_area_m2", "net_area_m2"):
+            if raw.get(area_k) is not None:
+                out_slab[area_k] = round(max(0.0, _num(raw.get(area_k), 0.0)), 4)
+        return _preserve_finish_meta(out_slab, raw)
 
     if kind == "column":
         code = str(raw.get("code") or raw.get("rebar_code") or "").strip().upper()
-        return {
+        return _preserve_finish_meta({
             "id": eid,
             "kind": "column",
             "discipline": "structural",
@@ -429,7 +587,7 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
             "source_sheet": source_sheet,
             "manual_edit": manual_edit,
             "reviewed": reviewed,
-        }
+        }, raw)
 
     if kind in ("beam", "tie_beam"):
         code = str(raw.get("code") or raw.get("rebar_code") or "").strip().upper()
@@ -438,7 +596,7 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
         default_z = round(3.5 - depth_m, 4) if kind == "beam" else round(-depth_m, 4)
         z_off = _r4(raw.get("z_offset_m"), default_z) if raw.get("z_offset_m") is not None else default_z
         label_prefix = "Beam" if kind == "beam" else "Tie Beam"
-        return {
+        return _preserve_finish_meta({
             "id": eid,
             "kind": kind,
             "discipline": "structural",
@@ -458,7 +616,7 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
             "source_sheet": source_sheet,
             "manual_edit": manual_edit,
             "reviewed": reviewed,
-        }
+        }, raw)
 
     # footing
     code = str(raw.get("code") or raw.get("rebar_code") or "").strip().upper()
@@ -466,7 +624,7 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
     length_m = _pos(raw.get("length_m"), width_m, minimum=0.2)
     depth_m = _pos(raw.get("depth_m"), 0.5, minimum=0.1)
     z_off = _r4(raw.get("z_offset_m"), -depth_m) if raw.get("z_offset_m") is not None else round(-depth_m, 4)
-    return {
+    return _preserve_finish_meta({
         "id": eid,
         "kind": "footing",
         "discipline": "structural",
@@ -485,7 +643,7 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
         "source_sheet": source_sheet,
         "manual_edit": manual_edit,
         "reviewed": reviewed,
-    }
+    }, raw)
 
 
 def normalize_bim(project_id: str, raw: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -1003,7 +1161,7 @@ def element_to_obstacle_dict(
         axes = [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]
         he = (0.5 * w, 0.5 * d_plan, 0.5 * dz)
 
-    elif kind == "slab":
+    elif kind in ("slab", "roof"):
         poly = el.get("polygon_m") or []
         if not isinstance(poly, Sequence) or len(poly) < 3:
             return None
@@ -1017,6 +1175,10 @@ def element_to_obstacle_dict(
         if (x1 - x0) < 1e-3 or (y1 - y0) < 1e-3:
             return None
         dz = max(0.02, _num(el.get("thickness_m"), 0.12))
+        if kind == "roof":
+            slope_deg = max(0.0, min(60.0, _num(el.get("slope_deg"), 0.0)))
+            if slope_deg > 0.5:
+                dz += 0.5 * min(x1 - x0, y1 - y0) * math.tan(math.radians(slope_deg))
         center = (0.5 * (x0 + x1), 0.5 * (y0 + y1), z_bot + 0.5 * dz)
         axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         he = (0.5 * (x1 - x0), 0.5 * (y1 - y0), 0.5 * dz)

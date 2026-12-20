@@ -400,8 +400,71 @@ def low_slope(segs: list, pt_per_ft: float, page_wh: tuple, titles: list | None 
             for g2 in getattr(u2, "geoms", [u2]):
                 if g2.geom_type == "Polygon" and g2.area >= MIN_AREA_SF * sf:
                     groups.append(Polygon(g2.exterior))
+    # Some CAD exports draw a standing-seam / corrugated canopy bay in a lighter pen whose inner edge shares a wall
+    # line with the main roof pen (e.g. A2-006 west canopy bay, grids A-B). Check secondary solid pens with their
+    # long segments outside the field combined with the nearby main-pen edges.
+    groups.extend(_secondary_panel_roofs(field, near, sn, segs, best["pen"], groups, pt_per_ft, (W, H)))
     return {"pen": best["pen"], "field": field, "ring": ring, "holes": best["holes"], "others": groups,
             "not_roof": skipped}
+
+
+def _secondary_panel_roofs(field: Polygon, near: Polygon, main_segs: list, segs: list, best_pen,
+                           existing: list, pt_per_ft: float, page_wh: tuple) -> list:
+    from shapely.geometry import box
+    sf = pt_per_ft ** 2
+    anchor = unary_union([field] + list(existing)) if existing else field
+    search_zone = anchor.buffer(60 * pt_per_ft)
+    field_inner = field.buffer(-1.0)
+    taken = unary_union([near] + list(existing)) if existing else near
+    by_other_pen = collections.defaultdict(list)
+    min_len = 2.0 * pt_per_ft
+    for s in segs:
+        if s[4][2] or s[4] == best_pen:
+            continue
+        if math.dist(s[:2], s[2:4]) < min_len:
+            continue
+        mid = Point((s[0] + s[2]) / 2.0, (s[1] + s[3]) / 2.0)
+        if not search_zone.contains(mid) or field_inner.contains(mid):
+            continue
+        by_other_pen[s[4]].append(s)
+    found = []
+    for _pen, ss in by_other_pen.items():
+        if len(ss) < PANEL_STRIPS or len(ss) > 4000:
+            continue
+        xs = [s[0] for s in ss] + [s[2] for s in ss]
+        ys = [s[1] for s in ss] + [s[3] for s in ss]
+        bbox = box(min(xs), min(ys), max(xs), max(ys)).buffer(2.5)
+        border = [m for m in main_segs if bbox.intersects(LineString(m))]
+        combo = [(s[0], s[1], s[2], s[3], s[4]) for s in ss] + [(m[0][0], m[0][1], m[1][0], m[1][1], best_pen) for m in border]
+        sn2 = bridge(snap(combo), GAP_FT * pt_per_ft)
+        small = faces(sn2, 0.05 * sf)
+        cand = [o for o in small if not taken.contains(o) and o.intersection(taken).area < 0.25 * o.area]
+        # Keep faces belonging to standing-seam panel bays (ignore ultra-long border strips hugging the main roof).
+        strips = [o for o in cand if _aspect(o)[0] >= 3.0]
+        if len(strips) < PANEL_STRIPS:
+            continue
+        # Only bridge adjacent strips into one bay using a tight closing; drop thin isolated lines along the main roof.
+        # Group by proximity to other strips (median strip short-side sets the scale).
+        widths = sorted(_aspect(o)[1] for o in strips)
+        med_w = widths[len(widths) // 2]
+        # Strips of a standing-seam bay are similar width (within 4x of median); a wall/gutter double line is thinner/longer.
+        bay_strips = [o for o in strips if 0.4 * med_w <= _aspect(o)[1] <= 4.0 * med_w]
+        if len(bay_strips) < PANEL_STRIPS:
+            bay_strips = strips
+        u = unary_union([o.buffer(0.8, join_style=2) for o in bay_strips]).buffer(-0.8, join_style=2)
+        for g in getattr(u, "geoms", [u]):
+            if g.geom_type != "Polygon" or g.area < MIN_AREA_SF * sf or _on_frame(g.bounds, page_wh):
+                continue
+            if g.area / max(1e-6, g.length ** 2) < 0.02:
+                continue
+            members = [o for o in bay_strips if g.buffer(1.0).contains(o)]
+            if len(members) < PANEL_STRIPS:
+                continue
+            poly = Polygon(g.exterior)
+            if not any(poly.intersection(e).area > 0.25 * min(poly.area, e.area) for e in existing + found):
+                found.append(poly)
+                taken = unary_union([taken, poly])
+    return found
 
 
 def _aspect(f: Polygon) -> tuple:

@@ -1053,6 +1053,7 @@ export default function TakeoffCanvas() {
   const [planSkin3d, setPlanSkin3d] = useState(null);        // the open sheet's page raster for the 3D underlay
   const [upperSheet3d, setUpperSheet3d] = useState(null);     // the 3D view's "level above" sheet (stairs: two floors stacked)
   const [upperSkin3d, setUpperSkin3d] = useState(null);
+  const planSkinCacheRef = useRef(new Map());
   const openTakeoffsPanel = () => (phone ? setPhoneOpen(true) : setPanelPrefs((p) => (p.collapsed ? { ...p, collapsed: false } : p)));
   // project label vocabulary (persisted top-level `shape_labels`) — a FLAT
   // string list; each shape carries at most one assignment on shape.label.
@@ -3190,6 +3191,19 @@ export default function TakeoffCanvas() {
     const got = Object.fromEntries(Object.entries(panelImgs).filter(([, d]) => d && d.w > 0));
     if (Object.keys(got).length) setSheetDims((d) => (Object.entries(got).every(([k, v]) => d[k] && d[k].w === v.w && d[k].h === v.h) ? d : { ...d, ...got }));
   }, [panelImgs]);
+  const pageInfoFor = useCallback((file) => {
+    if (!session.pageInfos) session.pageInfos = new Map();
+    const sha = shaByFileRef.current.get(file) || "";
+    const key = `${file}@${sha}`;
+    let prom = session.pageInfos.get(key);
+    if (!prom) {
+      prom = api.canvasPageInfo(id, file, sha)
+        .then((info) => (info && Array.isArray(info.pages) && info.pages.length ? info : null))
+        .catch(() => null);
+      session.pageInfos.set(key, prom);
+    }
+    return prom;
+  }, [id, session]);
   useEffect(() => {
     // roll goods, and any condition whose build-up carries a sheet-membrane roll profile (lib/membranes.js)
     const roll = new Set(conditions.filter((c) => isRollType(c.flooring_type) || membraneRows(c).length).map((c) => c.id));
@@ -3210,6 +3224,15 @@ export default function TakeoffCanvas() {
             if (sc?.viewport?.logical_w > 0) got[key] = { w: sc.viewport.logical_w, h: sc.viewport.logical_h || 1200 };
             continue;
           }
+          const info = await pageInfoFor(file);
+          if (info?.pages?.length) {
+            const pIdx = Math.min(Math.max(1, page || 1), info.pages.length) - 1;
+            const pgInfo = info.pages[pIdx];
+            if (pgInfo?.w > 0 && pgInfo?.h > 0) {
+              got[key] = { w: pgInfo.w * RENDER_SCALE, h: pgInfo.h * RENDER_SCALE };
+              continue;
+            }
+          }
           const pdf = await docFor(file);
           const pg = await pdf.getPage(Math.min(Math.max(1, page || 1), pdf.numPages || 1));
           const vp = pg.getViewport({ scale: RENDER_SCALE });
@@ -3218,7 +3241,7 @@ export default function TakeoffCanvas() {
       }
       if (Object.keys(got).length) setSheetDims((d) => ({ ...d, ...got }));
     })();
-  }, [conditions, shapes, sheetDims, docFor, id]);
+  }, [conditions, shapes, sheetDims, docFor, pageInfoFor, id]);
 
   // Where a tile worker or the page's own pdf.js reads a source by range requests: the immutable,
   // sha-versioned URL. The session cookie authenticates it; the legacy local token rides along as a header. A single-page file
@@ -3228,19 +3251,6 @@ export default function TakeoffCanvas() {
     return { url, httpHeaders: await authHeaders() };
   }, [id]);
   const tileSourceFor = (file) => (pagesByFileRef.current.get(file) === 1 ? bytesFor(file) : sourceFor(file));
-  const pageInfoFor = useCallback((file) => {
-    if (!session.pageInfos) session.pageInfos = new Map();
-    const sha = shaByFileRef.current.get(file) || "";
-    const key = `${file}@${sha}`;
-    let prom = session.pageInfos.get(key);
-    if (!prom) {
-      prom = api.canvasPageInfo(id, file, sha)
-        .then((info) => (info && Array.isArray(info.pages) && info.pages.length ? info : null))
-        .catch(() => null);
-      session.pageInfos.set(key, prom);
-    }
-    return prom;
-  }, [id, session]);
   const renderSpecFor = useCallback((file, pageNum) => {
     const sha = shaByFileRef.current.get(file) || "";
     const headers = renderAuthHeadersRef.current || {};
@@ -11761,9 +11771,23 @@ export default function TakeoffCanvas() {
     const key = focusPanel?.key && !isStitchKey(focusPanel.key) ? focusPanel.key : "";
     setShow3d({ sheetId: key, mode: "mep" });
   };
-  // a sheet's page raster for a 3D underlay (the open sheet, or the level above it)
+  // a sheet's page raster for a 3D underlay (native PDFium render + 8-sheet LRU cache, <= 2048 px)
   const rasterSheet3d = useCallback(async (sheetKey) => {
     const { file, page } = parseSheetKey(sheetKey);
+    const sha = shaByFileRef.current.get(file) || "";
+    const cacheKey = `${sheetKey}@${sha}`;
+    const cache = planSkinCacheRef.current;
+    if (cache.has(cacheKey)) {
+      const hit = cache.get(cacheKey);
+      cache.delete(cacheKey);
+      cache.set(cacheKey, hit);
+      return hit;
+    }
+    const remember = (cv) => {
+      cache.set(cacheKey, cv);
+      if (cache.size > 8) cache.delete(cache.keys().next().value);
+      return cv;
+    };
     if (isCadSheet(file)) {
       const r = await authedFetch(`/api/projects/${encodeURIComponent(id)}/canvas/thumb/${encodeURIComponent(file)}?page=${page}&w=2048`);
       if (!r.ok) throw new Error("CAD thumb unavailable");
@@ -11772,18 +11796,39 @@ export default function TakeoffCanvas() {
       cv.width = bmp.width; cv.height = bmp.height;
       cv.getContext("2d").drawImage(bmp, 0, 0);
       bmp.close?.();
-      return cv;
+      return remember(cv);
     }
+    try {
+      const info = await pageInfoFor(file);
+      if (info?.pages?.length) {
+        const pNum = Math.min(Math.max(1, page || 1), info.pages.length);
+        const pgInfo = info.pages[pNum - 1];
+        if (pgInfo?.w > 0 && pgInfo?.h > 0) {
+          const k = Math.min(2048 / Math.max(pgInfo.w, pgInfo.h), 3);
+          const tw = Math.max(1, Math.round(pgInfo.w * k));
+          const th = Math.max(1, Math.round(pgInfo.h * k));
+          const r = await authedFetch(api.canvasRenderUrl(id, file, { page: pNum, w: tw, h: th, v: sha }));
+          if (r.ok) {
+            const bmp = await createImageBitmap(await r.blob());
+            const cv = document.createElement("canvas");
+            cv.width = bmp.width; cv.height = bmp.height;
+            cv.getContext("2d").drawImage(bmp, 0, 0);
+            bmp.close?.();
+            return remember(cv);
+          }
+        }
+      }
+    } catch { /* fall back to pdf.js */ }
     const pdf = await docFor(file);
     const pg = await pdf.getPage(Math.min(Math.max(1, page || 1), pdf.numPages || 1));
     const vp0 = pg.getViewport({ scale: 1 });
-    const k = Math.min(4096 / Math.max(vp0.width, vp0.height), 4);
+    const k = Math.min(2048 / Math.max(vp0.width, vp0.height), 3);
     const vp = pg.getViewport({ scale: k });
     const cv = document.createElement("canvas");
     cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
     await pg.render({ canvasContext: cv.getContext("2d"), viewport: vp, background: "#ffffff" }).promise;
-    return cv;
-  }, [docFor, id]);
+    return remember(cv);
+  }, [docFor, pageInfoFor, id]);
   useEffect(() => {
     if (!show3d || !upperSheet3d) { setUpperSkin3d(null); return undefined; }
     let dead = false;
@@ -14915,6 +14960,65 @@ export default function TakeoffCanvas() {
     () => ({ widthPx: view3dW, heightPx: view3dH, upp: view3dUpp }),
     [view3dW, view3dH, view3dUpp]
   );
+  useEffect(() => {
+    const sid = show3d?.sheetId;
+    if (!sid || isStitchKey(sid) || sheetDims[sid]?.w > 0) return undefined;
+    let dead = false;
+    (async () => {
+      try {
+        const { file, page } = parseSheetKey(sid);
+        if (isCadSheet(file)) {
+          const sc = cadScenesRef.current[sid] || await api.getCadSheet(id, sid);
+          if (!dead && sc?.viewport?.logical_w > 0) {
+            setSheetDims((d) => ({ ...d, [sid]: { w: sc.viewport.logical_w, h: sc.viewport.logical_h || 1200 } }));
+          }
+          return;
+        }
+        const info = await pageInfoFor(file);
+        if (!dead && info?.pages?.length) {
+          const pIdx = Math.min(Math.max(1, page || 1), info.pages.length) - 1;
+          const pgInfo = info.pages[pIdx];
+          if (pgInfo?.w > 0 && pgInfo?.h > 0) {
+            setSheetDims((d) => ({ ...d, [sid]: { w: pgInfo.w * RENDER_SCALE, h: pgInfo.h * RENDER_SCALE } }));
+            return;
+          }
+        }
+        const pdf = await docFor(file);
+        const pg = await pdf.getPage(Math.min(Math.max(1, page || 1), pdf.numPages || 1));
+        const vp = pg.getViewport({ scale: RENDER_SCALE });
+        if (!dead) setSheetDims((d) => ({ ...d, [sid]: { w: vp.width, h: vp.height } }));
+      } catch { /* ignore */ }
+    })();
+    return () => { dead = true; };
+  }, [show3d?.sheetId, sheetDims, pageInfoFor, docFor, id]);
+  const takeoff3dSheets = useMemo(() => {
+    const counts = new Map();
+    for (const s of shapes) if (s.sheet_id) counts.set(s.sheet_id, (counts.get(s.sheet_id) || 0) + 1);
+    const out = [];
+    for (const k of sheetOrder) {
+      if (isStitchKey(k)) continue;
+      const u = uppFor(k) || 0;
+      if (u > 0) out.push({ id: k, label: sheetBaseLabel(k), upp: u, shapeCount: counts.get(k) || 0 });
+    }
+    return out;
+  }, [sheetOrder, shapes, scales, sheetCalibrations, renderScales]); // eslint-disable-line react-hooks/exhaustive-deps
+  const takeoff3dSheetEntries = useMemo(() => {
+    const allowed = new Set(takeoff3dSheets.map((s) => s.id));
+    return sheetEntries.filter((e) => allowed.has(e.key));
+  }, [takeoff3dSheets, sheetEntries]);
+  const bestTakeoff3dSheetId = useMemo(() => {
+    if (!takeoff3dSheets.length) return "";
+    let best = takeoff3dSheets[0];
+    for (const s of takeoff3dSheets) {
+      if (s.shapeCount > best.shapeCount) best = s;
+      else if (s.shapeCount === best.shapeCount && s.id === focusPanel?.key) best = s;
+    }
+    return best.id;
+  }, [takeoff3dSheets, focusPanel?.key]);
+  const handlePickSheet3d = useCallback((nextId) => {
+    setShow3d((prev) => (prev ? { ...prev, sheetId: nextId || "" } : prev));
+    setUpperSheet3d(null);
+  }, []);
 
   useEffect(() => {
     if (view === "canvas" && isCadActive && cadMode === "cad" && !show3d && typeof window !== "undefined" && window.innerWidth < 1600) {
@@ -19670,8 +19774,10 @@ export default function TakeoffCanvas() {
             overlayOn={tileOverlayOn} onToggleOverlay={setTileOverlayOn} />
         </ErrorBoundary>
       )}
-      {show3d && (show3d.mode === "mep" || (sheetDims[show3d.sheetId]?.w > 0 && uppFor(show3d.sheetId) > 0)) && (
+      {show3d && (show3d.mode === "mep" || Boolean(show3d.sheetId)) && (
         <Lazy3D projectId={id} initialMode={show3d.mode || (mepMode ? "mep" : undefined)} units={units} shapes={shapes} conditions={conditions} sheetId={show3d.sheetId}
+          takeoffSheets={takeoff3dSheets} bestTakeoffSheetId={bestTakeoff3dSheetId} onPickSheet={handlePickSheet3d}
+          floorNavEntries={takeoff3dSheetEntries} indexedByKey={indexedByKey} isSuggestion={isSuggestion}
           sheet={view3dSheet}
           sheetLabel={show3d.sheetId ? sheetBaseLabel(show3d.sheetId) : ""} projectName={wallSources?.projectName || ""}
           scaleLabel={show3d.sheetId && uppFor(show3d.sheetId) > 0 ? (STANDARD_SCALES.find((x) => Math.abs(x.upp - uppFor(show3d.sheetId)) < 1e-9)?.label || "") : ""}

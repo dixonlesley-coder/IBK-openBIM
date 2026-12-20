@@ -25,6 +25,7 @@ import { familyLabel } from "../lib/wallProfiles.js";
 import { Z, S } from "../lib/ui.js";
 import { tx, appLocale } from "../i18n/index.js";
 import { Tx } from "../i18n/Tx.jsx";
+import SheetFloorNav from "./SheetFloorNav.jsx";
 
 const Mep3DAuthoringView = lazy(() => import("../suites/mep/editor3d/Mep3DAuthoringView.jsx"));
 
@@ -44,7 +45,10 @@ function disposeTree(root) {
   root.traverse((o) => {
     o.geometry?.dispose();
     const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
-    for (const m of mats) { m.map?.dispose(); m.dispose(); }
+    for (const m of mats) {
+      if (m.map && !m.map.userData?.shared) m.map.dispose();
+      m.dispose();
+    }
   });
 }
 function visibleChain(o) { for (let x = o; x; x = x.parent) if (!x.visible) return false; return true; }
@@ -53,6 +57,13 @@ export default function View3D(props) {
   const [mode, setMode] = useState(
     props.initialMode === "mep" || props.initialMode === "bim" ? "mep" : "takeoff"
   );
+  // Auto-select the best scaled takeoff sheet when entering Takeoff 3D without one (e.g., from ?bim=1 Overview).
+  useEffect(() => {
+    if (mode !== "takeoff") return;
+    if ((!props.sheetId || !(props.sheet?.upp > 0)) && props.bestTakeoffSheetId && props.bestTakeoffSheetId !== props.sheetId) {
+      props.onPickSheet?.(props.bestTakeoffSheetId);
+    }
+  }, [mode, props.sheetId, props.sheet?.upp, props.bestTakeoffSheetId, props.onPickSheet]); // eslint-disable-line react-hooks/exhaustive-deps
   const pillBtn = (on) => ({
     padding: "4px 10px",
     fontSize: 11.5,
@@ -64,6 +75,12 @@ export default function View3D(props) {
     borderRadius: "var(--r-1)",
     whiteSpace: "nowrap",
   });
+  const switchMode = (next) => {
+    if (next === "takeoff" && (!props.sheetId || !(props.sheet?.upp > 0)) && props.bestTakeoffSheetId) {
+      props.onPickSheet?.(props.bestTakeoffSheetId);
+    }
+    setMode(next);
+  };
   const modeToggle = (
     <div
       data-view3d-mode-toggle="1"
@@ -76,10 +93,10 @@ export default function View3D(props) {
         borderRadius: "var(--r-1)",
       }}
     >
-      <button type="button" style={pillBtn(mode === "takeoff")} onClick={() => setMode("takeoff")}>
+      <button type="button" style={pillBtn(mode === "takeoff")} onClick={() => switchMode("takeoff")}>
         {tx("Takeoff 3D")}
       </button>
-      <button type="button" style={pillBtn(mode === "mep")} onClick={() => setMode("mep")}>
+      <button type="button" style={pillBtn(mode === "mep")} onClick={() => switchMode("mep")}>
         {tx("3D BIM & MEP")}
       </button>
     </div>
@@ -111,6 +128,8 @@ function TakeoffView3D({
   shapes, conditions, sheetId, sheet, sheetLabel, projectName, scaleLabel, wallModel, rollPlan, membranePlan, tileLayout,
   planSkin, hiddenConds, initialSelectedId, onSelectShape, onClose,
   levelSheets = [], upperSheetId = null, upperSkin = null, onPickUpperSheet = null,
+  takeoffSheets = [], onPickSheet = null,
+  floorNavEntries = [], indexedByKey = {}, isSuggestion,
   viewModeToggle = null, units = "metric",
 }) {
   const metric = units === "metric";
@@ -118,6 +137,8 @@ function TakeoffView3D({
   const mountRef = useRef(null);
   const engineRef = useRef(null);
   const layerGroupsRef = useRef(new Map());
+  const pickTargetsRef = useRef([]);
+  const groutTexCacheRef = useRef(new Map());
   const highlightRef = useRef(null);
   const planRef = useRef(null);
   const upperRef = useRef(null);
@@ -131,6 +152,13 @@ function TakeoffView3D({
   const [preset, setPreset] = useState("plan");
   const [presetTick, setPresetTick] = useState(0);            // re-applies a preset clicked twice
   const applyPreset = (p) => { setPreset(p); setPresetTick((t) => t + 1); };
+  const handleSelectSheet = (nextId) => {
+    if (!nextId || nextId === sheetId) return;
+    fittedRef.current = false;
+    setPicked(null);
+    setFocus({ mode: "all", ids: null, label: "" });
+    onPickSheet?.(nextId);
+  };
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const [lost, setLost] = useState(false);
@@ -141,6 +169,7 @@ function TakeoffView3D({
   const layout = tileLayout || (import.meta.env?.DEV && typeof window !== "undefined" ? window.__SPLINE_TILE_LAYOUT__ || null : null);
 
   const built = useMemo(() => {
+    if (sheetId && sheet.upp > 0 && !(sheet.widthPx > 0)) return { loading: true, ms: 0 };
     const t0 = performance.now();
     try {
       const data = buildSplineScene({ shapes, conditions, sheetId, sheet, wallModel, rollPlan, membranePlan, tileLayout: layout });
@@ -148,6 +177,19 @@ function TakeoffView3D({
     } catch (err) { return { error: err.message, ms: performance.now() - t0 }; }
   }, [shapes, conditions, sheetId, sheet.widthPx, sheet.heightPx, sheet.upp, wallModel, rollPlan, membranePlan, layout]); // eslint-disable-line react-hooks/exhaustive-deps
   const scene = built.data;
+  const cropBox = useMemo(() => {
+    if (!sheetId || !(sheet?.widthPx > 0) || !(sheet?.heightPx > 0)) return null;
+    return underlayCrop(shapes, sheet, sheetId);
+  }, [shapes, sheet.widthPx, sheet.heightPx, sheet.upp, sheetId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const cropKey = cropBox ? `${cropBox.x0.toFixed(4)},${cropBox.y0.toFixed(4)},${cropBox.x1.toFixed(4)},${cropBox.y1.toFixed(4)}` : "full";
+  const rebuildPickTargets = () => {
+    const targets = [];
+    for (const g of layerGroupsRef.current.values()) {
+      if (!g.visible) continue;
+      g.traverse((o) => { if ((o.userData.ranges || o.userData.pickIds) && o.visible) targets.push(o); });
+    }
+    pickTargetsRef.current = targets;
+  };
   const sheetShapes = useMemo(() => shapes.filter((s) => s.sheet_id === sheetId), [shapes, sheetId]);
   const cById = useMemo(() => new Map(conditions.map((c) => [c.id, c])), [conditions]);
   const pickInfo = picked && scene ? scene.info.get(picked) : null;
@@ -176,22 +218,63 @@ function TakeoffView3D({
   useEffect(() => {
     const mount = mountRef.current;
     if (!mount) return undefined;
-    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setClearColor(0xf4f5f7, 1);
     mount.appendChild(renderer.domElement);
     const threeScene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.dampingFactor = 0.12;
     controls.screenSpacePanning = true;
     threeScene.add(new THREE.AmbientLight(0xffffff, 1.35));
     const head = new THREE.DirectionalLight(0xffffff, 1.6);
     head.position.set(0.35, 0.55, 1);
     camera.add(head); camera.add(head.target); head.target.position.set(0, 0, -1);
     threeScene.add(camera);
-    engineRef.current = { renderer, scene: threeScene, camera, controls };
-    const resize = () => { const w = mount.clientWidth || 1, h = mount.clientHeight || 1; camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h); };
+    let raf = 0, dirty = false, disposed = false, frames = 0, acc = 0, lastPerf = performance.now();
+    const prevPos = new THREE.Vector3(), prevTgt = new THREE.Vector3();
+    const renderFrame = () => {
+      raf = 0;
+      if (disposed) return;
+      dirty = false;
+      prevPos.copy(camera.position);
+      prevTgt.copy(controls.target);
+      controls.update();
+      const t = performance.now();
+      renderer.render(threeScene, camera);
+      const cpu = performance.now() - t;
+      acc += cpu; frames++;
+      const moved = camera.position.distanceToSquared(prevPos) > 1e-8 || controls.target.distanceToSquared(prevTgt) > 1e-8;
+      if (moved || dirty) {
+        raf = requestAnimationFrame(renderFrame);
+        if (t - lastPerf > 1000 && frames > 0) {
+          const info = renderer.info.render, fps = (frames * 1000) / (t - lastPerf), avgCpu = acc / frames;
+          window.__spline3dPerf = { fps, renderCpuMs: avgCpu, triangles: info.triangles, calls: info.calls };
+          frames = 0; acc = 0; lastPerf = t;
+        }
+      } else {
+        const info = renderer.info.render;
+        window.__spline3dPerf = { fps: 0, renderCpuMs: cpu, triangles: info.triangles, calls: info.calls };
+        setPerf((p) => {
+          if (p.triangles === info.triangles && p.calls === info.calls && p.frameMs === Math.round(cpu * 100) / 100) return p;
+          return { ...p, frameMs: Math.round(cpu * 100) / 100, triangles: info.triangles, calls: info.calls };
+        });
+        frames = 0; acc = 0; lastPerf = t;
+      }
+    };
+    const scheduleRender = () => {
+      dirty = true;
+      if (!raf && !disposed) raf = requestAnimationFrame(renderFrame);
+    };
+    engineRef.current = { renderer, scene: threeScene, camera, controls, scheduleRender };
+    const resize = () => {
+      const w = mount.clientWidth || 1, h = mount.clientHeight || 1;
+      camera.aspect = w / h; camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      scheduleRender();
+    };
     resize();
     const ro = new ResizeObserver(resize); ro.observe(mount);
     const onLost = (e) => { e.preventDefault(); setLost(true); };
@@ -203,8 +286,7 @@ function TakeoffView3D({
       const rect = renderer.domElement.getBoundingClientRect();
       ndc.set(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
       raycaster.setFromCamera(ndc, camera);
-      const targets = [];
-      threeScene.traverse((o) => { if ((o.userData.ranges || o.userData.pickIds) && visibleChain(o)) targets.push(o); });
+      const targets = pickTargetsRef.current;
       for (const hit of raycaster.intersectObjects(targets, false)) {
         if (hit.object.isInstancedMesh) { const id = hit.object.userData.pickIds?.[hit.instanceId]; if (id) return id; continue; }
         const id = resolveShapeAt(hit.object.userData.ranges, hit.faceIndex);
@@ -228,32 +310,22 @@ function TakeoffView3D({
     renderer.domElement.addEventListener("dblclick", onDbl);
     // the canvas underneath keeps its own key bindings (⌫ deletes the selection): while 3D is open
     // no key reaches it — Esc closes the view instead (Kevin's destructive-key gate, contained here)
-    controls.addEventListener("change", () => clearSection(camera, controls));
+    controls.addEventListener("change", () => { clearSection(camera, controls); scheduleRender(); });
     const onKey = (e) => {
       const inOverlay = mount.parentNode?.contains(e.target);
-      if (e.key === "Escape") { e.stopImmediatePropagation(); e.preventDefault(); onCloseRef.current?.(); return; }
+      if (e.key === "Escape") {
+        if (mount.querySelector(".cv-floor-flyout")) return;
+        e.stopImmediatePropagation(); e.preventDefault(); onCloseRef.current?.(); return;
+      }
       if (inOverlay && /INPUT|SELECT|TEXTAREA/.test(e.target?.tagName || "")) { e.stopImmediatePropagation(); return; }
       e.stopImmediatePropagation();
     };
     window.addEventListener("keydown", onKey, true);
 
-    let raf, frames = 0, acc = 0, last = performance.now();
-    const loop = () => {
-      raf = requestAnimationFrame(loop);
-      controls.update();
-      const t = performance.now();
-      renderer.render(threeScene, camera);
-      acc += performance.now() - t; frames++;
-      if (t - last > 1000 && frames > 0) {
-        const info = renderer.info.render, fps = (frames * 1000) / (t - last), cpu = acc / frames;
-        setPerf((p) => ({ ...p, fps: Math.round(fps), frameMs: Math.round(cpu * 100) / 100, triangles: info.triangles, calls: info.calls }));
-        window.__spline3dPerf = { fps, renderCpuMs: cpu, triangles: info.triangles, calls: info.calls };
-        frames = 0; acc = 0; last = t;
-      }
-    };
-    loop();
+    scheduleRender();
     return () => {
-      cancelAnimationFrame(raf);
+      disposed = true;
+      if (raf) cancelAnimationFrame(raf);
       ro.disconnect();
       window.removeEventListener("keydown", onKey, true);
       renderer.domElement.removeEventListener("webglcontextlost", onLost);
@@ -261,12 +333,15 @@ function TakeoffView3D({
       renderer.domElement.removeEventListener("pointerup", onUp);
       renderer.domElement.removeEventListener("dblclick", onDbl);
       controls.dispose();
+      for (const v of groutTexCacheRef.current.values()) v?.texture?.dispose();
+      groutTexCacheRef.current.clear();
       disposeTree(threeScene);
       renderer.dispose();
       renderer.forceContextLoss();
       if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
       engineRef.current = null;
       layerGroupsRef.current.clear();
+      pickTargetsRef.current = [];
     };
   }, []);
   // the plan underlay (the page raster, feet-true, unmirrored)
@@ -274,13 +349,16 @@ function TakeoffView3D({
     const e = engineRef.current;
     if (!e) return;
     if (planRef.current) { e.scene.remove(planRef.current); disposeTree(planRef.current); planRef.current = null; }
-    if (!planSkin?.canvas) return;
-    const mesh = planSkinMesh(sheet, planSkin.canvas, underlayCrop(shapes, sheet, sheetId));
-    mesh.material.map.anisotropy = Math.min(8, e.renderer.capabilities.getMaxAnisotropy());
+    if (!planSkin?.canvas || !(sheet.widthPx > 0) || !(sheet.upp > 0)) { e.scheduleRender(); return; }
+    const mesh = planSkinMesh(sheet, planSkin.canvas, cropBox);
+    mesh.material.map.anisotropy = Math.min(4, e.renderer.capabilities.getMaxAnisotropy());
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     mesh.visible = layers.plan;
     e.scene.add(mesh);
     planRef.current = mesh;
-  }, [planSkin, sheet.widthPx, sheet.heightPx, sheet.upp, shapes, sheetId]); // eslint-disable-line react-hooks/exhaustive-deps
+    e.scheduleRender();
+  }, [planSkin, sheet.widthPx, sheet.heightPx, sheet.upp, cropKey, sheetId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the level above: another sheet's raster stacked at the floor-to-floor (the stair's top unless
   // typed). Registered by the PAGE FRAME — right when both sheets print the plan in the same place
@@ -290,16 +368,21 @@ function TakeoffView3D({
     const e = engineRef.current;
     if (!e) return;
     if (upperRef.current) { e.scene.remove(upperRef.current); disposeTree(upperRef.current); upperRef.current = null; }
-    if (!upperSkin?.canvas || !(levelAt > 0)) return;
-    const mesh = planSkinMesh(sheet, upperSkin.canvas, underlayCrop(shapes, sheet, sheetId));
+    if (!upperSkin?.canvas || !(levelAt > 0) || !(sheet.widthPx > 0) || !(sheet.upp > 0)) { e.scheduleRender(); return; }
+    const mesh = planSkinMesh(sheet, upperSkin.canvas, cropBox);
     mesh.position.y = levelAt;
     mesh.material.opacity = upperOpacity;
     mesh.material.side = THREE.DoubleSide;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     mesh.visible = layers.level !== false;
     e.scene.add(mesh);
     upperRef.current = mesh;
-  }, [upperSkin, levelAt, sheet.widthPx, sheet.heightPx, sheet.upp]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (upperRef.current) upperRef.current.material.opacity = upperOpacity; }, [upperOpacity]);
+    e.scheduleRender();
+  }, [upperSkin, levelAt, sheet.widthPx, sheet.heightPx, sheet.upp, cropKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (upperRef.current) { upperRef.current.material.opacity = upperOpacity; engineRef.current?.scheduleRender(); }
+  }, [upperOpacity]);
 
   // ── content: one group per layer; batches per material; rebuilt on data / hide / focus ──
   useEffect(() => {
@@ -318,21 +401,26 @@ function TakeoffView3D({
       if (!geometry.attributes.position?.count) { geometry.dispose(); material.dispose(); return null; }
       const mesh = new THREE.Mesh(geometry, material);
       mesh.userData.ranges = ranges.filter((r) => r.shapeId);
-      if (edges) {
+      if (edges && geometry.attributes.position.count <= 90000) {
         const em = new THREE.LineBasicMaterial({ color: new THREE.Color(material.color).multiplyScalar(0.55), transparent: true, opacity: 0.8 });
         mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 25), em));
       }
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
       groups.get(layer).add(mesh);
       return mesh;
     };
-    const texCache = new Map();
+    const texCache = groutTexCacheRef.current;
     const gridFor = (condId) => {
       if (!condId) return null;
-      if (texCache.has(condId)) return texCache.get(condId);
-      const c = cById.get(condId), g = tileGridOf(c);
-      const v = g ? groutTexture(g, c?.color || "#cccccc") : null;
-      texCache.set(condId, v?.texture ? v : null);
-      return texCache.get(condId);
+      const c = cById.get(condId), color = c?.color || "#cccccc";
+      const key = `tile:${condId}:${color}`;
+      if (texCache.has(key)) return texCache.get(key);
+      const g = tileGridOf(c);
+      const v = g ? groutTexture(g, color) : null;
+      if (v?.texture) v.texture.userData.shared = true;
+      texCache.set(key, v?.texture ? v : null);
+      return texCache.get(key);
     };
     // floors (per condition; tile floors carry the grout grid), excluded volumes, laid floor pieces
     for (const [condId, list] of groupBy(scene.slabs.filter((s) => s.kind === "floor" && keep(s)), (s) => s.condId)) {
@@ -344,10 +432,12 @@ function TakeoffView3D({
     }
     // ceilings at their height (lib/scene3dCeilings.js): acoustical tile carries its grid (white tees), soffits drop
     const ceilGridFor = (condId) => {
-      const key = `ceil:${condId}`;
+      const c = cById.get(condId), color = c?.color || "#d9dcdf";
+      const key = `ceil:${condId}:${color}`;
       if (texCache.has(key)) return texCache.get(key);
-      const c = cById.get(condId), g = ceilingGridOf(c);
-      const v = g ? groutTexture({ ...g, grout: g.grout }, c?.color || "#d9dcdf") : null;
+      const g = ceilingGridOf(c);
+      const v = g ? groutTexture({ ...g, grout: g.grout }, color) : null;
+      if (v?.texture) v.texture.userData.shared = true;
       texCache.set(key, v?.texture ? v : null);
       return texCache.get(key);
     };
@@ -437,11 +527,19 @@ function TakeoffView3D({
     }
     // every layer group joins the scene (dropped by the stairs commit b178880d: the layers were built but never added,
     // so 3D showed only the plan underlay — 2 triangles, 1 draw call)
-    for (const [k, g] of groups) { g.visible = layers[k] !== false; e.scene.add(g); layerGroupsRef.current.set(k, g); }
+    for (const [k, g] of groups) {
+      g.matrixAutoUpdate = false;
+      g.updateMatrix();
+      g.visible = layers[k] !== false;
+      e.scene.add(g);
+      layerGroupsRef.current.set(k, g);
+    }
+    rebuildPickTargets();
     if (!fittedRef.current) { cameraPreset("plan", e.camera, e.controls, e.scene); fittedRef.current = true; }
     const meshMs = performance.now() - t0;
     setPerf((p) => ({ ...p, sceneMs: Math.round(built.ms), meshMs: Math.round(meshMs) }));
     if (typeof window !== "undefined") window.__spline3dBuild = { sceneMs: built.ms, meshMs, stats: scene.stats, notes: scene.notes.map((n) => n.text), seamCheck: scene.seamCheck };
+    e.scheduleRender();
   }, [scene, hidden, focus, levelFt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // layer toggles: visibility only
@@ -449,6 +547,8 @@ function TakeoffView3D({
     for (const [k, g] of layerGroupsRef.current) g.visible = layers[k] !== false;
     if (planRef.current) planRef.current.visible = layers.plan;
     if (upperRef.current) upperRef.current.visible = layers.level !== false;
+    rebuildPickTargets();
+    engineRef.current?.scheduleRender();
   }, [layers]);
 
   // camera presets
@@ -458,6 +558,7 @@ function TakeoffView3D({
     if (preset === "plan" || preset === "orbit") cameraPreset(preset, e.camera, e.controls, e.scene);
     else if (preset === "sheet") cameraPreset("sheet", e.camera, e.controls, e.scene, { wFt: sheet.widthPx * sheet.upp, hFt: sheet.heightPx * sheet.upp });
     else if (preset.startsWith("elev:")) cameraPreset("elevation", e.camera, e.controls, e.scene, scene.elevations.find((x) => x.id === preset.slice(5)));
+    e.scheduleRender();
   }, [preset, presetTick, scene, sheet.widthPx, sheet.heightPx, sheet.upp]);
 
   // selection highlight: the picked item's own triangles, lifted and tinted
@@ -487,6 +588,7 @@ function TakeoffView3D({
     mesh.userData.excludeFromFit = true;
     e.scene.add(mesh);
     highlightRef.current = mesh;
+    e.scheduleRender();
   }, [picked, scene, hidden, focus, layers]);
 
   // a canvas selection when the view opened is the first pick
@@ -508,7 +610,7 @@ function TakeoffView3D({
     }
     fittedRef.current = false;
   };
-  useEffect(() => { const e = engineRef.current; if (e && !fittedRef.current && scene) { cameraPreset(preset.startsWith("elev:") ? "plan" : preset, e.camera, e.controls, e.scene); fittedRef.current = true; } }, [focus]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const e = engineRef.current; if (e && !fittedRef.current && scene) { cameraPreset(preset.startsWith("elev:") ? "plan" : preset, e.camera, e.controls, e.scene); fittedRef.current = true; e.scheduleRender(); } }, [focus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const exportPng = () => {
     const e = engineRef.current;
@@ -548,16 +650,44 @@ function TakeoffView3D({
   const row = { display: "flex", alignItems: "center", gap: 8, padding: "3px 0", fontSize: 12.5 };
   const btn = (on) => ({ padding: "4px 8px", fontSize: 12, cursor: "pointer", border: `1px solid ${on ? "var(--cobalt)" : "var(--ink-faint)"}`, background: on ? "var(--cobalt)" : "transparent", color: on ? "var(--paper-bright)" : "var(--ink)" });
   const st = scene?.stats;
+  const showFloorNav = floorNavEntries.length > 1 && Boolean(onPickSheet);
   return (
     <div data-view3d="1" style={{ position: "fixed", inset: 0, zIndex: Z.modal, background: "var(--ink)", display: "flex" }}>
       <div ref={mountRef} style={{ flex: 1, position: "relative", overflow: "hidden" }}>
+        {showFloorNav && (
+          <div
+            data-view3d-floor-nav="1"
+            style={{
+              position: "absolute",
+              left: 14,
+              top: "50%",
+              transform: "translateY(-50%)",
+              zIndex: 4,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 8,
+              maxHeight: "calc(100% - 88px)",
+              pointerEvents: "none",
+            }}
+          >
+            <SheetFloorNav
+              sheetEntries={floorNavEntries}
+              indexedByKey={indexedByKey}
+              shapes={shapes}
+              activeKey={sheetId}
+              onSelectSheet={handleSelectSheet}
+              isSuggestion={isSuggestion}
+            />
+          </div>
+        )}
         {lost && (
           <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(13,21,38,.8)", color: "#fff", zIndex: 2 }}>
             {tx("The graphics context was lost (GPU reset). Close the 3D view and open it again.")}
           </div>
         )}
         {pickInfo && (
-          <div data-pick-chip="1" style={{ position: "absolute", left: 12, top: 12, maxWidth: 420, ...S.chip, flexDirection: "column", alignItems: "flex-start", gap: 3, borderRadius: 0, padding: "8px 10px", boxShadow: "var(--shadow-2)", zIndex: 1, whiteSpace: "normal" }}>
+          <div data-pick-chip="1" style={{ position: "absolute", left: showFloorNav ? 68 : 12, top: 12, maxWidth: 420, ...S.chip, flexDirection: "column", alignItems: "flex-start", gap: 3, borderRadius: 0, padding: "8px 10px", boxShadow: "var(--shadow-2)", zIndex: 1, whiteSpace: "normal" }}>
             <strong style={{ fontSize: 12.5 }}>{pickInfo.title}</strong>
             {pickInfo.rows.map(([k, v]) => <div key={k} style={{ fontSize: 11.5 }}><span style={{ color: "var(--ink-muted)" }}>{k}:</span> {v}</div>)}
             <div style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>{pickInfo.source}</div>
@@ -570,11 +700,31 @@ function TakeoffView3D({
         )}
       </div>
       <div style={{ width: 300, background: "var(--paper-bright)", borderLeft: "1px solid var(--ink-faint)", overflow: "auto", display: "flex", flexDirection: "column" }}>
-        <div style={{ ...S.panelSection, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <strong style={{ fontFamily: "var(--f-display)", fontSize: 14 }}>{tx("3D ·")}{" "}{sheetLabel || sheetId}</strong>
+        <div style={{ ...S.panelSection, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
+            <strong style={{ fontFamily: "var(--f-display)", fontSize: 14, whiteSpace: "nowrap" }}>{tx("3D ·")}</strong>
+            {takeoffSheets.length > 0 && onPickSheet ? (
+              <select
+                value={sheetId || ""}
+                onChange={(ev) => handleSelectSheet(ev.target.value)}
+                style={{ fontSize: 12, minWidth: 0, flex: 1, maxWidth: 205 }}
+                aria-label={tx("Select sheet for Takeoff 3D")}
+              >
+                {!sheetId && <option value="">{tx("Select a scaled sheet…")}</option>}
+                {takeoffSheets.map((sh) => (
+                  <option key={sh.id} value={sh.id}>
+                    {sh.label}{sh.shapeCount ? ` (${sh.shapeCount})` : ""}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <strong style={{ fontFamily: "var(--f-display)", fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sheetLabel || sheetId}</strong>
+            )}
+          </div>
           <button onClick={onClose} className="btn-ghost" style={{ padding: "3px 8px" }} title={tx("Close (Esc)")}>×</button>
         </div>
-        {built.error ? <div style={{ ...S.panelSection, color: "var(--c-danger)", fontSize: 12.5 }}>{built.error}</div> : (
+        {built.loading ? <div style={{ ...S.panelSection, color: "var(--ink-muted)", fontSize: 12.5 }}>{tx("Loading sheet dimensions…")}</div>
+          : built.error ? <div style={{ ...S.panelSection, color: "var(--c-danger)", fontSize: 12.5 }}>{built.error}</div> : (
           <>
             <div style={S.panelSection}>
               <div style={S.monoLabel}>{tx("View")}</div>

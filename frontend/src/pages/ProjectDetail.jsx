@@ -718,7 +718,7 @@ export default function ProjectDetail() {
       // ... and conditions deleted on the canvas whose quantities the estimate still prices
       setCanvasState({ unsent: [...conds.filter((c) => dirty.has(c.id)).map((c) => ({ id: c.id, tag: c.finish_tag || c.name || "untitled" })),
         ...removedScopeItems(model, conds)],
-        pending: waiting, sheets: [...sheets], conditions: conds.length });
+        pending: waiting, sheets: [...sheets], conditions: conds.length, units: ann?.units || "" });
     } catch { setCanvasState(null); }
   }, [api, id, planIndex?.sheets, model]);
   useEffect(() => { if (project) readCanvas(); }, [project?.id, model?.rev, readCanvas]); // eslint-disable-line react-hooks/exhaustive-deps

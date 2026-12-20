@@ -64,7 +64,7 @@ export default function TakeoffStage({ id, project, model, capabilities, canvasS
               {running ? tx("The scope fills in when the reading finishes. You can measure on the canvas meanwhile.")
                 : tx("Scope comes from the documents (read them under Documents) and from what you measure on the canvas.")}
             </EmptySheet>
-          : <ScopeTab {...scope} id={id} model={model} packages={capabilities?.work_packages} onBringIn={onSendUnsent} bringing={sending} />}
+          : <ScopeTab {...scope} id={id} model={model} packages={capabilities?.work_packages} units={canvasState?.units || project?.units || "metric"} onBringIn={onSendUnsent} bringing={sending} />}
       </Section>
 
       {model && (

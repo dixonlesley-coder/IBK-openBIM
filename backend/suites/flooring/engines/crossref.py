@@ -91,9 +91,13 @@ def canvas_by_tag(annotations: dict | None) -> dict[str, dict]:
     for c in conds.values():
         tag = _norm(level_base_tag(c.get("finish_tag")) or c.get("finish_tag"))
         if tag:
+            ctrade = str(c.get("trade") or "").strip().lower()
             e = out.setdefault(tag, {"tag": str(c.get("finish_tag") or ""), "condition_ids": [],
-                                     "shape_count": 0, "pencil_shape_count": 0, "rooms": set(), "sheet_ids": set()})
+                                     "shape_count": 0, "pencil_shape_count": 0, "rooms": set(), "sheet_ids": set(),
+                                     "trades": set()})
             e["condition_ids"].append(c["id"])
+            if ctrade:
+                e["trades"].add(ctrade)
     by_cond = {cid: _norm(level_base_tag(c.get("finish_tag")) or c.get("finish_tag")) for cid, c in conds.items()}
     for s in ann.get("shapes") or []:
         if not isinstance(s, dict):
@@ -111,7 +115,8 @@ def canvas_by_tag(annotations: dict | None) -> dict[str, dict]:
             e["rooms"].add(str(s["label"]).strip())
         if s.get("sheet_id"):
             e["sheet_ids"].add(str(s["sheet_id"]))
-    return {k: {**v, "rooms": sorted(v["rooms"]), "sheet_ids": sorted(v["sheet_ids"])} for k, v in out.items()}
+    return {k: {**v, "rooms": sorted(v["rooms"]), "sheet_ids": sorted(v["sheet_ids"]),
+                "trades": sorted(v["trades"])} for k, v in out.items()}
 
 
 def _cited_key(s) -> str:
@@ -268,7 +273,11 @@ def build_cross_reference(model, annotations: dict | None = None) -> dict:
                           or any(getattr(s, "source_sheet", "") for s in active)
                           or any(_cited_key(s) and _cited_key(s) not in traced for s in active))
         measured = any(_measured(s) for s in active) or bool(cj and cj["shape_count"])
-        seen[tag] = {"active": active, "prod": prod, "documented": documented}
+        non_flooring_trade = bool(active) and all(
+            (getattr(s, "trade", "") or "flooring").strip().lower() not in ("", "flooring")
+            for s in active
+        )
+        seen[tag] = {"active": active, "prod": prod, "documented": documented, "non_flooring_trade": non_flooring_trade}
 
         if is_other:
             status = "other_trade"
@@ -340,9 +349,11 @@ def build_cross_reference(model, annotations: dict | None = None) -> dict:
     # named still are a list: say where it was read, and flag both directions — a canvas
     # tag the documents never name, a document tag nothing on the canvas measures.
     named = [k for k, t in zip(keys, out) if t["documented"] and t["status"] not in ("removed", "other_trade")]
-    canvas_only = [{"tag": cj["tag"], "condition_ids": cj["condition_ids"], "shape_count": cj["shape_count"],
-                    "pencil_shape_count": cj["pencil_shape_count"], "rooms": cj["rooms"], "check": "not_in_documents"}
-                   for k, cj in sorted(canvas.items()) if k not in seen]
+    canvas_only = [{
+        "tag": cj["tag"], "condition_ids": cj["condition_ids"], "shape_count": cj["shape_count"],
+        "pencil_shape_count": cj["pencil_shape_count"], "rooms": cj["rooms"],
+        "check": "" if (cj.get("trades") and all(tr not in ("", "flooring") for tr in cj["trades"])) else "not_in_documents",
+    } for k, cj in sorted(canvas.items()) if k not in seen]
     if sched_by_tag:
         basis = {"kind": "schedule", "pages": []}
         for c in canvas_only:
@@ -357,7 +368,7 @@ def build_cross_reference(model, annotations: dict | None = None) -> dict:
                 continue
             if t["documented"] and not t["measured"]:
                 t["check"] = "nothing_measured"
-            elif not t["documented"] and t["measured"]:
+            elif not t["documented"] and t["measured"] and not seen.get(_norm(t["tag"]), {}).get("non_flooring_trade"):
                 t["check"] = "not_in_documents"
     else:
         basis = {"kind": "canvas" if (out or canvas_only) else "empty", "pages": []}

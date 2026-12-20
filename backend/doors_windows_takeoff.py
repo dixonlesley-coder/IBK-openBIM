@@ -534,7 +534,84 @@ def opening_box(points, pad_x: float, pad_y: float) -> list | None:
     return [round(max(0.0, min(1.0, v)), 6) for v in (min(xs) - pad_x, min(ys) - pad_y, max(xs) + pad_x, max(ys) + pad_y)]
 
 
-def plan_doors(project_dir, numbers: dict, prefer: list[str], *, lines_for=None, scale_for=None, pages=None) -> dict:
+def _sheet_priority(number: str) -> int:
+    """Preference order when two sheets show the same floor: A8 (kusen) and A2 (floor plan) beat A5/A6 (finish plans)."""
+    u = (number or "").strip().upper()
+    if re.match(r"^(?:A8|A2)[-.\s]?\d", u):
+        return 0
+    if re.match(r"^(?:A5|A6)[-.\s]?\d", u):
+        return 2
+    return 1
+
+
+_ARCH_DOOR_PLAN_NO = re.compile(r"^(?:A2|A8)[-.\s]?\d", re.I)
+_ARCH_DOOR_PLAN_TITLE = re.compile(r"\bDENAH\s+(?:LANTAI|R\.\s*MEP)\b|\bPENEMPATAN\s+KUSEN\b", re.I)
+_NON_DOOR_PLAN_TITLE = re.compile(r"\b(FURNITURE|ATAP|ROOF|DETAIL\s+KUSEN|POTONGAN|TAMPAK)\b", re.I)
+_FLOOR_SUFFIX_SERIES = re.compile(r"^A[2568][-.\s]?(00[1-6])\b", re.I)
+_FLOOR_TITLE_PATTERNS = (
+    ("B1", re.compile(r"\b(?:LOWER\s+GROUND|LT\.?\s*-?\s*LG|\bLG\b|BASEMENT\s*1|B1)\b", re.I)),
+    ("MEZZ", re.compile(r"\b(?:MEZZANIN\w*|MEZZ)\b", re.I)),
+    ("MEP", re.compile(r"\b(?:R\.\s*MEP|MEP\s+ROOM|RUANG\s+MEP|LT\.?\s*-?\s*MEP|LANTAI\s+MEP)\b", re.I)),
+    ("ROOF", re.compile(r"\b(?:LANTAI\s+ATAP|LT\.?\s*-?\s*ATAP|\bATAP\b|\bROOF\b)\b", re.I)),
+    ("L1", re.compile(r"\b(?:LANTAI\s+1|LT\.?\s*-?\s*1|LEVEL\s*1|1ST\s+FLOOR|FIRST\s+FLOOR|GROUND\s+FLOOR)\b", re.I)),
+    ("L2", re.compile(r"\b(?:LANTAI\s+2|LT\.?\s*-?\s*2|LEVEL\s*2|2ND\s+FLOOR|SECOND\s+FLOOR)\b", re.I)),
+    ("L3", re.compile(r"\b(?:LANTAI\s+3|LT\.?\s*-?\s*3|LEVEL\s*3|3RD\s+FLOOR|THIRD\s+FLOOR)\b", re.I)),
+    ("L4", re.compile(r"\b(?:LANTAI\s+4|LT\.?\s*-?\s*4|LEVEL\s*4|4TH\s+FLOOR|FOURTH\s+FLOOR)\b", re.I)),
+)
+
+
+def _is_arch_door_plan(number: str, title: str = "") -> bool:
+    """True for primary architectural floor / kusen placement plans where even 1 door (e.g. MEP room) must be kept."""
+    if title and _NON_DOOR_PLAN_TITLE.search(title):
+        return False
+    return bool(_ARCH_DOOR_PLAN_NO.match((number or "").strip()) or (title and _ARCH_DOOR_PLAN_TITLE.search(title)))
+
+
+def _sheet_floor_key(number: str, title: str = "") -> str:
+    """Canonical floor key for SAME_DRAWING deduplication, or '' if unknown."""
+    if title:
+        for fk, rx in _FLOOR_TITLE_PATTERNS:
+            if rx.search(title):
+                return fk
+    m = _FLOOR_SUFFIX_SERIES.match((number or "").strip())
+    if m:
+        return {"001": "B1", "002": "L1", "003": "L2", "004": "MEZZ", "005": "MEP", "006": "ROOF"}.get(m.group(1), "")
+    return ""
+
+
+def _load_sheet_titles(project_dir) -> dict[str, str]:
+    """Best-effort map of sheet_id -> title from the project's saved index."""
+    import gzip
+    import json as _json
+    out: dict[str, str] = {}
+    root = Path(project_dir) / "index"
+    rec_path = root / "record.json.gz"
+    if rec_path.is_file():
+        try:
+            rec = _json.loads(gzip.decompress(rec_path.read_bytes()).decode("utf-8"))
+            for eid, ent in (rec.get("entities") or {}).items():
+                if eid.startswith("sheet:") and isinstance(ent, dict):
+                    ti = str((ent.get("facts") or {}).get("title") or "").strip()
+                    if ti:
+                        out[eid[6:]] = ti
+        except Exception:   # noqa: BLE001
+            pass
+    if out:
+        return out
+    g_path = root / "graph.v1.plan-indexer.json.gz"
+    if g_path.is_file():
+        try:
+            g = _json.loads(gzip.decompress(g_path.read_bytes()).decode("utf-8"))
+            for s in g.get("sheets") or []:
+                if isinstance(s, dict) and s.get("key") and s.get("title"):
+                    out[s["key"]] = str(s["title"]).strip()
+        except Exception:   # noqa: BLE001
+            pass
+    return out
+
+
+def plan_doors(project_dir, numbers: dict, prefer: list[str], *, lines_for=None, scale_for=None, pages=None,
+               titles: dict | None = None) -> dict:
     """Doors read off the plan sheets' swings when no door schedule rows exist.
     -> {"doors": [{sheet_id, at, leaves, width_in, tag}], "untagged": [...], "sheets": [...], "skipped": [{sheet_id, why}]}
     ``at`` is in page fractions of the visual frame. ``pages`` limits the keys read (tests)."""
@@ -610,7 +687,11 @@ def plan_doors(project_dir, numbers: dict, prefer: list[str], *, lines_for=None,
         finally:
             doc.close()
         read.append({"sheet_id": key, "doors": found, "fpp": fpp, "W": W, "H": H})
-    plans_read = [r for r in read if len(r["doors"]) >= MIN_SWINGS]
+    sheet_titles = dict(titles) if titles is not None else _load_sheet_titles(project_dir)
+    plans_read = [
+        r for r in read
+        if len(r["doors"]) >= (1 if _is_arch_door_plan(numbers.get(r["sheet_id"]) or "", sheet_titles.get(r["sheet_id"]) or "") else MIN_SWINGS)
+    ]
     skipped = [{"sheet_id": r["sheet_id"], "why": r["why"]} for r in read if r.get("why")]
     # enlarged plans (drawn at a larger scale than the main plans) repeat doors the main plan already shows
     # a G-sheet (life-safety or code plan) repeats the architectural floor plans with furniture, egress routes and
@@ -629,9 +710,19 @@ def plan_doors(project_dir, numbers: dict, prefer: list[str], *, lines_for=None,
                 skipped.append({"sheet_id": r["sheet_id"], "why": "an enlarged plan (larger scale than the main plans): its doors are on the main plan"})
         plans_read = [r for r in plans_read if r["fpp"] >= 0.75 * main_fpp]
     kept = []
-    for r in sorted(plans_read, key=lambda r: -len(r["doors"])):
-        same = next((k for k in kept if door_swings.same_doors(
-            [{"at": d["at_norm"]} for d in r["doors"]], [{"at": d["at_norm"]} for d in k["doors"]], 1.0, 1.0) >= SAME_DRAWING), None)
+    for r in sorted(plans_read, key=lambda r: (_sheet_priority(numbers.get(r["sheet_id"]) or ""), -len(r["doors"]))):
+        r_floor = _sheet_floor_key(numbers.get(r["sheet_id"]) or "", sheet_titles.get(r["sheet_id"]) or "")
+        same = next((
+            k for k in kept
+            if not (
+                r_floor
+                and (k_floor := _sheet_floor_key(numbers.get(k["sheet_id"]) or "", sheet_titles.get(k["sheet_id"]) or ""))
+                and r_floor != k_floor
+            )
+            and door_swings.same_doors(
+                [{"at": d["at_norm"]} for d in r["doors"]], [{"at": d["at_norm"]} for d in k["doors"]], 1.0, 1.0
+            ) >= SAME_DRAWING
+        ), None)
         if same:
             skipped.append({"sheet_id": r["sheet_id"], "why": f"the same floors as {same['sheet_id']} drawn again"})
             continue
@@ -1455,9 +1546,15 @@ def _windows_without_schedule(project_dir, sheets: list[str], needs: list, *, li
     types = []
     wtags = plan_window_tags(project_dir, sheets, lines_for=lines_for) if sheets else {}
     for mark, spots in sorted(wtags.items()):
+        by_sheet: dict[str, list] = defaultdict(list)
+        for k, a in spots:
+            by_sheet[k].append(a)
         types.append({"mark": mark, "size": "size not stated", "description": "", "qty": None, "ref": None, "sheet": None,
                       "repeats": 0, "existing": False, "tags": len(spots), "tag_sheet": spots[0][0],
-                      "located_at": [a for k, a in spots if k == spots[0][0]], "count": len(spots),
+                      "tag_sheets": sorted(by_sheet.keys()),
+                      "located_at": [a for k, a in spots if k == spots[0][0]],
+                      "located_by_sheet": {k: v for k, v in sorted(by_sheet.items())},
+                      "count": len(spots),
                       "counted_from": "tags on the plans"})
     if types:
         needs.append({"kind": "window_sizes_not_scheduled",
@@ -1521,6 +1618,7 @@ def _from_plans(project_dir, graph, wrows, numbers, prefer, out, *, lines_for=No
                       "sheets": pd["sheets"]}
     out["_located"] = {"doors": located,
                        "windows": {t["mark"]: (t["tag_sheet"], t["located_at"]) for t in types if t.get("located_at")},
+                       "windows_by_sheet": {t["mark"]: t["located_by_sheet"] for t in types if t.get("located_by_sheet")},
                        "openings": {k: v for k, v in openings.items() if any(v)}}
     return out
 
@@ -1529,7 +1627,8 @@ def compact(result: dict) -> dict:
     """The reply the model/person reads: no coordinates, groups and totals with their citations."""
     r = {k: v for k, v in result.items() if k != "_located"}
     if "windows" in r:
-        r["windows"] = {**r["windows"], "types": [{k: v for k, v in t.items() if k != "located_at"} for t in r["windows"]["types"]]}
+        r["windows"] = {**r["windows"], "types": [{k: v for k, v in t.items() if k not in ("located_at", "located_by_sheet")}
+                                                   for t in r["windows"]["types"]]}
     return r
 
 
@@ -1562,8 +1661,8 @@ def model_view(reply: dict, limit: int) -> str | None:
     if "trades" in reply:
         v["trades"] = reply["trades"]
     w = reply.get("windows") or {}
-    v["windows"] = {**{k: w[k] for k in w if k != "types"}, "types": [{k: t[k] for k in t if k != "located_at"}
-                                                                       for t in w.get("types") or []]}
+    v["windows"] = {**{k: w[k] for k in w if k != "types"},
+                    "types": [{k: t[k] for k in t if k not in ("located_at", "located_by_sheet")} for t in w.get("types") or []]}
     needs = reply.get("needs_you") or []
     kinds = Counter(n.get("kind") for n in needs)
     shown, per = [], Counter()
@@ -1581,7 +1680,7 @@ def model_view(reply: dict, limit: int) -> str | None:
 # analyze() reads every plan sheet's tags and door swings: about a minute on the demo set (2026-10-25), paid again by every
 # call and every copy of the project (the demo's visitors). The result is kept under the project's index folder, keyed by
 # the source files, the sheet numbers, the scales and the sheet asked for.
-RESULT_VERSION = "2026-12-03-grid-bubbles"   # column grid bubbles are no door tags; one sheet reads its drawn doors (was: joined "DOOR DIMENSIONS W / HT" headers)
+RESULT_VERSION = "2026-12-20-floor-aware-doors-windows"   # floor-aware SAME_DRAWING, >=1 door on A2/A8 plans, multi-sheet window markers
 
 
 def result_key(project_dir, numbers: dict, sheet: str, scales: dict, *, units: str = "imperial") -> str:

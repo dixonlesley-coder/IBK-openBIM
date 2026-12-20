@@ -71,7 +71,8 @@ _QUEUED: set = set()
 # VA / federal sets letter architecture as AE-102 (two letters, discipline + sub-discipline): live 2026-10-18, Office Finance
 # Center AE-102 was dropped here as "another discipline" before any room was read. AD/AE/AS... still meet the title rules.
 _SHEET_NO_OK = re.compile(r"^(A[A-Z]?|I|ID|IN|F|FF|FP)[\s\-.]?\d", re.I)
-_HARD_SKIP = re.compile(r"\b(RCP|REFLECTED|CEILING|ROOF|ENLARGED|ELEVATIONS?|SECTIONS?|TITLE|COVER|SITE|DEMO(LITION)?|"
+_HARD_SKIP = re.compile(r"^(?![\s\S]*\bFINISHING\s+LANTAI\b)[\s\S]*\b(?:ROOF|ATAP)\b|\bFINISHING\s+DINDING\b|"
+                        r"\b(RCP|REFLECTED|CEILING|ENLARGED|ELEVATIONS?|SECTIONS?|TITLE|COVER|SITE|DEMO(LITION)?|"
                         r"FURNITURE|FURNISHINGS?|SIGNAGE|LIFE\s+SAFETY|EGRESS|CODE\s+PLAN|POWER|LIGHTING|PLUMBING|"
                         r"MECHANICAL|ELECTRICAL|STRUCTURAL|FOUNDATION|FRAMING)\b", re.I)
 _SOFT_SKIP = re.compile(r"\b(DETAILS?|SCHEDULES?|NOTES|LEGENDS?|SPECIFICATIONS?)\b", re.I)

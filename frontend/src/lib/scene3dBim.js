@@ -65,6 +65,20 @@ export const BIM_COLORS = {
   windowFrame: "#475569",
   slabArch: "#d8dce2",
   slabStruct: "#b6c0cc",
+  stair: "#cbd5e1",
+  stairEdge: "#475569",
+  roof: "#5b6b7c",
+  roofEdge: "#334155",
+  steelColumn: "#3b4c5e",
+  ground: "#e1e6df",
+  groundGrid: "#c5cec2",
+  lawn: "#89ab78",
+  garden: "#6c9a5e",
+  paving: "#cbd3dc",
+  driveway: "#8e99a6",
+  court: "#b96a52",
+  treeCanopy: "#5f8c56",
+  treeTrunk: "#7a583b",
   column: "#5b7083",
   beam: "#475569",
   tie_beam: "#64748b",
@@ -93,6 +107,7 @@ const MATERIAL_KEYWORD_COLORS = [
   { re: /aac|hebel|block|cmu/i, color: "#cbd5e1" },
   { re: /paint|emulsion|acrylic|coat/i, color: "#93c5fd" },
   { re: /waterproof|membrane/i, color: "#0ea5e9" },
+  { re: /spandek|zincalume|roof|atap|shingle/i, color: "#5b6b7c" },
   { re: /epoxy/i, color: "#94a3b8" },
 ];
 
@@ -169,11 +184,18 @@ function classifyElementFinish(el) {
 function resolveDisciplineColor(el) {
   if (el.isCovering) return el.colorHex;
   if (el.kind === "wall") return BIM_COLORS.wall;
-  if (el.kind === "column") return BIM_COLORS.column;
+  if (el.kind === "column") {
+    const cg = String(el.code || el.raw?.concrete_grade || el.raw?.rebar_code || "");
+    if (/\bWF\b|steel|baja/i.test(cg)) return BIM_COLORS.steelColumn;
+    return BIM_COLORS.column;
+  }
   if (el.kind === "beam") return BIM_COLORS.beam;
   if (el.kind === "tie_beam") return BIM_COLORS.tie_beam;
   if (el.kind === "footing") return BIM_COLORS.footing;
   if (el.kind === "slab") return el.discipline === "structural" ? BIM_COLORS.slabStruct : BIM_COLORS.slabArch;
+  if (el.kind === "stair") return BIM_COLORS.stair;
+  if (el.kind === "roof") return BIM_COLORS.roof;
+  if (el.kind === "landscape") return el.colorHex || BIM_COLORS[el.subtype] || BIM_COLORS.lawn;
   return BIM_COLORS.wall;
 }
 
@@ -631,6 +653,9 @@ function normalizeElement(el, levelsInfo, roomFinishContext = null) {
     volumeM3: 0,
     source: String(el.source || ""),
     sourceSheet: String(el.source_sheet || ""),
+    siteStructure: Boolean(el.site_structure),
+    building: String(el.building || "main").trim() || "main",
+    excludeFromFit: Boolean(el.site_structure),
     raw: el,
   };
 
@@ -1012,9 +1037,145 @@ function normalizeElement(el, levelsInfo, roomFinishContext = null) {
     };
   }
 
+  if (kind === "landscape") {
+    const subtype = String(el.subtype || "lawn").trim().toLowerCase();
+    const excludeFromFit = subtype !== "garden";
+    const colorHex = String(el.color_hex || BIM_COLORS[subtype] || BIM_COLORS.lawn);
+    if (subtype === "tree") {
+      const x = finiteNum(el.x_m, 0);
+      const y = finiteNum(el.y_m, 0);
+      const radiusM = positiveNum(el.radius_m, 1.8);
+      const heightM = positiveNum(el.height_m, 5.0);
+      const zOffsetM = rawZOff ?? 0;
+      const y0 = baseElev + zOffsetM;
+      const yTop = y0 + heightM;
+      return {
+        ...common,
+        subtype,
+        colorHex,
+        material: String(el.material || "Tree"),
+        excludeFromFit,
+        x,
+        y,
+        radiusM,
+        heightM,
+        zOffsetM,
+        y0,
+        yTop,
+        center: [x, y0 + heightM / 2, y],
+        min: [x - radiusM, y0, y - radiusM],
+        max: [x + radiusM, yTop, y + radiusM],
+      };
+    }
+    const polygonM = normalizePolygon(el.polygon_m);
+    if (polygonM.length < 3) return null;
+    const thicknessM = positiveNum(el.thickness_m, 0.12);
+    const zOffsetM = rawZOff ?? -thicknessM;
+    const y0 = baseElev + zOffsetM;
+    const yTop = y0 + thicknessM;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, sumX = 0, sumZ = 0;
+    for (const [px, py] of polygonM) {
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minZ) minZ = py;
+      if (py > maxZ) maxZ = py;
+      sumX += px;
+      sumZ += py;
+    }
+    const areaRaw = polygonArea2d(polygonM);
+    return {
+      ...common,
+      subtype,
+      colorHex,
+      material: String(el.material || subtype),
+      excludeFromFit,
+      polygonM,
+      thicknessM,
+      zOffsetM,
+      grossAreaM2: round4(areaRaw),
+      netAreaM2: round4(areaRaw),
+      volumeM3: round6(areaRaw * thicknessM),
+      y0,
+      yTop,
+      center: [sumX / polygonM.length, (y0 + yTop) / 2, sumZ / polygonM.length],
+      min: [minX, y0, minZ],
+      max: [maxX, yTop, maxZ],
+    };
+  }
+
+  if (kind === "roof") {
+    const polygonM = normalizePolygon(el.polygon_m);
+    if (polygonM.length < 3) return null;
+    const thicknessM = positiveNum(el.thickness_m, 0.15);
+    const zOffsetM = rawZOff ?? floorH;
+    const slopeDeg = Math.max(0, Math.min(60, finiteNum(el.slope_deg, 0)));
+    const rawStyle = String(el.roof_style || (slopeDeg <= 0.5 ? "flat" : "hip")).trim().toLowerCase();
+    const roofStyle = ["flat", "gable", "hip", "shed"].includes(rawStyle)
+      ? rawStyle
+      : slopeDeg <= 0.5
+        ? "flat"
+        : "hip";
+    const rawAxis = String(el.ridge_axis || "auto").trim().toLowerCase();
+    const ridgeAxis = ["auto", "x", "y"].includes(rawAxis) ? rawAxis : "auto";
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let sumX = 0;
+    let sumZ = 0;
+    for (const [px, py] of polygonM) {
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minZ) minZ = py;
+      if (py > maxZ) maxZ = py;
+      sumX += px;
+      sumZ += py;
+    }
+    const cx = sumX / polygonM.length;
+    const cz = sumZ / polygonM.length;
+    const spanX = Math.max(0.1, maxX - minX);
+    const spanZ = Math.max(0.1, maxZ - minZ);
+    const shortSpan = Math.min(spanX, spanZ);
+    const ridgeRiseM =
+      slopeDeg > 0.5 && roofStyle !== "flat"
+        ? (roofStyle === "shed" ? shortSpan : shortSpan * 0.5) * Math.tan((slopeDeg * Math.PI) / 180)
+        : 0;
+    const y0 = baseElev + zOffsetM;
+    const yTop = y0 + thicknessM + ridgeRiseM;
+    const planArea = polygonArea2d(polygonM);
+    const cosSlope = Math.max(0.5, Math.cos((slopeDeg * Math.PI) / 180));
+    const grossAreaM2 = round4(planArea / cosSlope);
+    const netAreaM2 = grossAreaM2;
+    const volumeM3 = round6(grossAreaM2 * thicknessM);
+    return {
+      ...common,
+      zOffsetM,
+      polygonM,
+      thicknessM,
+      slopeDeg,
+      roofStyle,
+      ridgeAxis,
+      ridgeRiseM,
+      material: String(el.material || "Metal Roof"),
+      grossAreaM2,
+      openingsAreaM2: 0,
+      netAreaM2,
+      volumeM3,
+      y0,
+      yTop,
+      center: [cx, (y0 + yTop) / 2, cz],
+      min: [minX, y0, minZ],
+      max: [maxX, yTop, maxZ],
+    };
+  }
+
   if (kind === "slab") {
     const polygonM = normalizePolygon(el.polygon_m);
     if (polygonM.length < 3) return null;
+    const rawHoles = el.holes_m || el.holes;
+    const holesM = Array.isArray(rawHoles)
+      ? rawHoles.map(normalizePolygon).filter((h) => h.length >= 3)
+      : [];
     const thicknessM = positiveNum(el.thickness_m, 0.15);
     const zOffsetM = rawZOff ?? defaultZOffsetM("slab", { floorH, thicknessM });
     const y0 = baseElev + zOffsetM;
@@ -1036,16 +1197,20 @@ function normalizeElement(el, levelsInfo, roomFinishContext = null) {
     const cx = sumX / polygonM.length;
     const cz = sumZ / polygonM.length;
     const slabAreaRaw = polygonArea2d(polygonM);
+    const holesAreaRaw = holesM.reduce((acc, h) => acc + polygonArea2d(h), 0);
+    const netAreaRaw = Math.max(0, slabAreaRaw - holesAreaRaw);
     const grossAreaM2 = round4(slabAreaRaw);
-    const netAreaM2 = grossAreaM2;
-    const volumeM3 = round6(slabAreaRaw * thicknessM);
+    const openingsAreaM2 = round4(holesAreaRaw);
+    const netAreaM2 = round4(netAreaRaw);
+    const volumeM3 = round6(netAreaRaw * thicknessM);
     return {
       ...common,
       zOffsetM,
       polygonM,
+      holesM,
       thicknessM,
       grossAreaM2,
-      openingsAreaM2: 0,
+      openingsAreaM2,
       netAreaM2,
       volumeM3,
       y0,
@@ -1053,6 +1218,172 @@ function normalizeElement(el, levelsInfo, roomFinishContext = null) {
       center: [cx, (y0 + yTop) / 2, cz],
       min: [minX, y0, minZ],
       max: [maxX, yTop, maxZ],
+    };
+  }
+
+  if (kind === "stair") {
+    const x = finiteNum(el.x_m, 0);
+    const y = finiteNum(el.y_m, 0);
+    const widthM = positiveNum(el.width_m, 1.2);
+    const runM = positiveNum(el.run_m, 3.0);
+    const riseM = positiveNum(el.rise_m, floorH);
+    const risersDefault = Math.max(2, Math.round(riseM / 0.175));
+    const risers = Math.max(2, Math.round(positiveNum(el.risers, risersDefault)));
+    const treadM = positiveNum(el.tread_m, 0.28);
+    const riserM = positiveNum(el.riser_m, riseM / risers);
+    const waistThicknessM = positiveNum(el.waist_thickness_m, 0.15);
+    const landingDepthM = positiveNum(el.landing_depth_m, widthM);
+    const rotationDeg = finiteNum(el.rotation_deg, 0);
+    const zOffsetM = rawZOff ?? 0;
+
+    let flights = [];
+    if (Array.isArray(el.flights) && el.flights.length > 0) {
+      flights = el.flights
+        .filter((f) => f && typeof f === "object")
+        .map((f) => {
+          const x1 = finiteNum(f.x1_m, x);
+          const y1 = finiteNum(f.y1_m, y);
+          const z1 = finiteNum(f.z1_m, zOffsetM);
+          const x2 = finiteNum(f.x2_m, x1 + runM);
+          const y2 = finiteNum(f.y2_m, y1);
+          const z2 = finiteNum(f.z2_m, z1 + riseM);
+          const fw = positiveNum(f.width_m, widthM);
+          const fRise = Math.abs(z2 - z1);
+          const fRisers = Math.max(1, Math.round(positiveNum(f.risers, Math.max(2, Math.round((fRise || riseM) / 0.175)))));
+          const fRun = Math.hypot(x2 - x1, y2 - y1);
+          return {
+            x1_m: x1,
+            y1_m: y1,
+            z1_m: z1,
+            x2_m: x2,
+            y2_m: y2,
+            z2_m: z2,
+            width_m: fw,
+            risers: fRisers,
+            tread_m: positiveNum(f.tread_m, fRun > 0.05 ? fRun / fRisers : treadM),
+            riser_m: positiveNum(f.riser_m, fRise > 0.01 ? fRise / fRisers : riserM),
+          };
+        })
+        .filter((f) => Math.hypot(f.x2_m - f.x1_m, f.y2_m - f.y1_m) > 0.05 || Math.abs(f.z2_m - f.z1_m) > 0.05);
+    }
+    if (!flights.length) {
+      const rad = (rotationDeg * Math.PI) / 180;
+      flights = [
+        {
+          x1_m: x,
+          y1_m: y,
+          z1_m: zOffsetM,
+          x2_m: x + Math.cos(rad) * runM,
+          y2_m: y + Math.sin(rad) * runM,
+          z2_m: zOffsetM + riseM,
+          width_m: widthM,
+          risers,
+          tread_m: treadM,
+          riser_m: riserM,
+        },
+      ];
+    }
+
+    const landings = [];
+    if (Array.isArray(el.landings)) {
+      for (const lnd of el.landings) {
+        if (!lnd || typeof lnd !== "object") continue;
+        const poly = normalizePolygon(lnd.polygon_m);
+        if (poly.length < 3) continue;
+        landings.push({
+          polygon_m: poly,
+          z_m: finiteNum(lnd.z_m, zOffsetM),
+          thickness_m: positiveNum(lnd.thickness_m, waistThicknessM),
+        });
+      }
+    }
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    let totalFlightArea = 0;
+    let totalFlightVol = 0;
+    let totalRisers = 0;
+    for (const f of flights) {
+      const dx = f.x2_m - f.x1_m;
+      const dy = f.y2_m - f.y1_m;
+      const fRun = Math.hypot(dx, dy);
+      const fRise = Math.abs(f.z2_m - f.z1_m);
+      const hw = f.width_m / 2;
+      const nx = fRun > 1e-4 ? (-dy / fRun) * hw : 0;
+      const ny = fRun > 1e-4 ? (dx / fRun) * hw : hw;
+      const corners = [
+        [f.x1_m + nx, f.y1_m + ny],
+        [f.x1_m - nx, f.y1_m - ny],
+        [f.x2_m + nx, f.y2_m + ny],
+        [f.x2_m - nx, f.y2_m - ny],
+      ];
+      for (const [cxp, cyp] of corners) {
+        if (cxp < minX) minX = cxp;
+        if (cxp > maxX) maxX = cxp;
+        if (cyp < minZ) minZ = cyp;
+        if (cyp > maxZ) maxZ = cyp;
+      }
+      const fy0 = baseElev + Math.min(f.z1_m, f.z2_m);
+      const fy1 = baseElev + Math.max(f.z1_m, f.z2_m);
+      if (fy0 < minY) minY = fy0;
+      if (fy1 > maxY) maxY = fy1;
+      const slopeLen = Math.hypot(fRun, fRise);
+      totalFlightArea += fRun * f.width_m;
+      totalFlightVol += slopeLen * f.width_m * waistThicknessM + (f.risers * (f.tread_m * f.riser_m * 0.5) * f.width_m);
+      totalRisers += f.risers;
+    }
+
+    let totalLandingArea = 0;
+    let totalLandingVol = 0;
+    for (const lnd of landings) {
+      for (const [px, py] of lnd.polygon_m) {
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minZ) minZ = py;
+        if (py > maxZ) maxZ = py;
+      }
+      const lyTop = baseElev + lnd.z_m;
+      const lyBot = lyTop - lnd.thickness_m;
+      if (lyBot < minY) minY = lyBot;
+      if (lyTop > maxY) maxY = lyTop;
+      const lArea = polygonArea2d(lnd.polygon_m);
+      totalLandingArea += lArea;
+      totalLandingVol += lArea * lnd.thickness_m;
+    }
+
+    if (!Number.isFinite(minX)) {
+      minX = x - widthM / 2; maxX = x + widthM / 2;
+      minY = baseElev + zOffsetM; maxY = minY + riseM;
+      minZ = y - runM / 2; maxZ = y + runM / 2;
+    }
+
+    const grossAreaM2 = round4(totalFlightArea + totalLandingArea);
+    const volumeM3 = round6(totalFlightVol + totalLandingVol);
+
+    return {
+      ...common,
+      zOffsetM,
+      x,
+      y,
+      widthM,
+      runM,
+      riseM,
+      risers: totalRisers || risers,
+      treadM,
+      riserM,
+      waistThicknessM,
+      landingDepthM,
+      rotationDeg,
+      flights,
+      landings,
+      grossAreaM2,
+      openingsAreaM2: 0,
+      netAreaM2: grossAreaM2,
+      volumeM3,
+      y0: minY,
+      yTop: maxY,
+      center: [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2],
+      min: [minX, minY, minZ],
+      max: [maxX, maxY, maxZ],
     };
   }
 
@@ -1095,6 +1426,8 @@ export function buildBimSceneData(
     tieBeams: 0,
     footings: 0,
     slabs: 0,
+    stairs: 0,
+    siteStructures: 0,
     grids: 0,
   };
 
@@ -1153,6 +1486,8 @@ export function buildBimSceneData(
     else if (desc.kind === "tie_beam") counts.tieBeams++;
     else if (desc.kind === "footing") counts.footings++;
     else if (desc.kind === "slab") counts.slabs++;
+    else if (desc.kind === "stair") counts.stairs++;
+    if (desc.siteStructure) counts.siteStructures++;
 
     const floorOk = !floorSet || floorSet.has(desc.floorIndex);
     let discOk;
@@ -1189,6 +1524,8 @@ export function buildBimSceneData(
     if (pt[2] > maxZ) maxZ = pt[2];
   };
   for (const el of allElements) {
+    if (el.siteStructure) continue;
+    if (el.kind === "landscape" && el.excludeFromFit) continue;
     expand(el.min);
     expand(el.max);
   }
@@ -1364,6 +1701,7 @@ export function getBimColorLegend(colorMode = "discipline", bimSceneData = null)
     return [
       { label: "Arch Walls", color: BIM_COLORS.wall },
       { label: "Arch Slabs", color: BIM_COLORS.slabArch },
+      { label: "Roofs", color: BIM_COLORS.roof },
       { label: "Columns", color: BIM_COLORS.column },
       { label: "Beams", color: BIM_COLORS.beam },
       { label: "Struct Slabs", color: BIM_COLORS.slabStruct },
@@ -1373,6 +1711,9 @@ export function getBimColorLegend(colorMode = "discipline", bimSceneData = null)
   const buckets = [
     { key: "wall", label: "Arch Walls", color: BIM_COLORS.wall, count: 0 },
     { key: "slabArch", label: "Arch Slabs", color: BIM_COLORS.slabArch, count: 0 },
+    { key: "stair", label: "Stairs", color: BIM_COLORS.stair, count: 0 },
+    { key: "roof", label: "Roofs", color: BIM_COLORS.roof, count: 0 },
+    { key: "landscape", label: "Landscape", color: BIM_COLORS.lawn, count: 0 },
     { key: "covering", label: "Finishes / Coverings", color: COVERING_CATEGORY_COLORS.floor_wood_vinyl, count: 0 },
     { key: "column", label: "Columns", color: BIM_COLORS.column, count: 0 },
     { key: "beam", label: "Beams", color: BIM_COLORS.beam, count: 0 },
@@ -1385,6 +1726,9 @@ export function getBimColorLegend(colorMode = "discipline", bimSceneData = null)
     if (el.isCovering) byKey.get("covering").count++;
     else if (el.kind === "wall") byKey.get("wall").count++;
     else if (el.kind === "slab") byKey.get(el.discipline === "structural" ? "slabStruct" : "slabArch").count++;
+    else if (el.kind === "stair") byKey.get("stair").count++;
+    else if (el.kind === "roof") byKey.get("roof").count++;
+    else if (el.kind === "landscape") byKey.get("landscape").count++;
     else if (byKey.has(el.kind)) byKey.get(el.kind).count++;
   }
   return buckets
@@ -1413,7 +1757,7 @@ export function computeBimElementDragPatch(elOrDesc, deltaWorld, { floorHeightM 
     });
   const nextZOff = round4(baseZOff + dyUp);
 
-  if (kind === "column" || kind === "footing") {
+  if (kind === "column" || kind === "footing" || kind === "stair") {
     return {
       x_m: round4(finiteNum(el.x_m, 0) + dx),
       y_m: round4(finiteNum(el.y_m, 0) + dzPlanY),
@@ -1431,7 +1775,7 @@ export function computeBimElementDragPatch(elOrDesc, deltaWorld, { floorHeightM 
       manual_edit: true,
     };
   }
-  if (kind === "slab" && Array.isArray(el.polygon_m)) {
+  if ((kind === "slab" || kind === "roof") && Array.isArray(el.polygon_m)) {
     return {
       polygon_m: el.polygon_m.map((pt) => {
         const px = Array.isArray(pt) ? finiteNum(pt[0], 0) : finiteNum(pt?.x, 0);
@@ -1511,6 +1855,7 @@ function makePickUserData(el) {
     floorIndex: el.floorIndex,
     floorName: el.floorName,
     reviewed: el.reviewed,
+    ...(el.siteStructure ? { siteStructure: true, building: el.building, excludeFromFit: true } : {}),
   };
 }
 
@@ -1756,12 +2101,227 @@ function buildSlabExtrudeGeometry(el) {
   });
   shape.closePath();
 
+  if (Array.isArray(el.holesM)) {
+    for (const holeRing of el.holesM) {
+      if (!Array.isArray(holeRing) || holeRing.length < 3) continue;
+      const hole = new THREE.Path();
+      holeRing.forEach(([px, py], i) => {
+        const lx = px - cx;
+        const ly = -(py - cz);
+        if (i === 0) hole.moveTo(lx, ly);
+        else hole.lineTo(lx, ly);
+      });
+      hole.closePath();
+      shape.holes.push(hole);
+    }
+  }
+
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth: el.thicknessM,
     bevelEnabled: false,
     curveSegments: 1,
   });
   geo.rotateX(-Math.PI / 2);
+  return geo;
+}
+
+/**
+ * Builds stepped concrete/steel geometry for a `stair` element in local space
+ * centered at `(el.center[0], el.y0, el.center[2])` (so placing mesh at that
+ * position aligns it in world coordinates).
+ *
+ * Includes stepped treads/risers + sloped waist soffit for each flight, plus
+ * flat landing slabs extruded from `[z_m - thickness_m, z_m]`.
+ */
+export function buildStairGeometry(el) {
+  const cx = el.center[0];
+  const cy = el.y0;
+  const cz = el.center[2];
+  const baseElev = Number.isFinite(el.baseElevM) ? el.baseElevM : 0;
+  const waistT = Math.max(0.08, el.waistThicknessM || 0.15);
+
+  const pos = [];
+  const norm = [];
+  const pushGeo = (rawGeo) => {
+    const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo;
+    if (g !== rawGeo) rawGeo.dispose();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const pa = g.attributes.position.array;
+    const na = g.attributes.normal.array;
+    for (let i = 0; i < pa.length; i++) {
+      pos.push(pa[i]);
+      norm.push(na[i]);
+    }
+    g.dispose();
+  };
+
+  // Stepped flights (profile extruded along flight width)
+  for (const f of el.flights || []) {
+    const dx = f.x2_m - f.x1_m;
+    const dz = f.y2_m - f.y1_m;
+    const run = Math.hypot(dx, dz);
+    const zBot = Math.min(f.z1_m, f.z2_m);
+    const zTop = Math.max(f.z1_m, f.z2_m);
+    const rise = zTop - zBot;
+    if (run < 0.05 && rise < 0.05) continue;
+
+    const steps = Math.max(1, Math.min(60, Math.round(f.risers || 12)));
+    const tread = run / steps;
+    const riser = rise / steps;
+    const fw = Math.max(0.3, f.width_m || el.widthM || 1.2);
+    const ascending = f.z2_m >= f.z1_m;
+
+    // 2D side profile in (u along flight, v vertical from flight bottom)
+    const shape = new THREE.Shape();
+    shape.moveTo(0, 0);
+    for (let s = 0; s < steps; s++) {
+      const u0 = s * tread;
+      const u1 = (s + 1) * tread;
+      const v1 = (s + 1) * riser;
+      shape.lineTo(u0, v1);
+      shape.lineTo(u1, v1);
+    }
+    // Close underside with waist thickness sloped back to start
+    const dropV = Math.min(rise, Math.max(waistT, waistT * Math.hypot(run, rise) / Math.max(0.1, run)));
+    shape.lineTo(run, Math.max(0, rise - dropV));
+    shape.lineTo(0, -waistT * 0.6);
+    shape.closePath();
+
+    const fGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: fw,
+      bevelEnabled: false,
+      curveSegments: 1,
+    });
+    fGeo.translate(0, 0, -fw / 2);
+
+    const startX = ascending ? f.x1_m : f.x2_m;
+    const startZ = ascending ? f.y1_m : f.y2_m;
+    const startY = baseElev + zBot;
+    const dirX = ascending ? dx : -dx;
+    const dirZ = ascending ? dz : -dz;
+    const yaw = Math.atan2(-dirZ, dirX);
+
+    const m4 = new THREE.Matrix4().compose(
+      new THREE.Vector3(startX - cx, startY - cy, startZ - cz),
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
+      new THREE.Vector3(1, 1, 1)
+    );
+    fGeo.applyMatrix4(m4);
+    pushGeo(fGeo);
+  }
+
+  // Landings (polygon extruded downward from top z_m by thickness_m)
+  for (const lnd of el.landings || []) {
+    const poly = lnd.polygon_m;
+    if (!Array.isArray(poly) || poly.length < 3) continue;
+    const lt = Math.max(0.06, lnd.thickness_m || waistT);
+    const lShape = new THREE.Shape();
+    poly.forEach(([px, py], i) => {
+      const lx = px - cx;
+      const ly = -(py - cz);
+      if (i === 0) lShape.moveTo(lx, ly);
+      else lShape.lineTo(lx, ly);
+    });
+    lShape.closePath();
+    const lGeo = new THREE.ExtrudeGeometry(lShape, {
+      depth: lt,
+      bevelEnabled: false,
+      curveSegments: 1,
+    });
+    lGeo.rotateX(-Math.PI / 2);
+    const lY0 = baseElev + lnd.z_m - lt;
+    lGeo.translate(0, lY0 - cy, 0);
+    pushGeo(lGeo);
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  merged.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+function buildRoofGeometry(el) {
+  if (!(el.slopeDeg > 0.5) || el.roofStyle === "flat") {
+    return buildSlabExtrudeGeometry(el);
+  }
+  const cx = el.center[0];
+  const cz = el.center[2];
+  const x0 = el.min[0] - cx;
+  const x1 = el.max[0] - cx;
+  const z0 = el.min[2] - cz;
+  const z1 = el.max[2] - cz;
+  const spanX = x1 - x0;
+  const spanZ = z1 - z0;
+  const t = Math.max(0.06, el.thicknessM || 0.12);
+  const rise = Math.max(0.05, el.ridgeRiseM || 0.5);
+  const yBot = 0;
+  const yEave = t;
+  const yPeak = t + rise;
+
+  const pos = [];
+  const tri = (a, b, c) => {
+    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  };
+  const quad = (a, b, c, d) => {
+    tri(a, b, c);
+    tri(a, c, d);
+  };
+
+  // Bottom soffit face (normal -Y)
+  quad([x0, yBot, z0], [x1, yBot, z0], [x1, yBot, z1], [x0, yBot, z1]);
+  // Perimeter fascia walls (0 -> t)
+  quad([x0, yBot, z0], [x0, yEave, z0], [x1, yEave, z0], [x1, yBot, z0]);
+  quad([x1, yBot, z0], [x1, yEave, z0], [x1, yEave, z1], [x1, yBot, z1]);
+  quad([x1, yBot, z1], [x1, yEave, z1], [x0, yEave, z1], [x0, yBot, z1]);
+  quad([x0, yBot, z1], [x0, yEave, z1], [x0, yEave, z0], [x0, yBot, z0]);
+
+  const alongX = el.ridgeAxis === "y" ? false : el.ridgeAxis === "x" ? true : spanX >= spanZ;
+  if (el.roofStyle === "shed") {
+    if (alongX) {
+      // High along z0, low along z1
+      const nw = [x0, yPeak, z0], ne = [x1, yPeak, z0], se = [x1, yEave, z1], sw = [x0, yEave, z1];
+      quad(nw, sw, se, ne);
+      quad([x0, yEave, z0], nw, ne, [x1, yEave, z0]);
+      tri([x0, yEave, z0], [x0, yEave, z1], nw);
+      tri([x1, yEave, z0], ne, [x1, yEave, z1]);
+    } else {
+      // High along x1 (meeting main roof), low along x0 (outer edge)
+      const nw = [x0, yEave, z0], ne = [x1, yPeak, z0], se = [x1, yPeak, z1], sw = [x0, yEave, z1];
+      quad(nw, sw, se, ne);
+      quad([x1, yEave, z0], ne, se, [x1, yEave, z1]);
+      tri([x0, yEave, z0], ne, [x1, yEave, z0]);
+      tri([x0, yEave, z1], [x1, yEave, z1], se);
+    }
+  } else {
+    const shortSpan = Math.min(spanX, spanZ);
+    const longSpan = Math.max(spanX, spanZ);
+    const hip = el.roofStyle === "hip" ? Math.min(shortSpan * 0.45, longSpan * 0.25) : 0;
+    if (alongX) {
+      const zMid = (z0 + z1) / 2;
+      const r0 = [x0 + hip, yPeak, zMid];
+      const r1 = [x1 - hip, yPeak, zMid];
+      const nw = [x0, yEave, z0], ne = [x1, yEave, z0], se = [x1, yEave, z1], sw = [x0, yEave, z1];
+      quad(nw, r0, r1, ne);
+      quad(se, r1, r0, sw);
+      tri(nw, sw, r0);
+      tri(se, ne, r1);
+    } else {
+      const xMid = (x0 + x1) / 2;
+      const r0 = [xMid, yPeak, z0 + hip];
+      const r1 = [xMid, yPeak, z1 - hip];
+      const nw = [x0, yEave, z0], ne = [x1, yEave, z0], se = [x1, yEave, z1], sw = [x0, yEave, z1];
+      quad(nw, sw, r1, r0);
+      quad(se, ne, r0, r1);
+      tri(nw, r0, ne);
+      tri(se, r1, sw);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
   return geo;
 }
 
@@ -2008,6 +2568,23 @@ function buildFootingMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity
   return mesh;
 }
 
+function buildRoofMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, wireframe, selected, matCache }) {
+  const cx = el.center[0];
+  const cz = el.center[2];
+  const geo = buildRoofGeometry(el);
+  const mat = makeBimMat(
+    surfaceColor || BIM_COLORS.roof,
+    { opacity: effOpacity, wireframe, doubleSide: true, selected },
+    matCache
+  );
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = `bimRoof_${el.id}`;
+  mesh.position.set(cx, el.y0, cz);
+  mesh.userData = makePickUserData(el);
+  addOutline(mesh, geo, edgeColor || BIM_COLORS.roofEdge, edgeOpacity, matCache);
+  return mesh;
+}
+
 function buildSlabMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, wireframe, selected, matCache }) {
   const cx = el.center[0];
   const cz = el.center[2];
@@ -2029,6 +2606,26 @@ function buildSlabMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, w
   mesh.position.set(cx, el.y0, cz);
   mesh.userData = makePickUserData(el);
   addOutline(mesh, geo, edgeColor, edgeOpacity, matCache);
+  return mesh;
+}
+
+function buildStairMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, wireframe, selected, matCache }) {
+  const geo = buildStairGeometry(el);
+  const mat = makeBimMat(
+    surfaceColor || BIM_COLORS.stair,
+    {
+      opacity: effOpacity,
+      wireframe,
+      doubleSide: true,
+      selected,
+    },
+    matCache
+  );
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = `bimStair_${el.id}`;
+  mesh.position.set(el.center[0], el.y0, el.center[2]);
+  mesh.userData = makePickUserData(el);
+  addOutline(mesh, geo, edgeColor || BIM_COLORS.stairEdge, edgeOpacity, matCache);
   return mesh;
 }
 
@@ -2329,6 +2926,7 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     visibleDisciplines = null,
     showGrids = true,
     showFinishes = true,
+    showLandscape = true,
     archOpacity = 1.0,
     structOpacity = 1.0,
     finishOpacity = 1.0,
@@ -2372,6 +2970,10 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
   const structGroup = new THREE.Group();
   structGroup.name = "bimStructural";
   structGroup.userData = { discipline: "structural" };
+
+  const siteStructuresGroup = new THREE.Group();
+  siteStructuresGroup.name = "bimSiteStructures";
+  siteStructuresGroup.userData = { discipline: "site", siteStructure: true, excludeFromFit: true };
 
   const matCache = new Map();
   const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -2497,7 +3099,7 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     const canBatch = Boolean(instanced) && !isHighlighted && !isFocusInGhost;
 
     if (canBatch) {
-      const disc = isStruct ? "structural" : "architectural";
+      const disc = el.siteStructure ? "siteStructures" : isStruct ? "structural" : "architectural";
 
       // 1) Box-shaped walls (no openings), columns, beams, tie_beams, footings -> InstancedMesh
       const isSimpleBox =
@@ -2606,12 +3208,26 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
         continue;
       }
 
-      // 3) Slabs -> world-space merged BufferGeometry + merged edges
+      // 3) Slabs & Roofs -> world-space merged BufferGeometry + merged edges
       if (!el.isCovering && el.kind === "slab") {
         const slabGeo = buildSlabExtrudeGeometry(el);
         slabGeo.translate(el.center[0], el.y0, el.center[2]);
         pushGeoEdge(disc, edgeColor, edgeOpacity, slabGeo);
         pushMergedGeo(disc, effOpacity, true, slabGeo, surfaceColor, makePickUserData(el));
+        continue;
+      }
+      if (!el.isCovering && el.kind === "roof") {
+        const roofGeo = buildRoofGeometry(el);
+        roofGeo.translate(el.center[0], el.y0, el.center[2]);
+        pushGeoEdge(disc, edgeColor || BIM_COLORS.roofEdge, edgeOpacity, roofGeo);
+        pushMergedGeo(disc, effOpacity, true, roofGeo, surfaceColor || BIM_COLORS.roof, makePickUserData(el));
+        continue;
+      }
+      if (!el.isCovering && el.kind === "stair") {
+        const stairGeo = buildStairGeometry(el);
+        stairGeo.translate(el.center[0], el.y0, el.center[2]);
+        pushGeoEdge(disc, edgeColor || BIM_COLORS.stairEdge, edgeOpacity, stairGeo);
+        pushMergedGeo(disc, effOpacity, true, stairGeo, surfaceColor || BIM_COLORS.stair, makePickUserData(el));
         continue;
       }
 
@@ -2706,15 +3322,19 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     else if (el.kind === "beam" || el.kind === "tie_beam") obj = buildBeamMesh(el, buildOpts);
     else if (el.kind === "footing") obj = buildFootingMesh(el, buildOpts);
     else if (el.kind === "slab") obj = buildSlabMesh(el, buildOpts);
+    else if (el.kind === "stair") obj = buildStairMesh(el, buildOpts);
+    else if (el.kind === "roof") obj = buildRoofMesh(el, buildOpts);
 
     if (obj) {
-      if (el.isCovering) finishesGroup.add(obj);
+      if (el.siteStructure) siteStructuresGroup.add(obj);
+      else if (el.isCovering) finishesGroup.add(obj);
       else if (isStruct) structGroup.add(obj);
       else archGroup.add(obj);
     }
   }
 
   const groupForKey = (groupKey) => {
+    if (groupKey === "siteStructures") return siteStructuresGroup;
     if (groupKey === "structural") return structGroup;
     if (groupKey === "finishes") return finishesGroup;
     return archGroup;
@@ -2874,7 +3494,122 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
   }
 
   const gridsGroup = buildGridsGroup(showGrids ? sceneData.grids : [], { instanced: Boolean(instanced) });
-  root.add(archGroup, finishesGroup, structGroup, gridsGroup);
+
+  // Architectural ground plane + site landscape pads + instanced trees (2 draw calls)
+  const landscapeGroup = new THREE.Group();
+  landscapeGroup.name = "bimLandscapeGroup";
+  landscapeGroup.visible = Boolean(showLandscape);
+  if (siteStructuresGroup.children.length > 0) {
+    landscapeGroup.add(siteStructuresGroup);
+  }
+  const lsElements = (sceneData.elements || []).filter((el) => el.kind === "landscape");
+  if (lsElements.length > 0 || sceneData.bounds?.hasGeometry) {
+    const b = sceneData.bounds || {};
+    const gx0 = Number.isFinite(b.min?.[0]) ? b.min[0] : 0;
+    const gx1 = Number.isFinite(b.max?.[0]) ? b.max[0] : 44;
+    const gz0 = Number.isFinite(b.min?.[2]) ? b.min[2] : -15;
+    const gz1 = Number.isFinite(b.max?.[2]) ? b.max[2] : 0;
+    const padEls = lsElements.filter((e) => e.subtype !== "tree" && Array.isArray(e.polygonM) && e.polygonM.length >= 3);
+    const treeEls = lsElements.filter((e) => e.subtype === "tree");
+
+    // Outer architectural ground plane at site grade with cutout around the building footprint
+    const sitePadRef = padEls.find((e) => e.subtype === "lawn" || e.subtype === "paving");
+    const gradeY = sitePadRef ? sitePadRef.y0 - 0.04 : (Number.isFinite(b.min?.[1]) ? b.min[1] + 0.8 : -2.95);
+    const margin = 55;
+    const outerShape = new THREE.Shape([
+      new THREE.Vector2(gx0 - margin, -(gz0 - margin)),
+      new THREE.Vector2(gx1 + margin, -(gz0 - margin)),
+      new THREE.Vector2(gx1 + margin, -(gz1 + margin)),
+      new THREE.Vector2(gx0 - margin, -(gz1 + margin)),
+    ]);
+    const hole = new THREE.Path([
+      new THREE.Vector2(gx0 - 0.2, -(gz0 - 0.2)),
+      new THREE.Vector2(gx0 - 0.2, -(gz1 + 0.2)),
+      new THREE.Vector2(gx1 + 0.2, -(gz1 + 0.2)),
+      new THREE.Vector2(gx1 + 0.2, -(gz0 - 0.2)),
+    ]);
+    outerShape.holes.push(hole);
+    const groundGeo = new THREE.ShapeGeometry(outerShape);
+    groundGeo.rotateX(-Math.PI / 2);
+    const groundMat = new THREE.MeshLambertMaterial({ color: BIM_COLORS.ground, side: THREE.DoubleSide });
+    const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+    groundMesh.name = "bimSiteGround";
+    groundMesh.position.y = gradeY;
+    groundMesh.userData = { excludeFromFit: true, bimLandscape: true };
+    landscapeGroup.add(groundMesh);
+
+    // Subtle 10m site reference grid on ground plane
+    const gPos = [];
+    const gMinX = Math.floor((gx0 - margin) / 10) * 10;
+    const gMaxX = Math.ceil((gx1 + margin) / 10) * 10;
+    const gMinZ = Math.floor((gz0 - margin) / 10) * 10;
+    const gMaxZ = Math.ceil((gz1 + margin) / 10) * 10;
+    const gyLine = gradeY + 0.015;
+    for (let x = gMinX; x <= gMaxX; x += 10) gPos.push(x, gyLine, gMinZ, x, gyLine, gMaxZ);
+    for (let z = gMinZ; z <= gMaxZ; z += 10) gPos.push(gMinX, gyLine, z, gMaxX, gyLine, z);
+    const sGridGeo = new THREE.BufferGeometry();
+    sGridGeo.setAttribute("position", new THREE.Float32BufferAttribute(gPos, 3));
+    const sGrid = new THREE.LineSegments(sGridGeo, new THREE.LineBasicMaterial({ color: BIM_COLORS.groundGrid, transparent: true, opacity: 0.45 }));
+    sGrid.userData = { excludeFromFit: true, bimLandscape: true };
+    landscapeGroup.add(sGrid);
+
+    // Landscape surface pads (paving, lawns, basketball court, driveway, indoor garden)
+    for (const pel of padEls) {
+      const pGeo = buildSlabExtrudeGeometry(pel);
+      const pMat = new THREE.MeshLambertMaterial({ color: pel.colorHex || BIM_COLORS[pel.subtype] || BIM_COLORS.lawn, side: THREE.DoubleSide });
+      const pMesh = new THREE.Mesh(pGeo, pMat);
+      pMesh.name = `bimLandscape_${pel.id}`;
+      pMesh.position.set(pel.center[0], pel.y0, pel.center[2]);
+      pMesh.userData = { ...makePickUserData(pel), excludeFromFit: pel.excludeFromFit, bimLandscape: true };
+      landscapeGroup.add(pMesh);
+    }
+
+    // Instanced trees (1 draw call trunks + 1 draw call canopies)
+    if (treeEls.length > 0) {
+      const trunkGeo = new THREE.CylinderGeometry(0.14, 0.22, 1, 7);
+      trunkGeo.translate(0, 0.5, 0);
+      const trunkMat = new THREE.MeshLambertMaterial({ color: BIM_COLORS.treeTrunk });
+      const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeEls.length);
+      trunkInst.name = "bimLandscapeTreeTrunks";
+
+      const canopyGeo = new THREE.IcosahedronGeometry(1, 1);
+      const canopyMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+      const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, treeEls.length);
+      canopyInst.name = "bimLandscapeTreeCanopies";
+
+      const m4 = new THREE.Matrix4();
+      const qId = new THREE.Quaternion();
+      const vPos = new THREE.Vector3();
+      const vScale = new THREE.Vector3();
+      const canopyPalette = ["#5a8652", "#67945c", "#507848", "#729c64"];
+      const tCol = new THREE.Color();
+
+      treeEls.forEach((tr, i) => {
+        const th = Math.max(1.2, tr.heightM * 0.48);
+        const rad = Math.max(0.5, tr.radiusM);
+        vPos.set(tr.x, tr.y0, tr.y);
+        vScale.set(Math.min(1.4, Math.max(0.6, rad * 0.6)), th, Math.min(1.4, Math.max(0.6, rad * 0.6)));
+        m4.compose(vPos, qId, vScale);
+        trunkInst.setMatrixAt(i, m4);
+
+        vPos.set(tr.x, tr.y0 + th + rad * 0.58, tr.y);
+        vScale.set(rad, rad * 0.92, rad);
+        m4.compose(vPos, qId, vScale);
+        canopyInst.setMatrixAt(i, m4);
+        tCol.set(canopyPalette[i % canopyPalette.length]);
+        canopyInst.setColorAt(i, tCol);
+      });
+      trunkInst.instanceMatrix.needsUpdate = true;
+      canopyInst.instanceMatrix.needsUpdate = true;
+      if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+      if (typeof trunkInst.computeBoundingSphere === "function") trunkInst.computeBoundingSphere();
+      if (typeof canopyInst.computeBoundingSphere === "function") canopyInst.computeBoundingSphere();
+      trunkInst.userData = { excludeFromFit: true, bimLandscape: true };
+      canopyInst.userData = { excludeFromFit: true, bimLandscape: true };
+      landscapeGroup.add(trunkInst, canopyInst);
+    }
+  }
+  root.add(archGroup, finishesGroup, structGroup, gridsGroup, landscapeGroup);
 
   // Freeze static scene graph transforms to eliminate per-frame CPU matrixWorld traversal
   root.updateMatrixWorld(true);

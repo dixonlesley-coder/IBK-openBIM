@@ -208,21 +208,25 @@ function formatHoverLabel(desc, displayFloors) {
   }
   const kind = bimKindLabel(desc.kind);
   const title = desc.name || desc.code || desc.id;
+  const siteTag = desc.siteStructure && desc.building && desc.building !== "main" ? ` [${desc.building}]` : "";
   if (desc.kind === "wall") {
     const netA = Number.isFinite(Number(desc.netAreaM2))
       ? Number(desc.netAreaM2)
       : Number(desc.lengthM || 0) * Number(desc.heightM || 0);
-    return `${kind} · ${title} · ${floorLabel} · ${netA.toFixed(1)} m²`;
+    return `${kind}${siteTag} · ${title} · ${floorLabel} · ${netA.toFixed(1)} m²`;
+  }
+  if (desc.kind === "stair") {
+    return `${kind}${siteTag} · ${title} · ${floorLabel} · ${Math.round(desc.risers || 0)}R / ${Number(desc.riseM || 0).toFixed(2)}m`;
   }
   const vol = Number(desc.volumeM3);
   if (Number.isFinite(vol) && vol > 0) {
-    return `${kind} · ${title} · ${floorLabel} · ${vol.toFixed(2)} m³`;
+    return `${kind}${siteTag} · ${title} · ${floorLabel} · ${vol.toFixed(2)} m³`;
   }
   const area = Number(desc.netAreaM2 ?? desc.grossAreaM2 ?? desc.areaM2);
   if (Number.isFinite(area) && area > 0) {
-    return `${kind} · ${title} · ${floorLabel} · ${area.toFixed(1)} m²`;
+    return `${kind}${siteTag} · ${title} · ${floorLabel} · ${area.toFixed(1)} m²`;
   }
-  return `${kind} · ${title} · ${floorLabel}`;
+  return `${kind}${siteTag} · ${title} · ${floorLabel}`;
 }
 
 function resolveBimHitMeta(hit) {
@@ -380,6 +384,7 @@ export default function Mep3DAuthoringView({
   const [showStruct, setShowStruct] = useState(true);
   const [showMep, setShowMep] = useState(true);
   const [showGrids, setShowGrids] = useState(true);
+  const [showLandscape, setShowLandscape] = useState(true);
   const [archOpacity, setArchOpacity] = useState(1.0);
   const [finishOpacity, setFinishOpacity] = useState(1.0);
   const [structOpacity, setStructOpacity] = useState(1.0);
@@ -2061,6 +2066,7 @@ export default function Mep3DAuthoringView({
       ghostOthersId,
       showGrids,
       showFinishes,
+      showLandscape,
       instanced: true,
     });
     const pickTargets = [];
@@ -2074,6 +2080,8 @@ export default function Mep3DAuthoringView({
 
     eng.scene.add(bimGroup);
     bimGroupRef.current = bimGroup;
+    const lsGrp = bimGroup.getObjectByName("bimLandscapeGroup");
+    if (lsGrp) lsGrp.visible = showLandscape;
 
     applySectionBoxToScene(
       eng.renderer,
@@ -3437,6 +3445,23 @@ export default function Mep3DAuthoringView({
                             {bimSceneData.counts.grids}
                           </span>
                         )}
+                      </label>
+
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={showLandscape}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setShowLandscape(next);
+                            const lsGrp = bimGroupRef.current?.getObjectByName("bimLandscapeGroup");
+                            if (lsGrp) {
+                              lsGrp.visible = next;
+                              engineRef.current?.requestRender?.();
+                            }
+                          }}
+                        />
+                        <span>{tx("Ground & Landscape")}</span>
                       </label>
 
                       <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>

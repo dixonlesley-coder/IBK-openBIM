@@ -5,7 +5,7 @@ DOORS_WINDOWS = TradeSpec(
     name="doors_windows", label="doors, windows and hardware", condition_trade="doors_windows", package_trade="doors",
     aliases=("doors", "windows", "door", "window", "door_hardware", "hardware", "frames", "doors_and_windows"),
     also_trades=("doors", "windows"), families=("door_hw",), schedule_kinds=("door", "window", "hardware"),
-    title_any=r"\bFLOOR\b.*\bPLAN|\bDOOR|\bDENAH\s+(?:LANTAI|PENEMPATAN\s+KUSEN|KUSEN)\b|PENEMPATAN\s+KUSEN|\bKUSEN\b|\bPINTU\b|\bJENDELA\b",
+    title_any=r"\bFLOOR\b.*\bPLAN|\bDOOR|\bDENAH\s+(?:LANTAI|PENEMPATAN\s+KUSEN|KUSEN|R\.\s*MEP)\b|R\.\s*MEP|MEP\s+ROOM|RUANG\s+MEP|PENEMPATAN\s+KUSEN|\bKUSEN\b|\bPINTU\b|\bJENDELA\b",
     title_not=r"REFLECTED|\bRCP\b|\bROOF\b|\bATAP\b|ELECTRICAL|PLUMBING|MECHANICAL|\bSITE\b|\bBLOK\s+PLAN\b|FURNITURE|PLAFOND?",
     job_wide=True, needs_scale=False, measure="tool_job", measure_args={"tool": "doors_windows_takeoff"},
     measure_kind="count", assign=("mark", "tool"), quantity=("per_room",),

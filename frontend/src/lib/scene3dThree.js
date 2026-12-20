@@ -9,7 +9,7 @@
 // row 0 lands at w = 0. The batch builders (quads, flats, bars, lines, pieces) are this app's.
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { buildRibbon, planPlane, uvPlanar } from "./scene3d.js";
+import { buildRibbon, planPlane } from "./scene3d.js";
 
 // ── Kevin's slab / ribbon / plan skin (fixed) ────────────────────────────────────────────────
 // uvPeriod [pu, pv] (feet) opts into planar UVs for the grout grid; otherwise the attribute is dropped.
@@ -21,9 +21,14 @@ export function slabGeometry(slab, uvPeriod) {
   geo.rotateX(-Math.PI / 2);
   geo.translate(0, slab.z0, 0);
   if (uvPeriod) {
-    const pos = geo.attributes.position, pts = [];
-    for (let i = 0; i < pos.count; i++) pts.push([pos.getX(i), pos.getZ(i)]);
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvPlanar(pts, uvPeriod[0], uvPeriod[1]).flat(), 2));
+    const pos = geo.attributes.position;
+    const uvArr = new Float32Array(pos.count * 2);
+    const pu = uvPeriod[0] || 1, pv = uvPeriod[1] || 1;
+    for (let i = 0; i < pos.count; i++) {
+      uvArr[i * 2] = pos.getX(i) / pu;
+      uvArr[i * 2 + 1] = pos.getZ(i) / pv;
+    }
+    geo.setAttribute("uv", new THREE.BufferAttribute(uvArr, 2));
   } else geo.deleteAttribute("uv");
   return geo.index ? geo.toNonIndexed() : geo;
 }
@@ -62,7 +67,18 @@ export function planSkinMesh(sheet, canvas, crop = null) {
   const w = (c.x1 - c.x0) * wFt, h = (c.y1 - c.y0) * hFt;
   const cx = (c.x0 + c.x1) / 2 * wFt, cw = (c.y0 + c.y1) / 2 * hFt;
   const geo = new THREE.PlaneGeometry(w, h).rotateX(-Math.PI / 2);
-  const tex = new THREE.CanvasTexture(canvas);
+  let texCanvas = canvas;
+  const maxEdge = 2048;
+  const cwPx = canvas?.width || 0, chPx = canvas?.height || 0;
+  if (cwPx > maxEdge || chPx > maxEdge) {
+    const k = maxEdge / Math.max(cwPx, chPx);
+    const c2 = document.createElement("canvas");
+    c2.width = Math.max(1, Math.round(cwPx * k));
+    c2.height = Math.max(1, Math.round(chPx * k));
+    c2.getContext("2d").drawImage(canvas, 0, 0, c2.width, c2.height);
+    texCanvas = c2;
+  }
+  const tex = new THREE.CanvasTexture(texCanvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.repeat.set(c.x1 - c.x0, c.y1 - c.y0);
   tex.offset.set(c.x0, 1 - c.y1);         // texture v runs up from the bottom of the page
@@ -169,8 +185,11 @@ function builder(withUv) {
   return {
     begin(pickId) { cur = { shapeId: pickId, start: pos.length / 3, count: 0 }; },
     tri(a, b, c, ua, ub, uc) {
-      pos.push(...a, ...b, ...c);
-      if (withUv) uv.push(...(ua || [0, 0]), ...(ub || [0, 0]), ...(uc || [0, 0]));
+      pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      if (withUv) {
+        const u0 = ua || [0, 0], u1 = ub || [0, 0], u2 = uc || [0, 0];
+        uv.push(u0[0], u0[1], u1[0], u1[1], u2[0], u2[1]);
+      }
       cur.count += 3;
     },
     end() { if (cur && cur.count) ranges.push(cur); cur = null; },

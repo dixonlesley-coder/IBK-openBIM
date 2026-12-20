@@ -11,8 +11,22 @@ export function bimKindLabel(kind) {
     case "tie_beam": return tx("Tie Beam");
     case "footing": return tx("Footing");
     case "slab": return tx("Slab");
+    case "stair": return tx("Stair");
+    case "roof": return tx("Roof");
+    case "landscape": return tx("Landscape");
     case "covering": return tx("Finish Covering");
     default: return tx("BIM Element");
+  }
+}
+
+export function siteBuildingLabel(building) {
+  switch (String(building || "").toLowerCase()) {
+    case "canteen": return tx("Kantin / Canteen");
+    case "guardhouse": return tx("Pos Jaga / Guardhouse");
+    case "utility": return tx("Ruang Utilitas / Utility Building");
+    case "fence": return tx("Pagar & Portal / Fence & Portal");
+    case "main": return tx("Main Building");
+    default: return String(building || "");
   }
 }
 
@@ -113,7 +127,7 @@ function resolveStructMetrics(el) {
     if (el.kind === "column") volumeM3 = wM * dM * hM;
     else if (el.kind === "beam" || el.kind === "tie_beam") volumeM3 = wM * dM * lenM;
     else if (el.kind === "footing") volumeM3 = wM * lenM * dM;
-    else if (el.kind === "slab") volumeM3 = areaM2 * tM;
+    else if (el.kind === "slab" || el.kind === "roof" || el.kind === "landscape") volumeM3 = areaM2 * tM;
     else volumeM3 = 0;
   }
   if (!areaM2) {
@@ -380,7 +394,14 @@ export default function BimInspectorPanel({
   // ── 2. Wall / Structural BIM Element Inspector ──────────────────────────────
   if (selectedBimEl && !selectedBimEl.isCovering && bimDraft) {
     const isWall = selectedBimEl.kind === "wall";
-    const isSlab = selectedBimEl.kind === "slab";
+    const isSlab = selectedBimEl.kind === "slab" || selectedBimEl.kind === "roof";
+    const isStair = selectedBimEl.kind === "stair";
+    const isRoof = selectedBimEl.kind === "roof";
+    const isSiteStruct = Boolean(selectedBimEl.siteStructure);
+    const slabHoles = selectedBimEl.kind === "slab" && Array.isArray(selectedBimEl.holesM) ? selectedBimEl.holesM : [];
+    const slabGrossArea = Number(selectedBimEl.grossAreaM2 ?? 0);
+    const slabVoidsArea = Number(selectedBimEl.openingsAreaM2 ?? 0);
+    const slabNetArea = Number(selectedBimEl.netAreaM2 ?? slabGrossArea);
     const wallM = isWall ? resolveWallMetrics(selectedBimEl) : null;
     const structM = !isWall ? resolveStructMetrics(selectedBimEl) : null;
     const roomText = resolveRoomText(selectedBimEl);
@@ -427,6 +448,21 @@ export default function BimInspectorPanel({
             <span style={{ ...S.chip, fontSize: 10, padding: "1px 6px" }}>
               {bimDisciplineLabel(selectedBimEl.discipline)}
             </span>
+            {isSiteStruct && (
+              <span
+                data-site-structure-badge="1"
+                style={{
+                  ...S.chip,
+                  fontSize: 10,
+                  padding: "1px 6px",
+                  background: "var(--paper-cream)",
+                  borderColor: "var(--ink-faint)",
+                  color: "var(--ink-soft)",
+                }}
+              >
+                {siteBuildingLabel(selectedBimEl.building) || tx("Site Structure")}
+              </span>
+            )}
             {(selectedBimEl.rebarCode || selectedBimEl.concreteGrade) && (
               <span
                 data-rebar-badge="1"
@@ -458,7 +494,7 @@ export default function BimInspectorPanel({
           </div>
         )}
 
-        {!isWall && structM && (
+        {!isWall && !isStair && structM && (
           <div data-struct-kpi-grid="1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
             <KpiCard label={tx("Volume")} value={structM.volumeM3.toFixed(3)} unit="m³" />
             {isSlab ? (
@@ -479,7 +515,16 @@ export default function BimInspectorPanel({
             ) : (
               <KpiCard label={tx("Elevation")} value={Number(selectedBimEl.yTop ?? selectedBimEl.y0 ?? 0).toFixed(2)} unit="m" />
             )}
-            <KpiCard label={tx("Area")} value={structM.areaM2.toFixed(2)} unit="m²" />
+            <KpiCard label={slabHoles.length > 0 ? tx("Net Area") : tx("Area")} value={structM.areaM2.toFixed(2)} unit="m²" />
+          </div>
+        )}
+
+        {isStair && (
+          <div data-stair-kpi-grid="1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+            <KpiCard label={tx("Volume")} value={Number(selectedBimEl.volumeM3 || 0).toFixed(3)} unit="m³" />
+            <KpiCard label={tx("Rise")} value={Number(selectedBimEl.riseM || 0).toFixed(2)} unit="m" />
+            <KpiCard label={tx("Width")} value={Number(selectedBimEl.widthM || 0).toFixed(2)} unit="m" />
+            <KpiCard label={tx("Risers")} value={Math.round(Number(selectedBimEl.risers || 0))} />
           </div>
         )}
 
@@ -490,6 +535,50 @@ export default function BimInspectorPanel({
           {isWall && (
             <MetaRow label={tx("Room")}>
               {roomText || <span style={{ color: "var(--ink-muted)" }}>{tx("Unassigned")}</span>}
+            </MetaRow>
+          )}
+
+          {isRoof && (
+            <>
+              <MetaRow label={tx("Roof Style")}>
+                {String(selectedBimEl.roofStyle || "flat").replace(/^\w/, (c) => c.toUpperCase())}
+              </MetaRow>
+              <MetaRow label={tx("Slope")}>
+                {`${Number(selectedBimEl.slopeDeg || 0).toFixed(1)}°`}
+              </MetaRow>
+            </>
+          )}
+
+          {slabHoles.length > 0 && (
+            <MetaRow label={tx("Slab Voids")}>
+              <span>
+                {tx("{{n}} void(s) · Gross {{g}} − Voids {{v}} = Net {{net}} m²", {
+                  n: slabHoles.length,
+                  g: slabGrossArea.toFixed(2),
+                  v: slabVoidsArea.toFixed(2),
+                  net: slabNetArea.toFixed(2),
+                })}
+              </span>
+            </MetaRow>
+          )}
+
+          {isStair && (
+            <>
+              <MetaRow label={tx("Flights / Land.")}>
+                {`${Array.isArray(selectedBimEl.flights) ? selectedBimEl.flights.length : 1} / ${Array.isArray(selectedBimEl.landings) ? selectedBimEl.landings.length : 0}`}
+              </MetaRow>
+              <MetaRow label={tx("Tread / Riser")}>
+                {`${Math.round(Number(selectedBimEl.treadM || 0) * 1000)} / ${Math.round(Number(selectedBimEl.riserM || 0) * 1000)} mm`}
+              </MetaRow>
+              <MetaRow label={tx("Run")}>
+                {`${Number(selectedBimEl.runM || 0).toFixed(2)} m`}
+              </MetaRow>
+            </>
+          )}
+
+          {isSiteStruct && (
+            <MetaRow label={tx("Building")}>
+              {siteBuildingLabel(selectedBimEl.building)}
             </MetaRow>
           )}
 
@@ -784,7 +873,7 @@ export default function BimInspectorPanel({
                 </label>
               )}
 
-              {(selectedBimEl.kind === "wall" || selectedBimEl.kind === "slab") && (
+              {(selectedBimEl.kind === "wall" || selectedBimEl.kind === "slab" || selectedBimEl.kind === "roof") && (
                 <label style={S.kvRow}>
                   <span style={{ color: "var(--ink-muted)", fontSize: 11 }}>{tx("Thickness (m)")}</span>
                   <input

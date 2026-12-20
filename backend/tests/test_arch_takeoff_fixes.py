@@ -301,5 +301,155 @@ class McpSchemaAndMeasureTests(unittest.TestCase):
         ])
 
 
+class TakeoffEngineSheetAndDedupTests(unittest.TestCase):
+    def _sheet(self, key: str, no: str, title: str, levels=None):
+        return {
+            "key": key,
+            "facts": {
+                "number": no,
+                "discipline": "architectural",
+                "sheet_type": pr_sheets.sheet_type("", title),
+                "title": title,
+                "view_titles": [title],
+                "levels": levels or [],
+            },
+        }
+
+    def test_finish_roof_sheets_and_cross_trade_exclusion(self):
+        a5_006 = self._sheet("ar.pdf#40", "A5-006", "DENAH FINISHING LANTAI, LANTAI ATAP", ["ROOF"])
+        a6_006 = self._sheet("ar.pdf#47", "A6-006", "DENAH FINISHING DINDING, ATAP", ["ROOF"])
+        a5_002 = self._sheet("ar.pdf#36", "A5-002", "DENAH FINISHING LANTAI, LANTAI 1", ["L1"])
+        a6_002 = self._sheet("ar.pdf#43", "A6-002", "DENAH FINISHING DINDING, LT-1", ["L1"])
+        a2_006 = self._sheet("ar.pdf#11", "A2-006", "DENAH RENCANA ATAP", ["ROOF"])
+
+        # A5-006 allowed for floors, rejected for walls/paint
+        self.assertTrue(sheet_ok(REGISTRY["floors"], a5_006)[0])
+        self.assertFalse(sheet_ok(REGISTRY["walls"], a5_006)[0])
+        self.assertFalse(sheet_ok(REGISTRY["paint"], a5_006)[0])
+
+        # A6-006 allowed for walls/paint, rejected for floors
+        self.assertFalse(sheet_ok(REGISTRY["floors"], a6_006)[0])
+        self.assertTrue(sheet_ok(REGISTRY["walls"], a6_006)[0])
+        self.assertTrue(sheet_ok(REGISTRY["paint"], a6_006)[0])
+
+        # Cross-trade exclusion on regular floors too
+        self.assertTrue(sheet_ok(REGISTRY["floors"], a5_002)[0])
+        self.assertFalse(sheet_ok(REGISTRY["walls"], a5_002)[0])
+        self.assertFalse(sheet_ok(REGISTRY["floors"], a6_002)[0])
+        self.assertTrue(sheet_ok(REGISTRY["walls"], a6_002)[0])
+
+        # Pure roof plan stays excluded from floors/walls/paint
+        self.assertFalse(sheet_ok(REGISTRY["floors"], a2_006)[0])
+        self.assertFalse(sheet_ok(REGISTRY["walls"], a2_006)[0])
+        self.assertFalse(sheet_ok(REGISTRY["paint"], a2_006)[0])
+
+        # floor_auto._HARD_SKIP allows A5-006 but rejects A6-006 and DENAH RENCANA ATAP
+        self.assertIsNone(floor_auto._HARD_SKIP.search("DENAH FINISHING LANTAI, LANTAI ATAP"))
+        self.assertIsNotNone(floor_auto._HARD_SKIP.search("DENAH FINISHING DINDING, ATAP"))
+        self.assertIsNotNone(floor_auto._HARD_SKIP.search("DENAH RENCANA ATAP"))
+
+    def test_doors_windows_accepts_mep_room_sheet(self):
+        a2_005 = self._sheet("ar.pdf#10", "A2-005", "DENAH R. MEP", ["MEP"])
+        a2_005_alt = self._sheet("ar.pdf#10", "A2-005", "MEP ROOM PLAN", ["MEP"])
+        a2_005_id = self._sheet("ar.pdf#10", "A2-005", "RUANG MEP", ["MEP"])
+        for sh in (a2_005, a2_005_alt, a2_005_id):
+            self.assertTrue(sheet_ok(REGISTRY["doors_windows"], sh)[0], sh["facts"]["title"])
+
+    def test_doors_windows_helpers_floor_key_priority_and_min_swings(self):
+        # Priority: A8 / A2 beat A5 / A6
+        self.assertLess(dwt._sheet_priority("A8-001"), dwt._sheet_priority("A5-001"))
+        self.assertLess(dwt._sheet_priority("A2-001"), dwt._sheet_priority("A6-001"))
+
+        # Floor keys distinguish stacked floors
+        self.assertEqual(dwt._sheet_floor_key("A2-003", "DENAH LANTAI 2"), "L2")
+        self.assertEqual(dwt._sheet_floor_key("A2-004", "DENAH LANTAI MEZZANINE"), "MEZZ")
+        self.assertEqual(dwt._sheet_floor_key("A8-005", ""), "MEP")
+        self.assertNotEqual(
+            dwt._sheet_floor_key("A2-003", "DENAH LANTAI 2"),
+            dwt._sheet_floor_key("A2-004", "DENAH LANTAI MEZZANINE"),
+        )
+
+        # >=1 door allowed on architectural floor/kusen plans, excluded on furniture/roof
+        self.assertTrue(dwt._is_arch_door_plan("A2-005", "DENAH R. MEP"))
+        self.assertTrue(dwt._is_arch_door_plan("A8-005", "DENAH PENEMPATAN KUSEN LT-MEP ROOM"))
+        self.assertFalse(dwt._is_arch_door_plan("A2-007", "DENAH FURNITURE (LG)"))
+        self.assertFalse(dwt._is_arch_door_plan("A2-006", "DENAH RENCANA ATAP"))
+
+    def test_windows_without_schedule_keeps_multi_sheet_markers(self):
+        from unittest.mock import patch
+        fake_tags = {
+            "J1": [
+                ("ar.pdf#48", [0.1, 0.2]),
+                ("ar.pdf#48", [0.3, 0.2]),
+                ("ar.pdf#49", [0.15, 0.25]),
+            ]
+        }
+        needs = []
+        with patch.object(dwt, "plan_window_tags", return_value=fake_tags):
+            types = dwt._windows_without_schedule(Path("."), ["ar.pdf#48", "ar.pdf#49"], needs)
+        self.assertEqual(len(types), 1)
+        t = types[0]
+        self.assertEqual(t["count"], 3)
+        self.assertEqual(t["tag_sheets"], ["ar.pdf#48", "ar.pdf#49"])
+        self.assertEqual(t["located_by_sheet"]["ar.pdf#48"], [[0.1, 0.2], [0.3, 0.2]])
+        self.assertEqual(t["located_by_sheet"]["ar.pdf#49"], [[0.15, 0.25]])
+        # compact() strips coordinate maps
+        comp = dwt.compact({"windows": {"types": types}})
+        self.assertNotIn("located_at", comp["windows"]["types"][0])
+        self.assertNotIn("located_by_sheet", comp["windows"]["types"][0])
+
+    def test_m_tool_job_iterates_all_strict_sheets_for_doors_windows(self):
+        from unittest.mock import patch
+        from procedures import measure
+
+        run = MagicMock()
+        run.sheets = ["ar.pdf#48", "ar.pdf#49", "ar.pdf#50"]
+        run.asked = ["ar.pdf#48", "ar.pdf#49", "ar.pdf#50"]
+        run.options = {"object": "doors", "strict_sheets": True}
+        run.measured_without_shapes = {}
+        run.schedule_matched_marks = set()
+        run.door_sources = {}
+        run.platform.canvas.return_value = {"shapes": []}
+
+        calls = []
+        def fake_call(_run, tool, args):
+            calls.append((tool, dict(args)))
+            return {"status": "ok"}
+
+        with patch.object(measure, "_call", side_effect=fake_call), \
+             patch.object(measure, "trade_shapes", return_value=[]):
+            measure.m_tool_job(run, {"tool": "doors_windows_takeoff", "args": {}})
+        self.assertEqual(
+            [c[1]["sheet_id"] for c in calls],
+            ["ar.pdf#48", "ar.pdf#49", "ar.pdf#50"],
+        )
+
+    def test_roof_secondary_panel_bay_detection(self):
+        # Main roof field in black pen, west standing-seam canopy bay in grey pen sharing x=200 edge.
+        pt_per_ft = 6.0
+        black = ((0.0, 0.0, 0.0), 0.5, False)
+        grey = ((0.4, 0.4, 0.4), 0.12, False)
+        segs = [
+            # Main roof 40 x 30 ft at x=[200, 440], y=[100, 280]
+            (200, 100, 440, 100, black),
+            (440, 100, 440, 280, black),
+            (440, 280, 200, 280, black),
+            (200, 280, 200, 100, black),
+            # West canopy bay 15 x 25 ft at x=[110, 200], y=[110, 260] in grey pen (east edge shared with black x=200)
+            (110, 110, 200, 110, grey),
+            (110, 110, 110, 260, grey),
+            (110, 260, 200, 260, grey),
+        ]
+        # Standing-seam strips every 15 pt (~2.5 ft)
+        for y in range(125, 260, 15):
+            segs.append((110, y, 200, y, grey))
+        res = roof_takeoff.low_slope(segs, pt_per_ft, (800, 600))
+        self.assertIsNotNone(res)
+        sf = pt_per_ft ** 2
+        self.assertAlmostEqual(res["field"].area / sf, 1200.0, delta=5.0)
+        self.assertEqual(len(res["others"]), 1)
+        self.assertAlmostEqual(res["others"][0].area / sf, 375.0, delta=10.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -173,8 +173,25 @@ def m_tool_job(run, args):
     before = shape_ids(run.platform.canvas())
     call = dict(args.get("args") or {})
     obj = str(run.options.get("object") or "")
+    res = None
     if args["tool"] == "doors_windows_takeoff" and obj in ("doors", "windows"):
-        call.update(only=obj, sheet_id=model_sheets(run)[0] if run.sheets else "")   # takeoff(object): one object, one sheet
+        selected = model_sheets(run) if run.sheets else []
+        if run.options.get("strict_sheets") and len(selected) > 1:
+            for sid in selected:
+                sub = _call(run, args["tool"], {**call, "only": obj, "sheet_id": sid})
+                if sub is not None:
+                    res = sub
+                    run.measured_without_shapes.update(_unplaced_totals(sub))
+                    run.schedule_matched_marks = set(getattr(run, "schedule_matched_marks", set())) | schedule_matched_marks(sub)
+                    if sub.get("door_model_line"):
+                        run.door_model_line = str(sub["door_model_line"])
+                    if isinstance(sub.get("door_sources"), dict):
+                        cur = dict(getattr(run, "door_sources", {}) or {})
+                        cur.update(sub["door_sources"])
+                        run.door_sources = cur
+            ann = run.platform.canvas()
+            return items_from_shapes(ann, trade_shapes(run, ann, run.sheets, before), before, args["tool"])
+        call.update(only=obj, sheet_id=selected[0] if selected else "")   # takeoff(object): one object, one sheet
     res = _call(run, args["tool"], call)
     ann = run.platform.canvas()
     items = items_from_shapes(ann, trade_shapes(run, ann, run.sheets, before), before, args["tool"])
