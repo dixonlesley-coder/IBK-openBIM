@@ -17,6 +17,7 @@ NEVER overwritten or removed on rebuild.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import math
@@ -98,7 +99,7 @@ _MEP_SHEET_RE = re.compile(
 )
 _RISER_SHEET_RE = re.compile(r"\b(?:RISER|ISOMETRIC|SCHEMATIC|DIAGRAM|STACK)\b", re.I)
 _STRUCT_SHEET_RE = re.compile(
-    r"(?:^(?:S|ST)\d|\b(?:STRUCT\w*|STRUKTUR|FRAMING|FOUNDATION|PONDASI|KOLOM|BALOK|SLOOF|COLUMN|BEAM|SLAB|PELAT)\b)",
+    r"(?:^(?:S|ST|STR)[-._\s]?\d|\b(?:STR|STRUCT\w*|STRUKTUR|FRAMING|FOUNDATION|PONDASI|KOLOM|BALOK|SLOOF|COLUMN|BEAM|SLAB|PELAT)\b)",
     re.I,
 )
 _ARCH_SHEET_RE = re.compile(
@@ -115,7 +116,7 @@ _FLOOR_PLAN_EXPLICIT_RE = re.compile(
 )
 _AUX_SHEET_RE = re.compile(
     r"\b(?:"
-    r"SITE\s*PLAN|DENAH\s*SITUASI|"
+    r"SITE\s*PLAN|BLOK\s*PLAN|BLOCK\s*PLAN|DENAH\s*SITUASI|"
     r"POS\s*(?:SATPAM|JAGA)|GUARD\s*HOUSE|SECURITY\s*POST|"
     r"KANTIN|CANTEEN|GAPURA|LAPANGAN|"
     r"RUANG\s*UTILITAS|UTILITY\s*ROOM|"
@@ -127,12 +128,13 @@ _AUX_SHEET_RE = re.compile(
     re.I,
 )
 _NON_WALL_ARCH_PLAN_RE = re.compile(
-    r"\b(?:"
+    r"(?:^A[-_.]?[5789][-_.]?\d|\b(?:"
     r"PLAFON[D]?|CEILING|RCP|"
     r"FINISHING\s*LANTAI|POLA\s*LANTAI|FLOOR\s*FINISH(?:ING)?|"
     r"ATAP|ROOF|"
-    r"PENEMPATAN\s*KUSEN|KUSEN"
-    r")\b",
+    r"PENEMPATAN\s*KUSEN|KUSEN|"
+    r"FURNITUR[E]?|PERABOT|TATA\s*LETAK"
+    r")\b)",
     re.I,
 )
 _PRIMARY_ARCH_FLOOR_PLAN_RE = re.compile(
@@ -328,13 +330,53 @@ def _px_to_world_m(alignment: Mapping[str, Any], x_px: float, y_px: float) -> tu
     return round(dx, 4), round(dy, 4)
 
 
-def _is_generic_sheet_title(title: str, sheet_no: str) -> bool:
+_RAW_FILENAME_TITLE_RE = re.compile(r"\.(?:pdf|cad|dwg|dxf)(?:#\d+)?$", re.I)
+_ELEV_CALLOUT_SHEET_NO_RE = re.compile(r"^(?:ELV|ELEV|FFL|SFL|TOC|TOS|SSL)[+\-]\d+(?:[.,]\d+)?$", re.I)
+
+
+def _is_generic_sheet_title(title: str, sheet_no: str, sheet_id: str = "") -> bool:
     t = str(title or "").strip()
     if not t:
         return True
     if sheet_no and t.upper() == str(sheet_no).strip().upper():
         return True
-    return bool(re.fullmatch(r"(?:[A-Z]{1,3}[-.]?\d{1,3}[A-Z]?|Sheet\s*\d+)", t, re.I))
+    if sheet_id and t.lower() == str(sheet_id).strip().lower():
+        return True
+    if _RAW_FILENAME_TITLE_RE.search(t):
+        return True
+    return bool(re.fullmatch(r"(?:[A-Z]{1,3}[-.]?\d{1,3}[A-Z]?|Sheet\s*\d+|Page\s*\d+|p\.?\s*\d+)", t, re.I))
+
+
+def _clean_sheet_no(raw: Any) -> str:
+    sno = str(raw or "").strip()
+    if not sno or _ELEV_CALLOUT_SHEET_NO_RE.match(sno):
+        return ""
+    return sno
+
+
+def _load_plan_graph_doc(project_id: str) -> dict[str, Any]:
+    """Load cached ``index/graph.v1.plan-indexer.json.gz`` (or ``.json``) with zero API cost."""
+    idx_dir = store.PROJECTS_DIR / project_id / "index"
+    gz_path = idx_dir / "graph.v1.plan-indexer.json.gz"
+    if gz_path.is_file():
+        try:
+            with gzip.open(gz_path, "rt", encoding="utf-8") as fh:
+                doc = json.load(fh)
+            if isinstance(doc, Mapping):
+                inner = doc.get("graph")
+                return dict(inner) if isinstance(inner, Mapping) else dict(doc)
+        except (OSError, ValueError, EOFError):
+            pass
+    js_path = idx_dir / "graph.v1.plan-indexer.json"
+    if js_path.is_file():
+        try:
+            doc = json.loads(js_path.read_text(encoding="utf-8"))
+            if isinstance(doc, Mapping):
+                inner = doc.get("graph")
+                return dict(inner) if isinstance(inner, Mapping) else dict(doc)
+        except (OSError, ValueError):
+            pass
+    return {}
 
 
 def _discover_project_sheets(
@@ -370,36 +412,87 @@ def _discover_project_sheets(
             return False
         return True
 
-    def _add(sid: str, sheet_no: str = "", title: str = "", layout: str = "") -> None:
+    def _add(
+        sid: str,
+        sheet_no: str = "",
+        title: str = "",
+        layout: str = "",
+        sheet_kind: str = "",
+        role: str = "",
+    ) -> None:
         if not _is_active_sheet_file(sid):
             return
         k = page_tools.parse_key(sid)
         sno_clean = str(sheet_no or "").strip()
         ttl_clean = str(title or "").strip()
         lay_clean = str(layout or "").strip()
+        kind_clean = str(sheet_kind or "").strip().lower()
+        role_clean = str(role or "").strip().lower()
         cur = by_key.get(k)
         if cur is None:
-            by_key[k] = {"sheet_id": sid, "sheet_no": sno_clean, "title": ttl_clean, "layout": lay_clean}
+            by_key[k] = {
+                "sheet_id": sid,
+                "sheet_no": sno_clean,
+                "title": ttl_clean,
+                "layout": lay_clean,
+                "sheet_kind": kind_clean,
+                "role": role_clean,
+            }
         else:
             if sno_clean and not cur["sheet_no"]:
                 cur["sheet_no"] = sno_clean
             if lay_clean and not cur["layout"]:
                 cur["layout"] = lay_clean
+            if kind_clean and not cur.get("sheet_kind"):
+                cur["sheet_kind"] = kind_clean
+            if role_clean and not cur.get("role"):
+                cur["role"] = role_clean
             if ttl_clean:
                 if not cur["title"]:
                     cur["title"] = ttl_clean
-                elif _is_generic_sheet_title(cur["title"], cur["sheet_no"]) and not _is_generic_sheet_title(ttl_clean, cur["sheet_no"] or sno_clean):
+                elif _is_generic_sheet_title(cur["title"], cur["sheet_no"], cur["sheet_id"]) and not _is_generic_sheet_title(ttl_clean, cur["sheet_no"] or sno_clean, sid):
                     cur["title"] = ttl_clean
+
+    sha_by_name: dict[str, str] = {}
+    for sf in sf_list:
+        if not sf.get("superseded_by") and sf.get("sha256"):
+            sha_by_name[Path(str(sf["name"])).name] = str(sf["sha256"]).strip().lower()
 
     try:
         import plan_index
         summary = plan_index.summary(project_id, sheets=True) or {}
+        for f in summary.get("files") or []:
+            if isinstance(f, Mapping) and f.get("name") and f.get("sha256") and not f.get("superseded_by"):
+                sha_by_name.setdefault(Path(str(f["name"])).name, str(f["sha256"]).strip().lower())
         for sh in summary.get("sheets") or []:
             if isinstance(sh, Mapping) and not sh.get("superseded_by"):
                 sid = str(sh.get("sheet_id") or sh.get("key") or "")
-                _add(sid, str(sh.get("sheet_no") or ""), str(sh.get("title") or ""))
+                _add(
+                    sid,
+                    _clean_sheet_no(sh.get("sheet_no") or sh.get("number") or ""),
+                    str(sh.get("title") or sh.get("sheet_title") or ""),
+                    "",
+                    str(sh.get("sheet_kind") or ""),
+                    str(sh.get("role") or ""),
+                )
     except Exception:  # noqa: BLE001
         pass
+
+    # Supplement sheet numbers/titles/kinds from cached plan-indexer graph (zero API cost).
+    graph_doc = _load_plan_graph_doc(project_id)
+    for gsh in graph_doc.get("sheets") or []:
+        if not isinstance(gsh, Mapping):
+            continue
+        gsid = str(gsh.get("key") or gsh.get("sheet_id") or "")
+        if gsid:
+            _add(
+                gsid,
+                _clean_sheet_no(gsh.get("sheet_no") or gsh.get("number") or ""),
+                str(gsh.get("title") or gsh.get("sheet_title") or ""),
+                "",
+                str(gsh.get("sheet_kind") or gsh.get("kind") or ""),
+                str(gsh.get("role") or ""),
+            )
 
     for s in ann.get("sheets") or []:
         if isinstance(s, Mapping) and s.get("sheet_id"):
@@ -448,6 +541,29 @@ def _discover_project_sheets(
                         )
             except Exception:  # noqa: BLE001
                 _add(cad_f.name)
+
+    # Enrich sheet metadata from per-sheet Vision cache (zero API cost) so cached titles/kinds/numbers are always honored.
+    try:
+        import local_plan_indexer as lpi
+        project_dir = store.PROJECTS_DIR / project_id
+        for (fname_k, page_k), row in by_key.items():
+            sha = sha_by_name.get(Path(fname_k).name)
+            if not sha:
+                continue
+            vis = lpi.read_vision_cache(project_dir, sha, int(page_k), skey=row["sheet_id"])
+            if not isinstance(vis, Mapping):
+                continue
+            v_sno = _clean_sheet_no(vis.get("sheet_no") or "")
+            v_ttl = str(vis.get("sheet_title") or "").strip()
+            v_kind = str(vis.get("sheet_kind") or "").strip().lower()
+            if v_sno:
+                row["sheet_no"] = v_sno
+            if v_ttl and (not row["title"] or _is_generic_sheet_title(row["title"], row["sheet_no"], row["sheet_id"])):
+                row["title"] = v_ttl
+            if v_kind and not row.get("sheet_kind"):
+                row["sheet_kind"] = v_kind
+    except Exception:  # noqa: BLE001
+        pass
 
     if sheet_ids:
         wanted = {page_tools.parse_key(str(s)) for s in sheet_ids if str(s).strip()}
@@ -1729,20 +1845,32 @@ def _build_architectural_elements(
         sno = str(sh.get("sheet_no") or "")
         stitle = str(sh.get("title") or "")
         slayout = str(sh.get("layout") or "")
+        skind = str(sh.get("sheet_kind") or "").strip().lower()
+        srole = str(sh.get("role") or "").strip().lower()
         combined = f"{sno} {stitle} {slayout} {sid}"
+        if skind in ("section", "elevation", "detail", "schedule", "cover"):
+            continue
+        if srole in ("schedule", "detail", "cover", "section", "elevation"):
+            continue
         if _is_non_plan(sh):
             continue
-        if _NON_WALL_ARCH_PLAN_RE.search(f"{stitle} {slayout}"):
+        if _NON_WALL_ARCH_PLAN_RE.search(f"{sno} {stitle} {slayout}"):
             continue
         if page_tools.parse_key(sid) in sheets_with_walls:
             continue
-        # Only run general vector wall scan on architectural sheets (or sheets with CAD wall layers, or when no arch sheets are tagged)
-        is_arch = bool(_ARCH_SHEET_RE.search(combined)) or not (_MEP_SHEET_RE.search(combined) or _STRUCT_SHEET_RE.search(combined))
+        # Never scan structural or MEP sheets for architectural vector walls (even when Indonesian titles say "DENAH"),
+        # except explicit architectural-numbered room plans such as "A2-005 DENAH R. MEP".
+        is_explicit_arch_no = bool(re.match(r"^(?:A|AR)[-._\s]?\d", sno, re.I))
+        if _STRUCT_SHEET_RE.search(combined) or (_MEP_SHEET_RE.search(combined) and not is_explicit_arch_no):
+            continue
+        is_arch = bool(_ARCH_SHEET_RE.search(combined)) or True
         if not is_arch:
             continue
         align = _resolve_sheet_alignment(project_id, sid, bim, ann, mechx)
         align_method = str(align.get("method") or "sheet_origin").strip().lower()
         _align_method_cache[sid] = align_method
+        if has_strong_grid_alignment and align_method == "sheet_origin":
+            continue
         fl_idx = int(_num(align.get("floor_index"), 0))
         is_primary_arch = bool(_PRIMARY_ARCH_FLOOR_PLAN_RE.search(f"{sno} {stitle} {slayout}"))
         if not is_primary_arch and fl_idx in floors_with_primary_arch_walls:
@@ -2985,7 +3113,8 @@ def _attach_room_finishes_and_coverings(
         if el_copy.get("kind") == "wall" and eid in wall_finishes_map:
             el_copy["room_finishes"] = wall_finishes_map[eid]
             rlist = wall_rooms_map.get(eid) or []
-            if len(rlist) == 1:
+            if rlist:
+                el_copy["adjacent_rooms"] = list(rlist)
                 el_copy["room"] = rlist[0]
             changed_meta = True
         elif el_copy.get("kind") == "slab" and eid in slab_finishes_map:
@@ -3000,6 +3129,1131 @@ def _attach_room_finishes_and_coverings(
             preserve_alignment_fields=True,
         )
     return merged_bim
+
+
+# ── Sheet Metadata, Room Polygons & Spatial Wall/Slab Enrichment ────────────
+
+_FINISH_CODE_ONLY_RE = re.compile(r"^(?:[A-Z]{1,3}[-._]?\d{1,3}[A-Z]?)$", re.I)
+_GENERIC_ROOM_NAME_RE = re.compile(r"^(?:room|ruang|space|zone|area)\s*#?\d+$", re.I)
+_JUNK_ROOM_NAME_RE = re.compile(
+    r"^(?:notasi|keterangan|catatan|legend|legenda|skala|scale|detail|potongan|tampak|"
+    r"sw|sika\s*top|tul\.?\s*miring|jarak\s*penumpu|balok\s*bentang\s*panjang|"
+    r"start\s*point|unassigned\s*floor|floor\s*transition|roof\s*field.*|panel\s*roof.*)$",
+    re.I,
+)
+_ROOF_COND_RE = re.compile(r"\b(?:roof|roofing|atap|spandek|genteng|ridge|nok)\b", re.I)
+_MATERIAL_NOT_ROOM_RE = re.compile(
+    r"\b(?:tile|keramik|ceramic|porcelain|granit|marble|marmer|vinyl|lvt|vct|parquet|parket|"
+    r"carpet|karpet|epoxy|hardener|waterproof|membrane|paint|cat\s+|plaster|plester|gypsum|"
+    r"concrete|beton|masonry|bata|paving|koral|andesit|habitat|propan|sika|fosroc|"
+    r"\d+\s*[x×]\s*\d+\s*(?:cm|mm))\b",
+    re.I,
+)
+_FLOOR_FINISH_CODE_RE = re.compile(r"^(?:F|FL|FLR)[-._]?\d{1,3}[A-Z]?$", re.I)
+_WALL_FINISH_CODE_RE = re.compile(r"^(?:W|WL|WT|PT)[-._]?\d{1,3}[A-Z]?$", re.I)
+_CEILING_FINISH_CODE_RE = re.compile(r"^(?:C|CLG|PL)[-._]?\d{1,3}[A-Z]?$", re.I)
+
+
+def _norm_room_name(raw: Any) -> str:
+    s = re.sub(r"\s+", " ", str(raw or "").strip())
+    return s
+
+
+def _is_generic_room_name(name: str) -> bool:
+    s = _norm_room_name(name)
+    return not s or bool(_GENERIC_ROOM_NAME_RE.match(s))
+
+
+def _is_clean_room_name(name: str) -> bool:
+    s = _norm_room_name(name)
+    if len(s) < 2:
+        return False
+    if not re.search(r"[A-Za-z]", s):
+        return False
+    if _FINISH_CODE_ONLY_RE.match(s):
+        return False
+    if _JUNK_ROOM_NAME_RE.match(s):
+        return False
+    if re.search(r"\b\d[\d,.]*\s*(?:sf|m2|m²|sq\.?\s*ft)\b", s, re.I):
+        return False
+    return True
+
+
+def _polygon_bbox(poly: Sequence[Sequence[float]]) -> tuple[float, float, float, float]:
+    xs = [float(p[0]) for p in poly]
+    ys = [float(p[1]) for p in poly]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _polygon_area_and_perimeter(poly: Sequence[Sequence[float]]) -> tuple[float, float]:
+    n = len(poly)
+    if n < 3:
+        return 0.0, 0.0
+    area2 = 0.0
+    perim = 0.0
+    for i in range(n):
+        x1, y1 = float(poly[i][0]), float(poly[i][1])
+        x2, y2 = float(poly[(i + 1) % n][0]), float(poly[(i + 1) % n][1])
+        area2 += x1 * y2 - x2 * y1
+        perim += math.hypot(x2 - x1, y2 - y1)
+    return abs(area2) * 0.5, perim
+
+
+def _polygon_centroid(poly: Sequence[Sequence[float]]) -> tuple[float, float]:
+    n = len(poly)
+    if n == 0:
+        return 0.0, 0.0
+    if n < 3:
+        return (
+            sum(float(p[0]) for p in poly) / n,
+            sum(float(p[1]) for p in poly) / n,
+        )
+    area6 = 0.0
+    cx_acc = 0.0
+    cy_acc = 0.0
+    for i in range(n):
+        x1, y1 = float(poly[i][0]), float(poly[i][1])
+        x2, y2 = float(poly[(i + 1) % n][0]), float(poly[(i + 1) % n][1])
+        cross = x1 * y2 - x2 * y1
+        area6 += cross
+        cx_acc += (x1 + x2) * cross
+        cy_acc += (y1 + y2) * cross
+    if abs(area6) < 1e-8:
+        return (
+            sum(float(p[0]) for p in poly) / n,
+            sum(float(p[1]) for p in poly) / n,
+        )
+    return cx_acc / (3.0 * area6), cy_acc / (3.0 * area6)
+
+
+def _point_in_polygon(px: float, py: float, poly: Sequence[Sequence[float]], eps: float = 1e-6) -> bool:
+    """Pure-Python ray-casting point-in-polygon test (inclusive of boundary within ``eps``)."""
+    n = len(poly)
+    if n < 3:
+        return False
+    inside = False
+    x1, y1 = float(poly[-1][0]), float(poly[-1][1])
+    for pt in poly:
+        x2, y2 = float(pt[0]), float(pt[1])
+        # Boundary check
+        dist, _along, _seg_len = _point_to_segment(px, py, x1, y1, x2, y2)
+        if dist <= eps:
+            return True
+        if (y1 > py) != (y2 > py):
+            x_int = x1 + (py - y1) * (x2 - x1) / (y2 - y1)
+            if px < x_int:
+                inside = not inside
+        x1, y1 = x2, y2
+    return inside
+
+
+def _point_to_polygon_distance(px: float, py: float, poly: Sequence[Sequence[float]]) -> float:
+    """Return 0.0 if ``(px, py)`` is inside ``poly``, else shortest distance to its edges."""
+    if len(poly) < 3:
+        return 1e9
+    if _point_in_polygon(px, py, poly):
+        return 0.0
+    best = 1e9
+    x1, y1 = float(poly[-1][0]), float(poly[-1][1])
+    for pt in poly:
+        x2, y2 = float(pt[0]), float(pt[1])
+        d, _along, _seg_len = _point_to_segment(px, py, x1, y1, x2, y2)
+        if d < best:
+            best = d
+        x1, y1 = x2, y2
+    return best
+
+
+def _bboxes_overlap_ratio(
+    b1: tuple[float, float, float, float],
+    b2: tuple[float, float, float, float],
+) -> float:
+    ix0 = max(b1[0], b2[0])
+    iy0 = max(b1[1], b2[1])
+    ix1 = min(b1[2], b2[2])
+    iy1 = min(b1[3], b2[3])
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    a1 = max(1e-9, (b1[2] - b1[0]) * (b1[3] - b1[1]))
+    a2 = max(1e-9, (b2[2] - b2[0]) * (b2[3] - b2[1]))
+    return inter / min(a1, a2)
+
+
+def _enrich_sheet_alignment_metadata(
+    project_id: str,
+    bim: Mapping[str, Any],
+    target_sheets: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], bool]:
+    """Populate clean ``sheet_no`` and ``sheet_title`` on every ``bim['sheet_alignments']`` entry."""
+    raw_aligns = bim.get("sheet_alignments") if isinstance(bim.get("sheet_alignments"), Mapping) else {}
+    if not raw_aligns:
+        return {}, False
+
+    meta_by_key: dict[tuple[str, int], dict[str, str]] = {}
+
+    def _merge_meta(sid: str, sno: str, title: str) -> None:
+        if not sid:
+            return
+        k = page_tools.parse_key(sid)
+        cur = meta_by_key.setdefault(k, {"sheet_no": "", "sheet_title": ""})
+        sno_c = _clean_sheet_no(sno)
+        ttl_c = str(title or "").strip()
+        if sno_c and not cur["sheet_no"]:
+            cur["sheet_no"] = sno_c
+        if ttl_c and not _is_generic_sheet_title(ttl_c, sno_c or cur["sheet_no"], sid):
+            if not cur["sheet_title"] or _is_generic_sheet_title(cur["sheet_title"], cur["sheet_no"], sid):
+                cur["sheet_title"] = ttl_c
+
+    for sh in target_sheets or []:
+        if isinstance(sh, Mapping) and sh.get("sheet_id"):
+            _merge_meta(
+                str(sh["sheet_id"]),
+                str(sh.get("sheet_no") or ""),
+                str(sh.get("title") or sh.get("sheet_title") or ""),
+            )
+
+    # Supplement from cached graph & plan_index & vision cache for any aligned sheets not covered above
+    graph_doc = _load_plan_graph_doc(project_id)
+    for gsh in graph_doc.get("sheets") or []:
+        if isinstance(gsh, Mapping):
+            gsid = str(gsh.get("key") or gsh.get("sheet_id") or "")
+            if gsid:
+                _merge_meta(
+                    gsid,
+                    str(gsh.get("sheet_no") or gsh.get("number") or ""),
+                    str(gsh.get("title") or gsh.get("sheet_title") or ""),
+                )
+
+    missing_keys = [
+        (sid, page_tools.parse_key(str(sid)))
+        for sid in raw_aligns.keys()
+        if not (
+            meta_by_key.get(page_tools.parse_key(str(sid)), {}).get("sheet_no")
+            and meta_by_key.get(page_tools.parse_key(str(sid)), {}).get("sheet_title")
+        )
+    ]
+    if missing_keys:
+        sha_by_name: dict[str, str] = {}
+        rec = store.get_project(project_id) or {}
+        for sf in rec.get("source_files") or []:
+            if isinstance(sf, Mapping) and sf.get("name") and sf.get("sha256") and not sf.get("superseded_by"):
+                sha_by_name[Path(str(sf["name"])).name] = str(sf["sha256"]).strip().lower()
+        try:
+            import plan_index
+            summary = plan_index.summary(project_id, sheets=True) or {}
+            for f in summary.get("files") or []:
+                if isinstance(f, Mapping) and f.get("name") and f.get("sha256") and not f.get("superseded_by"):
+                    sha_by_name.setdefault(Path(str(f["name"])).name, str(f["sha256"]).strip().lower())
+            for sh in summary.get("sheets") or []:
+                if isinstance(sh, Mapping) and not sh.get("superseded_by"):
+                    sid_p = str(sh.get("sheet_id") or sh.get("key") or "")
+                    _merge_meta(
+                        sid_p,
+                        str(sh.get("sheet_no") or sh.get("number") or ""),
+                        str(sh.get("title") or sh.get("sheet_title") or ""),
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            import local_plan_indexer as lpi
+            project_dir = store.PROJECTS_DIR / project_id
+            for sid, (fname_k, page_k) in missing_keys:
+                sha = sha_by_name.get(Path(fname_k).name)
+                if not sha:
+                    continue
+                vis = lpi.read_vision_cache(project_dir, sha, int(page_k), skey=str(sid))
+                if isinstance(vis, Mapping):
+                    _merge_meta(
+                        str(sid),
+                        str(vis.get("sheet_no") or ""),
+                        str(vis.get("sheet_title") or ""),
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+
+    out_aligns: dict[str, dict[str, Any]] = {}
+    changed = False
+    for sid, raw_al in raw_aligns.items():
+        if not isinstance(raw_al, Mapping):
+            continue
+        al = dict(raw_al)
+        k = page_tools.parse_key(str(sid))
+        meta = meta_by_key.get(k) or {}
+        cur_no = str(al.get("sheet_no") or "").strip()
+        cur_title = str(al.get("sheet_title") or "").strip()
+        m_no = meta.get("sheet_no") or ""
+        m_title = meta.get("sheet_title") or ""
+        if not cur_no and m_no:
+            al["sheet_no"] = m_no
+            cur_no = m_no
+            changed = True
+        if m_title and (not cur_title or _is_generic_sheet_title(cur_title, cur_no, str(sid))):
+            if not _is_generic_sheet_title(m_title, cur_no, str(sid)):
+                al["sheet_title"] = m_title
+                changed = True
+        elif cur_title and _is_generic_sheet_title(cur_title, cur_no, str(sid)) and _RAW_FILENAME_TITLE_RE.search(cur_title):
+            al["sheet_title"] = ""
+            changed = True
+        out_aligns[str(sid)] = al
+
+    return out_aligns, changed
+
+
+def _load_finish_legend_map(project_id: str) -> dict[str, str]:
+    """Load cached ``index/legends.json.gz`` code -> material description map (zero API cost)."""
+    leg_path = store.PROJECTS_DIR / project_id / "index" / "legends.json.gz"
+    if not leg_path.is_file():
+        return {}
+    try:
+        with gzip.open(leg_path, "rt", encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError, EOFError):
+        return {}
+    if not isinstance(doc, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    files = doc.get("files") if isinstance(doc.get("files"), Mapping) else {}
+    for fobj in files.values():
+        if not isinstance(fobj, Mapping):
+            continue
+        for entry in fobj.get("entries") or []:
+            if not isinstance(entry, Mapping):
+                continue
+            code = str(entry.get("code") or "").strip().upper()
+            desc = re.sub(r"\s+", " ", str(entry.get("description") or "").strip()).rstrip("- ")
+            if not code or not desc:
+                continue
+            if _FLOOR_FINISH_CODE_RE.match(code) or _WALL_FINISH_CODE_RE.match(code) or _CEILING_FINISH_CODE_RE.match(code):
+                if code not in out or len(desc) > len(out[code]):
+                    out[code] = desc
+    return out
+
+
+def _infer_finish_category(
+    code: str,
+    name: str,
+    trade: str = "",
+    flooring_type: str = "",
+) -> str:
+    ft = str(flooring_type or "").strip().lower()
+    tr = str(trade or "").strip().lower()
+    cd = str(code or "").strip().upper()
+    blob = f"{cd} {name} {tr} {ft}".lower()
+    if any(k in blob for k in ("waterproof", "membrane", "anti bocor", "wp-")):
+        return "waterproofing"
+    if any(k in blob for k in ("skirting", "plint", "baseboard")):
+        return "skirting"
+    if _CEILING_FINISH_CODE_RE.match(cd) or any(k in blob for k in ("ceiling", "plafon", "gypsum", "soffit")):
+        return "ceiling"
+    is_wall_finish = bool(
+        _WALL_FINISH_CODE_RE.match(cd)
+        or any(k in tr for k in ("paint", "wall covering", "wall finish"))
+        or any(k in blob for k in ("cat dinding", "dinding", "decorshield", "decorlotus", "kamprot", "wall tile", "wallpaper"))
+    )
+    if is_wall_finish:
+        if any(k in blob for k in ("tile", "keramik", "ceramic", "porcelain", "30x60", "andesit", "batu")):
+            return "wall_ceramic"
+        if any(k in blob for k in ("panel", "wpc", "hpl", "fluted", "wallpaper", "acoustic")):
+            return "wall_panel"
+        return "wall_paint"
+    if ft == "hardwood" or any(k in blob for k in ("parket", "parquet", "teak", "wood", "vinyl", "lvt", "vct", "spc", "laminate")):
+        return "floor_wood_vinyl"
+    if ft == "sealed_concrete" or any(k in blob for k in ("hardener", "epoxy", "polyurethane", "nito floor")):
+        return "floor_epoxy"
+    if ft == "stone" or any(k in blob for k in ("marble", "marmer", "granit", "stone", "paving", "koral", "batu", "rumput", "terrazzo")):
+        return "floor_stone"
+    if ft in ("ceramic", "porcelain") or any(k in blob for k in ("tile", "keramik", "ceramic", "porcelain", "60x60", "30x30", "15x60", "habitat")):
+        return "floor_ceramic"
+    if _FLOOR_FINISH_CODE_RE.match(cd) or "floor" in tr or "lantai" in blob:
+        return "floor_ceramic"
+    return "floor_ceramic"
+
+
+def _extract_condition_finish_info(
+    cond: Mapping[str, Any],
+    legend_map: Mapping[str, str],
+) -> dict[str, str] | None:
+    """Return normalized ``{material_code, material_name, category, color_hex}`` for a finish condition."""
+    if not isinstance(cond, Mapping):
+        return None
+    trade = str(cond.get("trade") or "").strip().lower()
+    if _MEP_TRADE_RE.search(trade) or _ROOF_COND_RE.search(trade):
+        return None
+    ftag = str(cond.get("finish_tag") or cond.get("tag") or "").strip()
+    cname = str(cond.get("name") or "").strip()
+    cmat = str(cond.get("material") or "").strip()
+    cblob = f"{ftag} {cname} {trade}".strip()
+    if not cblob:
+        return None
+    if _DOOR_RE.search(cblob) or _WINDOW_RE.search(cblob) or _ROOF_COND_RE.search(cblob):
+        return None
+    ftag_low = ftag.lower()
+    if "unassigned" in ftag_low or "transition" in ftag_low or str(cond.get("flooring_type") or "").lower() == "transition":
+        return None
+
+    buildup_finish = ""
+    for item in cond.get("buildup") or []:
+        if isinstance(item, Mapping) and str(item.get("role") or "").strip().lower() == "finish":
+            cand = re.sub(r"\s+", " ", str(item.get("item") or "").strip()).rstrip("- ")
+            if cand and "unassigned" not in cand.lower():
+                buildup_finish = cand
+                break
+
+    code = ftag.upper() if ftag else ""
+    mat_name = cmat or buildup_finish or (legend_map.get(code, "") if code else "") or cname or ftag
+    mat_name = re.sub(r"\s+", " ", mat_name).strip().rstrip("- ")
+    if not code and not mat_name:
+        return None
+
+    is_finish = bool(
+        _FLOOR_FINISH_CODE_RE.match(code)
+        or _WALL_FINISH_CODE_RE.match(code)
+        or _CEILING_FINISH_CODE_RE.match(code)
+        or buildup_finish
+        or str(cond.get("work_package_id") or "").lower() in ("flooring", "finishes", "paint", "wall_covering", "ceiling")
+        or _SLAB_ARCH_RE.search(trade)
+        or _SLAB_ARCH_RE.search(cblob)
+        or _MATERIAL_NOT_ROOM_RE.search(mat_name)
+    )
+    if not is_finish:
+        return None
+
+    return {
+        "material_code": code or mat_name[:24].upper(),
+        "material_name": mat_name,
+        "category": _infer_finish_category(code, mat_name, trade, str(cond.get("flooring_type") or "")),
+        "color_hex": str(cond.get("color") or cond.get("fill") or "").strip(),
+    }
+
+
+def _extract_shape_room_label(sh: Mapping[str, Any], cond: Mapping[str, Any]) -> str:
+    """Extract a clean room name from an annotation shape or its condition, if present."""
+    origin = sh.get("origin") if isinstance(sh.get("origin"), Mapping) else {}
+    candidates = [
+        origin.get("room"),
+        origin.get("room_name"),
+        sh.get("room"),
+        sh.get("room_name"),
+        sh.get("name"),
+        sh.get("label"),
+    ]
+    for raw in candidates:
+        s = _norm_room_name(raw)
+        if not s:
+            continue
+        # Strip leading finish code prefix such as "F.07 · RUANG BELAJAR" or "F.07 - LOBBY"
+        m_pref = re.match(r"^(?:[A-Z]{1,3}[-._]?\d{1,3}[A-Z]?)\s*[·:\-/]\s*(.+)$", s, re.I)
+        if m_pref:
+            s = _norm_room_name(m_pref.group(1))
+        if _is_clean_room_name(s) and not _MATERIAL_NOT_ROOM_RE.search(s):
+            return s
+
+    # Condition fallback only when condition itself represents a named room (not a material)
+    cond_trade = str(cond.get("trade") or "").strip().lower()
+    if cond_trade in ("room", "rooms", "space", "spaces"):
+        for raw in (cond.get("name"), cond.get("finish_tag")):
+            s = _norm_room_name(raw)
+            if _is_clean_room_name(s) and not _MATERIAL_NOT_ROOM_RE.search(s):
+                return s
+    return ""
+
+
+def _extract_rooms_and_finish_zones(
+    project_id: str,
+    bim: Mapping[str, Any],
+    ann: Mapping[str, Any],
+    mechx: Mapping[str, Any] | None,
+    target_sheets: Sequence[Mapping[str, Any]],
+    rebar_condition_ids: set[str],
+    rebar_codes: set[str],
+) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
+    """Extract clean deduplicated rooms and floor/wall finish polygons in world SI meters."""
+    legend_map = _load_finish_legend_map(project_id)
+    has_strong_grid_alignment = _grid_envelope(bim) is not None and _count_grid_aligned_sheets(bim) >= 2
+    aligns = bim.get("sheet_alignments") if isinstance(bim.get("sheet_alignments"), Mapping) else {}
+    levels_by_idx = {
+        int(lv.get("index", i)): str(lv.get("name") or f"Level {i + 1}")
+        for i, lv in enumerate(bim.get("levels") or [])
+        if isinstance(lv, Mapping)
+    }
+
+    sheet_meta_by_key: dict[tuple[str, int], Mapping[str, Any]] = {}
+    for sh in target_sheets or []:
+        if isinstance(sh, Mapping) and sh.get("sheet_id"):
+            sheet_meta_by_key[page_tools.parse_key(str(sh["sheet_id"]))] = sh
+
+    conds = {
+        str(c.get("id")): c
+        for c in (ann.get("conditions") or [])
+        if isinstance(c, Mapping) and c.get("id")
+    }
+
+    ann_rooms: list[dict[str, Any]] = []
+    finish_zones_by_floor: dict[int, list[dict[str, Any]]] = {}
+
+    # 1. Extract room polygons & finish zones from annotations.json shapes
+    for idx, sh in enumerate(ann.get("shapes") or []):
+        if not isinstance(sh, Mapping):
+            continue
+        origin = sh.get("origin") if isinstance(sh.get("origin"), Mapping) else {}
+        if origin.get("rejected"):
+            continue
+        sid = str(sh.get("sheet_id") or "")
+        if not sid:
+            continue
+        cid = str(sh.get("condition_id") or "")
+        if cid in rebar_condition_ids:
+            continue
+        cond = conds.get(cid) or {}
+        cond_tag = str(cond.get("rebar_code") or cond.get("finish_tag") or cond.get("tag") or "").strip().upper()
+        if cond_tag and cond_tag in rebar_codes:
+            continue
+        trade = str(cond.get("trade") or "").strip().lower()
+        if _MEP_TRADE_RE.search(trade) or _ROOF_COND_RE.search(trade):
+            continue
+
+        stype = str(sh.get("type") or "").strip().lower()
+        mrole = str(sh.get("measure_role") or "").strip().lower()
+        if stype in ("polyline", "line", "count") or mrole in ("count", "linear", "perimeter"):
+            continue
+        verts = sh.get("verts_norm") or []
+        if not isinstance(verts, Sequence) or len(verts) < 3:
+            continue
+
+        align = _resolve_sheet_alignment(project_id, sid, bim, ann, mechx)
+        align_method = str(align.get("method") or "sheet_origin").strip().lower()
+        if has_strong_grid_alignment and align_method == "sheet_origin":
+            continue
+
+        fl_idx = int(_num(align.get("floor_index"), 0))
+        fl_name = str(align.get("floor_name") or levels_by_idx.get(fl_idx) or f"Level {fl_idx + 1}")
+        w_px, h_px = _sheet_size_px(project_id, sid, mechx)
+        pts_m = [_px_to_world_m(align, float(v[0]) * w_px, float(v[1]) * h_px) for v in verts if len(v) >= 2]
+        if len(pts_m) < 3:
+            continue
+        area_m2, perim_m = _polygon_area_and_perimeter(pts_m)
+        if area_m2 < 0.25:
+            continue
+        cx, cy = _polygon_centroid(pts_m)
+        poly_list = [[p[0], p[1]] for p in pts_m]
+
+        room_lbl = _extract_shape_room_label(sh, cond)
+        fin_info = _extract_condition_finish_info(cond, legend_map)
+        shape_id = _safe_id(str(sh.get("id") or f"ann_{idx + 1}"))
+
+        if fin_info is not None:
+            fz_entry = {
+                "material_code": fin_info["material_code"],
+                "material_name": fin_info["material_name"],
+                "category": fin_info["category"],
+                "color_hex": fin_info["color_hex"],
+                "room": room_lbl,
+                "source_sheet": sid,
+                "floor_index": fl_idx,
+                "area_m2": round(area_m2, 4),
+                "x_m": round(cx, 4),
+                "y_m": round(cy, 4),
+                "polygon_m": poly_list,
+                "_bbox": _polygon_bbox(poly_list),
+            }
+            finish_zones_by_floor.setdefault(fl_idx, []).append(fz_entry)
+
+        if room_lbl:
+            rm_finishes = []
+            if fin_info is not None:
+                rm_finishes.append({
+                    "material_code": fin_info["material_code"],
+                    "material_name": fin_info["material_name"],
+                    "category": fin_info["category"],
+                    "room": room_lbl,
+                    "source_sheet": sid,
+                    **({"color_hex": fin_info["color_hex"]} if fin_info.get("color_hex") else {}),
+                })
+            ann_rooms.append({
+                "id": f"ann_room_f{fl_idx}_{shape_id}",
+                "name": room_lbl,
+                "floor_index": fl_idx,
+                "floor_name": fl_name,
+                "source_sheet": sid,
+                "area_m2": round(area_m2, 4),
+                "perimeter_m": round(perim_m, 4),
+                "x_m": round(cx, 4),
+                "y_m": round(cy, 4),
+                "polygon_m": poly_list,
+                "finishes": rm_finishes,
+                "_priority": 0,
+            })
+
+    # 2. Extract named rooms from cached plan-indexer graph (graph.v1.plan-indexer.json.gz)
+    graph_rooms: list[dict[str, Any]] = []
+    graph_doc = _load_plan_graph_doc(project_id)
+    graph_sheets_by_key = {
+        page_tools.parse_key(str(s.get("key") or s.get("sheet_id") or "")): s
+        for s in (graph_doc.get("sheets") or [])
+        if isinstance(s, Mapping) and (s.get("key") or s.get("sheet_id"))
+    }
+    align_by_key = {
+        page_tools.parse_key(str(sid)): (str(sid), al)
+        for sid, al in aligns.items()
+        if isinstance(al, Mapping)
+    }
+
+    def _sheet_room_priority(sid: str) -> int:
+        k = page_tools.parse_key(sid)
+        meta = sheet_meta_by_key.get(k) or {}
+        gmeta = graph_sheets_by_key.get(k) or {}
+        sno = str(meta.get("sheet_no") or gmeta.get("sheet_no") or gmeta.get("number") or "")
+        ttl = str(meta.get("title") or meta.get("sheet_title") or gmeta.get("title") or "")
+        blob = f"{sno} {ttl}"
+        if _PRIMARY_ARCH_FLOOR_PLAN_RE.search(blob) and not _NON_WALL_ARCH_PLAN_RE.search(blob):
+            return 1
+        if re.match(r"^A[-._]?5[-._]?\d", sno, re.I) or "FINISHING LANTAI" in ttl.upper():
+            return 2
+        return 3
+
+    for r_idx, grm in enumerate(graph_doc.get("rooms") or []):
+        if not isinstance(grm, Mapping):
+            continue
+        sid = str(grm.get("sheet") or grm.get("sheet_id") or "")
+        if not sid:
+            continue
+        k = page_tools.parse_key(sid)
+        if k not in align_by_key:
+            continue
+        aligned_sid, al = align_by_key[k]
+        align_method = str(al.get("method") or "sheet_origin").strip().lower()
+        if has_strong_grid_alignment and align_method == "sheet_origin":
+            continue
+
+        # Filter out non-plan, structural, MEP, and auxiliary/outbuilding sheets
+        meta = sheet_meta_by_key.get(k) or {}
+        gmeta = graph_sheets_by_key.get(k) or {}
+        sno = str(al.get("sheet_no") or meta.get("sheet_no") or gmeta.get("sheet_no") or gmeta.get("number") or "")
+        ttl = str(al.get("sheet_title") or meta.get("title") or gmeta.get("title") or "")
+        skind = str(meta.get("sheet_kind") or gmeta.get("sheet_kind") or gmeta.get("kind") or "").strip().lower()
+        if skind in ("section", "elevation", "detail", "schedule", "cover"):
+            continue
+        sh_row_chk = {"sheet_id": aligned_sid, "sheet_no": sno, "title": ttl, "layout": str(meta.get("layout") or "")}
+        if _is_auxiliary_sheet(sh_row_chk):
+            continue
+        combined = f"{sno} {ttl} {aligned_sid}"
+        is_explicit_arch_no = bool(re.match(r"^(?:A|AR)[-._\s]?\d", sno, re.I))
+        if _STRUCT_SHEET_RE.search(combined) or (_MEP_SHEET_RE.search(combined) and not is_explicit_arch_no):
+            continue
+        if _NON_PLAN_SHEET_RE.search(combined) and not _FLOOR_PLAN_EXPLICIT_RE.search(f"{sno} {ttl}"):
+            continue
+        if re.match(r"^A[-._]?[49][-._]?\d", sno, re.I):
+            continue
+
+        rname = _norm_room_name(grm.get("name") or grm.get("tag") or "")
+        if not _is_clean_room_name(rname):
+            continue
+        bbox = grm.get("bbox")
+        if not isinstance(bbox, Sequence) or len(bbox) < 4:
+            continue
+        bx0, by0, bx1, by1 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+        if bx1 <= bx0 or by1 <= by0:
+            continue
+        w_px, h_px = _sheet_size_px(project_id, aligned_sid, mechx)
+        p00 = _px_to_world_m(al, bx0 * w_px, by0 * h_px)
+        p10 = _px_to_world_m(al, bx1 * w_px, by0 * h_px)
+        p11 = _px_to_world_m(al, bx1 * w_px, by1 * h_px)
+        p01 = _px_to_world_m(al, bx0 * w_px, by1 * h_px)
+        poly_list = [[p00[0], p00[1]], [p10[0], p10[1]], [p11[0], p11[1]], [p01[0], p01[1]]]
+        area_m2, perim_m = _polygon_area_and_perimeter(poly_list)
+        bb = _polygon_bbox(poly_list)
+        if area_m2 < 0.5 or (bb[2] - bb[0]) < 0.5 or (bb[3] - bb[1]) < 0.5:
+            continue
+        cx, cy = _polygon_centroid(poly_list)
+        fl_idx = int(_num(al.get("floor_index"), 0))
+        fl_name = str(al.get("floor_name") or levels_by_idx.get(fl_idx) or f"Level {fl_idx + 1}")
+        graph_rooms.append({
+            "id": f"graph_room_f{fl_idx}_{_safe_id(rname)[:28]}_{r_idx + 1}",
+            "name": rname,
+            "floor_index": fl_idx,
+            "floor_name": fl_name,
+            "source_sheet": aligned_sid,
+            "area_m2": round(area_m2, 4),
+            "perimeter_m": round(perim_m, 4),
+            "x_m": round(cx, 4),
+            "y_m": round(cy, 4),
+            "polygon_m": poly_list,
+            "finishes": [],
+            "_priority": _sheet_room_priority(aligned_sid),
+        })
+
+    # 3. Existing bim["rooms"] (preserve named rooms and detail_finishes fields; keep generic rooms only as fallback)
+    existing_named: list[dict[str, Any]] = []
+    existing_generic: list[dict[str, Any]] = []
+    for rm in bim.get("rooms") or []:
+        if not isinstance(rm, Mapping):
+            continue
+        rname = _norm_room_name(rm.get("name") or "")
+        poly = rm.get("polygon_m") or []
+        if not rname:
+            continue
+        rm_copy = dict(rm)
+        rm_copy["name"] = rname
+        rm_copy["floor_index"] = int(_num(rm_copy.get("floor_index"), 0))
+        if poly and len(poly) >= 3:
+            area_m2, perim_m = _polygon_area_and_perimeter(poly)
+            cx, cy = _polygon_centroid(poly)
+            rm_copy.setdefault("area_m2", round(area_m2, 4))
+            rm_copy.setdefault("perimeter_m", round(perim_m, 4))
+            rm_copy["x_m"] = round(cx, 4)
+            rm_copy["y_m"] = round(cy, 4)
+        rm_copy.setdefault("finishes", [])
+        if _is_generic_room_name(rname):
+            rm_copy["_priority"] = 9
+            existing_generic.append(rm_copy)
+        else:
+            rm_copy["_priority"] = 4
+            existing_named.append(rm_copy)
+
+    # 4. Merge & deduplicate same-floor rooms (annotations > primary A2 graph > A5 graph > other graph > existing named)
+    all_named = sorted([*ann_rooms, *graph_rooms, *existing_named], key=lambda r: (int(r["floor_index"]), int(r.get("_priority", 5)), -float(r.get("area_m2") or 0.0)))
+    dedup_rooms: list[dict[str, Any]] = []
+    floors_with_named: set[int] = set()
+
+    for rm in all_named:
+        fl = int(rm["floor_index"])
+        rlow = rm["name"].lower()
+        poly = rm.get("polygon_m") or []
+        rm_bb = _polygon_bbox(poly) if len(poly) >= 3 else None
+        rx, ry = float(rm.get("x_m") or 0.0), float(rm.get("y_m") or 0.0)
+        dup_of: dict[str, Any] | None = None
+        for ex in dedup_rooms:
+            if int(ex["floor_index"]) != fl:
+                continue
+            ex_poly = ex.get("polygon_m") or []
+            ex_bb = _polygon_bbox(ex_poly) if len(ex_poly) >= 3 else None
+            ex_x, ex_y = float(ex.get("x_m") or 0.0), float(ex.get("y_m") or 0.0)
+            dist = math.hypot(rx - ex_x, ry - ex_y)
+            if ex["name"].lower() == rlow:
+                if dist <= 3.5 or (rm_bb and ex_bb and _bboxes_overlap_ratio(rm_bb, ex_bb) >= 0.4):
+                    dup_of = ex
+                    break
+            elif rm_bb and ex_bb and _bboxes_overlap_ratio(rm_bb, ex_bb) >= 0.78 and dist <= 1.2:
+                # Same physical box on two sheets with slightly different wording (e.g. "ART STUDIO" vs "RUANG ART STUDIO")
+                if rlow in ex["name"].lower() or ex["name"].lower() in rlow:
+                    dup_of = ex
+                    break
+        if dup_of is not None:
+            # Merge any finishes or detail_finishes attributes from duplicate into kept room
+            for k in ("assignment_id", "room_match", "floor_code", "ceiling_code", "skirting_code", "waterproofing_code"):
+                if rm.get(k) and not dup_of.get(k):
+                    dup_of[k] = rm[k]
+            if rm.get("finishes"):
+                seen_f = {(str(f.get("material_code") or "").upper(), str(f.get("category") or "").lower()) for f in dup_of.get("finishes") or []}
+                for f in rm["finishes"]:
+                    fk = (str(f.get("material_code") or "").upper(), str(f.get("category") or "").lower())
+                    if fk not in seen_f:
+                        dup_of.setdefault("finishes", []).append(dict(f))
+                        seen_f.add(fk)
+            continue
+        dedup_rooms.append(rm)
+        floors_with_named.add(fl)
+
+    # Fallback: preserve existing generic rooms ONLY on floors lacking any named rooms
+    for grm in existing_generic:
+        if int(grm["floor_index"]) not in floors_with_named:
+            dedup_rooms.append(grm)
+
+    # 5. Cross-link rooms <-> finish zones on the same floor
+    rooms_by_floor: dict[int, list[dict[str, Any]]] = {}
+    for rm in dedup_rooms:
+        poly = rm.get("polygon_m") or []
+        if len(poly) >= 3:
+            rm["_bbox"] = _polygon_bbox(poly)
+        rooms_by_floor.setdefault(int(rm["floor_index"]), []).append(rm)
+
+    for fl, fl_rooms in rooms_by_floor.items():
+        fl_rooms.sort(key=lambda r: float(r.get("area_m2") or 1e9))
+        fl_fzs = finish_zones_by_floor.get(fl) or []
+        for fz in fl_fzs:
+            fx, fy = float(fz["x_m"]), float(fz["y_m"])
+            if not fz.get("room"):
+                # Find smallest-area room containing finish zone centroid
+                matched_rm: dict[str, Any] | None = None
+                for rm in fl_rooms:
+                    poly = rm.get("polygon_m") or []
+                    bb = rm.get("_bbox")
+                    if len(poly) >= 3 and bb and bb[0] <= fx <= bb[2] and bb[1] <= fy <= bb[3]:
+                        if _point_in_polygon(fx, fy, poly):
+                            matched_rm = rm
+                            break
+                if matched_rm is None:
+                    best_d = 2.5
+                    for rm in fl_rooms:
+                        poly = rm.get("polygon_m") or []
+                        d = _point_to_polygon_distance(fx, fy, poly) if len(poly) >= 3 else math.hypot(fx - float(rm.get("x_m") or 0.0), fy - float(rm.get("y_m") or 0.0))
+                        if d < best_d:
+                            best_d = d
+                            matched_rm = rm
+                if matched_rm is not None:
+                    fz["room"] = matched_rm["name"]
+
+        # Attach overlapping finish zones onto each room's finishes list
+        for rm in fl_rooms:
+            rx, ry = float(rm.get("x_m") or 0.0), float(rm.get("y_m") or 0.0)
+            rpoly = rm.get("polygon_m") or []
+            rbb = rm.get("_bbox")
+            seen_f = {(str(f.get("material_code") or "").upper(), str(f.get("category") or "").lower()) for f in rm.get("finishes") or []}
+            for fz in fl_fzs:
+                fpoly = fz["polygon_m"]
+                fbb = fz["_bbox"]
+                fx, fy = float(fz["x_m"]), float(fz["y_m"])
+                overlaps = False
+                if fbb[0] <= rx <= fbb[2] and fbb[1] <= ry <= fbb[3] and _point_in_polygon(rx, ry, fpoly):
+                    overlaps = True
+                elif len(rpoly) >= 3 and rbb and rbb[0] <= fx <= rbb[2] and rbb[1] <= fy <= rbb[3] and _point_in_polygon(fx, fy, rpoly):
+                    overlaps = True
+                elif rbb and _bboxes_overlap_ratio(rbb, fbb) >= 0.35:
+                    overlaps = True
+                if overlaps:
+                    fk = (str(fz["material_code"]).upper(), str(fz["category"]).lower())
+                    if fk not in seen_f:
+                        rm.setdefault("finishes", []).append({
+                            "material_code": fz["material_code"],
+                            "material_name": fz["material_name"],
+                            "category": fz["category"],
+                            "room": rm["name"],
+                            "source_sheet": fz["source_sheet"],
+                            **({"color_hex": fz["color_hex"]} if fz.get("color_hex") else {}),
+                        })
+                        seen_f.add(fk)
+
+    # Strip internal scratch keys from persisted rooms
+    clean_rooms: list[dict[str, Any]] = []
+    for rm in dedup_rooms:
+        clean_rooms.append({k: v for k, v in rm.items() if not str(k).startswith("_")})
+
+    return clean_rooms, finish_zones_by_floor
+
+
+def _enrich_walls_and_slabs_with_rooms_and_finishes(
+    bim: Mapping[str, Any],
+    rooms: Sequence[Mapping[str, Any]],
+    finish_zones_by_floor: Mapping[int, Sequence[Mapping[str, Any]]],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Spatially match every architectural wall (and slab) to same-floor rooms & finish zones.
+
+    Preserves ``manual_edit=True`` user room/finish values and never alters element geometry
+    or ``reviewed``/``manual_edit`` flags.
+    """
+    rooms_by_floor: dict[int, list[dict[str, Any]]] = {}
+    for rm in rooms or []:
+        if not isinstance(rm, Mapping):
+            continue
+        fl = int(_num(rm.get("floor_index"), 0))
+        poly = rm.get("polygon_m") or []
+        entry = {
+            "name": _norm_room_name(rm.get("name") or ""),
+            "polygon_m": poly,
+            "bbox": _polygon_bbox(poly) if len(poly) >= 3 else None,
+            "area_m2": float(rm.get("area_m2") or (1e6 if len(poly) < 3 else _polygon_area_and_perimeter(poly)[0])),
+            "x_m": float(rm.get("x_m") or 0.0),
+            "y_m": float(rm.get("y_m") or 0.0),
+            "finishes": list(rm.get("finishes") or []),
+            "is_generic": _is_generic_room_name(str(rm.get("name") or "")),
+        }
+        if entry["name"]:
+            rooms_by_floor.setdefault(fl, []).append(entry)
+
+    # Sort each floor's rooms: non-generic first, then smallest-area first (nested inner rooms win!)
+    for fl_rooms in rooms_by_floor.values():
+        fl_rooms.sort(key=lambda r: (1 if r["is_generic"] else 0, r["area_m2"]))
+
+    fzs_by_floor: dict[int, list[dict[str, Any]]] = {}
+    for fl, fz_list in (finish_zones_by_floor or {}).items():
+        entries: list[dict[str, Any]] = []
+        for fz in fz_list:
+            if not isinstance(fz, Mapping):
+                continue
+            poly = fz.get("polygon_m") or []
+            if len(poly) < 3:
+                continue
+            entries.append({
+                "material_code": str(fz.get("material_code") or ""),
+                "material_name": str(fz.get("material_name") or ""),
+                "category": str(fz.get("category") or ""),
+                "color_hex": str(fz.get("color_hex") or ""),
+                "room": str(fz.get("room") or ""),
+                "source_sheet": str(fz.get("source_sheet") or ""),
+                "polygon_m": poly,
+                "bbox": fz.get("_bbox") or _polygon_bbox(poly),
+                "area_m2": float(fz.get("area_m2") or _polygon_area_and_perimeter(poly)[0]),
+                "x_m": float(fz.get("x_m") or 0.0),
+                "y_m": float(fz.get("y_m") or 0.0),
+            })
+        entries.sort(key=lambda z: z["area_m2"])
+        fzs_by_floor[int(fl)] = entries
+
+    def _find_room_at(px: float, py: float, fl_rooms: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+        for rm in fl_rooms:
+            bb = rm["bbox"]
+            poly = rm["polygon_m"]
+            if bb and len(poly) >= 3 and bb[0] <= px <= bb[2] and bb[1] <= py <= bb[3]:
+                if _point_in_polygon(px, py, poly):
+                    return rm
+        return None
+
+    def _find_nearest_room(px: float, py: float, fl_rooms: Sequence[Mapping[str, Any]], max_dist_m: float = 2.5) -> Mapping[str, Any] | None:
+        best_rm: Mapping[str, Any] | None = None
+        best_d = max_dist_m
+        for rm in fl_rooms:
+            poly = rm["polygon_m"]
+            if len(poly) >= 3:
+                bb = rm["bbox"]
+                # Fast lower bound on distance to bbox
+                dx_bb = max(bb[0] - px, 0.0, px - bb[2])
+                dy_bb = max(bb[1] - py, 0.0, py - bb[3])
+                if math.hypot(dx_bb, dy_bb) > best_d:
+                    continue
+                d = _point_to_polygon_distance(px, py, poly)
+            else:
+                d = math.hypot(px - rm["x_m"], py - rm["y_m"])
+            if d <= best_d:
+                best_d = d
+                best_rm = rm
+        return best_rm
+
+    def _find_finish_at(px: float, py: float, fl_fzs: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+        for fz in fl_fzs:
+            bb = fz["bbox"]
+            if bb[0] <= px <= bb[2] and bb[1] <= py <= bb[3]:
+                if _point_in_polygon(px, py, fz["polygon_m"]):
+                    return fz
+        return None
+
+    def _find_nearest_finish(px: float, py: float, fl_fzs: Sequence[Mapping[str, Any]], max_dist_m: float = 1.5) -> Mapping[str, Any] | None:
+        best_fz: Mapping[str, Any] | None = None
+        best_d = max_dist_m
+        for fz in fl_fzs:
+            bb = fz["bbox"]
+            dx_bb = max(bb[0] - px, 0.0, px - bb[2])
+            dy_bb = max(bb[1] - py, 0.0, py - bb[3])
+            if math.hypot(dx_bb, dy_bb) > best_d:
+                continue
+            d = _point_to_polygon_distance(px, py, fz["polygon_m"])
+            if d <= best_d:
+                best_d = d
+                best_fz = fz
+        return best_fz
+
+    def _make_finish_item(fz: Mapping[str, Any], room_override: str = "") -> dict[str, Any]:
+        item: dict[str, Any] = {
+            "material_code": str(fz.get("material_code") or ""),
+            "material_name": str(fz.get("material_name") or ""),
+            "category": str(fz.get("category") or ""),
+            "room": str(room_override or fz.get("room") or ""),
+            "source_sheet": str(fz.get("source_sheet") or ""),
+        }
+        if fz.get("color_hex"):
+            item["color_hex"] = str(fz["color_hex"])
+        return item
+
+    def _dedup_finishes(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str]] = set()
+        for it in items:
+            if not isinstance(it, Mapping):
+                continue
+            key = (
+                str(it.get("material_code") or "").strip().upper(),
+                str(it.get("room") or "").strip().lower(),
+                str(it.get("category") or "").strip().lower(),
+            )
+            if not key[0] and not str(it.get("material_name") or "").strip():
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(dict(it))
+        return out
+
+    updated_elements: list[dict[str, Any]] = []
+    changed = False
+
+    for raw_el in bim.get("elements") or []:
+        if not isinstance(raw_el, Mapping):
+            continue
+        el = dict(raw_el)
+        kind = str(el.get("kind") or "")
+        disc = str(el.get("discipline") or "")
+        fl_idx = int(_num(el.get("floor_index"), 0))
+        fl_rooms = rooms_by_floor.get(fl_idx) or []
+        fl_fzs = fzs_by_floor.get(fl_idx) or []
+        is_manual = bool(el.get("manual_edit"))
+
+        if kind == "wall" and (fl_rooms or fl_fzs):
+            x1, y1 = float(el.get("x1_m") or 0.0), float(el.get("y1_m") or 0.0)
+            x2, y2 = float(el.get("x2_m") or 0.0), float(el.get("y2_m") or 0.0)
+            mx, my = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+            dx, dy = x2 - x1, y2 - y1
+            wlen = math.hypot(dx, dy)
+            nx, ny = (-dy / wlen, dx / wlen) if wlen > 1e-4 else (0.0, 1.0)
+
+            matched_rooms: list[str] = []
+            matched_room_objs: list[Mapping[str, Any]] = []
+            matched_finishes: list[dict[str, Any]] = list(el.get("room_finishes") or [])
+
+            for sign in (1.0, -1.0):
+                side_rm: Mapping[str, Any] | None = None
+                for off in (0.45, 1.0):
+                    sx = mx + sign * off * nx
+                    sy = my + sign * off * ny
+                    side_rm = _find_room_at(sx, sy, fl_rooms)
+                    if side_rm is not None:
+                        break
+                if side_rm is not None:
+                    rname = str(side_rm["name"])
+                    if rname not in matched_rooms:
+                        matched_rooms.append(rname)
+                        matched_room_objs.append(side_rm)
+
+                side_fz: Mapping[str, Any] | None = None
+                for off in (0.45, 1.0):
+                    sx = mx + sign * off * nx
+                    sy = my + sign * off * ny
+                    side_fz = _find_finish_at(sx, sy, fl_fzs)
+                    if side_fz is not None:
+                        break
+                if side_fz is not None:
+                    matched_finishes.append(
+                        _make_finish_item(side_fz, str(side_rm["name"]) if side_rm is not None else "")
+                    )
+
+            # Midpoint & nearest-room fallback (<= 2.5m) when neither perpendicular sample landed inside a room
+            if not matched_rooms and fl_rooms:
+                mid_rm = _find_room_at(mx, my, fl_rooms) or _find_nearest_room(mx, my, fl_rooms, max_dist_m=2.5)
+                if mid_rm is not None:
+                    matched_rooms.append(str(mid_rm["name"]))
+                    matched_room_objs.append(mid_rm)
+
+            # Finish fallback: nearest finish zone within 1.5m or finishes linked to matched rooms
+            if not matched_finishes:
+                near_fz = _find_finish_at(mx, my, fl_fzs) or _find_nearest_finish(mx, my, fl_fzs, max_dist_m=1.5)
+                if near_fz is not None:
+                    matched_finishes.append(
+                        _make_finish_item(near_fz, matched_rooms[0] if matched_rooms else "")
+                    )
+                else:
+                    for rm_obj in matched_room_objs:
+                        for rf in rm_obj.get("finishes") or []:
+                            matched_finishes.append(_make_finish_item(rf, str(rm_obj["name"])))
+
+            dedup_fin = _dedup_finishes(matched_finishes)
+
+            # Merge existing room(s) when manually edited, or replace derived metadata on non-manual walls
+            if is_manual:
+                if matched_rooms and not el.get("adjacent_rooms"):
+                    existing_r = _norm_room_name(el.get("room") or "")
+                    el["adjacent_rooms"] = [existing_r, *[r for r in matched_rooms if r != existing_r]] if existing_r else matched_rooms
+                    changed = True
+                if matched_rooms and not el.get("room"):
+                    el["room"] = matched_rooms[0]
+                    changed = True
+                if dedup_fin and not el.get("room_finishes"):
+                    el["room_finishes"] = dedup_fin
+                    changed = True
+            else:
+                if matched_rooms:
+                    if el.get("adjacent_rooms") != matched_rooms:
+                        el["adjacent_rooms"] = matched_rooms
+                        changed = True
+                    if el.get("room") != matched_rooms[0]:
+                        el["room"] = matched_rooms[0]
+                        changed = True
+                if dedup_fin and el.get("room_finishes") != dedup_fin:
+                    el["room_finishes"] = dedup_fin
+                    changed = True
+
+        elif kind == "slab" and disc == "architectural" and (fl_rooms or fl_fzs):
+            spoly = el.get("polygon_m") or []
+            if len(spoly) >= 3:
+                sbb = _polygon_bbox(spoly)
+                scx, scy = _polygon_centroid(spoly)
+                sarea, _ = _polygon_area_and_perimeter(spoly)
+                slab_finishes: list[dict[str, Any]] = list(el.get("room_finishes") or [])
+                slab_rooms: list[str] = []
+
+                for fz in fl_fzs:
+                    fx, fy = float(fz["x_m"]), float(fz["y_m"])
+                    if sbb[0] - 0.25 <= fx <= sbb[2] + 0.25 and sbb[1] - 0.25 <= fy <= sbb[3] + 0.25:
+                        if _point_in_polygon(fx, fy, spoly, eps=0.25) or _bboxes_overlap_ratio(sbb, fz["bbox"]) >= 0.35:
+                            slab_finishes.append(_make_finish_item(fz))
+
+                # If this is a room-sized slab (e.g. canvas polygon), match its room; else attach floor's rooms if <= 1
+                cen_rm = _find_room_at(scx, scy, fl_rooms)
+                if cen_rm is not None and (el.get("source") == "canvas" or sarea <= max(25.0, cen_rm["area_m2"] * 1.5)):
+                    slab_rooms.append(str(cen_rm["name"]))
+                elif el.get("source") == "canvas":
+                    near_rm = _find_nearest_room(scx, scy, fl_rooms, max_dist_m=2.5)
+                    if near_rm is not None:
+                        slab_rooms.append(str(near_rm["name"]))
+                elif len(fl_rooms) == 1:
+                    slab_rooms.append(str(fl_rooms[0]["name"]))
+
+                dedup_slab_fin = _dedup_finishes(slab_finishes)
+                if is_manual:
+                    if slab_rooms and not el.get("room"):
+                        el["room"] = slab_rooms[0]
+                        changed = True
+                    if slab_rooms and not el.get("adjacent_rooms"):
+                        el["adjacent_rooms"] = slab_rooms
+                        changed = True
+                    if dedup_slab_fin and not el.get("room_finishes"):
+                        el["room_finishes"] = dedup_slab_fin
+                        changed = True
+                else:
+                    if slab_rooms:
+                        if el.get("adjacent_rooms") != slab_rooms:
+                            el["adjacent_rooms"] = slab_rooms
+                            changed = True
+                        if el.get("room") != slab_rooms[0]:
+                            el["room"] = slab_rooms[0]
+                            changed = True
+                    if dedup_slab_fin and el.get("room_finishes") != dedup_slab_fin:
+                        el["room_finishes"] = dedup_slab_fin
+                        changed = True
+
+        updated_elements.append(el)
+
+    return updated_elements, changed
+
+
+def _enrich_bim_rooms_and_wall_metadata(
+    project_id: str,
+    bim: dict[str, Any],
+    ann: Mapping[str, Any],
+    mechx: Mapping[str, Any] | None,
+    target_sheets: Sequence[Mapping[str, Any]],
+    rebar_condition_ids: set[str],
+    rebar_codes: set[str],
+) -> dict[str, Any]:
+    """Extract clean rooms/finishes, enrich architectural walls & slabs, and persist to ``bim_model.json``."""
+    clean_rooms, finish_zones_by_floor = _extract_rooms_and_finish_zones(
+        project_id, bim, ann, mechx, target_sheets, rebar_condition_ids, rebar_codes
+    )
+    updated_elements, changed_els = _enrich_walls_and_slabs_with_rooms_and_finishes(
+        bim, clean_rooms, finish_zones_by_floor
+    )
+    existing_rooms = bim.get("rooms") or []
+    changed_rooms = bool(clean_rooms) and clean_rooms != existing_rooms
+    if changed_els or changed_rooms:
+        payload: dict[str, Any] = {}
+        if changed_els:
+            payload["elements"] = updated_elements
+        if changed_rooms:
+            payload["rooms"] = clean_rooms
+        return bim_model.save_bim(
+            project_id,
+            payload,
+            preserve_alignment_fields=True,
+        )
+    return bim
 
 
 # ── Main Entry Point ────────────────────────────────────────────────────────
@@ -3053,6 +4307,15 @@ def build_3d_bim(
     mep_rec = mep_api._read_model(project_id)
     mechx = mep_rec["mechx"] if isinstance(mep_rec, Mapping) else None
     target_sheets = _discover_project_sheets(project_id, ann, bim, mechx, sheet_ids)
+
+    # Enrich sheet_alignments with clean sheet_no and sheet_title (so UI never shows raw filenames)
+    enriched_aligns, aligns_changed = _enrich_sheet_alignment_metadata(project_id, bim, target_sheets)
+    if aligns_changed:
+        bim = bim_model.save_bim(
+            project_id,
+            {"sheet_alignments": enriched_aligns},
+            preserve_alignment_fields=False,
+        )
 
     # Resolve structural rebar data once (also tells architectural builder which conditions are rebar)
     try:
@@ -3110,6 +4373,14 @@ def build_3d_bim(
                     bim = _attach_room_finishes_and_coverings(project_id, bim, computed)
         except Exception:  # noqa: BLE001
             log.warning("bim_builder: detail_finishes integration skipped for %s", project_id, exc_info=True)
+
+        # Spatially link architectural walls & slabs to clean room polygons and finish metadata
+        try:
+            bim = _enrich_bim_rooms_and_wall_metadata(
+                project_id, bim, ann, mechx, target_sheets, rebar_cids, rebar_codes
+            )
+        except Exception:  # noqa: BLE001
+            log.warning("bim_builder: room & wall metadata enrichment skipped for %s", project_id, exc_info=True)
 
     # 3. MEP pipeline
     solve_res = None

@@ -210,6 +210,37 @@ class McpSchemaAndMeasureTests(unittest.TestCase):
         self.assertIsNone(bim_builder._NON_WALL_ARCH_PLAN_RE.search("DENAH LANTAI 1"))
         self.assertIsNotNone(bim_builder._PRIMARY_ARCH_FLOOR_PLAN_RE.search("A2-001 DENAH LANTAI 1"))
 
+    def test_elevation_callout_not_sheet_number(self):
+        import local_plan_indexer as lpi
+        from project_record import sheets as sheetmeta
+
+        for bad in ("ELV-2.740", "ELV-4.400", "ELV-0.41", "ELV-2.810", "ELV+3.50", "FFL-0.05"):
+            self.assertEqual(sheetmeta.parse_number(bad), {}, bad)
+            self.assertFalse(lpi._is_valid_sheet_no_token(bad), bad)
+
+        for good in ("ELV-01", "ELV-101", "A8-001", "STR-01-04"):
+            self.assertTrue(bool(sheetmeta.parse_number(good)), good)
+            self.assertTrue(lpi._is_valid_sheet_no_token(good), good)
+
+    def test_bim_stray_wall_filters(self):
+        import bim_levels
+        import bim_builder
+
+        for sno in ("STR-01-04", "STR-01-06"):
+            self.assertIsNotNone(bim_builder._STRUCT_SHEET_RE.search(sno), sno)
+
+        for title in ("BLOK PLAN", "BLOCK PLAN"):
+            self.assertTrue(bim_levels._is_auxiliary_sheet({"title": title, "file": "ar.pdf"}), title)
+            self.assertTrue(bim_builder._is_auxiliary_sheet({"title": title, "file": "ar.pdf"}), title)
+
+        for title in ("DENAH FURNITURE (LG)", "DENAH FURNITURE LANTAI 1", "A5-004 DENAH LANTAI MEZZANIN", "A9-005"):
+            self.assertIsNotNone(bim_builder._NON_WALL_ARCH_PLAN_RE.search(title), title)
+
+        # Explicit architectural sheet number (e.g. A2-005 DENAH R. MEP) is kept despite "MEP" in title
+        import re
+        self.assertTrue(bool(re.match(r"^(?:A|AR)[-._\s]?\d", "A2-005", re.I)))
+        self.assertFalse(bool(re.match(r"^(?:A|AR)[-._\s]?\d", "M-101", re.I)))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

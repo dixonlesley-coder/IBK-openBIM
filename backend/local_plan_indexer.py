@@ -72,6 +72,12 @@ _INDEX_TRAILING_SCALE_RE = re.compile(
 )
 
 
+_ELEV_CALLOUT_RE = re.compile(
+    r"^(?:ELV|EL|ELEV|FFL|SFL|SSL|TOC|TOS|PEIL)(?:[-+±]\d+\.\d{2,3}|[-+±]0\.\d+|[+±]\d+(?:\.\d+)?)$",
+    re.I,
+)
+
+
 def _is_valid_sheet_no_token(tok: str) -> bool:
     from project_record import sheets as sheetmeta
 
@@ -79,6 +85,7 @@ def _is_valid_sheet_no_token(tok: str) -> bool:
     if (
         not s
         or _PAGE_PLACEHOLDER_RE.match(s)
+        or _ELEV_CALLOUT_RE.match(s)
         or not _SHEET_NO_RE.match(s)
         or not any(c.isdigit() for c in s)
         or not any(c.isalpha() for c in s)
@@ -3804,12 +3811,21 @@ def index_drawings_locally(
     vision_by_sheet: dict[str, dict[str, Any]] = {}
     vision_titles_by_sheet: dict[str, str] = {}
     if resolved_files and _vision_indexing_enabled():
+        cache_dir = _vision_cache_dir(project_dir)
+        # Preload any already-cached Vision reads (zero API cost) so cached sheet_no/title always win over callout typos.
+        for skey_c, pr_c in pages_by_sheet.items():
+            sha_c = sha_by_sheet.get(skey_c, "")
+            if not sha_c:
+                continue
+            cached_v = _read_vision_cache_from_dir(cache_dir, sha_c, int(pr_c.get("page") or 1), skey=skey_c)
+            if isinstance(cached_v, dict):
+                vision_by_sheet[skey_c] = cached_v
+
         vision_targets = _select_vision_pages(resolved_files, pages_out, lines_by_sheet, img_frac_by_sheet)
         if vision_targets:
             vision_total = len(vision_targets)
             vision_done = 0
             _report_progress(on_progress, 0, vision_total, "ai_vision_indexing")
-            cache_dir = _vision_cache_dir(project_dir)
             import ai_features
             max_workers = ai_features.vision_concurrency(vision_total, env_var="OTP_VISION_INDEX_CONCURRENCY")
 
@@ -3843,6 +3859,7 @@ def index_drawings_locally(
                         fut.cancel()
                     raise
 
+        if vision_by_sheet:
             # Merge AI Vision sheet numbers, titles, scales, and reading status back into page records.
             for skey_v, vdata in vision_by_sheet.items():
                 pr = pages_by_sheet.get(skey_v)

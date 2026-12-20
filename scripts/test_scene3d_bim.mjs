@@ -4,11 +4,16 @@
 import assert from "node:assert/strict";
 import * as THREE from "../frontend/node_modules/three/build/three.module.js";
 import {
+  BIM_COLORS,
+  BIM_COLOR_MODES,
   BIM_DISCIPLINES,
+  BIM_STATUS_COLORS,
   buildBimSceneData,
   buildBimThreeGroup,
   computeBimElementDragPatch,
+  getBimColorLegend,
   resolveBimLevels,
+  storeyColorForIndex,
 } from "../frontend/src/lib/scene3dBim.js";
 import {
   buildBuildingLevels,
@@ -75,6 +80,9 @@ const sampleBimModel = {
       height_m: 3.6,
       z_offset_m: 0.0,
       material: "brick",
+      room: "Lobby",
+      adjacent_rooms: ["Lobby", "Corridor"],
+      room_finishes: [{ material_name: "Plaster White", color_hex: "#ebe7df" }],
       openings: [
         { id: "d1", kind: "door", offset_m: 1.0, width_m: 0.9, height_m: 2.1, sill_m: 0.0, tag: "D1" },
         { id: "w1", kind: "window", offset_m: 4.0, width_m: 1.6, height_m: 1.2, sill_m: 1.0, tag: "WIN1" },
@@ -431,11 +439,23 @@ test("4. Structural grids, unreviewed translucent proposals, userData picking ta
   near(gBPos.getZ(0), -1.0, "grid B start z=-1.0");
   near(gBPos.getZ(1), 12.0, "grid B end z=12.0");
 
-  // Unreviewed vs reviewed translucency
+  // Solid Shaded default: reviewed walls, slabs, AND unreviewed proposals are 100% solid opaque (depthWrite === true)
   const reviewedBeam = root.getObjectByName("bimBeam_beam_B1");
   const proposalBeam = root.getObjectByName("bimBeam_beam_diag_default_z");
-  ok(proposalBeam.material.transparent === true, "unreviewed proposal is translucent");
-  ok(proposalBeam.material.opacity < reviewedBeam.material.opacity, "unreviewed proposal opacity < reviewed opacity");
+  const southWallBody = root.getObjectByName("bimWall_wall_south").children.find((c) => c.userData?.subPart === "wallBody");
+  const proposalWallBody = root.getObjectByName("bimWall_wall_diag_proposal").children.find((c) => c.userData?.subPart === "wallBody");
+  const structSlab = root.getObjectByName("bimSlab_slab_PL1");
+  for (const [label, mesh] of [
+    ["reviewedBeam", reviewedBeam],
+    ["proposalBeam", proposalBeam],
+    ["southWallBody", southWallBody],
+    ["proposalWallBody", proposalWallBody],
+    ["structSlab", structSlab],
+  ]) {
+    ok(mesh.material.transparent === false, `${label} is opaque (transparent=false) in default shaded mode`);
+    ok(mesh.material.depthWrite === true, `${label} has depthWrite=true in default shaded mode`);
+    near(mesh.material.opacity, 1.0, `${label} has opacity=1.0 in default shaded mode`);
+  }
 
   // Every pickable mesh has required userData contract
   let pickCount = 0;
@@ -495,6 +515,352 @@ test("5. TransformControls drag patch calculation for all 6 BIM element kinds", 
   near(footPatch.x_m, 7.25, "dragged footing x_m");
   near(footPatch.y_m, 8.5, "dragged footing y_m");
   near(footPatch.z_offset_m, -0.95, "dragged footing z_offset_m");
+});
+
+test("6. Estimator metrics & metadata descriptors on sceneData.elements and sceneData.byId", () => {
+  const sceneData = buildBimSceneData(sampleBimModel);
+  for (const el of sceneData.elements) {
+    ok(sceneData.byId.get(el.id) === el, `${el.id} matches byId entry`);
+    ok(typeof el.floorName === "string" && el.floorName.length > 0, `${el.id} has floorName`);
+    ok(typeof el.sourceSheet === "string", `${el.id} has sourceSheet string`);
+    ok(typeof el.material === "string", `${el.id} has material string`);
+    ok(typeof el.room === "string", `${el.id} has room string`);
+    ok(Array.isArray(el.adjacentRooms), `${el.id} has adjacentRooms array`);
+    ok(Array.isArray(el.finishes), `${el.id} has finishes array`);
+    ok(typeof el.grossAreaM2 === "number" && el.grossAreaM2 >= 0, `${el.id} has numeric grossAreaM2`);
+    ok(typeof el.openingsAreaM2 === "number" && el.openingsAreaM2 >= 0, `${el.id} has numeric openingsAreaM2`);
+    ok(typeof el.netAreaM2 === "number" && el.netAreaM2 >= 0, `${el.id} has numeric netAreaM2`);
+    ok(typeof el.volumeM3 === "number" && el.volumeM3 >= 0, `${el.id} has numeric volumeM3`);
+  }
+
+  // Wall with openings: 8.0 * 3.6 = 28.8 gross; openings = 0.9*2.1 (1.89) + 1.6*1.2 (1.92) = 3.81; net = 24.99; vol = 24.99*0.2 = 4.998
+  const wSouth = sceneData.byId.get("wall_south");
+  assert.equal(wSouth.floorName, "Ground Floor");
+  assert.equal(wSouth.sourceSheet, "s_gf");
+  assert.equal(wSouth.material, "brick");
+  assert.equal(wSouth.room, "Lobby");
+  assert.deepEqual(wSouth.adjacentRooms, ["Lobby", "Corridor"]);
+  assert.equal(wSouth.finishes.length, 1);
+  passed += 6;
+  near(wSouth.grossAreaM2, 28.8, "wall_south grossAreaM2");
+  near(wSouth.openingsAreaM2, 3.81, "wall_south openingsAreaM2");
+  near(wSouth.netAreaM2, 24.99, "wall_south netAreaM2");
+  near(wSouth.volumeM3, 4.998, "wall_south volumeM3");
+
+  // Column K1: 0.4 * 0.5 * 4.0 = 0.8 m3
+  const col = sceneData.byId.get("col_K1");
+  near(col.grossAreaM2, 0, "column grossAreaM2 = 0");
+  near(col.netAreaM2, 0, "column netAreaM2 = 0");
+  near(col.volumeM3, 0.8, "column volumeM3");
+
+  // Beam B1: 0.3 * 0.6 * 6.0 = 1.08 m3
+  const beam = sceneData.byId.get("beam_B1");
+  near(beam.volumeM3, 1.08, "beam volumeM3");
+
+  // Tie Beam TB1: 0.25 * 0.4 * 8.0 = 0.8 m3
+  const tb = sceneData.byId.get("tie_TB1");
+  near(tb.volumeM3, 0.8, "tie_beam volumeM3");
+
+  // Footing PC1: 1.6 * 2.0 * 0.6 = 1.92 m3
+  const foot = sceneData.byId.get("foot_PC1");
+  assert.equal(foot.floorName, "Basement");
+  passed++;
+  near(foot.volumeM3, 1.92, "footing volumeM3");
+
+  // L-shaped Slab PL1: 6x8 (48) minus 2x5 (10) = 38 m2; thickness 0.15 -> vol 5.7 m3
+  const slab = sceneData.byId.get("slab_PL1");
+  assert.equal(slab.floorName, "Level 2");
+  passed++;
+  near(slab.grossAreaM2, 38.0, "slab grossAreaM2");
+  near(slab.netAreaM2, 38.0, "slab netAreaM2");
+  near(slab.volumeM3, 5.7, "slab volumeM3");
+});
+
+test("7. All 4 colorModes with instanced=true (white base material + exact instanceColor per item)", () => {
+  const sceneData = buildBimSceneData(sampleBimModel);
+  const tmpColor = new THREE.Color();
+
+  for (const mode of ["discipline", "storey", "finish", "status"]) {
+    const root = buildBimThreeGroup(sceneData, { instanced: true, colorMode: mode });
+    let instCount = 0;
+    const seenInstIds = new Map();
+
+    root.traverse((o) => {
+      if (!o.isInstancedMesh || o.userData?.bimGrid) return;
+      instCount++;
+      // CRITICAL: material.color MUST be #ffffff so Three.js doesn't double-multiply with instanceColor
+      assert.equal(
+        o.material.color.getHex(),
+        0xffffff,
+        `instanced mesh ${o.name} in mode=${mode} has white base material.color`
+      );
+      ok(o.material.isMeshLambertMaterial === true, `${o.name} uses fast MeshLambertMaterial`);
+      if (o.userData?.subPart !== "windowGlass") {
+        ok(o.material.transparent === false && o.material.depthWrite === true, `${o.name} solid opaque in mode=${mode}`);
+      }
+      ok(Boolean(o.instanceColor), `${o.name} has instanceColor attribute in mode=${mode}`);
+      ok(o.frustumCulled === true, `${o.name} has frustumCulled=true`);
+      ok(Boolean(o.boundingBox) && Boolean(o.boundingSphere), `${o.name} has tight boundingBox & boundingSphere`);
+      const meta = o.userData.pickMeta || [];
+      assert.equal(meta.length, o.count, `${o.name} pickMeta matches instance count`);
+      for (let i = 0; i < o.count; i++) {
+        o.getColorAt(i, tmpColor);
+        if (!o.userData?.subPart) {
+          seenInstIds.set(meta[i].bimId, "#" + tmpColor.getHexString());
+        }
+      }
+      passed += 2;
+    });
+
+    ok(instCount >= 5 && instCount <= 12, `mode=${mode}: batched into ${instCount} InstancedMesh draw calls`);
+    // wall_diag_proposal (no openings), col_K1, beam_B1, beam_diag_default_z, tie_TB1, foot_PC1 are instanced
+    ok(seenInstIds.has("wall_diag_proposal"), `mode=${mode}: wall_diag_proposal batched`);
+    ok(seenInstIds.has("col_K1"), `mode=${mode}: col_K1 batched`);
+    ok(seenInstIds.has("beam_B1"), `mode=${mode}: beam_B1 batched`);
+    ok(seenInstIds.has("beam_diag_default_z"), `mode=${mode}: beam_diag_default_z batched`);
+
+    if (mode === "discipline") {
+      assert.equal(seenInstIds.get("wall_diag_proposal"), BIM_COLORS.wall.toLowerCase());
+      assert.equal(seenInstIds.get("col_K1"), BIM_COLORS.column.toLowerCase());
+      assert.equal(seenInstIds.get("beam_B1"), BIM_COLORS.beam.toLowerCase());
+      passed += 3;
+    } else if (mode === "storey") {
+      assert.equal(seenInstIds.get("col_K1"), storeyColorForIndex(1).toLowerCase());
+      assert.equal(seenInstIds.get("wall_diag_proposal"), storeyColorForIndex(2).toLowerCase());
+      assert.equal(seenInstIds.get("foot_PC1"), storeyColorForIndex(0).toLowerCase());
+      passed += 3;
+    } else if (mode === "status") {
+      assert.equal(seenInstIds.get("beam_B1"), BIM_STATUS_COLORS.reviewed.toLowerCase());
+      assert.equal(seenInstIds.get("beam_diag_default_z"), BIM_STATUS_COLORS.proposal.toLowerCase());
+      assert.equal(seenInstIds.get("wall_diag_proposal"), BIM_STATUS_COLORS.proposal.toLowerCase());
+      passed += 3;
+    } else if (mode === "finish") {
+      // col_K1 has concreteGrade K-300 -> concrete color, wall_diag_proposal has no material -> unassigned
+      ok(seenInstIds.get("col_K1") !== seenInstIds.get("wall_diag_proposal"), "finish mode distinguishes concrete vs unassigned");
+    }
+
+    disposeThreeObject(root);
+  }
+});
+
+test("8. renderMode (xray & wireframe), isolateBimId, and ghostOthersId", () => {
+  const sceneData = buildBimSceneData(sampleBimModel);
+
+  // X-Ray mode with selectedBimId: selected stays 100% solid opaque, others are ~0.16 translucent with depthWrite=false
+  const xrayRoot = buildBimThreeGroup(sceneData, {
+    renderMode: "xray",
+    selectedBimId: "col_K1",
+  });
+  const xrayCol = xrayRoot.getObjectByName("bimColumn_col_K1");
+  const xrayBeam = xrayRoot.getObjectByName("bimBeam_beam_B1");
+  const xraySlab = xrayRoot.getObjectByName("bimSlab_slab_PL1");
+  ok(xrayCol.material.transparent === false && xrayCol.material.depthWrite === true, "xray selected element stays solid opaque");
+  near(xrayCol.material.opacity, 1.0, "xray selected element opacity=1.0");
+  ok(xrayBeam.material.transparent === true && xrayBeam.material.depthWrite === false, "xray unselected beam is ghosted");
+  near(xrayBeam.material.opacity, 0.16, "xray unselected beam opacity≈0.16", 0.02);
+  ok(xraySlab.material.transparent === true && xraySlab.material.depthWrite === false, "xray unselected slab is ghosted");
+  near(xraySlab.material.opacity, 0.16, "xray unselected slab opacity≈0.16", 0.02);
+  disposeThreeObject(xrayRoot);
+
+  // Wireframe mode
+  const wireRoot = buildBimThreeGroup(sceneData, { renderMode: "wireframe" });
+  const wireCol = wireRoot.getObjectByName("bimColumn_col_K1");
+  ok(wireCol.material.wireframe === true, "wireframe renderMode sets material.wireframe=true");
+  disposeThreeObject(wireRoot);
+
+  // Isolate mode (both non-instanced and instanced)
+  for (const useInst of [false, true]) {
+    const isoRoot = buildBimThreeGroup(sceneData, {
+      isolateBimId: "beam_B1",
+      instanced: useInst,
+    });
+    const pickIds = new Set();
+    isoRoot.traverse((o) => {
+      if (!o.isMesh || o.userData?.bimGrid) return;
+      if (o.isInstancedMesh && Array.isArray(o.userData?.pickMeta)) {
+        for (const m of o.userData.pickMeta) pickIds.add(m.bimId);
+      } else if (o.userData?.bimId) {
+        pickIds.add(o.userData.bimId);
+      }
+    });
+    assert.deepEqual(Array.from(pickIds), ["beam_B1"], `isolateBimId renders ONLY beam_B1 (instanced=${useInst})`);
+    passed++;
+    disposeThreeObject(isoRoot);
+  }
+
+  // Ghost Others mode (with instanced=true)
+  const ghostRoot = buildBimThreeGroup(sceneData, {
+    ghostOthersId: "beam_B1",
+    instanced: true,
+  });
+  const focusBeam = ghostRoot.getObjectByName("bimBeam_beam_B1");
+  ok(Boolean(focusBeam), "ghostOthers target beam_B1 rendered as dedicated solid mesh");
+  ok(focusBeam.material.transparent === false && focusBeam.material.depthWrite === true, "ghostOthers target is 100% solid opaque");
+  near(focusBeam.material.opacity, 1.0, "ghostOthers target opacity=1.0");
+  ok(focusBeam.material.emissiveIntensity > 0, "ghostOthers target is highlighted");
+  let ghostInstChecked = 0;
+  ghostRoot.traverse((o) => {
+    if (!o.isInstancedMesh || o.userData?.bimGrid) return;
+    ghostInstChecked++;
+    ok(o.material.transparent === true && o.material.depthWrite === false, `ghosted instanced ${o.name} has depthWrite=false`);
+    if (o.userData?.subPart !== "windowGlass") {
+      near(o.material.opacity, 0.14, `ghosted instanced ${o.name} opacity≈0.14`, 0.02);
+    }
+  });
+  ok(ghostInstChecked >= 3, "other elements batched as ghosted InstancedMesh");
+  disposeThreeObject(ghostRoot);
+});
+
+test("9. Exported BIM_COLOR_MODES, storeyColorForIndex & getBimColorLegend", () => {
+  assert.deepEqual(
+    BIM_COLOR_MODES.map((m) => m.id),
+    ["discipline", "storey", "finish", "status"],
+    "BIM_COLOR_MODES exposes exact 4 mode IDs"
+  );
+  passed++;
+
+  // storeyColorForIndex handles negative, zero, positive indices
+  for (const idx of [-2, -1, 0, 1, 2, 15]) {
+    const hex = storeyColorForIndex(idx);
+    ok(/^#[0-9a-f]{6}$/i.test(hex), `storeyColorForIndex(${idx}) returns valid hex (${hex})`);
+  }
+  ok(storeyColorForIndex(0) !== storeyColorForIndex(1), "adjacent storeys have distinct colors");
+
+  const sceneData = buildBimSceneData(sampleBimModel);
+  for (const mode of ["discipline", "storey", "finish", "status"]) {
+    const legend = getBimColorLegend(mode, sceneData);
+    ok(Array.isArray(legend) && legend.length >= 2, `legend for mode=${mode} has >= 2 items`);
+    let totalCount = 0;
+    for (const item of legend) {
+      ok(typeof item.label === "string" && item.label.length > 0, `legend item has label (${mode})`);
+      ok(/^#[0-9a-f]{6}$/i.test(item.color), `legend item has valid hex color (${mode}: ${item.color})`);
+      ok(typeof item.count === "number" && item.count >= 0, `legend item has numeric count (${mode})`);
+      totalCount += item.count;
+    }
+    assert.equal(totalCount, sceneData.elements.length, `legend total count matches elements.length for mode=${mode}`);
+    passed++;
+
+    // Also works gracefully when bimSceneData is null
+    const emptyLegend = getBimColorLegend(mode, null);
+    ok(Array.isArray(emptyLegend) && emptyLegend.length >= 1, `empty legend for mode=${mode} returns fallback items`);
+  }
+});
+
+test("10. WebGL performance batching: MeshLambertMaterial, merged cutout walls/slabs/coverings w/ pickRanges, batched grids, matrixAutoUpdate=false & isBimEdge", () => {
+  const perfModel = {
+    ...sampleBimModel,
+    elements: [
+      ...sampleBimModel.elements,
+      {
+        id: "cov_fl_perf",
+        type: "covering",
+        subtype: "floor",
+        category: "floor_ceramic",
+        material_code: "HT-1",
+        room: "Lobby",
+        floor_index: 1,
+        polygon_m: [[0, 0], [5, 0], [5, 4], [0, 4]],
+        thickness_mm: 20,
+      },
+      {
+        id: "cov_band_perf",
+        type: "covering",
+        subtype: "wall_band",
+        category: "wall_paint",
+        material_code: "PT-1",
+        room: "Lobby",
+        floor_index: 1,
+        start_m: [0, 0],
+        end_m: [5, 0],
+        normal_m: [0, 1],
+        z_from_m: 0,
+        z_to_m: 3.0,
+        thickness_mm: 1,
+      },
+    ],
+  };
+
+  const root = buildBimThreeGroup(perfModel, { instanced: true, colorMode: "storey" });
+  let drawCalls = 0;
+  let mergedCount = 0;
+  let edgeCount = 0;
+  const pickTargets = [];
+
+  root.traverse((o) => {
+    if (o !== root) {
+      ok(o.matrixAutoUpdate === false, `static node ${o.name || o.type} has matrixAutoUpdate=false`);
+    }
+    if (o.isMesh || o.isLine || o.isLineSegments) {
+      drawCalls++;
+      ok(o.frustumCulled === true, `drawable ${o.name || o.type} has frustumCulled=true`);
+    }
+    if (o.userData?.isMergedBim) {
+      mergedCount++;
+      ok(o.material.isMeshLambertMaterial === true, `merged ${o.name} uses MeshLambertMaterial`);
+      ok(o.material.vertexColors === true && o.material.color.getHex() === 0xffffff, `merged ${o.name} uses white base + vertexColors`);
+      ok(Array.isArray(o.userData.pickRanges) && o.userData.pickRanges.length >= 1, `merged ${o.name} exposes pickRanges`);
+    }
+    if (o.userData?.isBimEdge) {
+      edgeCount++;
+      ok(o.isLineSegments === true, `edge object ${o.name} is LineSegments`);
+    }
+    if (o.isMesh && o.userData?.bimPick) pickTargets.push(o);
+  });
+
+  ok(mergedCount >= 3, `cutout wall + slab + polygon covering merged into ${mergedCount} Meshes`);
+  ok(edgeCount >= 2, `decorative edges tagged with userData.isBimEdge=true (count=${edgeCount})`);
+  ok(drawCalls <= 22, `entire multi-discipline scene + coverings + openings + grids fits in ${drawCalls} draw calls (<= 22)`);
+
+  // Batched structural grids = 1 LineSegments + 1 InstancedMesh
+  const gridsGrp = root.getObjectByName("bimGrids");
+  assert.equal(gridsGrp.children.length, 2, "instanced grids batched into exactly 2 draw calls (lines + bubbles)");
+  ok(Boolean(gridsGrp.getObjectByName("bimGridLines_merged")), "merged grid LineSegments exists");
+  ok(Boolean(gridsGrp.getObjectByName("bimGridBubbles_inst")), "instanced grid bubbles InstancedMesh exists");
+  passed++;
+
+  // Verify raycast picking via pickRanges on merged cutout wall (wall_south) and merged slab (slab_PL1)
+  const resolvePick = (hit) => {
+    const ud = hit.object.userData;
+    if (ud?.isInstancedBim && Number.isInteger(hit.instanceId)) return ud.pickMeta?.[hit.instanceId] || null;
+    if (ud?.isMergedBim && Number.isInteger(hit.faceIndex)) {
+      return ud.pickRanges.find((r) => hit.faceIndex >= r.startTri && hit.faceIndex <= r.endTri)?.meta || null;
+    }
+    return ud || null;
+  };
+
+  const rc = new THREE.Raycaster();
+  // Ray from z=-0.5 -> hits batched finish wall_band cov_band_perf at z≈0.012 via InstancedMesh
+  rc.set(new THREE.Vector3(2.5, 1.0, -0.5), new THREE.Vector3(0, 0, 1));
+  const covHits = rc.intersectObjects(pickTargets, false);
+  ok(covHits.length > 0, "ray hits instanced finish wall_band cov_band_perf");
+  assert.equal(resolvePick(covHits[0])?.bimId, "cov_band_perf", "instanced finish pickMeta resolves cov_band_perf");
+
+  // Solid wall below window sill (u=4.8, v=0.5, z=2.0) -> hits merged wall_south via pickRanges
+  rc.set(new THREE.Vector3(4.8, 0.5, 1.0), new THREE.Vector3(0, 0, 1));
+  const wallHits = rc.intersectObjects(pickTargets, false);
+  ok(wallHits.length > 0, "ray hits merged wall_south");
+  assert.equal(resolvePick(wallHits[0])?.bimId, "wall_south", "merged wall pickRanges resolves wall_south");
+
+  // Window glazing center (u=4.8, v=1.6, z=2.0) -> hits instanced windowGlass -> resolves wall_south
+  rc.set(new THREE.Vector3(4.8, 1.6, 1.0), new THREE.Vector3(0, 0, 1));
+  const glassHits = rc.intersectObjects(pickTargets, false);
+  ok(glassHits.length > 0, "ray hits instanced windowGlass");
+  assert.equal(resolvePick(glassHits[0])?.bimId, "wall_south", "instanced windowGlass pickMeta resolves wall_south");
+  assert.equal(resolvePick(glassHits[0])?.subPart, "windowGlass", "instanced opening preserves subPart=windowGlass");
+
+  // L-slab solid region (4, y, 5) -> hits merged slab_PL1 via pickRanges
+  rc.set(new THREE.Vector3(4.0, 6.0, 5.0), new THREE.Vector3(0, -1, 0));
+  const slabHits = rc.intersectObjects(pickTargets, false);
+  ok(slabHits.length > 0, "ray hits merged slab_PL1");
+  assert.equal(resolvePick(slabHits[0])?.bimId, "slab_PL1", "merged slab pickRanges resolves slab_PL1");
+  passed += 5;
+
+  // Verify selectedBimId keeps matrixAutoUpdate=true for TransformControls dragging while others stay frozen
+  const selRoot = buildBimThreeGroup(perfModel, { instanced: true, selectedBimId: "col_K1" });
+  const selCol = selRoot.getObjectByName("bimColumn_col_K1");
+  ok(Boolean(selCol) && selCol.matrixAutoUpdate === true, "selected element keeps matrixAutoUpdate=true for TransformControls");
+  disposeThreeObject(root);
+  disposeThreeObject(selRoot);
 });
 
 console.log(`test_scene3d_bim: ${passed} assertions passed`);

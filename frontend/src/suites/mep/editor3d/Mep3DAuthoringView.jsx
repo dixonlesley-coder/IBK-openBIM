@@ -11,18 +11,18 @@ import {
   CLASH_COLORS,
   SERVICE_COLORS,
   SERVICE_LABELS,
-  buildBuildingLevels,
   buildMepSceneData,
   buildMepThreeGroup,
   disposeThreeObject,
-  nodeFloorIndex,
-  nodeZOffsetM,
   pressureHeatmapColor,
 } from "../../../lib/scene3dMep.js";
 import {
+  BIM_COLOR_MODES,
   buildBimSceneData,
   buildBimThreeGroup,
   computeBimElementDragPatch,
+  getBimColorLegend,
+  storeyColorForIndex,
 } from "../../../lib/scene3dBim.js";
 import {
   WORK_PLANE_MODES,
@@ -62,55 +62,50 @@ import {
   stepUndo,
 } from "./bimHistory3d.js";
 import SheetAlignmentPickerModal from "../SheetAlignmentPickerModal.jsx";
+import BimViewportBar from "./BimViewportBar.jsx";
+import BimInspectorPanel, {
+  bimKindLabel,
+  finishCategoryLabel,
+} from "./BimInspectorPanel.jsx";
 
-const COLOR_MODES = [
-  { id: "service", label: "Service" },
+const MEP_COLOR_MODES = [
+  { id: "service", label: "MEP Service" },
   { id: "pressure", label: "Pressure" },
   { id: "velocity", label: "Velocity" },
   { id: "issues", label: "Issues & Clashes" },
 ];
 
-const TOOLS = [
-  { id: "select", label: "Select / Move (V)" },
-  { id: "draw", label: "Route 3D (D)" },
-  { id: "split", label: "Insert Tee (T)" },
+const FALLBACK_BIM_COLOR_MODES = [
+  { id: "discipline", label: "Discipline" },
+  { id: "storey", label: "Storey" },
+  { id: "finish", label: "Finish / Material" },
+  { id: "status", label: "Review Status" },
 ];
 
-function bimKindLabel(kind) {
-  switch (kind) {
-    case "wall": return tx("Wall");
-    case "column": return tx("Column");
-    case "beam": return tx("Beam");
-    case "tie_beam": return tx("Tie Beam");
-    case "footing": return tx("Footing");
-    case "slab": return tx("Slab");
-    case "covering": return tx("Finish Covering");
-    default: return tx("BIM Element");
+function normalizeBimColorModes(raw) {
+  if (Array.isArray(raw) && raw.length > 0) {
+    return raw.map((item) => {
+      if (typeof item === "string") {
+        const fb = FALLBACK_BIM_COLOR_MODES.find((m) => m.id === item);
+        return fb || { id: item, label: item };
+      }
+      return { id: String(item.id || item.value || ""), label: String(item.label || item.name || item.id || "") };
+    }).filter((m) => m.id);
   }
+  return FALLBACK_BIM_COLOR_MODES;
 }
 
-function finishCategoryLabel(category) {
-  switch (String(category || "").toLowerCase()) {
-    case "floor_ceramic": return tx("Floor Ceramic");
-    case "floor_stone": return tx("Floor Stone");
-    case "floor_wood_vinyl": return tx("Wood / Vinyl Floor");
-    case "floor_epoxy": return tx("Epoxy Floor");
-    case "wall_ceramic": return tx("Wall Ceramic");
-    case "wall_paint": return tx("Paint");
-    case "wall_panel": return tx("Wall Panel");
-    case "ceiling": return tx("Ceiling");
-    case "skirting": return tx("Skirting");
-    case "waterproofing": return tx("Waterproofing");
-    default: return tx("Finish Covering");
-  }
-}
-
-function bimDisciplineLabel(discipline) {
-  switch (discipline) {
-    case "structural": return tx("Structural");
-    case "mep": return tx("MEP");
-    default: return tx("Architectural");
-  }
+function normalizeLegendItems(raw) {
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw.items) ? raw.items : [];
+  return list
+    .map((item, idx) => ({
+      key: String(item.id || item.key || item.label || idx),
+      label: String(item.label || item.name || ""),
+      color: String(item.color || item.hex || item.swatch || "#94a3b8"),
+      count: typeof item.count === "number" ? item.count : null,
+    }))
+    .filter((i) => i.label);
 }
 
 function alignMethodLabel(method) {
@@ -121,27 +116,6 @@ function alignMethodLabel(method) {
     case "manual": return tx("Manual");
     default: return tx("Sheet Origin");
   }
-}
-
-function formatSourceSheetLabel(rawSheet, bimModel) {
-  const s = String(rawSheet || "").trim();
-  if (!s) return "";
-  const aligns = bimModel?.sheet_alignments;
-  if (aligns && typeof aligns === "object") {
-    const entry = aligns[s] || aligns[s.replace(/#1$/, "")];
-    const sno = String(entry?.sheet_no || "").trim();
-    const stitle = String(entry?.sheet_title || "").trim();
-    if (sno && stitle) return `${sno} · ${stitle}`;
-    if (sno) return sno;
-  }
-  const pageMatch = s.match(/#(\d+)$/);
-  const pageTag = pageMatch && Number(pageMatch[1]) > 1 ? ` · p.${pageMatch[1]}` : "";
-  const cleaned = s
-    .replace(/#\d+$/, "")
-    .replace(/\.(?:cad|pdf|dxf|dwg)$/i, "")
-    .replace(/_/g, " ")
-    .trim();
-  return `${cleaned || s}${pageTag}`;
 }
 
 function unwrapBimPayload(data) {
@@ -223,6 +197,77 @@ function visibleChain(obj) {
   return true;
 }
 
+function formatHoverLabel(desc, displayFloors) {
+  if (!desc) return "";
+  const fl = displayFloors.find((f) => f.index === desc.floorIndex);
+  const floorLabel = desc.floorName || fl?.name || `Level ${(desc.floorIndex ?? 0) + 1}`;
+  if (desc.isCovering) {
+    const code = desc.materialCode || desc.code || desc.id;
+    const area = Number(desc.areaM2 || 0);
+    return `${finishCategoryLabel(desc.category)} · ${code} · ${area.toFixed(1)} m²`;
+  }
+  const kind = bimKindLabel(desc.kind);
+  const title = desc.name || desc.code || desc.id;
+  if (desc.kind === "wall") {
+    const netA = Number.isFinite(Number(desc.netAreaM2))
+      ? Number(desc.netAreaM2)
+      : Number(desc.lengthM || 0) * Number(desc.heightM || 0);
+    return `${kind} · ${title} · ${floorLabel} · ${netA.toFixed(1)} m²`;
+  }
+  const vol = Number(desc.volumeM3);
+  if (Number.isFinite(vol) && vol > 0) {
+    return `${kind} · ${title} · ${floorLabel} · ${vol.toFixed(2)} m³`;
+  }
+  const area = Number(desc.netAreaM2 ?? desc.grossAreaM2 ?? desc.areaM2);
+  if (Number.isFinite(area) && area > 0) {
+    return `${kind} · ${title} · ${floorLabel} · ${area.toFixed(1)} m²`;
+  }
+  return `${kind} · ${title} · ${floorLabel}`;
+}
+
+function resolveBimHitMeta(hit) {
+  if (!hit?.object?.userData) return null;
+  const ud = hit.object.userData;
+  if (hit.object.isInstancedMesh && Number.isInteger(hit.instanceId)) {
+    return ud.pickMeta?.[hit.instanceId] || null;
+  }
+  if (Array.isArray(ud.pickRanges) && ud.pickRanges.length > 0 && Number.isInteger(hit.faceIndex)) {
+    const fi = hit.faceIndex;
+    let lo = 0;
+    let hi = ud.pickRanges.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const r = ud.pickRanges[mid];
+      if (fi < r.startTri) hi = mid - 1;
+      else if (fi > r.endTri) lo = mid + 1;
+      else return r.meta || r;
+    }
+  }
+  return ud.bimId ? ud : null;
+}
+
+function downscalePlanCanvas(srcCanvas, maxEdge = 2048) {
+  if (!srcCanvas) return null;
+  const sw = srcCanvas.width || 0;
+  const sh = srcCanvas.height || 0;
+  if (sw <= 0 || sh <= 0) return srcCanvas;
+  const maxDim = Math.max(sw, sh);
+  if (maxDim <= maxEdge) return srcCanvas;
+  const scale = maxEdge / maxDim;
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  if (typeof document === "undefined") return srcCanvas;
+  const out = document.createElement("canvas");
+  out.width = dw;
+  out.height = dh;
+  const ctx = out.getContext("2d");
+  if (!ctx) return srcCanvas;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(srcCanvas, 0, 0, dw, dh);
+  return out;
+}
+
 export default function Mep3DAuthoringView({
   projectId: projectIdProp = null,
   sheetId = null,
@@ -244,11 +289,19 @@ export default function Mep3DAuthoringView({
   const bimGroupRef = useRef(null);
   const archGroupRef = useRef(null);
   const archGridGroupRef = useRef(null);
+  const planUnderlayGroupRef = useRef(null);
+  const planUnderlayMatRef = useRef(null);
   const workPlaneHelperRef = useRef(null);
   const routingPreviewRef = useRef(null);
   const sectionBoxHelperRef = useRef(null);
   const selectionRingRef = useRef(null);
   const gizmoAnchorRef = useRef(null);
+  const bimPickTargetsRef = useRef([]);
+  const bimEdgeObjectsRef = useRef([]);
+  const mepPickTargetsRef = useRef([]);
+  const cursorReadoutRef = useRef(null);
+  const hoverTooltipRef = useRef(null);
+  const hoverStateRef = useRef({ id: null, label: "" });
   const fittedRef = useRef(false);
   const fittedModelRef = useRef(false);
   const fittedBimRef = useRef(false);
@@ -266,6 +319,18 @@ export default function Mep3DAuthoringView({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [lost, setLost] = useState(false);
+
+  // Viewer mode, render mode, color themes, drawer tabs, isolation & gizmo gating
+  const [viewerMode, setViewerMode] = useState("inspect"); // "inspect" | "mep"
+  const [renderMode, setRenderMode] = useState("shaded"); // "shaded" | "xray" | "wireframe"
+  const [bimColorMode, setBimColorMode] = useState("discipline"); // "discipline" | "storey" | "finish" | "status"
+  const [mepColorMode, setMepColorMode] = useState("service"); // "service" | "pressure" | "velocity" | "issues"
+  const [activeThemeSource, setActiveThemeSource] = useState("bim"); // "bim" | "mep"
+  const [leftTab, setLeftTab] = useState("model"); // "model" | "alignment"
+  const [rightTab, setRightTab] = useState("inspector"); // "inspector" | "issues"
+  const [isolateBimId, setIsolateBimId] = useState(null);
+  const [ghostOthersId, setGhostOthersId] = useState(null);
+  const [moveGizmoEnabled, setMoveGizmoEnabled] = useState(false);
 
   // Build 3D BIM popover state
   const [buildPopoverOpen, setBuildPopoverOpen] = useState(false);
@@ -297,31 +362,28 @@ export default function Mep3DAuthoringView({
 
   // Authoring tool state
   const [tool, setTool] = useState("select"); // "select" | "draw" | "split"
-  const [colorMode, setColorMode] = useState("service");
   const [selected, setSelected] = useState(null); // { type, id, data }
   const [routing, setRouting] = useState(() => createRoutingSession("coldWater"));
   const [riserTargetFloor, setRiserTargetFloor] = useState(1);
   const [elevationDeltaInput, setElevationDeltaInput] = useState("0");
-  const [cursor3d, setCursor3d] = useState(null);
 
-  // Work plane state
+  // Work plane state (off by default in Inspect mode)
   const [workPlaneMode, setWorkPlaneMode] = useState("ceiling");
   const [workPlaneFloor, setWorkPlaneFloor] = useState(0);
   const [workPlaneCustomZ, setWorkPlaneCustomZ] = useState(3.2);
   const [gridStepM, setGridStepM] = useState(0.25);
-  const [showWorkPlane, setShowWorkPlane] = useState(true);
+  const [showWorkPlane, setShowWorkPlane] = useState(false);
 
-  // Discipline & layer visibility / opacity state
+  // Discipline & layer visibility / opacity state (100% solid by default)
   const [showArch, setShowArch] = useState(true);
   const [showFinishes, setShowFinishes] = useState(true);
   const [showStruct, setShowStruct] = useState(true);
   const [showMep, setShowMep] = useState(true);
   const [showGrids, setShowGrids] = useState(true);
-  const [archOpacity, setArchOpacity] = useState(0.65);
+  const [archOpacity, setArchOpacity] = useState(1.0);
   const [finishOpacity, setFinishOpacity] = useState(1.0);
-  const [structOpacity, setStructOpacity] = useState(0.92);
+  const [structOpacity, setStructOpacity] = useState(1.0);
   const [mepOpacity, setMepOpacity] = useState(1.0);
-  const [archWireframe, setArchWireframe] = useState(false);
   const [showFloorPlanes, setShowFloorPlanes] = useState(true);
   const [showRooms, setShowRooms] = useState(true);
   const [showClashes, setShowClashes] = useState(true);
@@ -341,6 +403,22 @@ export default function Mep3DAuthoringView({
   toolRef.current = tool;
   const routingRef = useRef(routing);
   routingRef.current = routing;
+  const viewerModeRef = useRef(viewerMode);
+  viewerModeRef.current = viewerMode;
+
+  const bimColorModeList = useMemo(() => normalizeBimColorModes(BIM_COLOR_MODES), []);
+
+  // Switch viewer mode cleanly
+  const handleViewerModeChange = useCallback((nextMode) => {
+    setViewerMode(nextMode);
+    if (nextMode === "inspect") {
+      setTool("select");
+      setShowWorkPlane(false);
+      setActiveThemeSource("bim");
+    } else {
+      setShowWorkPlane(true);
+    }
+  }, []);
 
   // Calibrations override from current sheet prop if model doesn't carry one yet
   const calibrationsOverride = useMemo(() => {
@@ -355,14 +433,17 @@ export default function Mep3DAuthoringView({
         solveResult,
         clashes,
         calibrationsOverride,
-        colorMode,
+        colorMode: mepColorMode,
         visibleFloors,
         visibleServices,
       }),
-    [mechx, solveResult, clashes, calibrationsOverride, colorMode, visibleFloors, visibleServices]
+    [mechx, solveResult, clashes, calibrationsOverride, mepColorMode, visibleFloors, visibleServices]
   );
   const sceneDataRef = useRef(sceneData);
   sceneDataRef.current = sceneData;
+
+  const hasMepElements =
+    sceneData.nodes.length > 0 || sceneData.edges.length > 0 || sceneData.rooms.length > 0;
 
   const visibleDisciplines = useMemo(() => {
     const s = new Set();
@@ -473,6 +554,8 @@ export default function Mep3DAuthoringView({
       heightM: f.heightM,
     }));
   }, [bimModel?.levels, bimSceneData.levels, sceneData.building]);
+  const displayFloorsRef = useRef(displayFloors);
+  displayFloorsRef.current = displayFloors;
 
   const activeWorkPlaneY = useMemo(() => {
     if (workPlaneMode === "custom") {
@@ -563,7 +646,6 @@ export default function Mep3DAuthoringView({
       if (unwrapped) setBimModel(unwrapped);
       return unwrapped;
     } catch {
-      /* gracefully empty if no bim_model.json yet */
       return null;
     }
   }, []);
@@ -668,6 +750,8 @@ export default function Mep3DAuthoringView({
           syncHistoryCounts();
         }
         setSelected((sel) => (sel?.type === "bim" && sel?.id === elemId ? null : sel));
+        setIsolateBimId((id) => (id === elemId ? null : id));
+        setGhostOthersId((id) => (id === elemId ? null : id));
         const nextClashes = await refreshClashesOnly(projectId);
         setStatusMsg(tx("BIM element deleted ({{clashes}} clashes)", { clashes: nextClashes.length }));
       } catch (err) {
@@ -740,7 +824,6 @@ export default function Mep3DAuthoringView({
       if (builtBim) setBimModel(builtBim);
       else await loadBimModel(projectId);
 
-      // Reload /mep, /mep/solve, and /mep/clashes
       try {
         const mepRes = await authedFetch(`/api/projects/${encodeURIComponent(projectId)}/mep`);
         if (mepRes.ok) {
@@ -764,6 +847,7 @@ export default function Mep3DAuthoringView({
         })
       );
       fittedRef.current = false;
+      fittedBimRef.current = false;
     } catch (err) {
       setErrorMsg(String(err?.message || err));
       setStatusMsg(tx("Build 3D BIM failed"));
@@ -1043,7 +1127,6 @@ export default function Mep3DAuthoringView({
         if (!cancelled) setBusy(false);
       }
 
-      // Fetch architectural IFC storey GLBs if available
       try {
         const stRes = await authedFetch(`/api/projects/${encodeURIComponent(projectId)}/mep/ifc/storeys`);
         if (stRes.ok && !cancelled) {
@@ -1075,11 +1158,30 @@ export default function Mep3DAuthoringView({
       antialias: true,
       powerPreference: "high-performance",
       preserveDrawingBuffer: false,
+      stencil: false,
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    renderer.setClearColor(0x0f1419, 1);
+    renderer.shadowMap.enabled = false;
+    renderer.setClearColor(0xeef2f6, 1);
     renderer.localClippingEnabled = false;
     mount.appendChild(renderer.domElement);
+
+    // Detect GPU renderer string (hardware vs software fallback like SwiftShader)
+    let gpuRenderer = "unknown";
+    try {
+      const gl = renderer.getContext();
+      const dbg = gl?.getExtension("WEBGL_debug_renderer_info");
+      if (dbg) {
+        gpuRenderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "unknown");
+      } else if (gl) {
+        gpuRenderer = String(gl.getParameter(gl.RENDERER) || "unknown");
+      }
+    } catch {
+      /* ignore GL debug query error */
+    }
+    const isSoftwareGpu = /swiftshader|llvmpipe|microsoft basic|software/i.test(gpuRenderer);
+    const getRestDpr = () => (isSoftwareGpu ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5));
+    let currentDpr = getRestDpr();
+    renderer.setPixelRatio(currentDpr);
 
     const threeScene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 2000);
@@ -1087,15 +1189,85 @@ export default function Mep3DAuthoringView({
 
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = true;
+    orbit.dampingFactor = 0.12;
     orbit.screenSpacePanning = true;
     let isOrbiting = false;
+    let settleTimer = 0;
+    let edgesHiddenForMotion = false;
+    let rollingFrameMs = 4.0;
+    let lastFrameTs = 0;
+    let rollingFps = 60;
+
+    const setEdgesMotionVisible = (visible) => {
+      for (const obj of bimEdgeObjectsRef.current) {
+        obj.visible = visible;
+      }
+    };
+
+    const hideHoverTooltip = () => {
+      hoverStateRef.current.id = null;
+      hoverStateRef.current.label = "";
+      const tip = hoverTooltipRef.current;
+      if (tip) tip.style.display = "none";
+      if (toolRef.current === "select") renderer.domElement.style.cursor = "default";
+    };
+
+    let raf = 0;
+    let inFrame = false;
+    let disposed = false;
+
+    const scheduleRender = () => {
+      if (!disposed && !raf) {
+        raf = requestAnimationFrame(renderFrame);
+      }
+    };
+
     const onOrbitStart = () => {
       isOrbiting = true;
       userInteractedRef.current = true;
+      hideHoverTooltip();
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = 0;
+      }
+      // Adaptive DPR downshift ONCE on camera motion start (never toggle per-frame)
+      const restDpr = getRestDpr();
+      if (restDpr > 1.0 || rollingFrameMs > 12 || isSoftwareGpu) {
+        const moveDpr = isSoftwareGpu || rollingFrameMs > 16 ? 0.75 : 1.0;
+        if (Math.abs(currentDpr - moveDpr) > 0.01) {
+          currentDpr = moveDpr;
+          renderer.setPixelRatio(currentDpr);
+        }
+      }
+      // Motion-LOD fallback: hide decorative edge overlays during motion on slow/software GPUs
+      if ((isSoftwareGpu || rollingFrameMs > 14) && !edgesHiddenForMotion) {
+        edgesHiddenForMotion = true;
+        setEdgesMotionVisible(false);
+      }
     };
+
     const onOrbitEnd = () => {
       isOrbiting = false;
+      if (settleTimer) clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = 0;
+        if (disposed) return;
+        let needRerender = false;
+        const restDpr = getRestDpr();
+        if (Math.abs(currentDpr - restDpr) > 0.01) {
+          currentDpr = restDpr;
+          renderer.setPixelRatio(currentDpr);
+          needRerender = true;
+        }
+        if (edgesHiddenForMotion) {
+          edgesHiddenForMotion = false;
+          setEdgesMotionVisible(true);
+          needRerender = true;
+        }
+        if (needRerender) scheduleRender();
+      }, 150);
     };
+
     orbit.addEventListener("start", onOrbitStart);
     orbit.addEventListener("end", onOrbitEnd);
 
@@ -1112,13 +1284,22 @@ export default function Mep3DAuthoringView({
     threeScene.add(gizmoAnchor);
     gizmoAnchorRef.current = gizmoAnchor;
 
-    threeScene.add(new THREE.AmbientLight(0xffffff, 1.15));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.45);
-    keyLight.position.set(18, 32, 22);
-    threeScene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0xcbd5e1, 0.65);
-    fillLight.position.set(-15, 12, -18);
+    // Light Studio Rig: Hemisphere + Sun + Fill + Camera-Attached Headlight
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 0.95);
+    threeScene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xffffff, 1.15);
+    sunLight.position.set(22, 38, 24);
+    threeScene.add(sunLight);
+
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.45);
+    fillLight.position.set(-18, 16, -20);
     threeScene.add(fillLight);
+
+    const headLight = new THREE.DirectionalLight(0xffffff, 0.45);
+    headLight.position.copy(camera.position);
+    threeScene.add(headLight);
+    threeScene.add(headLight.target);
 
     const archGroup = new THREE.Group();
     archGroup.name = "archIfcGroup";
@@ -1130,11 +1311,16 @@ export default function Mep3DAuthoringView({
     threeScene.add(archGridGroup);
     archGridGroupRef.current = archGridGroup;
 
-    let raf = 0;
-    let disposed = false;
-    const renderFrame = () => {
+    const planUnderlayGroup = new THREE.Group();
+    planUnderlayGroup.name = "planUnderlayGroup";
+    threeScene.add(planUnderlayGroup);
+    planUnderlayGroupRef.current = planUnderlayGroup;
+
+    function renderFrame() {
       raf = 0;
       if (disposed) return;
+      inFrame = true;
+      const t0 = performance.now();
       let animating = false;
       if (flyAnimRef.current) {
         const anim = flyAnimRef.current;
@@ -1145,22 +1331,69 @@ export default function Mep3DAuthoringView({
         else animating = true;
       }
       const orbitMoved = orbit.update();
+      // Keep camera-attached headlight synced so interior walls are evenly lit
+      headLight.position.copy(camera.position);
+      headLight.target.position.copy(orbit.target);
+      headLight.target.updateMatrixWorld();
+
       renderer.render(threeScene, camera);
-      if (animating || orbitMoved) {
-        raf = requestAnimationFrame(renderFrame);
+
+      const t1 = performance.now();
+      const frameMs = t1 - t0;
+      rollingFrameMs = rollingFrameMs * 0.8 + frameMs * 0.2;
+      if (lastFrameTs > 0 && t1 - lastFrameTs < 250) {
+        const instFps = 1000 / Math.max(1, t1 - lastFrameTs);
+        rollingFps = rollingFps * 0.85 + instFps * 0.15;
       }
-    };
+      lastFrameTs = t1;
+      if (typeof window !== "undefined") {
+        window.__bimPerf = {
+          gpuRenderer,
+          isSoftwareGpu,
+          fps: Math.round(rollingFps),
+          frameMs: Number(rollingFrameMs.toFixed(2)),
+          calls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+          dpr: currentDpr,
+        };
+      }
+
+      inFrame = false;
+      if (animating || orbitMoved) {
+        scheduleRender();
+      }
+    }
+
     const requestRender = () => {
-      if (disposed) return;
-      if (!raf) raf = requestAnimationFrame(renderFrame);
+      if (!inFrame) scheduleRender();
     };
 
-    engineRef.current = { renderer, scene: threeScene, camera, orbit, transform, requestRender };
+    engineRef.current = {
+      renderer,
+      scene: threeScene,
+      camera,
+      orbit,
+      transform,
+      requestRender,
+      isSoftwareGpu,
+    };
 
-    const onOrbitChange = () => requestRender();
-    const onTransformChange = () => requestRender();
+    const onOrbitChange = () => {
+      if (!inFrame) scheduleRender();
+    };
+    const onTransformChange = () => {
+      if (!inFrame) scheduleRender();
+    };
     orbit.addEventListener("change", onOrbitChange);
     transform.addEventListener("change", onTransformChange);
+
+    // Cache DOM rect on ResizeObserver + window resize/scroll (zero layout thrash on pointermove)
+    let domRect = renderer.domElement.getBoundingClientRect();
+    const refreshDomRect = () => {
+      if (!disposed) domRect = renderer.domElement.getBoundingClientRect();
+    };
 
     const resize = () => {
       const w = mount.clientWidth || 1;
@@ -1168,11 +1401,14 @@ export default function Mep3DAuthoringView({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      requestRender();
+      refreshDomRect();
+      scheduleRender();
     };
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(mount);
+    window.addEventListener("resize", refreshDomRect, { passive: true });
+    window.addEventListener("scroll", refreshDomRect, { passive: true, capture: true });
 
     const onLost = (e) => {
       e.preventDefault();
@@ -1186,6 +1422,7 @@ export default function Mep3DAuthoringView({
     transform.addEventListener("dragging-changed", (ev) => {
       orbit.enabled = !ev.value;
       if (ev.value) {
+        hideHoverTooltip();
         draggingNodeId = gizmoAnchor.userData.nodeId || null;
         draggingBim = gizmoAnchor.userData.bimId
           ? {
@@ -1215,31 +1452,37 @@ export default function Mep3DAuthoringView({
       }
     });
 
-    // Pointer picking / routing
+    // Pointer picking / routing / lightweight throttled hover tooltip
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
     let downInfo = null;
 
     const rayAt = (cx, cy) => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      ndc.set(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+      const rect = domRect;
+      const rw = rect.width || 1;
+      const rh = rect.height || 1;
+      ndc.set(((cx - rect.left) / rw) * 2 - 1, -((cy - rect.top) / rh) * 2 + 1);
       raycaster.setFromCamera(ndc, camera);
-      return raycaster;
+      return { rc: raycaster, rect };
     };
 
+    let lastHoverTs = 0;
     let lastCursorTs = 0;
     const onPointerMove = (e) => {
-      if (isOrbiting || (e.buttons !== 0 && toolRef.current !== "draw") || transform.dragging) return;
-      const now = performance.now();
-      const rc = rayAt(e.clientX, e.clientY);
-      const sd = sceneDataRef.current;
-      const hitPt = intersectWorkPlaneRaycaster(rc, workPlaneYRef.current);
-      if (hitPt && (toolRef.current === "draw" || now - lastCursorTs >= 80)) {
-        lastCursorTs = now;
-        setCursor3d(hitPt);
+      // Strictly skip all raycasting while orbiting, panning, right/middle dragging, or using gizmo
+      if (isOrbiting || (e.buttons !== 0 && toolRef.current !== "draw") || transform.dragging) {
+        return;
       }
+      const now = performance.now();
 
       if (toolRef.current === "draw") {
+        hideHoverTooltip();
+        const { rc } = rayAt(e.clientX, e.clientY);
+        const sd = sceneDataRef.current;
+        const hitPt = intersectWorkPlaneRaycaster(rc, workPlaneYRef.current);
+        if (hitPt && cursorReadoutRef.current) {
+          cursorReadoutRef.current.textContent = `X ${hitPt[0].toFixed(2)}m · Y ${hitPt[2].toFixed(2)}m · Z ${hitPt[1].toFixed(2)}m`;
+        }
         const rState = routingRef.current;
         const candidate = hitPt || (rState.chain.length ? rState.chain[rState.chain.length - 1].pos : null);
         if (candidate) {
@@ -1255,11 +1498,74 @@ export default function Mep3DAuthoringView({
           });
           setRouting(nextR);
         }
+        return;
       }
+
+      // Throttled ~12 Hz (84ms) hover raycast + DOM-only cursor coordinate update (zero React re-renders)
+      if (now - lastHoverTs < 84) {
+        if (hoverStateRef.current.id && hoverTooltipRef.current) {
+          const lx = Math.min(Math.max(8, e.clientX - domRect.left + 14), Math.max(8, domRect.width - 260));
+          const ly = Math.min(Math.max(8, e.clientY - domRect.top + 14), Math.max(8, domRect.height - 40));
+          hoverTooltipRef.current.style.transform = `translate3d(${lx}px, ${ly}px, 0)`;
+        }
+        return;
+      }
+      lastHoverTs = now;
+
+      const { rc, rect } = rayAt(e.clientX, e.clientY);
+
+      if (viewerModeRef.current === "mep" && now - lastCursorTs >= 120 && cursorReadoutRef.current) {
+        lastCursorTs = now;
+        const hitPt = intersectWorkPlaneRaycaster(rc, workPlaneYRef.current);
+        if (hitPt) {
+          cursorReadoutRef.current.textContent = `X ${hitPt[0].toFixed(2)}m · Y ${hitPt[2].toFixed(2)}m · Z ${hitPt[1].toFixed(2)}m`;
+        }
+      }
+
+      const targets = bimPickTargetsRef.current;
+      if (!targets.length) {
+        if (hoverStateRef.current.id) hideHoverTooltip();
+        return;
+      }
+      const visibleTargets = targets.filter((o) => visibleChain(o));
+      const hits = visibleTargets.length ? rc.intersectObjects(visibleTargets, false) : [];
+      if (!hits.length) {
+        if (hoverStateRef.current.id) hideHoverTooltip();
+        return;
+      }
+      const hitMeta = resolveBimHitMeta(hits[0]);
+      const hitId = hitMeta?.bimId;
+      if (!hitId) {
+        if (hoverStateRef.current.id) hideHoverTooltip();
+        return;
+      }
+
+      const tip = hoverTooltipRef.current;
+      if (hoverStateRef.current.id !== hitId) {
+        const desc = bimSceneDataRef.current.byId.get(hitId);
+        const label = formatHoverLabel(desc, displayFloorsRef.current);
+        hoverStateRef.current.id = hitId;
+        hoverStateRef.current.label = label;
+        if (tip) {
+          tip.textContent = label;
+          tip.style.display = label ? "block" : "none";
+        }
+        renderer.domElement.style.cursor = label ? "pointer" : "default";
+      }
+      if (tip && hoverStateRef.current.label) {
+        const lx = Math.min(Math.max(8, e.clientX - rect.left + 14), Math.max(8, rect.width - 260));
+        const ly = Math.min(Math.max(8, e.clientY - rect.top + 14), Math.max(8, rect.height - 40));
+        tip.style.transform = `translate3d(${lx}px, ${ly}px, 0)`;
+      }
+    };
+
+    const onPointerLeave = () => {
+      hideHoverTooltip();
     };
 
     const onPointerDown = (e) => {
       downInfo = e.button === 0 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+      if (e.button !== 0) hideHoverTooltip();
     };
 
     const onPointerUp = (e) => {
@@ -1269,7 +1575,7 @@ export default function Mep3DAuthoringView({
       if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5 || performance.now() - d.t > 450) return;
       if (transform.dragging) return;
 
-      const rc = rayAt(e.clientX, e.clientY);
+      const { rc } = rayAt(e.clientX, e.clientY);
       const sd = sceneDataRef.current;
 
       if (toolRef.current === "draw") {
@@ -1300,21 +1606,22 @@ export default function Mep3DAuthoringView({
         return;
       }
 
-      // Raycast MEP and BIM groups for select / split
+      // Use cached pick target lists instead of traversing scene every click
       const targets = [];
-      if (mepGroupRef.current) {
-        mepGroupRef.current.traverse((o) => {
-          if (o.isMesh && o.userData?.pickType && visibleChain(o)) targets.push(o);
-        });
+      for (const o of mepPickTargetsRef.current) {
+        if (visibleChain(o)) targets.push(o);
       }
-      if (toolRef.current !== "split" && bimGroupRef.current) {
-        bimGroupRef.current.traverse((o) => {
-          if (o.isMesh && o.userData?.bimPick && visibleChain(o)) targets.push(o);
-        });
+      if (toolRef.current !== "split") {
+        for (const o of bimPickTargetsRef.current) {
+          if (visibleChain(o)) targets.push(o);
+        }
       }
       const hits = rc.intersectObjects(targets, false);
       if (!hits.length) {
-        if (toolRef.current === "select") setSelected(null);
+        if (toolRef.current === "select") {
+          setSelected(null);
+          setMoveGizmoEnabled(false);
+        }
         return;
       }
       const top = hits.find((h) => h.object?.userData?.pickType !== "room") || hits[0];
@@ -1331,18 +1638,17 @@ export default function Mep3DAuthoringView({
       }
 
       if (ud.bimPick) {
-        const instMeta = top.object.isInstancedMesh && Number.isInteger(top.instanceId)
-          ? ud.pickMeta?.[top.instanceId]
-          : null;
-        const hitId = instMeta?.bimId || ud.bimId;
+        const hitMeta = resolveBimHitMeta(top);
+        const hitId = hitMeta?.bimId;
         if (hitId) {
           setSelected({
             type: "bim",
             id: hitId,
             bimId: hitId,
-            kind: instMeta?.kind || ud.kind,
-            discipline: instMeta?.discipline || ud.discipline,
+            kind: hitMeta?.kind || ud.kind,
+            discipline: hitMeta?.discipline || ud.discipline,
           });
+          setRightTab("inspector");
           return;
         }
       }
@@ -1353,20 +1659,26 @@ export default function Mep3DAuthoringView({
         nodeId: ud.nodeId || (ud.pickType === "node" ? ud.pickId : null),
         data: ud.clash || ud.node || ud.edge || ud.equipment || ud.room || ud.tank || null,
       });
+      setRightTab("inspector");
     };
 
     renderer.domElement.addEventListener("pointermove", onPointerMove);
+    renderer.domElement.addEventListener("pointerleave", onPointerLeave);
     renderer.domElement.addEventListener("pointerdown", onPointerDown);
     renderer.domElement.addEventListener("pointerup", onPointerUp);
 
-    requestRender();
+    scheduleRender();
 
     return () => {
       disposed = true;
       cancelAnimationFrame(raf);
+      if (settleTimer) clearTimeout(settleTimer);
       ro.disconnect();
+      window.removeEventListener("resize", refreshDomRect);
+      window.removeEventListener("scroll", refreshDomRect, true);
       renderer.domElement.removeEventListener("webglcontextlost", onLost);
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
+      renderer.domElement.removeEventListener("pointerleave", onPointerLeave);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
       orbit.removeEventListener("start", onOrbitStart);
@@ -1379,6 +1691,7 @@ export default function Mep3DAuthoringView({
       renderer.dispose();
       renderer.forceContextLoss();
       if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
+      if (typeof window !== "undefined") delete window.__bimPerf;
       engineRef.current = null;
     };
   }, [commitMechxEdit, sheetId]);
@@ -1410,15 +1723,17 @@ export default function Mep3DAuthoringView({
             (gltf) => {
               if (cancelled || !gltf?.scene) return;
               gltf.scene.userData.floorIndex = st.index;
+              const effOpacity = renderMode === "xray" ? Math.min(archOpacity, 0.25) : archOpacity;
+              const isWire = renderMode === "wireframe";
               gltf.scene.traverse((o) => {
                 o.userData.floorIndex = st.index;
                 if (o.isMesh && o.material) {
                   const mats = Array.isArray(o.material) ? o.material : [o.material];
                   for (const m of mats) {
-                    m.transparent = archOpacity < 1;
-                    m.opacity = archOpacity;
-                    m.wireframe = archWireframe;
-                    m.depthWrite = archOpacity >= 0.99;
+                    m.transparent = effOpacity < 0.995;
+                    m.opacity = effOpacity;
+                    m.wireframe = isWire;
+                    m.depthWrite = effOpacity >= 0.99;
                     m.side = THREE.DoubleSide;
                   }
                 }
@@ -1440,26 +1755,28 @@ export default function Mep3DAuthoringView({
     };
   }, [projectId, storeysMeta]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Update architectural GLB visibility / opacity / wireframe dynamically without reloading GLBs
+  // Update architectural GLB visibility / opacity / render mode dynamically
   useEffect(() => {
     const archGroup = archGroupRef.current;
     if (!archGroup) return;
     archGroup.visible = showArch;
+    const effOpacity = renderMode === "xray" ? Math.min(archOpacity, 0.25) : archOpacity;
+    const isWire = renderMode === "wireframe";
     archGroup.traverse((o) => {
       if (!o.isMesh || !o.material) return;
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) {
-        m.transparent = archOpacity < 1;
-        m.opacity = archOpacity;
-        m.wireframe = archWireframe;
-        m.depthWrite = archOpacity >= 0.99;
+        m.transparent = effOpacity < 0.995;
+        m.opacity = effOpacity;
+        m.wireframe = isWire;
+        m.depthWrite = effOpacity >= 0.99;
         m.needsUpdate = true;
       }
     });
     engineRef.current?.requestRender?.();
-  }, [showArch, archOpacity, archWireframe]);
+  }, [showArch, archOpacity, renderMode]);
 
-  // ── Stacked Floor-Plan Grid Planes (always available, especially without IFC shell) ──
+  // ── Batched Floor-Plan Grid Planes (2 draw calls: 1 InstancedMesh + 1 LineSegments) ─
   useEffect(() => {
     const gridGroup = archGridGroupRef.current;
     if (!gridGroup) return;
@@ -1470,96 +1787,167 @@ export default function Mep3DAuthoringView({
       return;
     }
 
+    const activeFloors = displayFloors.filter((fl) => !visibleFloors || visibleFloors.has(fl.index));
+    if (!activeFloors.length) {
+      engineRef.current?.requestRender?.();
+      return;
+    }
+
     const { min, max } = combinedBounds;
     const w = Math.max(max[0] - min[0], 12);
     const d = Math.max(max[2] - min[2], 12);
     const cx = (min[0] + max[0]) / 2;
     const cz = (min[2] + max[2]) / 2;
+    const hw = w / 2;
+    const hd = d / 2;
 
-    displayFloors.forEach((fl) => {
-      const idx = fl.index;
-      if (visibleFloors && !visibleFloors.has(idx)) return;
-      const y = fl.elevationM;
-      const planeGeo = new THREE.PlaneGeometry(w, d);
-      planeGeo.rotateX(-Math.PI / 2);
-      const planeMat = new THREE.MeshBasicMaterial({
-        color: idx === 0 ? "#cbd5e1" : "#94a3b8",
-        transparent: true,
-        opacity: idx === 0 ? 0.14 : 0.08,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(planeGeo, planeMat);
-      mesh.position.set(cx, y - 0.01, cz);
-      mesh.userData = { floorIndex: idx, excludeFromFit: true };
+    // 1 InstancedMesh for all floor tint planes
+    const planeGeo = new THREE.PlaneGeometry(w, d);
+    planeGeo.rotateX(-Math.PI / 2);
+    const planeMat = new THREE.MeshBasicMaterial({
+      color: "#cbd5e1",
+      transparent: true,
+      opacity: 0.11,
+      side: THREE.FrontSide,
+      depthWrite: false,
+    });
+    const instPlanes = new THREE.InstancedMesh(planeGeo, planeMat, activeFloors.length);
+    const dummy = new THREE.Object3D();
+    const borderPositions = new Float32Array(activeFloors.length * 8 * 3);
+    let bPtr = 0;
 
-      const border = new THREE.LineSegments(
-        new THREE.EdgesGeometry(planeGeo),
-        new THREE.LineBasicMaterial({ color: "#475569", transparent: true, opacity: 0.45 })
+    activeFloors.forEach((fl, i) => {
+      const y = fl.elevationM - 0.01;
+      dummy.position.set(cx, y, cz);
+      dummy.updateMatrix();
+      instPlanes.setMatrixAt(i, dummy.matrix);
+
+      // 4 perimeter edges (8 vertices) in merged LineSegments
+      const x0 = cx - hw;
+      const x1 = cx + hw;
+      const z0 = cz - hd;
+      const z1 = cz + hd;
+      borderPositions.set(
+        [x0, y, z0, x1, y, z0, x1, y, z0, x1, y, z1, x1, y, z1, x0, y, z1, x0, y, z1, x0, y, z0],
+        bPtr
       );
-      mesh.add(border);
-      gridGroup.add(mesh);
+      bPtr += 24;
     });
 
-    // Optional calibrated plan underlay canvas aligned to active sheet's storey & world transform
-    if (planSkin?.canvas && sheet?.widthPx > 0 && sheet?.upp > 0) {
-      const rawAligns = bimModel?.sheet_alignments;
-      let sheetAlign = null;
-      if (rawAligns && typeof rawAligns === "object" && sheetId) {
-        if (rawAligns[sheetId]) {
-          sheetAlign = rawAligns[sheetId];
-        } else {
-          const baseSid = String(sheetId).replace(/#1$/, "");
-          for (const [k, v] of Object.entries(rawAligns)) {
-            if (String(k).replace(/#1$/, "") === baseSid) {
-              sheetAlign = v;
-              break;
-            }
+    instPlanes.instanceMatrix.needsUpdate = true;
+    if (typeof instPlanes.computeBoundingBox === "function") instPlanes.computeBoundingBox();
+    if (typeof instPlanes.computeBoundingSphere === "function") instPlanes.computeBoundingSphere();
+    instPlanes.updateMatrix();
+    instPlanes.matrixAutoUpdate = false;
+    instPlanes.userData = { excludeFromFit: true };
+    gridGroup.add(instPlanes);
+
+    const borderGeo = new THREE.BufferGeometry();
+    borderGeo.setAttribute("position", new THREE.BufferAttribute(borderPositions, 3));
+    borderGeo.computeBoundingBox();
+    borderGeo.computeBoundingSphere();
+    const borderLines = new THREE.LineSegments(
+      borderGeo,
+      new THREE.LineBasicMaterial({ color: "#94a3b8", transparent: true, opacity: 0.45 })
+    );
+    borderLines.updateMatrix();
+    borderLines.matrixAutoUpdate = false;
+    borderLines.userData = { excludeFromFit: true };
+    gridGroup.add(borderLines);
+
+    engineRef.current?.requestRender?.();
+  }, [showFloorPlanes, displayFloors, combinedBounds, visibleFloors]);
+
+  // ── Downscaled Plan Underlay Canvas (decoupled from archOpacity to avoid GPU re-upload) ─
+  useEffect(() => {
+    const underlayGroup = planUnderlayGroupRef.current;
+    const eng = engineRef.current;
+    if (!underlayGroup || !eng) return;
+    disposeThreeObject(underlayGroup);
+    underlayGroup.clear();
+    planUnderlayMatRef.current = null;
+
+    if (!showFloorPlanes || !planSkin?.canvas || !(sheet?.widthPx > 0) || !(sheet?.upp > 0)) {
+      eng.requestRender?.();
+      return;
+    }
+
+    const rawAligns = bimModel?.sheet_alignments;
+    let sheetAlign = null;
+    if (rawAligns && typeof rawAligns === "object" && sheetId) {
+      if (rawAligns[sheetId]) {
+        sheetAlign = rawAligns[sheetId];
+      } else {
+        const baseSid = String(sheetId).replace(/#1$/, "");
+        for (const [k, v] of Object.entries(rawAligns)) {
+          if (String(k).replace(/#1$/, "") === baseSid) {
+            sheetAlign = v;
+            break;
           }
         }
       }
-      const underlayFloorIdx = Number.isInteger(sheetAlign?.floor_index)
-        ? sheetAlign.floor_index
-        : Number.isInteger(bimModel?.ground_index)
-          ? bimModel.ground_index
-          : 0;
-      if (!visibleFloors || visibleFloors.has(underlayFloorIdx)) {
-        const underlayFloor = displayFloors.find((f) => f.index === underlayFloorIdx);
-        const underlayElevY = underlayFloor
-          ? underlayFloor.elevationM
-          : Array.isArray(bimModel?.levels) && bimModel.levels.length > 0
-            ? bimSceneData.levels.floorElevationM(underlayFloorIdx)
-            : sceneData.building.floorElevationM(underlayFloorIdx);
-        const mpp = Number(sheetAlign?.meters_per_px) > 0 ? Number(sheetAlign.meters_per_px) : sheet.upp * 0.3048;
-        const sw = sheet.widthPx * mpp;
-        const sh = sheet.heightPx * mpp;
-        const ox = Number(sheetAlign?.origin_x_px) || 0;
-        const oy = Number(sheetAlign?.origin_y_px) || 0;
-        const rotDeg = Number(sheetAlign?.rotation_deg) || 0;
-        const dx = (sheet.widthPx / 2 - ox) * mpp;
-        const dy = (sheet.heightPx / 2 - oy) * mpp;
-        const rad = (rotDeg * Math.PI) / 180;
-        const cx = dx * Math.cos(rad) - dy * Math.sin(rad);
-        const cz = dx * Math.sin(rad) + dy * Math.cos(rad);
-        const tex = new THREE.CanvasTexture(planSkin.canvas);
-        tex.colorSpace = THREE.SRGBColorSpace;
-        const pGeo = new THREE.PlaneGeometry(sw, sh).rotateX(-Math.PI / 2);
-        const pMat = new THREE.MeshBasicMaterial({
-          map: tex,
-          transparent: true,
-          opacity: Math.min(0.65, archOpacity + 0.15),
-          depthWrite: false,
-          side: THREE.DoubleSide,
-        });
-        const pMesh = new THREE.Mesh(pGeo, pMat);
-        pMesh.position.set(cx, underlayElevY - 0.005, cz);
-        if (Math.abs(rotDeg) > 1e-6) pMesh.rotation.y = -rad;
-        pMesh.userData = { floorIndex: underlayFloorIdx, excludeFromFit: true };
-        gridGroup.add(pMesh);
-      }
     }
+    const underlayFloorIdx = Number.isInteger(sheetAlign?.floor_index)
+      ? sheetAlign.floor_index
+      : Number.isInteger(bimModel?.ground_index)
+        ? bimModel.ground_index
+        : 0;
+    if (visibleFloors && !visibleFloors.has(underlayFloorIdx)) {
+      eng.requestRender?.();
+      return;
+    }
+
+    const underlayFloor = displayFloors.find((f) => f.index === underlayFloorIdx);
+    const underlayElevY = underlayFloor
+      ? underlayFloor.elevationM
+      : Array.isArray(bimModel?.levels) && bimModel.levels.length > 0
+        ? bimSceneData.levels.floorElevationM(underlayFloorIdx)
+        : sceneData.building.floorElevationM(underlayFloorIdx);
+
+    const mpp = Number(sheetAlign?.meters_per_px) > 0 ? Number(sheetAlign.meters_per_px) : sheet.upp * 0.3048;
+    const sw = sheet.widthPx * mpp;
+    const sh = sheet.heightPx * mpp;
+    const ox = Number(sheetAlign?.origin_x_px) || 0;
+    const oy = Number(sheetAlign?.origin_y_px) || 0;
+    const rotDeg = Number(sheetAlign?.rotation_deg) || 0;
+    const dx = (sheet.widthPx / 2 - ox) * mpp;
+    const dy = (sheet.heightPx / 2 - oy) * mpp;
+    const rad = (rotDeg * Math.PI) / 180;
+    const ucx = dx * Math.cos(rad) - dy * Math.sin(rad);
+    const ucz = dx * Math.sin(rad) + dy * Math.cos(rad);
+
+    const maxEdge = eng.isSoftwareGpu ? 1024 : 2048;
+    const scaledCanvas = downscalePlanCanvas(planSkin.canvas, maxEdge);
+    const tex = new THREE.CanvasTexture(scaledCanvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(4, eng.renderer.capabilities.getMaxAnisotropy() || 1);
+    const pGeo = new THREE.PlaneGeometry(sw, sh).rotateX(-Math.PI / 2);
+    const pMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      opacity: Math.min(0.45, archOpacity * 0.45),
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    planUnderlayMatRef.current = pMat;
+
+    const pMesh = new THREE.Mesh(pGeo, pMat);
+    pMesh.position.set(ucx, underlayElevY - 0.005, ucz);
+    if (Math.abs(rotDeg) > 1e-6) pMesh.rotation.y = -rad;
+    pMesh.updateMatrix();
+    pMesh.matrixAutoUpdate = false;
+    pMesh.userData = { floorIndex: underlayFloorIdx, excludeFromFit: true };
+    underlayGroup.add(pMesh);
+    eng.requestRender?.();
+  }, [showFloorPlanes, planSkin, sheet, sheetId, bimModel, displayFloors, visibleFloors, bimSceneData.levels, sceneData.building]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Mutate underlay opacity in-place without re-uploading GPU texture
+  useEffect(() => {
+    const mat = planUnderlayMatRef.current;
+    if (!mat) return;
+    mat.opacity = Math.min(0.45, archOpacity * 0.45);
     engineRef.current?.requestRender?.();
-  }, [showFloorPlanes, displayFloors, combinedBounds, sceneData.building, visibleFloors, planSkin, sheet, archOpacity, bimModel, bimSceneData.levels, sheetId]);
+  }, [archOpacity]);
 
   // ── Camera fit & Rebuild MEP / BIM 3D Groups ─────────────────────────────────
   const fitCamera = useCallback((presetName = "iso") => {
@@ -1570,7 +1958,7 @@ export default function Mep3DAuthoringView({
     const dist = r * 2.1;
     const tgt = new THREE.Vector3(center[0], center[1], center[2]);
     let pos;
-    if (presetName === "plan") pos = new THREE.Vector3(center[0], center[1] + dist, center[2] + 0.05);
+    if (presetName === "plan" || presetName === "top") pos = new THREE.Vector3(center[0], center[1] + dist, center[2] + 0.05);
     else if (presetName === "front") pos = new THREE.Vector3(center[0], center[1] + r * 0.25, center[2] + dist);
     else if (presetName === "side") pos = new THREE.Vector3(center[0] + dist, center[1] + r * 0.25, center[2]);
     else pos = new THREE.Vector3(center[0] + dist * 0.65, center[1] + dist * 0.58, center[2] + dist * 0.72);
@@ -1590,7 +1978,9 @@ export default function Mep3DAuthoringView({
     }
     const group = buildMepThreeGroup(sceneData, { showNodes: true, showRooms, showClashes });
     group.visible = showMep;
+    const pickTargets = [];
     group.traverse((o) => {
+      if (o.isMesh && o.userData?.pickType) pickTargets.push(o);
       if (!o.isMesh || !o.material) return;
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) {
@@ -1601,12 +1991,13 @@ export default function Mep3DAuthoringView({
         m.depthWrite = !m.transparent;
       }
     });
+    mepPickTargetsRef.current = pickTargets;
     eng.scene.add(group);
     mepGroupRef.current = group;
 
     applySectionBoxToScene(
       eng.renderer,
-      [group, bimGroupRef.current, archGroupRef.current, archGridGroupRef.current],
+      [group, bimGroupRef.current, archGroupRef.current, archGridGroupRef.current, planUnderlayGroupRef.current],
       sectionBox
     );
     if (visibleFloors) {
@@ -1653,6 +2044,8 @@ export default function Mep3DAuthoringView({
       disposeThreeObject(bimGroupRef.current);
       bimGroupRef.current = null;
     }
+    bimPickTargetsRef.current = [];
+    bimEdgeObjectsRef.current = [];
     if (!bimModel) {
       eng.requestRender?.();
       return;
@@ -1661,17 +2054,30 @@ export default function Mep3DAuthoringView({
       archOpacity,
       structOpacity,
       finishOpacity,
-      wireframe: archWireframe,
+      colorMode: bimColorMode,
+      renderMode,
+      wireframe: renderMode === "wireframe",
+      isolateBimId,
+      ghostOthersId,
       showGrids,
       showFinishes,
       instanced: true,
     });
+    const pickTargets = [];
+    const edgeObjects = [];
+    bimGroup.traverse((o) => {
+      if (o.isMesh && o.userData?.bimPick) pickTargets.push(o);
+      if (o.userData?.isBimEdge) edgeObjects.push(o);
+    });
+    bimPickTargetsRef.current = pickTargets;
+    bimEdgeObjectsRef.current = edgeObjects;
+
     eng.scene.add(bimGroup);
     bimGroupRef.current = bimGroup;
 
     applySectionBoxToScene(
       eng.renderer,
-      [mepGroupRef.current, bimGroup, archGroupRef.current, archGridGroupRef.current],
+      [mepGroupRef.current, bimGroup, archGroupRef.current, archGridGroupRef.current, planUnderlayGroupRef.current],
       sectionBox
     );
     if (bimSceneData.bounds?.hasGeometry && !userInteractedRef.current && !fittedBimRef.current) {
@@ -1681,9 +2087,22 @@ export default function Mep3DAuthoringView({
       fittedBimRef.current = true;
     }
     eng.requestRender?.();
-  }, [bimModel, bimSceneData, archOpacity, structOpacity, finishOpacity, archWireframe, showGrids, showFinishes, fitCamera]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    bimModel,
+    bimSceneData,
+    archOpacity,
+    structOpacity,
+    finishOpacity,
+    bimColorMode,
+    renderMode,
+    isolateBimId,
+    ghostOthersId,
+    showGrids,
+    showFinishes,
+    fitCamera,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Work Plane Helper ────────────────────────────────────────────────────────
+  // ── Work Plane Helper (only rendered in MEP mode when enabled) ───────────────
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -1692,7 +2111,7 @@ export default function Mep3DAuthoringView({
       disposeThreeObject(workPlaneHelperRef.current);
       workPlaneHelperRef.current = null;
     }
-    if (!showWorkPlane) {
+    if (viewerMode !== "mep" || !showWorkPlane) {
       eng.requestRender?.();
       return;
     }
@@ -1704,7 +2123,7 @@ export default function Mep3DAuthoringView({
     eng.scene.add(helper);
     workPlaneHelperRef.current = helper;
     eng.requestRender?.();
-  }, [showWorkPlane, activeWorkPlaneY, combinedBounds, gridStepM]);
+  }, [viewerMode, showWorkPlane, activeWorkPlaneY, combinedBounds, gridStepM]);
 
   // ── Live Routing Preview Helper ──────────────────────────────────────────────
   useEffect(() => {
@@ -1715,7 +2134,7 @@ export default function Mep3DAuthoringView({
       disposeThreeObject(routingPreviewRef.current);
       routingPreviewRef.current = null;
     }
-    if (tool !== "draw" || (!routing.chain.length && !routing.previewPoint)) {
+    if (viewerMode !== "mep" || tool !== "draw" || (!routing.chain.length && !routing.previewPoint)) {
       eng.requestRender?.();
       return;
     }
@@ -1745,7 +2164,7 @@ export default function Mep3DAuthoringView({
     eng.scene.add(grp);
     routingPreviewRef.current = grp;
     eng.requestRender?.();
-  }, [tool, routing]);
+  }, [viewerMode, tool, routing]);
 
   // ── Section Box Application ──────────────────────────────────────────────────
   useEffect(() => {
@@ -1758,7 +2177,7 @@ export default function Mep3DAuthoringView({
     }
     applySectionBoxToScene(
       eng.renderer,
-      [mepGroupRef.current, bimGroupRef.current, archGroupRef.current, archGridGroupRef.current],
+      [mepGroupRef.current, bimGroupRef.current, archGroupRef.current, archGridGroupRef.current, planUnderlayGroupRef.current],
       sectionBox
     );
     const helper = buildSectionBoxHelper(sectionBox);
@@ -1769,7 +2188,7 @@ export default function Mep3DAuthoringView({
     eng.requestRender?.();
   }, [sectionBox]);
 
-  // ── Selection Ring & TransformControls Attachment (MEP Nodes + BIM Elements) ─
+  // ── Selection Ring & Gated TransformControls Attachment ──────────────────────
   useEffect(() => {
     const eng = engineRef.current;
     const anchor = gizmoAnchorRef.current;
@@ -1786,12 +2205,13 @@ export default function Mep3DAuthoringView({
     const selNode = selNodeId ? sceneData.nodes.find((n) => n.id === selNodeId) : null;
     const selBim = selected?.type === "bim" ? bimSceneData.byId.get(selected.id) || null : null;
 
-    if (tool === "select" && selNode) {
+    // Gate TransformControls: ONLY attach in MEP mode for MEP nodes, OR when moveGizmoEnabled is explicitly toggled on
+    if (viewerMode === "mep" && tool === "select" && selNode) {
       anchor.position.set(selNode.pos[0], selNode.pos[1], selNode.pos[2]);
       anchor.userData = { excludeFromFit: true, nodeId: selNode.id, bimId: null, bimDesc: null };
       eng.transform.attach(anchor);
       helper.visible = true;
-    } else if (tool === "select" && selBim && !selBim.isCovering) {
+    } else if (tool === "select" && selBim && !selBim.isCovering && moveGizmoEnabled) {
       anchor.position.set(selBim.center[0], selBim.center[1], selBim.center[2]);
       anchor.userData = { excludeFromFit: true, nodeId: null, bimId: selBim.id, bimDesc: selBim };
       eng.transform.attach(anchor);
@@ -1802,13 +2222,13 @@ export default function Mep3DAuthoringView({
       helper.visible = false;
     }
 
-    // Visual selection highlight
+    // Crisp selection highlight outline
     if (selBim) {
-      const sx = Math.max(selBim.max[0] - selBim.min[0] + 0.08, 0.25);
-      const sy = Math.max(selBim.max[1] - selBim.min[1] + 0.08, 0.25);
-      const sz = Math.max(selBim.max[2] - selBim.min[2] + 0.08, 0.25);
+      const sx = Math.max(selBim.max[0] - selBim.min[0] + 0.06, 0.22);
+      const sy = Math.max(selBim.max[1] - selBim.min[1] + 0.06, 0.22);
+      const sz = Math.max(selBim.max[2] - selBim.min[2] + 0.06, 0.22);
       const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(sx, sy, sz));
-      const boxMat = new THREE.LineBasicMaterial({ color: "#facc15", transparent: true, opacity: 0.95 });
+      const boxMat = new THREE.LineBasicMaterial({ color: "#0e636b", transparent: true, opacity: 0.95 });
       const hl = new THREE.LineSegments(boxGeo, boxMat);
       hl.position.set(
         (selBim.min[0] + selBim.max[0]) / 2,
@@ -1827,17 +2247,19 @@ export default function Mep3DAuthoringView({
     else if (selected?.data?.pos) highlightPos = selected.data.pos;
     else if (selected?.type === "edge") {
       const ed = sceneData.edges.find((x) => x.id === selected.id);
-      if (ed) highlightPos = [
-        (ed.fromPos[0] + ed.toPos[0]) / 2,
-        (ed.fromPos[1] + ed.toPos[1]) / 2,
-        (ed.fromPos[2] + ed.toPos[2]) / 2,
-      ];
+      if (ed) {
+        highlightPos = [
+          (ed.fromPos[0] + ed.toPos[0]) / 2,
+          (ed.fromPos[1] + ed.toPos[1]) / 2,
+          (ed.fromPos[2] + ed.toPos[2]) / 2,
+        ];
+      }
     }
 
     if (highlightPos) {
       const ringGeo = new THREE.SphereGeometry(0.18, 16, 12);
       const ringMat = new THREE.MeshBasicMaterial({
-        color: "#facc15",
+        color: "#0e636b",
         wireframe: true,
         transparent: true,
         opacity: 0.9,
@@ -1849,7 +2271,7 @@ export default function Mep3DAuthoringView({
       selectionRingRef.current = ring;
     }
     eng.requestRender?.();
-  }, [selected, tool, sceneData, bimSceneData]);
+  }, [selected, tool, viewerMode, moveGizmoEnabled, sceneData, bimSceneData]);
 
   // ── Keyboard Shortcuts ───────────────────────────────────────────────────────
   useEffect(() => {
@@ -1877,9 +2299,23 @@ export default function Mep3DAuthoringView({
         return;
       }
       const k = e.key.toLowerCase();
-      if (k === "v") { setTool("select"); return; }
-      if (k === "d") { setTool("draw"); return; }
-      if (k === "t") { setTool("split"); return; }
+      if (k === "v") {
+        setTool("select");
+        return;
+      }
+      if (k === "d" && viewerModeRef.current === "mep") {
+        setTool("draw");
+        return;
+      }
+      if (k === "t" && viewerModeRef.current === "mep") {
+        setTool("split");
+        return;
+      }
+      if (k === "g" && selected?.type === "bim") {
+        e.preventDefault();
+        setMoveGizmoEnabled((v) => !v);
+        return;
+      }
       if (k === "x" || k === "y" || k === "z") {
         if (toolRef.current === "draw") {
           setRouting((r) => setRoutingAxisLock(r, k.toUpperCase()));
@@ -1903,6 +2339,14 @@ export default function Mep3DAuthoringView({
           setRouting((r) => ({ ...r, chain: [], previewPoint: null, snapTarget: null }));
           return;
         }
+        if (isolateBimId || ghostOthersId || moveGizmoEnabled) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setIsolateBimId(null);
+          setGhostOthersId(null);
+          setMoveGizmoEnabled(false);
+          return;
+        }
         onClose?.();
         return;
       }
@@ -1922,7 +2366,19 @@ export default function Mep3DAuthoringView({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [handleUndo, handleRedo, selected, commitMechxEdit, deleteBimElement, buildPopoverOpen, alignPickerOpen, onClose]);
+  }, [
+    handleUndo,
+    handleRedo,
+    selected,
+    commitMechxEdit,
+    deleteBimElement,
+    buildPopoverOpen,
+    alignPickerOpen,
+    isolateBimId,
+    ghostOthersId,
+    moveGizmoEnabled,
+    onClose,
+  ]);
 
   // ── Actions ──────────────────────────────────────────────────────────────────
   const flyToPoint = useCallback((pt, dist = 4.0) => {
@@ -1934,6 +2390,32 @@ export default function Mep3DAuthoringView({
       camPos: new THREE.Vector3(pt[0] + dist * 0.7, pt[1] + dist * 0.55, pt[2] + dist * 0.75),
     };
     eng.requestRender?.();
+  }, []);
+
+  const toggleIsolateBim = useCallback((bimId) => {
+    if (!bimId) return;
+    setGhostOthersId(null);
+    setIsolateBimId((prev) => (prev === bimId ? null : bimId));
+  }, []);
+
+  const toggleGhostOthersBim = useCallback((bimId) => {
+    if (!bimId) return;
+    setIsolateBimId(null);
+    setGhostOthersId((prev) => (prev === bimId ? null : bimId));
+  }, []);
+
+  const clearVisibilityFilters = useCallback(() => {
+    setIsolateBimId(null);
+    setGhostOthersId(null);
+  }, []);
+
+  const handleSoloFloor = useCallback((floorIndex) => {
+    setVisibleFloors((prev) => {
+      if (prev && prev.size === 1 && prev.has(floorIndex)) {
+        return null;
+      }
+      return new Set([floorIndex]);
+    });
   }, []);
 
   const handleExportIfc4 = async () => {
@@ -2027,17 +2509,34 @@ export default function Mep3DAuthoringView({
     if (selectedBimEl && !selectedBimEl.isCovering) {
       const raw = selectedBimEl.raw || {};
       const inline = [
+        ...(Array.isArray(selectedBimEl.finishes) ? selectedBimEl.finishes : []),
         ...(Array.isArray(raw.finishes) ? raw.finishes : []),
         ...(Array.isArray(raw.room_finishes) ? raw.room_finishes : []),
       ];
-      const elRoom = String(raw.room || "").trim().toLowerCase();
+      const seenInline = new Set();
+      const dedupInline = inline.filter((item) => {
+        const key = typeof item === "string" ? item : JSON.stringify(item);
+        if (seenInline.has(key)) return false;
+        seenInline.add(key);
+        return true;
+      });
+      const elRooms = new Set(
+        [
+          selectedBimEl.room,
+          raw.room,
+          ...(Array.isArray(selectedBimEl.adjacentRooms) ? selectedBimEl.adjacentRooms : []),
+          ...(Array.isArray(raw.adjacent_rooms) ? raw.adjacent_rooms : []),
+        ]
+          .map((r) => String(r || "").trim().toLowerCase())
+          .filter(Boolean)
+      );
       const matched = coverings.filter((c) => {
         if (c.raw?.wall_id && c.raw.wall_id === selectedBimEl.id) return true;
         if (c.raw?.host_id && c.raw.host_id === selectedBimEl.id) return true;
-        if (elRoom && c.room && c.room.toLowerCase() === elRoom) return true;
+        if (c.room && elRooms.has(c.room.trim().toLowerCase())) return true;
         return false;
       });
-      return { inline, coverings: matched };
+      return { inline: dedupInline, coverings: matched };
     }
     if (selectedRoom) {
       const rName = String(selectedRoom.name || selectedRoom.label || "").trim().toLowerCase();
@@ -2073,7 +2572,6 @@ export default function Mep3DAuthoringView({
     }));
   }, [bimModel?.sheet_alignments]);
 
-  // Default Sheet Alignment selector to the first sheet lacking matched grids (or first sheet overall)
   useEffect(() => {
     if (!sheetAlignmentsList.length) {
       if (alignSheetId) setAlignSheetId("");
@@ -2126,8 +2624,37 @@ export default function Mep3DAuthoringView({
     await patchBimElement(selectedBimEl.id, patch);
   };
 
+  // Adaptive Color Legend items
+  const showMepLegend = viewerMode === "mep" && activeThemeSource === "mep";
+  const bimLegendItems = useMemo(() => {
+    if (showMepLegend) return [];
+    try {
+      return normalizeLegendItems(getBimColorLegend(bimColorMode, bimSceneData));
+    } catch {
+      return [];
+    }
+  }, [showMepLegend, bimColorMode, bimSceneData]);
+
+  // Unified Color Theme dropdown value & handler
+  const colorDropdownValue = showMepLegend ? `mep:${mepColorMode}` : `bim:${bimColorMode}`;
+  const handleColorThemeChange = (val) => {
+    if (val.startsWith("mep:")) {
+      setMepColorMode(val.slice(4));
+      setActiveThemeSource("mep");
+    } else if (val.startsWith("bim:")) {
+      setBimColorMode(val.slice(4));
+      setActiveThemeSource("bim");
+    }
+  };
+
+  const activeDesignIssues = useMemo(
+    () => sceneData.issues.filter((i) => !i.is_verify),
+    [sceneData.issues]
+  );
+  const totalIssuesCount = sceneData.clashes.length + activeDesignIssues.length;
+
   const btnStyle = (active = false) => ({
-    padding: "2px 6px",
+    padding: "3px 8px",
     fontSize: 11,
     fontFamily: "var(--f-mono)",
     cursor: "pointer",
@@ -2138,11 +2665,40 @@ export default function Mep3DAuthoringView({
     whiteSpace: "nowrap",
   });
 
+  const segBtnStyle = (active = false) => ({
+    padding: "3px 9px",
+    fontSize: 11,
+    fontFamily: "var(--f-mono)",
+    fontWeight: active ? 600 : 500,
+    cursor: "pointer",
+    border: "none",
+    background: active ? "var(--cobalt)" : "transparent",
+    color: active ? "var(--accent-contrast)" : "var(--ink-soft)",
+    borderRadius: "var(--r-1)",
+    whiteSpace: "nowrap",
+  });
+
+  const tabBtnStyle = (active = false) => ({
+    flex: 1,
+    padding: "7px 8px",
+    fontSize: 11,
+    fontFamily: "var(--f-mono)",
+    fontWeight: active ? 700 : 500,
+    letterSpacing: "0.04em",
+    textTransform: "uppercase",
+    cursor: "pointer",
+    border: "none",
+    borderBottom: `2px solid ${active ? "var(--cobalt)" : "transparent"}`,
+    background: active ? "var(--paper-cream)" : "var(--paper-bright)",
+    color: active ? "var(--cobalt)" : "var(--ink-muted)",
+    whiteSpace: "nowrap",
+  });
+
   const inputStyle = {
     width: 84,
     fontFamily: "var(--f-mono)",
     fontSize: 11.5,
-    padding: "2px 4px",
+    padding: "2px 5px",
     background: "var(--surface-pop)",
     color: "var(--ink)",
     border: "1px solid var(--ink-faint)",
@@ -2158,6 +2714,7 @@ export default function Mep3DAuthoringView({
 
   const buildCanRun = buildOpts.architectural || buildOpts.structural || buildOpts.mep;
   const activeTitle = mechx.project?.name || projectName || sheetLabel || "3D BIM";
+  const selectedBimId = selected?.type === "bim" ? selected.id : null;
 
   return (
     <div
@@ -2172,119 +2729,213 @@ export default function Mep3DAuthoringView({
         flexDirection: "column",
       }}
     >
-      {/* ── Top Authoring HUD Bar ───────────────────────────────────────────── */}
+      {/* ── Mode-Aware Simplified Top Bar (Single Clean Row) ─────────────────── */}
       <div style={{ position: "relative", flexShrink: 0 }}>
         <div
           data-bim-topbar="1"
           style={{
-            minHeight: 42,
+            height: 44,
             background: "var(--paper-cream)",
             borderBottom: "1px solid var(--ink-faint)",
             display: "flex",
             alignItems: "center",
-            flexWrap: "wrap",
-            rowGap: 4,
-            columnGap: 5,
-            padding: "4px 8px",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "0 10px",
+            overflowX: "auto",
           }}
         >
-          {viewModeToggle}
-          <strong
-            title={activeTitle}
-            style={{
-              fontFamily: "var(--f-display)",
-              fontSize: 12.5,
-              whiteSpace: "nowrap",
-              maxWidth: 115,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-            }}
-          >
-            {activeTitle}
-          </strong>
+          {/* Left: View mode pill + Project Title + [Inspect BIM | MEP Authoring] */}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexShrink: 0 }}>
+            {viewModeToggle || (
+              <span style={{ ...S.chip, fontWeight: 600 }}>{tx("3D BIM")}</span>
+            )}
+            <strong
+              title={activeTitle}
+              style={{
+                fontFamily: "var(--f-display)",
+                fontSize: 13,
+                whiteSpace: "nowrap",
+                maxWidth: 150,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              {activeTitle}
+            </strong>
 
-          <div style={{ width: 1, height: 18, background: "var(--ink-faint)" }} />
-
-          {/* Tools */}
-          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 3 }}>
-            {TOOLS.map((t) => (
-              <button key={t.id} style={btnStyle(tool === t.id)} onClick={() => setTool(t.id)}>
-                {tx(t.label)}
+            <div
+              role="group"
+              data-viewer-mode-switch="1"
+              aria-label={tx("Viewer mode")}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 2,
+                padding: 2,
+                background: "var(--paper-bright)",
+                border: "1px solid var(--ink-faint)",
+                borderRadius: "var(--r-1)",
+              }}
+            >
+              <button
+                type="button"
+                data-mode-inspect="1"
+                style={segBtnStyle(viewerMode === "inspect")}
+                onClick={() => handleViewerModeChange("inspect")}
+              >
+                {tx("Inspect BIM")}
               </button>
-            ))}
-            {tool === "draw" && (
-              <>
-                <select
-                  value={routing.service}
-                  onChange={(e) => setRouting((r) => setRoutingService(r, e.target.value))}
-                  style={{ fontSize: 11, padding: "2px 5px", background: "var(--surface-pop)", color: "var(--ink)", border: "1px solid var(--ink-faint)" }}
-                >
-                  {ALL_SERVICES.map((svc) => (
-                    <option key={svc} value={svc}>
-                      {SERVICE_LABELS[svc].code} · {SERVICE_LABELS[svc].name}
+              <button
+                type="button"
+                data-mode-mep="1"
+                style={segBtnStyle(viewerMode === "mep")}
+                onClick={() => handleViewerModeChange("mep")}
+              >
+                {tx("MEP Authoring")}
+              </button>
+            </div>
+          </div>
+
+          {/* Center: Color Theme dropdown + Undo / Redo */}
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11, color: "var(--ink-muted)" }}>
+              <span style={{ fontFamily: "var(--f-mono)", textTransform: "uppercase", fontSize: 9.5, letterSpacing: "0.08em" }}>
+                {tx("Color")}
+              </span>
+              <select
+                aria-label={tx("Color theme")}
+                data-bim-color-theme="1"
+                value={colorDropdownValue}
+                onChange={(e) => handleColorThemeChange(e.target.value)}
+                style={{
+                  fontSize: 11,
+                  fontFamily: "var(--f-mono)",
+                  padding: "3px 7px",
+                  background: "var(--surface-pop)",
+                  color: "var(--ink)",
+                  border: "1px solid var(--ink-faint)",
+                  borderRadius: "var(--r-1)",
+                  cursor: "pointer",
+                }}
+              >
+                <optgroup label={tx("BIM Model")}>
+                  {bimColorModeList.map((m) => (
+                    <option key={`bim:${m.id}`} value={`bim:${m.id}`}>
+                      {tx(m.label)}
                     </option>
                   ))}
-                </select>
-                {["X", "Y", "Z"].map((ax) => (
+                </optgroup>
+                {viewerMode === "mep" && (
+                  <optgroup label={tx("MEP Network")}>
+                    {MEP_COLOR_MODES.map((m) => (
+                      <option key={`mep:${m.id}`} value={`mep:${m.id}`}>
+                        {tx(m.label)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </label>
+
+            <div style={{ width: 1, height: 18, background: "var(--ink-faint)" }} />
+
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+              <button
+                type="button"
+                style={btnStyle(false)}
+                disabled={!historyCounts.past}
+                onClick={handleUndo}
+                title={tx("Undo (Ctrl+Z)")}
+              >
+                ↶
+              </button>
+              <button
+                type="button"
+                style={btnStyle(false)}
+                disabled={!historyCounts.future}
+                onClick={handleRedo}
+                title={tx("Redo (Ctrl+Y)")}
+              >
+                ↷
+              </button>
+            </div>
+          </div>
+
+          {/* Right: MEP Authoring actions (MEP mode only) + Build 3D BIM + Export IFC4 + Drawer toggles */}
+          <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+            {viewerMode === "mep" && (
+              <>
+                <button
+                  type="button"
+                  style={btnStyle(tool === "draw")}
+                  onClick={() => setTool((t) => (t === "draw" ? "select" : "draw"))}
+                >
+                  {tx("Route 3D (D)")}
+                </button>
+                <button
+                  type="button"
+                  style={btnStyle(tool === "split")}
+                  onClick={() => setTool((t) => (t === "split" ? "select" : "split"))}
+                >
+                  {tx("Insert Tee (T)")}
+                </button>
+                {tool === "draw" && (
+                  <>
+                    <select
+                      value={routing.service}
+                      onChange={(e) => setRouting((r) => setRoutingService(r, e.target.value))}
+                      style={{
+                        fontSize: 11,
+                        padding: "3px 5px",
+                        background: "var(--surface-pop)",
+                        color: "var(--ink)",
+                        border: "1px solid var(--ink-faint)",
+                        borderRadius: "var(--r-1)",
+                      }}
+                    >
+                      {ALL_SERVICES.map((svc) => (
+                        <option key={svc} value={svc}>
+                          {SERVICE_LABELS[svc].code} · {SERVICE_LABELS[svc].name}
+                        </option>
+                      ))}
+                    </select>
+                    {["X", "Y", "Z"].map((ax) => (
+                      <button
+                        key={ax}
+                        type="button"
+                        style={btnStyle(routing.axisLock === ax)}
+                        onClick={() => setRouting((r) => setRoutingAxisLock(r, ax))}
+                        title={ax === "Z" ? tx("Vertical Z riser/drop lock") : tx("Orthogonal {{ax}} axis lock", { ax })}
+                      >
+                        {ax}
+                      </button>
+                    ))}
+                    {routing.chain.length > 0 && (
+                      <button
+                        type="button"
+                        style={btnStyle(false)}
+                        onClick={() => setRouting((r) => ({ ...r, chain: [], previewPoint: null, snapTarget: null }))}
+                      >
+                        {tx("End Run")}
+                      </button>
+                    )}
+                  </>
+                )}
+                {projectId && (
                   <button
-                    key={ax}
-                    style={btnStyle(routing.axisLock === ax)}
-                    onClick={() => setRouting((r) => setRoutingAxisLock(r, ax))}
-                    title={ax === "Z" ? tx("Vertical Z riser/drop lock") : tx("Orthogonal {{ax}} axis lock", { ax })}
-                  >
-                    {ax}
-                  </button>
-                ))}
-                {routing.chain.length > 0 && (
-                  <button
+                    type="button"
                     style={btnStyle(false)}
-                    onClick={() => setRouting((r) => ({ ...r, chain: [], previewPoint: null, snapTarget: null }))}
+                    disabled={busy}
+                    onClick={() => persistAndResolve(mechx)}
                   >
-                    {tx("End Run")}
+                    {busy ? tx("Solving…") : tx("Solve & Clash Check")}
                   </button>
                 )}
+                <div style={{ width: 1, height: 18, background: "var(--ink-faint)" }} />
               </>
             )}
-          </div>
 
-          <div style={{ width: 1, height: 18, background: "var(--ink-faint)" }} />
-
-          {/* Undo / Redo */}
-          <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
-            <button style={btnStyle(false)} disabled={!historyCounts.past} onClick={handleUndo} title={tx("Undo (Ctrl+Z)")}>
-              ↶ {tx("Undo")}
-            </button>
-            <button style={btnStyle(false)} disabled={!historyCounts.future} onClick={handleRedo} title={tx("Redo (Ctrl+Y)")}>
-              ↷ {tx("Redo")}
-            </button>
-          </div>
-
-          <div style={{ width: 1, height: 18, background: "var(--ink-faint)" }} />
-
-          {/* Color Mode */}
-          <select
-            aria-label={tx("Color")}
-            value={colorMode}
-            onChange={(e) => setColorMode(e.target.value)}
-            style={{
-              fontSize: 11,
-              fontFamily: "var(--f-mono)",
-              padding: "2px 5px",
-              background: "var(--surface-pop)",
-              color: "var(--ink)",
-              border: "1px solid var(--ink-faint)",
-              borderRadius: "var(--r-1)",
-              cursor: "pointer",
-            }}
-          >
-            {COLOR_MODES.map((m) => (
-              <option key={m.id} value={m.id}>
-                {tx(m.label)}
-              </option>
-            ))}
-          </select>
-
-          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
             {projectId && (
               <>
                 <button
@@ -2297,10 +2948,8 @@ export default function Mep3DAuthoringView({
                 >
                   {tx("Build 3D BIM")}
                 </button>
-                <button style={btnStyle(false)} disabled={busy} onClick={() => persistAndResolve(mechx)}>
-                  {busy ? tx("Solving…") : tx("Solve & Clash Check")}
-                </button>
                 <button
+                  type="button"
                   style={btnStyle(false)}
                   disabled={busy}
                   onClick={handleExportIfc4}
@@ -2310,23 +2959,32 @@ export default function Mep3DAuthoringView({
                 </button>
               </>
             )}
-            <button style={btnStyle(false)} onClick={() => fitCamera("plan")}>{tx("Plan")}</button>
-            <button style={btnStyle(false)} onClick={() => fitCamera("iso")}>{tx("3D Iso")}</button>
-            <button style={btnStyle(false)} onClick={() => setLeftOpen((v) => !v)} title={tx("Toggle left drawer")}>
-              {leftOpen ? "◧" : "◨"}
+
+            <button
+              type="button"
+              style={btnStyle(leftOpen)}
+              onClick={() => setLeftOpen((v) => !v)}
+              title={tx("Toggle left panel")}
+            >
+              ◧
             </button>
-            <button style={btnStyle(false)} onClick={() => setRightOpen((v) => !v)} title={tx("Toggle right drawer")}>
-              {rightOpen ? "◨" : "◧"}
+            <button
+              type="button"
+              style={btnStyle(rightOpen)}
+              onClick={() => setRightOpen((v) => !v)}
+              title={tx("Toggle right panel")}
+            >
+              ◨
             </button>
             {onClose && (
-              <button style={btnStyle(false)} onClick={onClose} title={tx("Close (Esc)")}>
+              <button type="button" style={btnStyle(false)} onClick={onClose} title={tx("Close (Esc)")}>
                 ×
               </button>
             )}
           </div>
         </div>
 
-        {/* ── Build 3D BIM Popover (anchored cleanly below wrapped HUD bar) ── */}
+        {/* ── Build 3D BIM Popover ──────────────────────────────────────────── */}
         {projectId && buildPopoverOpen && (
           <div
             data-build-bim-popover="1"
@@ -2456,543 +3114,644 @@ export default function Mep3DAuthoringView({
 
       {/* ── Main 3-Column Viewport + Left/Right Drawers ─────────────────────── */}
       <div style={{ flex: 1, display: "flex", minHeight: 0, position: "relative" }}>
-        {/* Left Drawer: Work Plane, Discipline Layers, Storeys, Sheet Alignment, Services, Section Box */}
+        {/* ── Clean Left Sidebar (Tabbed: Model | Alignment) ────────────────── */}
         {leftOpen && (
           <div
             style={{
-              width: 282,
+              width: 274,
               ...panelCard,
               borderRight: "1px solid var(--ink-faint)",
-              overflowY: "auto",
+              display: "flex",
+              flexDirection: "column",
               flexShrink: 0,
+              minHeight: 0,
             }}
           >
-            {/* Work Plane */}
-            <div style={S.panelSection}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={S.monoLabel}>{tx("3D Work Plane")}</span>
-                <label style={{ fontSize: 11 }}>
-                  <input type="checkbox" checked={showWorkPlane} onChange={(e) => setShowWorkPlane(e.target.checked)} />{" "}
-                  {tx("Show")}
-                </label>
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginTop: 6 }}>
-                <select
-                  value={workPlaneMode}
-                  onChange={(e) => setWorkPlaneMode(e.target.value)}
-                  style={{ fontSize: 11.5, padding: 3 }}
-                >
-                  {WORK_PLANE_MODES.map((m) => (
-                    <option key={m.id} value={m.id}>{tx(m.label)}</option>
-                  ))}
-                </select>
-                <select
-                  value={workPlaneFloor}
-                  onChange={(e) => setWorkPlaneFloor(Number(e.target.value))}
-                  disabled={workPlaneMode === "custom"}
-                  style={{ fontSize: 11.5, padding: 3 }}
-                >
-                  {displayFloors.map((f) => (
-                    <option key={f.index} value={f.index}>{f.name}</option>
-                  ))}
-                </select>
-              </div>
-              {workPlaneMode === "custom" && (
-                <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 6, fontSize: 11.5 }}>
-                  <span>{tx("Elevation Z (m)")}</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={workPlaneCustomZ}
-                    onChange={(e) => setWorkPlaneCustomZ(Number(e.target.value))}
-                    style={{ width: 76, fontSize: 11.5 }}
-                  />
-                </label>
-              )}
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6, fontSize: 11 }}>
-                <span>{tx("Active Z = {{z}} m", { z: activeWorkPlaneY.toFixed(2) })}</span>
-                <select value={gridStepM} onChange={(e) => setGridStepM(Number(e.target.value))} style={{ fontSize: 11 }}>
-                  <option value={0.1}>{tx("0.10 m snap")}</option>
-                  <option value={0.25}>{tx("0.25 m snap")}</option>
-                  <option value={0.5}>{tx("0.50 m snap")}</option>
-                  <option value={1.0}>{tx("1.00 m snap")}</option>
-                </select>
-              </div>
-
-              {tool === "draw" && routing.chain.length > 0 && (
-                <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px dashed var(--ink-faint)" }}>
-                  <div style={S.monoLabel}>{tx("Vertical Riser / Drop Step")}</div>
-                  <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
-                    <select
-                      value={riserTargetFloor}
-                      onChange={(e) => setRiserTargetFloor(Number(e.target.value))}
-                      style={{ flex: 1, fontSize: 11 }}
-                    >
-                      {displayFloors.map((f) => (
-                        <option key={f.index} value={f.index}>{f.name}</option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      step="0.1"
-                      placeholder={tx("ΔZ m")}
-                      value={elevationDeltaInput}
-                      onChange={(e) => setElevationDeltaInput(e.target.value)}
-                      style={{ width: 58, fontSize: 11 }}
-                      title={tx("Optional exact Z delta in meters (0 = use target floor ceiling)")}
-                    />
-                    <button style={btnStyle(false)} onClick={handleInsertRiserToFloor}>
-                      {tx("Riser")}
-                    </button>
-                  </div>
-                </div>
-              )}
+            {/* Left Sidebar Tab Header */}
+            <div style={{ display: "flex", borderBottom: "1px solid var(--ink-faint)", flexShrink: 0 }}>
+              <button
+                type="button"
+                data-left-tab="model"
+                style={tabBtnStyle(leftTab === "model")}
+                onClick={() => setLeftTab("model")}
+              >
+                {tx("Model")}
+              </button>
+              <button
+                type="button"
+                data-left-tab="alignment"
+                style={tabBtnStyle(leftTab === "alignment")}
+                onClick={() => setLeftTab("alignment")}
+              >
+                {tx("Alignment")}
+                {sheetAlignmentsList.length > 0 ? ` (${sheetAlignmentsList.length})` : ""}
+              </button>
             </div>
 
-            {/* Discipline Layer Controls */}
-            <div style={S.panelSection} data-bim-layers="1">
-              <div style={S.monoLabel}>{tx("Discipline Layers")}</div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 7, fontSize: 11.5 }}>
-                {/* Architectural */}
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                      <input type="checkbox" checked={showArch} onChange={(e) => setShowArch(e.target.checked)} />
-                      <span>{tx("Architectural")}</span>
-                      {bimSceneData.counts.architectural > 0 && (
-                        <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
-                          ({bimSceneData.counts.architectural})
-                        </span>
-                      )}
-                    </label>
-                    <span style={{ fontFamily: "var(--f-mono)", fontSize: 10.5, color: "var(--ink-muted)" }}>
-                      {Math.round(archOpacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.05"
-                    max="1"
-                    step="0.05"
-                    value={archOpacity}
-                    disabled={!showArch}
-                    onChange={(e) => setArchOpacity(Number(e.target.value))}
-                    aria-label={tx("Architectural opacity")}
-                    style={{ width: "100%", marginTop: 2 }}
-                  />
-                </div>
-
-                {/* Architectural Finishes */}
-                <div data-bim-finishes-layer="1">
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                      <input type="checkbox" checked={showFinishes} onChange={(e) => setShowFinishes(e.target.checked)} />
-                      <span>{tx("Architectural Finishes")}</span>
-                      {bimSceneData.counts.coverings > 0 && (
-                        <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
-                          ({bimSceneData.counts.coverings})
-                        </span>
-                      )}
-                    </label>
-                    <span style={{ fontFamily: "var(--f-mono)", fontSize: 10.5, color: "var(--ink-muted)" }}>
-                      {Math.round(finishOpacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.05"
-                    max="1"
-                    step="0.05"
-                    value={finishOpacity}
-                    disabled={!showFinishes}
-                    onChange={(e) => setFinishOpacity(Number(e.target.value))}
-                    aria-label={tx("Architectural Finishes opacity")}
-                    style={{ width: "100%", marginTop: 2 }}
-                  />
-                  {finishesRollup.count > 0 && (
-                    <div
-                      style={{
-                        marginTop: 3,
-                        padding: "4px 6px",
-                        background: "var(--surface-pop)",
-                        border: "1px solid var(--ink-faint)",
-                        borderRadius: "var(--r-1)",
-                        fontSize: 10,
-                        fontFamily: "var(--f-mono)",
-                        color: "var(--ink-muted)",
-                        lineHeight: 1.45,
-                      }}
-                    >
+            <div style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
+              {leftTab === "model" && (
+                <>
+                  {/* Disciplines */}
+                  <div style={S.panelSection} data-bim-layers="1">
+                    <div style={S.monoLabel}>{tx("Disciplines")}</div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8, fontSize: 11.5 }}>
+                      {/* Architectural */}
                       <div>
-                        {tx("Cer {{cer}} m² · Paint {{pnt}} m² · Panel {{pnl}} m²", {
-                          cer: finishesRollup.ceramicM2.toFixed(1),
-                          pnt: finishesRollup.paintM2.toFixed(1),
-                          pnl: finishesRollup.panelM2.toFixed(1),
-                        })}
-                      </div>
-                      <div>
-                        {tx("Ceil {{ceil}} m² · Vol {{vol}} m³", {
-                          ceil: finishesRollup.ceilingM2.toFixed(1),
-                          vol: finishesRollup.totalVolumeM3.toFixed(3),
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Structural */}
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                      <input type="checkbox" checked={showStruct} onChange={(e) => setShowStruct(e.target.checked)} />
-                      <span>{tx("Structural")}</span>
-                      {bimSceneData.counts.structural > 0 && (
-                        <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
-                          ({bimSceneData.counts.structural})
-                        </span>
-                      )}
-                    </label>
-                    <span style={{ fontFamily: "var(--f-mono)", fontSize: 10.5, color: "var(--ink-muted)" }}>
-                      {Math.round(structOpacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.05"
-                    max="1"
-                    step="0.05"
-                    value={structOpacity}
-                    disabled={!showStruct}
-                    onChange={(e) => setStructOpacity(Number(e.target.value))}
-                    aria-label={tx("Structural opacity")}
-                    style={{ width: "100%", marginTop: 2 }}
-                  />
-                </div>
-
-                {/* MEP */}
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                      <input type="checkbox" checked={showMep} onChange={(e) => setShowMep(e.target.checked)} />
-                      <span>{tx("MEP")}</span>
-                      {sceneData.edges.length > 0 && (
-                        <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
-                          ({sceneData.edges.length})
-                        </span>
-                      )}
-                    </label>
-                    <span style={{ fontFamily: "var(--f-mono)", fontSize: 10.5, color: "var(--ink-muted)" }}>
-                      {Math.round(mepOpacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.1"
-                    max="1"
-                    step="0.05"
-                    value={mepOpacity}
-                    disabled={!showMep}
-                    onChange={(e) => setMepOpacity(Number(e.target.value))}
-                    aria-label={tx("MEP opacity")}
-                    style={{ width: "100%", marginTop: 2 }}
-                  />
-                </div>
-
-                {/* Structural Grids */}
-                <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                  <input type="checkbox" checked={showGrids} onChange={(e) => setShowGrids(e.target.checked)} />
-                  <span>{tx("Structural Grids")}</span>
-                  {bimSceneData.counts.grids > 0 && (
-                    <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
-                      ({bimSceneData.counts.grids})
-                    </span>
-                  )}
-                </label>
-              </div>
-
-              <div style={{ display: "flex", gap: 10, marginTop: 6, fontSize: 11 }}>
-                <label>
-                  <input type="checkbox" checked={archWireframe} onChange={(e) => setArchWireframe(e.target.checked)} />{" "}
-                  {tx("Wireframe")}
-                </label>
-                <label>
-                  <input type="checkbox" checked={showFloorPlanes} onChange={(e) => setShowFloorPlanes(e.target.checked)} />{" "}
-                  {tx("Floor Grids")}
-                </label>
-              </div>
-              <div style={{ display: "flex", gap: 10, marginTop: 4, fontSize: 11 }}>
-                <label>
-                  <input type="checkbox" checked={showRooms} onChange={(e) => setShowRooms(e.target.checked)} />{" "}
-                  {tx("HVAC Rooms")}
-                </label>
-                <label>
-                  <input type="checkbox" checked={showClashes} onChange={(e) => setShowClashes(e.target.checked)} />{" "}
-                  {tx("Clashes")}
-                </label>
-              </div>
-
-              {projectId && bimSceneData.counts.unreviewed > 0 && (
-                <button
-                  type="button"
-                  style={{
-                    ...btnStyle(false),
-                    width: "100%",
-                    marginTop: 8,
-                    borderColor: "var(--c-warning)",
-                    color: "var(--c-warning)",
-                  }}
-                  disabled={busy}
-                  onClick={handleAcceptBimProposals}
-                >
-                  {tx("Accept All Proposals ({{n}})", { n: bimSceneData.counts.unreviewed })}
-                </button>
-              )}
-
-              <div style={{ fontSize: 10.5, color: "var(--ink-muted)", marginTop: 5 }}>
-                {bimSceneData.counts.total > 0
-                  ? tx("BIM: {{n}} elements ({{u}} proposed)", {
-                      n: bimSceneData.counts.total,
-                      u: bimSceneData.counts.unreviewed,
-                    })
-                  : storeysMeta.some((s) => s.has_glb)
-                    ? tx("IFC GLB shell loaded ({{n}} storeys)", { n: storeysMeta.filter((s) => s.has_glb).length })
-                    : tx("No 3D BIM built yet — click Build 3D BIM above")}
-              </div>
-            </div>
-
-            {/* Storeys Filter */}
-            <div style={S.panelSection}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={S.monoLabel}>{tx("Storeys")}</span>
-                <button
-                  style={{ fontSize: 10.5, background: "none", border: "none", color: "var(--cobalt)", cursor: "pointer" }}
-                  onClick={() => setVisibleFloors(null)}
-                >
-                  {tx("All")}
-                </button>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 6 }}>
-                {displayFloors.map((f) => {
-                  const idx = f.index;
-                  const checked = !visibleFloors || visibleFloors.has(idx);
-                  const sign = f.elevationM >= 0 ? "+" : "";
-                  return (
-                    <label key={idx} style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
-                      <span>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                            <input type="checkbox" checked={showArch} onChange={(e) => setShowArch(e.target.checked)} />
+                            <span>{tx("Architectural")}</span>
+                            {bimSceneData.counts.architectural > 0 && (
+                              <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
+                                {bimSceneData.counts.architectural}
+                              </span>
+                            )}
+                          </label>
+                          <span style={{ fontFamily: "var(--f-mono)", fontSize: 10.5, color: "var(--ink-muted)" }}>
+                            {Math.round(archOpacity * 100)}%
+                          </span>
+                        </div>
                         <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => {
-                            const next = new Set(
-                              visibleFloors || displayFloors.map((fl) => fl.index)
-                            );
-                            if (next.has(idx)) next.delete(idx);
-                            else next.add(idx);
-                            setVisibleFloors(next.size === displayFloors.length ? null : next);
-                          }}
-                        />{" "}
-                        {f.name}
-                      </span>
-                      <span style={{ fontFamily: "var(--f-mono)", color: "var(--ink-muted)" }}>
-                        {`${sign}${f.elevationM.toFixed(2)}m`}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
+                          type="range"
+                          min="0.1"
+                          max="1"
+                          step="0.05"
+                          value={archOpacity}
+                          disabled={!showArch}
+                          onChange={(e) => setArchOpacity(Number(e.target.value))}
+                          aria-label={tx("Architectural opacity")}
+                          style={{ width: "100%", marginTop: 2 }}
+                        />
+                      </div>
 
-            {/* Sheet Alignment compact section */}
-            {projectId && (
-              <div style={S.panelSection} data-bim-sheet-alignment="1">
-                <div style={S.monoLabel}>{tx("Sheet Alignment")}</div>
-                {sheetAlignmentsList.length === 0 ? (
-                  <div style={{ fontSize: 11, color: "var(--ink-muted)", marginTop: 5 }}>
-                    {tx("No aligned sheets yet. Run Build 3D BIM to align plan sheets.")}
+                      {/* Finishes */}
+                      <div data-bim-finishes-layer="1">
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                            <input type="checkbox" checked={showFinishes} onChange={(e) => setShowFinishes(e.target.checked)} />
+                            <span>{tx("Finishes")}</span>
+                            {bimSceneData.counts.coverings > 0 && (
+                              <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
+                                {bimSceneData.counts.coverings}
+                              </span>
+                            )}
+                          </label>
+                          <span style={{ fontFamily: "var(--f-mono)", fontSize: 10.5, color: "var(--ink-muted)" }}>
+                            {Math.round(finishOpacity * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.1"
+                          max="1"
+                          step="0.05"
+                          value={finishOpacity}
+                          disabled={!showFinishes}
+                          onChange={(e) => setFinishOpacity(Number(e.target.value))}
+                          aria-label={tx("Finishes opacity")}
+                          style={{ width: "100%", marginTop: 2 }}
+                        />
+                      </div>
+
+                      {/* Structural */}
+                      <div>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                            <input type="checkbox" checked={showStruct} onChange={(e) => setShowStruct(e.target.checked)} />
+                            <span>{tx("Structural")}</span>
+                            {bimSceneData.counts.structural > 0 && (
+                              <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
+                                {bimSceneData.counts.structural}
+                              </span>
+                            )}
+                          </label>
+                          <span style={{ fontFamily: "var(--f-mono)", fontSize: 10.5, color: "var(--ink-muted)" }}>
+                            {Math.round(structOpacity * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.1"
+                          max="1"
+                          step="0.05"
+                          value={structOpacity}
+                          disabled={!showStruct}
+                          onChange={(e) => setStructOpacity(Number(e.target.value))}
+                          aria-label={tx("Structural opacity")}
+                          style={{ width: "100%", marginTop: 2 }}
+                        />
+                      </div>
+
+                      {/* MEP (only when MEP elements exist OR in MEP Authoring mode) */}
+                      {(hasMepElements || viewerMode === "mep") && (
+                        <div>
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                            <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                              <input type="checkbox" checked={showMep} onChange={(e) => setShowMep(e.target.checked)} />
+                              <span>{tx("MEP")}</span>
+                              {sceneData.edges.length > 0 && (
+                                <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
+                                  {sceneData.edges.length}
+                                </span>
+                              )}
+                            </label>
+                            <span style={{ fontFamily: "var(--f-mono)", fontSize: 10.5, color: "var(--ink-muted)" }}>
+                              {Math.round(mepOpacity * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.1"
+                            max="1"
+                            step="0.05"
+                            value={mepOpacity}
+                            disabled={!showMep}
+                            onChange={(e) => setMepOpacity(Number(e.target.value))}
+                            aria-label={tx("MEP opacity")}
+                            style={{ width: "100%", marginTop: 2 }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {projectId && bimSceneData.counts.unreviewed > 0 && (
+                      <button
+                        type="button"
+                        style={{
+                          ...btnStyle(false),
+                          width: "100%",
+                          marginTop: 10,
+                          borderColor: "var(--c-warning)",
+                          color: "var(--c-warning)",
+                        }}
+                        disabled={busy}
+                        onClick={handleAcceptBimProposals}
+                      >
+                        {tx("Accept All Proposals ({{n}})", { n: bimSceneData.counts.unreviewed })}
+                      </button>
+                    )}
+
+                    <div style={{ fontSize: 10.5, color: "var(--ink-muted)", marginTop: 7 }}>
+                      {bimSceneData.counts.total > 0
+                        ? tx("{{n}} BIM elements · {{u}} proposed", {
+                            n: bimSceneData.counts.total,
+                            u: bimSceneData.counts.unreviewed,
+                          })
+                        : storeysMeta.some((s) => s.has_glb)
+                          ? tx("IFC GLB shell ({{n}} storeys)", { n: storeysMeta.filter((s) => s.has_glb).length })
+                          : tx("No 3D BIM built yet — click Build 3D BIM")}
+                    </div>
                   </div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 130, overflowY: "auto" }}>
-                      {sheetAlignmentsList.map((al) => {
-                        const lackingGrids = al.matchedGrids.length === 0;
-                        const active = alignSheetId === al.sheetId;
+
+                  {/* Storeys with 1-click Solo */}
+                  <div style={S.panelSection}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span style={S.monoLabel}>{tx("Storeys")}</span>
+                      <button
+                        type="button"
+                        style={{
+                          fontSize: 10.5,
+                          fontFamily: "var(--f-mono)",
+                          background: visibleFloors ? "var(--tint-select)" : "transparent",
+                          border: visibleFloors ? "1px solid var(--cobalt)" : "none",
+                          borderRadius: "var(--r-1)",
+                          padding: visibleFloors ? "1px 6px" : "0 2px",
+                          color: "var(--cobalt)",
+                          cursor: "pointer",
+                        }}
+                        onClick={() => setVisibleFloors(null)}
+                      >
+                        {tx("All")}
+                      </button>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 7 }}>
+                      {displayFloors.map((f) => {
+                        const idx = f.index;
+                        const checked = !visibleFloors || visibleFloors.has(idx);
+                        const isSolo = Boolean(visibleFloors && visibleFloors.size === 1 && visibleFloors.has(idx));
+                        const sign = f.elevationM >= 0 ? "+" : "";
+                        const storeySwatch =
+                          bimColorMode === "storey" && typeof storeyColorForIndex === "function"
+                            ? storeyColorForIndex(idx)
+                            : null;
                         return (
-                          <button
-                            key={al.sheetId}
-                            type="button"
-                            onClick={() => setAlignSheetId(al.sheetId)}
+                          <div
+                            key={idx}
                             style={{
-                              textAlign: "left",
-                              padding: "4px 6px",
-                              background: active ? "var(--tint-select)" : "var(--surface-pop)",
-                              border: `1px solid ${active ? "var(--cobalt)" : "var(--ink-faint)"}`,
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 4,
+                              padding: "2px 4px",
                               borderRadius: "var(--r-1)",
-                              color: "var(--ink)",
-                              cursor: "pointer",
-                              fontSize: 11,
+                              background: isSolo ? "var(--tint-select)" : "transparent",
+                              fontSize: 11.5,
                             }}
                           >
-                            <div style={{ display: "flex", justifyContent: "space-between", gap: 4 }}>
-                              <span style={{ fontFamily: "var(--f-mono)", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                {al.floorName || al.sheetId}
+                            <label
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 5,
+                                minWidth: 0,
+                                flex: 1,
+                                cursor: "pointer",
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  const next = new Set(
+                                    visibleFloors || displayFloors.map((fl) => fl.index)
+                                  );
+                                  if (next.has(idx)) next.delete(idx);
+                                  else next.add(idx);
+                                  setVisibleFloors(next.size === displayFloors.length ? null : next);
+                                }}
+                              />
+                              {storeySwatch && (
+                                <span
+                                  style={{
+                                    width: 8,
+                                    height: 8,
+                                    borderRadius: 2,
+                                    backgroundColor: storeySwatch,
+                                    flexShrink: 0,
+                                  }}
+                                />
+                              )}
+                              <span
+                                title={f.name}
+                                style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                              >
+                                {f.name}
                               </span>
-                              <span style={{ fontSize: 10, color: lackingGrids ? "var(--c-warning)" : "var(--c-positive)", whiteSpace: "nowrap" }}>
-                                {alignMethodLabel(al.method)}
-                              </span>
-                            </div>
-                            <div style={{ fontSize: 10, color: "var(--ink-muted)", marginTop: 1 }}>
-                              {al.matchedGrids.length > 0
-                                ? tx("Grids: {{grids}}", { grids: al.matchedGrids.join(", ") })
-                                : tx("No grids matched — manual offset available")}
-                            </div>
-                          </button>
+                            </label>
+                            <span
+                              style={{
+                                fontFamily: "var(--f-mono)",
+                                fontSize: 10.5,
+                                color: "var(--ink-muted)",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {`${sign}${f.elevationM.toFixed(1)}m`}
+                            </span>
+                            <button
+                              type="button"
+                              data-storey-solo={idx}
+                              onClick={() => handleSoloFloor(idx)}
+                              title={isSolo ? tx("Show all storeys") : tx("Isolate {{floor}}", { floor: f.name })}
+                              style={{
+                                padding: "1px 5px",
+                                fontSize: 9.5,
+                                fontFamily: "var(--f-mono)",
+                                cursor: "pointer",
+                                border: `1px solid ${isSolo ? "var(--cobalt)" : "var(--ink-faint)"}`,
+                                background: isSolo ? "var(--cobalt)" : "var(--surface-pop)",
+                                color: isSolo ? "var(--accent-contrast)" : "var(--ink-muted)",
+                                borderRadius: "var(--r-1)",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {tx("Solo")}
+                            </button>
+                          </div>
                         );
                       })}
                     </div>
+                  </div>
 
-                    {alignSheetId && (
-                      <div style={{ paddingTop: 6, borderTop: "1px dashed var(--ink-faint)", display: "flex", flexDirection: "column", gap: 5 }}>
-                        <div style={{ fontSize: 10.5, color: "var(--ink-muted)", fontFamily: "var(--f-mono)" }}>
-                          {tx("Manual Offset · {{sheet}}", { sheet: alignSheetId })}
-                        </div>
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                          <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 10.5 }}>
-                            <span>{tx("dX (m)")}</span>
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={alignDx}
-                              onChange={(e) => setAlignDx(e.target.value)}
-                              style={{ ...inputStyle, width: "100%" }}
-                            />
-                          </label>
-                          <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 10.5 }}>
-                            <span>{tx("dY (m)")}</span>
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={alignDy}
-                              onChange={(e) => setAlignDy(e.target.value)}
-                              style={{ ...inputStyle, width: "100%" }}
-                            />
-                          </label>
-                        </div>
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                          <button
-                            type="button"
-                            style={{ ...btnStyle(false), width: "100%" }}
-                            disabled={busy}
-                            onClick={() => handleApplySheetOffset(alignSheetId, alignDx, alignDy)}
-                          >
-                            {tx("Apply Offset")}
-                          </button>
-                          <button
-                            type="button"
-                            data-bim-pick-2-points="1"
-                            style={{ ...btnStyle(true), width: "100%" }}
-                            disabled={busy}
-                            onClick={() => setAlignPickerOpen(true)}
-                          >
-                            {tx("Pick 2 Points")}
-                          </button>
-                        </div>
+                  {/* Helpers: Structural Grids, Floor Planes, Section Box */}
+                  <div style={S.panelSection}>
+                    <div style={S.monoLabel}>{tx("Helpers")}</div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 7, fontSize: 11.5 }}>
+                      <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", cursor: "pointer" }}>
+                        <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <input type="checkbox" checked={showGrids} onChange={(e) => setShowGrids(e.target.checked)} />
+                          <span>{tx("Structural Grids")}</span>
+                        </span>
+                        {bimSceneData.counts.grids > 0 && (
+                          <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
+                            {bimSceneData.counts.grids}
+                          </span>
+                        )}
+                      </label>
+
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={showFloorPlanes}
+                          onChange={(e) => setShowFloorPlanes(e.target.checked)}
+                        />
+                        <span>{tx("Floor Planes")}</span>
+                      </label>
+
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={sectionBox.enabled}
+                          onChange={(e) => setSectionBox((b) => ({ ...b, enabled: e.target.checked }))}
+                        />
+                        <span>{tx("Section Box")}</span>
+                      </label>
+                    </div>
+
+                    {sectionBox.enabled && (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 5,
+                          marginTop: 8,
+                          paddingTop: 8,
+                          borderTop: "1px dashed var(--ink-faint)",
+                          fontSize: 11,
+                        }}
+                      >
+                        {[
+                          [0, "X"],
+                          [1, "Z (Up)"],
+                          [2, "Y"],
+                        ].map(([axis, label]) => (
+                          <div key={axis}>
+                            <div style={{ display: "flex", justifyContent: "space-between", color: "var(--ink-muted)" }}>
+                              <span>{label}</span>
+                              <span style={{ fontFamily: "var(--f-mono)" }}>
+                                {sectionBox.min[axis].toFixed(1)}..{sectionBox.max[axis].toFixed(1)}m
+                              </span>
+                            </div>
+                            <div style={{ display: "flex", gap: 4 }}>
+                              <input
+                                type="range"
+                                min={sectionBox.bounds.min[axis]}
+                                max={sectionBox.bounds.max[axis]}
+                                step="0.2"
+                                value={sectionBox.min[axis]}
+                                onChange={(e) => setSectionBox((b) => updateSectionBoxFace(b, axis, "min", e.target.value))}
+                                style={{ width: "50%" }}
+                              />
+                              <input
+                                type="range"
+                                min={sectionBox.bounds.min[axis]}
+                                max={sectionBox.bounds.max[axis]}
+                                step="0.2"
+                                value={sectionBox.max[axis]}
+                                onChange={(e) => setSectionBox((b) => updateSectionBoxFace(b, axis, "max", e.target.value))}
+                                style={{ width: "50%" }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          style={btnStyle(false)}
+                          onClick={() => setSectionBox((b) => resetSectionBoxBounds(b, combinedBounds))}
+                        >
+                          {tx("Reset Box")}
+                        </button>
                       </div>
                     )}
                   </div>
-                )}
-              </div>
-            )}
 
-            {/* Services Filter */}
-            <div style={S.panelSection}>
-              <div style={S.monoLabel}>{tx("MEP Services")}</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, marginTop: 6 }}>
-                {ALL_SERVICES.map((svc) => {
-                  const on = visibleServices.has(svc);
-                  const swatch = SERVICE_COLORS[svc];
-                  return (
-                    <label key={svc} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11 }}>
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        onChange={() => {
-                          const next = new Set(visibleServices);
-                          if (next.has(svc)) next.delete(svc);
-                          else next.add(svc);
-                          setVisibleServices(next);
-                        }}
-                      />
-                      <span style={{ width: 9, height: 9, backgroundColor: swatch, display: "inline-block", flexShrink: 0 }} />
-                      <span>{SERVICE_LABELS[svc].code}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
+                  {/* MEP Authoring Section (ONLY shown in MEP mode) */}
+                  {viewerMode === "mep" && (
+                    <>
+                      <div style={S.panelSection}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <span style={S.monoLabel}>{tx("3D Work Plane")}</span>
+                          <label style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 4 }}>
+                            <input
+                              type="checkbox"
+                              checked={showWorkPlane}
+                              onChange={(e) => setShowWorkPlane(e.target.checked)}
+                            />
+                            {tx("Show")}
+                          </label>
+                        </div>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginTop: 6 }}>
+                          <select
+                            value={workPlaneMode}
+                            onChange={(e) => setWorkPlaneMode(e.target.value)}
+                            style={{ ...inputStyle, width: "100%" }}
+                          >
+                            {WORK_PLANE_MODES.map((m) => (
+                              <option key={m.id} value={m.id}>{tx(m.label)}</option>
+                            ))}
+                          </select>
+                          <select
+                            value={workPlaneFloor}
+                            onChange={(e) => setWorkPlaneFloor(Number(e.target.value))}
+                            disabled={workPlaneMode === "custom"}
+                            style={{ ...inputStyle, width: "100%" }}
+                          >
+                            {displayFloors.map((f) => (
+                              <option key={f.index} value={f.index}>{f.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        {workPlaneMode === "custom" && (
+                          <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 6, fontSize: 11.5 }}>
+                            <span>{tx("Elevation Z (m)")}</span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={workPlaneCustomZ}
+                              onChange={(e) => setWorkPlaneCustomZ(Number(e.target.value))}
+                              style={{ ...inputStyle, width: 76 }}
+                            />
+                          </label>
+                        )}
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6, fontSize: 11 }}>
+                          <span style={{ fontFamily: "var(--f-mono)" }}>{tx("Z = {{z}} m", { z: activeWorkPlaneY.toFixed(2) })}</span>
+                          <select value={gridStepM} onChange={(e) => setGridStepM(Number(e.target.value))} style={{ ...inputStyle, width: "auto" }}>
+                            <option value={0.1}>{tx("0.10 m snap")}</option>
+                            <option value={0.25}>{tx("0.25 m snap")}</option>
+                            <option value={0.5}>{tx("0.50 m snap")}</option>
+                            <option value={1.0}>{tx("1.00 m snap")}</option>
+                          </select>
+                        </div>
 
-            {/* 6-Plane Section Box */}
-            <div style={S.panelSection}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={S.monoLabel}>{tx("3D Section Box")}</span>
-                <label style={{ fontSize: 11 }}>
-                  <input
-                    type="checkbox"
-                    checked={sectionBox.enabled}
-                    onChange={(e) => setSectionBox((b) => ({ ...b, enabled: e.target.checked }))}
-                  />{" "}
-                  {tx("Active")}
-                </label>
-              </div>
-              {sectionBox.enabled && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6, fontSize: 11 }}>
-                  {[
-                    [0, "X"],
-                    [1, "Z (Up)"],
-                    [2, "Y"],
-                  ].map(([axis, label]) => (
-                    <div key={axis}>
-                      <div style={{ display: "flex", justifyContent: "space-between", color: "var(--ink-muted)" }}>
-                        <span>{label}</span>
-                        <span style={{ fontFamily: "var(--f-mono)" }}>
-                          {sectionBox.min[axis].toFixed(1)}..{sectionBox.max[axis].toFixed(1)}m
-                        </span>
+                        {tool === "draw" && routing.chain.length > 0 && (
+                          <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px dashed var(--ink-faint)" }}>
+                            <div style={S.monoLabel}>{tx("Vertical Riser / Drop Step")}</div>
+                            <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
+                              <select
+                                value={riserTargetFloor}
+                                onChange={(e) => setRiserTargetFloor(Number(e.target.value))}
+                                style={{ ...inputStyle, flex: 1, width: "auto" }}
+                              >
+                                {displayFloors.map((f) => (
+                                  <option key={f.index} value={f.index}>{f.name}</option>
+                                ))}
+                              </select>
+                              <input
+                                type="number"
+                                step="0.1"
+                                placeholder={tx("ΔZ m")}
+                                value={elevationDeltaInput}
+                                onChange={(e) => setElevationDeltaInput(e.target.value)}
+                                style={{ ...inputStyle, width: 58 }}
+                                title={tx("Optional exact Z delta in meters (0 = use target floor ceiling)")}
+                              />
+                              <button type="button" style={btnStyle(false)} onClick={handleInsertRiserToFloor}>
+                                {tx("Riser")}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <div style={{ display: "flex", gap: 4 }}>
-                        <input
-                          type="range"
-                          min={sectionBox.bounds.min[axis]}
-                          max={sectionBox.bounds.max[axis]}
-                          step="0.2"
-                          value={sectionBox.min[axis]}
-                          onChange={(e) => setSectionBox((b) => updateSectionBoxFace(b, axis, "min", e.target.value))}
-                          style={{ width: "50%" }}
-                        />
-                        <input
-                          type="range"
-                          min={sectionBox.bounds.min[axis]}
-                          max={sectionBox.bounds.max[axis]}
-                          step="0.2"
-                          value={sectionBox.max[axis]}
-                          onChange={(e) => setSectionBox((b) => updateSectionBoxFace(b, axis, "max", e.target.value))}
-                          style={{ width: "50%" }}
-                        />
+
+                      <div style={S.panelSection}>
+                        <div style={S.monoLabel}>{tx("MEP Services")}</div>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, marginTop: 7 }}>
+                          {ALL_SERVICES.map((svc) => {
+                            const on = visibleServices.has(svc);
+                            const swatch = SERVICE_COLORS[svc];
+                            return (
+                              <label key={svc} style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={on}
+                                  onChange={() => {
+                                    const next = new Set(visibleServices);
+                                    if (next.has(svc)) next.delete(svc);
+                                    else next.add(svc);
+                                    setVisibleServices(next);
+                                  }}
+                                />
+                                <span style={{ width: 9, height: 9, backgroundColor: swatch, display: "inline-block", flexShrink: 0 }} />
+                                <span>{SERVICE_LABELS[svc].code}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <div style={{ display: "flex", gap: 12, marginTop: 8, paddingTop: 6, borderTop: "1px dashed var(--ink-faint)", fontSize: 11 }}>
+                          <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                            <input type="checkbox" checked={showRooms} onChange={(e) => setShowRooms(e.target.checked)} />
+                            {tx("HVAC Rooms")}
+                          </label>
+                          <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                            <input type="checkbox" checked={showClashes} onChange={(e) => setShowClashes(e.target.checked)} />
+                            {tx("Clashes")}
+                          </label>
+                        </div>
                       </div>
+                    </>
+                  )}
+                </>
+              )}
+
+              {/* Alignment Tab */}
+              {leftTab === "alignment" && (
+                <div style={S.panelSection} data-bim-sheet-alignment="1">
+                  <div style={S.monoLabel}>{tx("Sheet Alignment")}</div>
+                  {!projectId ? (
+                    <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginTop: 6 }}>
+                      {tx("Save or open a project to manage sheet alignment.")}
                     </div>
-                  ))}
-                  <button
-                    style={btnStyle(false)}
-                    onClick={() => setSectionBox((b) => resetSectionBoxBounds(b, combinedBounds))}
-                  >
-                    {tx("Reset Box")}
-                  </button>
+                  ) : sheetAlignmentsList.length === 0 ? (
+                    <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginTop: 6 }}>
+                      {tx("No aligned sheets yet. Run Build 3D BIM to align plan sheets.")}
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        {sheetAlignmentsList.map((al) => {
+                          const lackingGrids = al.matchedGrids.length === 0;
+                          const active = alignSheetId === al.sheetId;
+                          return (
+                            <button
+                              key={al.sheetId}
+                              type="button"
+                              onClick={() => setAlignSheetId(al.sheetId)}
+                              style={{
+                                textAlign: "left",
+                                padding: "5px 7px",
+                                background: active ? "var(--tint-select)" : "var(--surface-pop)",
+                                border: `1px solid ${active ? "var(--cobalt)" : "var(--ink-faint)"}`,
+                                borderRadius: "var(--r-1)",
+                                color: "var(--ink)",
+                                cursor: "pointer",
+                                fontSize: 11,
+                              }}
+                            >
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: 4 }}>
+                                <span style={{ fontFamily: "var(--f-mono)", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {al.floorName || al.sheetId}
+                                </span>
+                                <span style={{ fontSize: 10, color: lackingGrids ? "var(--c-warning)" : "var(--c-positive)", whiteSpace: "nowrap" }}>
+                                  {alignMethodLabel(al.method)}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 10, color: "var(--ink-muted)", marginTop: 2 }}>
+                                {al.matchedGrids.length > 0
+                                  ? tx("Grids: {{grids}}", { grids: al.matchedGrids.join(", ") })
+                                  : tx("No grids matched — manual offset available")}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {alignSheetId && (
+                        <div style={{ paddingTop: 8, borderTop: "1px dashed var(--ink-faint)", display: "flex", flexDirection: "column", gap: 6 }}>
+                          <div style={{ fontSize: 10.5, color: "var(--ink-muted)", fontFamily: "var(--f-mono)", wordBreak: "break-all" }}>
+                            {tx("Manual Offset · {{sheet}}", { sheet: alignSheetId })}
+                          </div>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                            <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 10.5 }}>
+                              <span>{tx("dX (m)")}</span>
+                              <input
+                                type="number"
+                                step="0.1"
+                                value={alignDx}
+                                onChange={(e) => setAlignDx(e.target.value)}
+                                style={{ ...inputStyle, width: "100%" }}
+                              />
+                            </label>
+                            <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 10.5 }}>
+                              <span>{tx("dY (m)")}</span>
+                              <input
+                                type="number"
+                                step="0.1"
+                                value={alignDy}
+                                onChange={(e) => setAlignDy(e.target.value)}
+                                style={{ ...inputStyle, width: "100%" }}
+                              />
+                            </label>
+                          </div>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                            <button
+                              type="button"
+                              style={{ ...btnStyle(false), width: "100%" }}
+                              disabled={busy}
+                              onClick={() => handleApplySheetOffset(alignSheetId, alignDx, alignDy)}
+                            >
+                              {tx("Apply Offset")}
+                            </button>
+                            <button
+                              type="button"
+                              data-bim-pick-2-points="1"
+                              style={{ ...btnStyle(true), width: "100%" }}
+                              disabled={busy}
+                              onClick={() => setAlignPickerOpen(true)}
+                            >
+                              {tx("Pick 2 Points")}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
         )}
 
-        {/* Center WebGL Viewport */}
+        {/* ── Center WebGL Viewport ─────────────────────────────────────────── */}
         <div ref={mountRef} style={{ flex: 1, position: "relative", overflow: "hidden", minWidth: 0 }}>
           {lost && (
             <div
@@ -3004,12 +3763,13 @@ export default function Mep3DAuthoringView({
                 justifyContent: "center",
                 background: "var(--scrim)",
                 color: "var(--accent-contrast)",
-                zIndex: 5,
+                zIndex: Z.modal,
               }}
             >
               {tx("WebGL graphics context lost. Close and reopen the 3D view.")}
             </div>
           )}
+
           {errorMsg && (
             <div
               style={{
@@ -3022,866 +3782,360 @@ export default function Mep3DAuthoringView({
                 border: "1px solid var(--c-danger)",
                 color: "var(--c-danger)",
                 fontSize: 11.5,
-                zIndex: 4,
+                borderRadius: "var(--r-1)",
+                zIndex: Z.popover,
               }}
             >
               {errorMsg}
             </div>
           )}
-          {tool === "draw" && routing.snapTarget && (
+
+          {viewerMode === "mep" && tool === "draw" && routing.snapTarget && (
             <div
               style={{
                 position: "absolute",
-                bottom: 12,
+                bottom: 58,
                 left: 12,
                 ...S.chip,
-                zIndex: 4,
+                zIndex: Z.canvasUi,
               }}
             >
               {tx("Snap:")} {routing.snapTarget.label} ({routing.snapTarget.type})
             </div>
           )}
+
+          {/* Lightweight Hover Tooltip (updated directly via DOM ref for 60fps orbit/pan) */}
+          <div
+            ref={hoverTooltipRef}
+            data-bim-hover-tooltip="1"
+            style={{
+              ...S.tooltip,
+              position: "absolute",
+              top: 0,
+              left: 0,
+              display: "none",
+              pointerEvents: "none",
+              willChange: "transform",
+              maxWidth: 320,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          />
+
+          {/* Floating Bottom-Center Viewport Toolbar */}
+          <BimViewportBar
+            renderMode={renderMode}
+            onRenderModeChange={setRenderMode}
+            onCameraPreset={fitCamera}
+            sectionBoxEnabled={sectionBox.enabled}
+            onToggleSectionBox={() => setSectionBox((b) => ({ ...b, enabled: !b.enabled }))}
+            hasBimSelection={Boolean(selectedBimId)}
+            selectedBimId={selectedBimId}
+            isolateBimId={isolateBimId}
+            ghostOthersId={ghostOthersId}
+            onIsolateSelected={() => toggleIsolateBim(selectedBimId)}
+            onGhostOthersSelected={() => toggleGhostOthersBim(selectedBimId)}
+            onClearVisibilityFilter={clearVisibilityFilters}
+          />
         </div>
 
-        {/* Right Drawer: Inspector (BIM + MEP), Color Legend, Clashes & Issues */}
+        {/* ── Clean Right Sidebar (Tabbed: Inspector | Issues (N)) ──────────── */}
         {rightOpen && (
           <div
             style={{
-              width: 304,
+              width: 312,
               ...panelCard,
               borderLeft: "1px solid var(--ink-faint)",
-              overflowY: "auto",
+              display: "flex",
+              flexDirection: "column",
               flexShrink: 0,
+              minHeight: 0,
             }}
           >
-            {/* Color Mode Legend */}
-            <div style={S.panelSection}>
-              <div style={S.monoLabel}>{tx("Legend · {{mode}}", { mode: colorMode })}</div>
-              {colorMode === "service" && (
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, marginTop: 6, fontSize: 11 }}>
-                  {ALL_SERVICES.map((svc) => (
-                    <div key={svc} style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                      <span style={{ width: 10, height: 10, backgroundColor: SERVICE_COLORS[svc], display: "inline-block" }} />
-                      <span>{SERVICE_LABELS[svc].name}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {colorMode === "pressure" && (
-                <div style={{ marginTop: 6, fontSize: 11 }}>
-                  <div style={{ display: "flex", height: 10, borderRadius: 2, overflow: "hidden" }}>
-                    {[0, 0.5, 0.9, 1.0, 1.5, 2.0].map((r, idx) => (
-                      <div
-                        key={idx}
-                        style={{ flex: 1, backgroundColor: pressureHeatmapColor(r * sceneData.targetResidualKpa, sceneData.targetResidualKpa) }}
-                      />
-                    ))}
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, fontFamily: "var(--f-mono)" }}>
-                    <span>{`<${Math.round(sceneData.targetResidualKpa)} kPa`}</span>
-                    <span>{tx("Target {{v}} kPa", { v: Math.round(sceneData.targetResidualKpa) })}</span>
-                    <span>{tx("High")}</span>
-                  </div>
-                </div>
-              )}
-              {colorMode === "velocity" && (
-                <div style={{ display: "flex", gap: 10, marginTop: 6, fontSize: 11 }}>
-                  <span>● <span style={{ color: "var(--c-positive)" }}>{tx("OK")}</span></span>
-                  <span>● <span style={{ color: "var(--cobalt)" }}>{tx("Low")}</span></span>
-                  <span>● <span style={{ color: "var(--c-danger)" }}>{tx("High")}</span></span>
-                </div>
-              )}
-              {colorMode === "issues" && (
-                <div style={{ display: "flex", gap: 10, marginTop: 6, fontSize: 11 }}>
-                  <span>● <span style={{ color: "var(--c-danger)" }}>{tx("Clash")}</span></span>
-                  <span>● <span style={{ color: "var(--c-warning)" }}>{tx("Issue")}</span></span>
-                  <span style={{ color: "var(--ink-muted)" }}>{tx("● Compliant (dim)")}</span>
-                </div>
-              )}
+            {/* Right Sidebar Tab Header */}
+            <div style={{ display: "flex", borderBottom: "1px solid var(--ink-faint)", flexShrink: 0 }}>
+              <button
+                type="button"
+                data-right-tab="inspector"
+                style={tabBtnStyle(rightTab === "inspector")}
+                onClick={() => setRightTab("inspector")}
+              >
+                {tx("Inspector")}
+              </button>
+              <button
+                type="button"
+                data-right-tab="issues"
+                style={tabBtnStyle(rightTab === "issues")}
+                onClick={() => setRightTab("issues")}
+              >
+                {tx("Issues")} ({totalIssuesCount})
+              </button>
             </div>
 
-            {/* Selected Element Inspector */}
-            <div style={S.panelSection} data-bim-inspector="1">
-              <div style={S.monoLabel}>{tx("Inspector")}</div>
+            <div style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
+              {rightTab === "inspector" && (
+                <>
+                  {/* Compact Adaptive Legend */}
+                  <div style={{ ...S.panelSection, padding: "10px 14px" }} data-bim-legend="1">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span style={S.monoLabel}>
+                        {showMepLegend
+                          ? tx("MEP Legend · {{mode}}", { mode: mepColorMode })
+                          : tx("Legend · {{mode}}", {
+                              mode:
+                                bimColorModeList.find((m) => m.id === bimColorMode)?.label || bimColorMode,
+                            })}
+                      </span>
+                    </div>
 
-              {/* Finish Material Inspector (Covering) */}
-              {selectedBimEl && selectedBimEl.isCovering && (
-                <div data-finish-inspector="1" style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 5 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span
-                      style={{
-                        width: 14,
-                        height: 14,
-                        borderRadius: 3,
-                        backgroundColor: selectedBimEl.colorHex,
-                        border: "1px solid var(--ink-faint)",
-                        flexShrink: 0,
-                      }}
-                    />
-                    <span style={{ fontWeight: 700, fontFamily: "var(--f-mono)", fontSize: 12, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {selectedBimEl.materialCode || selectedBimEl.code || selectedBimEl.id}
-                      {selectedBimEl.materialName && selectedBimEl.materialName !== selectedBimEl.materialCode
-                        ? ` · ${selectedBimEl.materialName}`
-                        : ""}
-                    </span>
-                  </div>
-
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                    <span style={{ ...S.chip, fontSize: 10, padding: "1px 6px" }}>
-                      {finishCategoryLabel(selectedBimEl.category)}
-                    </span>
-                    {selectedBimEl.room && (
-                      <span
+                    {!showMepLegend && bimLegendItems.length > 0 && (
+                      <div
                         style={{
-                          ...S.chip,
-                          fontSize: 10,
-                          padding: "1px 6px",
-                          background: "var(--tint-select)",
-                          borderColor: "var(--cobalt)",
-                          color: "var(--cobalt)",
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: "5px 10px",
+                          marginTop: 7,
+                          fontSize: 11,
                         }}
                       >
-                        {selectedBimEl.room}
-                      </span>
+                        {bimLegendItems.map((item) => (
+                          <div
+                            key={item.key}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}
+                          >
+                            <span
+                              style={{
+                                width: 9,
+                                height: 9,
+                                borderRadius: 2,
+                                backgroundColor: item.color,
+                                border: "1px solid var(--ink-faint)",
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span style={{ color: "var(--ink-soft)" }}>{item.label}</span>
+                            {item.count !== null && (
+                              <span style={{ fontFamily: "var(--f-mono)", fontSize: 10, color: "var(--ink-muted)" }}>
+                                ({item.count})
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     )}
-                  </div>
 
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Room / Zone")}</span>
-                    <span style={S.monoReadout}>{selectedBimEl.room || tx("Unassigned")}</span>
-                  </div>
-
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Height Band")}</span>
-                    <span style={S.monoReadout}>
-                      {selectedBimEl.coveringShape === "wall_band" || selectedBimEl.coveringShape === "skirting_poly"
-                        ? `${Number(selectedBimEl.zFromM ?? 0).toFixed(2)} – ${Number(selectedBimEl.zToM ?? 0).toFixed(2)} m`
-                        : `${Number(selectedBimEl.zFromM ?? 0).toFixed(2)} m`}
-                    </span>
-                  </div>
-
-                  {Number(selectedBimEl.raw?.drop_ceiling_riser_m) > 0 && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Drop Riser")}</span>
-                      <span style={S.monoReadout}>{`${Number(selectedBimEl.raw.drop_ceiling_riser_m).toFixed(2)} m`}</span>
-                    </div>
-                  )}
-
-                  {Number(selectedBimEl.raw?.upturn_m) > 0 && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Upturn")}</span>
-                      <span style={S.monoReadout}>{`${Number(selectedBimEl.raw.upturn_m).toFixed(2)} m`}</span>
-                    </div>
-                  )}
-
-                  {selectedBimEl.sourceSheet && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Source Sheet")}</span>
-                      <span
-                        title={selectedBimEl.sourceSheet}
-                        style={{ ...S.monoReadout, maxWidth: 185, whiteSpace: "normal", wordBreak: "break-word", textAlign: "right" }}
-                      >
-                        {formatSourceSheetLabel(selectedBimEl.sourceSheet, bimModel)}
-                      </span>
-                    </div>
-                  )}
-
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Net Area")}</span>
-                    <span style={S.monoReadout}>{`${Number(selectedBimEl.areaM2 || 0).toFixed(2)} m²`}</span>
-                  </div>
-
-                  {(selectedBimEl.subtype === "skirting" || selectedBimEl.category === "skirting") && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Linear")}</span>
-                      <span style={S.monoReadout}>{`${Number(selectedBimEl.lengthM || 0).toFixed(2)} m`}</span>
-                    </div>
-                  )}
-
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Thickness")}</span>
-                    <span style={S.monoReadout}>{`${Number(selectedBimEl.thicknessMm || 0).toFixed(1)} mm`}</span>
-                  </div>
-
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Material Volume")}</span>
-                    <span style={S.monoReadout}>{`${Number(selectedBimEl.volumeM3 || 0).toFixed(3)} m³`}</span>
-                  </div>
-
-                  <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                    <button
-                      type="button"
-                      style={{ ...btnStyle(false), flex: 1 }}
-                      onClick={() => flyToPoint(selectedBimEl.center, 4.0)}
-                    >
-                      {tx("Focus")}
-                    </button>
-                    {projectId && (
-                      <button
-                        type="button"
-                        style={{ ...btnStyle(false), borderColor: "var(--c-danger)", color: "var(--c-danger)" }}
-                        disabled={busy}
-                        onClick={() => deleteBimElement(selectedBimEl.id)}
-                      >
-                        {tx("Delete")}
-                      </button>
+                    {showMepLegend && mepColorMode === "service" && (
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, marginTop: 6, fontSize: 11 }}>
+                        {ALL_SERVICES.map((svc) => (
+                          <div key={svc} style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                            <span style={{ width: 9, height: 9, backgroundColor: SERVICE_COLORS[svc], display: "inline-block" }} />
+                            <span>{SERVICE_LABELS[svc].name}</span>
+                          </div>
+                        ))}
+                      </div>
                     )}
-                  </div>
-                </div>
-              )}
 
-              {/* Architectural / Structural BIM Element Inspector */}
-              {selectedBimEl && !selectedBimEl.isCovering && bimDraft && (
-                <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 5 }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
-                    <span style={{ fontWeight: 700, fontFamily: "var(--f-mono)", fontSize: 12 }}>
-                      {bimKindLabel(selectedBimEl.kind)} · {selectedBimEl.code || selectedBimEl.id}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: 10,
-                        fontFamily: "var(--f-mono)",
-                        padding: "1px 5px",
-                        borderRadius: "var(--r-1)",
-                        background: selectedBimEl.reviewed ? "var(--tint-active)" : "var(--paper-shadow)",
-                        color: selectedBimEl.reviewed ? "var(--c-positive)" : "var(--c-warning)",
-                        border: `1px solid ${selectedBimEl.reviewed ? "var(--c-positive)" : "var(--c-warning)"}`,
-                      }}
-                    >
-                      {selectedBimEl.reviewed ? tx("Reviewed") : tx("Proposal")}
-                    </span>
-                  </div>
-
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                    <span style={{ ...S.chip, fontSize: 10, padding: "1px 6px" }}>
-                      {bimDisciplineLabel(selectedBimEl.discipline)}
-                    </span>
-                    {(selectedBimEl.rebarCode || selectedBimEl.concreteGrade) && (
-                      <span
-                        data-rebar-badge="1"
-                        style={{
-                          ...S.chip,
-                          fontSize: 10,
-                          padding: "1px 6px",
-                          background: "var(--tint-select)",
-                          borderColor: "var(--cobalt)",
-                          color: "var(--cobalt)",
-                        }}
-                      >
-                        {selectedBimEl.rebarCode
-                          ? tx("Rebar: {{code}}", { code: selectedBimEl.rebarCode })
-                          : tx("Concrete")}
-                        {selectedBimEl.concreteGrade ? ` · ${selectedBimEl.concreteGrade}` : ""}
-                      </span>
-                    )}
-                  </div>
-
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Center (X, Y, Z)")}</span>
-                    <span style={S.monoReadout}>
-                      {`${selectedBimEl.center[0].toFixed(2)}, ${selectedBimEl.center[2].toFixed(2)}, ${selectedBimEl.center[1].toFixed(2)} m`}
-                    </span>
-                  </div>
-
-                  {selectedBimEl.kind === "wall" && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Length / Openings")}</span>
-                      <span style={S.monoReadout}>
-                        {tx("{{len}} m · {{ops}} openings", {
-                          len: selectedBimEl.lengthM.toFixed(2),
-                          ops: selectedBimEl.openings.length,
-                        })}
-                      </span>
-                    </div>
-                  )}
-
-                  {(selectedBimEl.kind === "beam" || selectedBimEl.kind === "tie_beam") && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Span")}</span>
-                      <span style={S.monoReadout}>{`${selectedBimEl.lengthM.toFixed(2)} m`}</span>
-                    </div>
-                  )}
-
-                  <label style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Name")}</span>
-                    <input
-                      type="text"
-                      value={bimDraft.name}
-                      onChange={(e) => setBimDraft((d) => ({ ...d, name: e.target.value }))}
-                      style={{ ...inputStyle, width: 140 }}
-                    />
-                  </label>
-
-                  <label style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Code")}</span>
-                    <input
-                      type="text"
-                      value={bimDraft.code}
-                      onChange={(e) => setBimDraft((d) => ({ ...d, code: e.target.value }))}
-                      style={{ ...inputStyle, width: 100 }}
-                    />
-                  </label>
-
-                  <label style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Floor")}</span>
-                    <select
-                      value={bimDraft.floor_index}
-                      onChange={(e) => setBimDraft((d) => ({ ...d, floor_index: Number(e.target.value) }))}
-                      style={{ ...inputStyle, width: 140 }}
-                    >
-                      {displayFloors.map((f) => (
-                        <option key={f.index} value={f.index}>{f.name}</option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Z Offset (m)")}</span>
-                    <input
-                      type="number"
-                      step="0.05"
-                      value={bimDraft.z_offset_m}
-                      onChange={(e) => setBimDraft((d) => ({ ...d, z_offset_m: e.target.value }))}
-                      style={inputStyle}
-                    />
-                  </label>
-
-                  {(selectedBimEl.kind === "column" || selectedBimEl.kind === "beam" || selectedBimEl.kind === "tie_beam" || selectedBimEl.kind === "footing") && (
-                    <label style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Width (m)")}</span>
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="0.05"
-                        value={bimDraft.width_m}
-                        onChange={(e) => setBimDraft((d) => ({ ...d, width_m: e.target.value }))}
-                        style={inputStyle}
-                      />
-                    </label>
-                  )}
-
-                  {(selectedBimEl.kind === "column" || selectedBimEl.kind === "beam" || selectedBimEl.kind === "tie_beam" || selectedBimEl.kind === "footing") && (
-                    <label style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Depth (m)")}</span>
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="0.05"
-                        value={bimDraft.depth_m}
-                        onChange={(e) => setBimDraft((d) => ({ ...d, depth_m: e.target.value }))}
-                        style={inputStyle}
-                      />
-                    </label>
-                  )}
-
-                  {selectedBimEl.kind === "footing" && (
-                    <label style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Length (m)")}</span>
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="0.1"
-                        value={bimDraft.length_m}
-                        onChange={(e) => setBimDraft((d) => ({ ...d, length_m: e.target.value }))}
-                        style={inputStyle}
-                      />
-                    </label>
-                  )}
-
-                  {(selectedBimEl.kind === "wall" || selectedBimEl.kind === "slab") && (
-                    <label style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Thickness (m)")}</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0.05"
-                        value={bimDraft.thickness_m}
-                        onChange={(e) => setBimDraft((d) => ({ ...d, thickness_m: e.target.value }))}
-                        style={inputStyle}
-                      />
-                    </label>
-                  )}
-
-                  {(selectedBimEl.kind === "wall" || selectedBimEl.kind === "column") && (
-                    <label style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Height (m)")}</span>
-                      <input
-                        type="number"
-                        step="0.1"
-                        min="0.2"
-                        value={bimDraft.height_m}
-                        onChange={(e) => setBimDraft((d) => ({ ...d, height_m: e.target.value }))}
-                        style={inputStyle}
-                      />
-                    </label>
-                  )}
-
-                  {(selectedBimEl.discipline === "structural" || selectedBimEl.kind === "slab") && (
-                    <label style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Concrete Grade")}</span>
-                      <input
-                        type="text"
-                        placeholder={tx("e.g. K-300")}
-                        value={bimDraft.concrete_grade}
-                        onChange={(e) => setBimDraft((d) => ({ ...d, concrete_grade: e.target.value }))}
-                        style={{ ...inputStyle, width: 100 }}
-                      />
-                    </label>
-                  )}
-
-                  <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                    <button
-                      type="button"
-                      style={{ ...btnStyle(true), flex: 1 }}
-                      disabled={busy || !projectId}
-                      onClick={handleSaveBimDraft}
-                    >
-                      {tx("Save")}
-                    </button>
-                    <button
-                      type="button"
-                      style={btnStyle(false)}
-                      onClick={() => flyToPoint(selectedBimEl.center, 4.5)}
-                    >
-                      {tx("Focus")}
-                    </button>
-                    <button
-                      type="button"
-                      style={{ ...btnStyle(false), borderColor: "var(--c-danger)", color: "var(--c-danger)" }}
-                      disabled={busy || !projectId}
-                      onClick={() => deleteBimElement(selectedBimEl.id)}
-                    >
-                      {tx("Delete")}
-                    </button>
-                  </div>
-
-                  {(attachedFinishes.coverings.length > 0 || attachedFinishes.inline.length > 0) && (
-                    <div data-attached-finishes="1" style={{ marginTop: 6, paddingTop: 6, borderTop: "1px dashed var(--ink-faint)", display: "flex", flexDirection: "column", gap: 4 }}>
-                      <div style={S.monoLabel}>{tx("Applied Finishes")}</div>
-                      {attachedFinishes.coverings.map((cov) => (
-                        <button
-                          key={cov.id}
-                          type="button"
-                          onClick={() => {
-                            setSelected({ type: "bim", id: cov.id, bimId: cov.id, kind: "covering", discipline: "architectural" });
-                            flyToPoint(cov.center, 3.8);
-                          }}
-                          style={{
-                            textAlign: "left",
-                            padding: "4px 6px",
-                            background: "var(--surface-pop)",
-                            border: "1px solid var(--ink-faint)",
-                            borderRadius: "var(--r-1)",
-                            color: "var(--ink)",
-                            cursor: "pointer",
-                            fontSize: 11,
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 6,
-                          }}
-                        >
-                          <span style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-                            <span style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: cov.colorHex, flexShrink: 0 }} />
-                            <span style={{ fontFamily: "var(--f-mono)", fontWeight: 600 }}>{cov.materialCode || cov.code}</span>
-                            <span style={{ color: "var(--ink-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {finishCategoryLabel(cov.category)}
-                            </span>
-                          </span>
-                          <span style={{ fontFamily: "var(--f-mono)", whiteSpace: "nowrap" }}>
-                            {`${Number(cov.areaM2 || 0).toFixed(2)} m²`}
-                          </span>
-                        </button>
-                      ))}
-                      {attachedFinishes.inline.map((fin, fidx) => (
-                        <div
-                          key={fin.code || fin.material_code || fidx}
-                          style={{
-                            padding: "4px 6px",
-                            background: "var(--surface-pop)",
-                            border: "1px solid var(--ink-faint)",
-                            borderRadius: "var(--r-1)",
-                            fontSize: 11,
-                            display: "flex",
-                            justifyContent: "space-between",
-                            gap: 6,
-                          }}
-                        >
-                          <span style={{ fontFamily: "var(--f-mono)", fontWeight: 600 }}>
-                            {fin.material_code || fin.code || finishCategoryLabel(fin.category)}
-                          </span>
-                          <span style={{ fontFamily: "var(--f-mono)", color: "var(--ink-muted)" }}>
-                            {fin.area_m2 != null ? `${Number(fin.area_m2).toFixed(2)} m²` : finishCategoryLabel(fin.category)}
-                          </span>
+                    {showMepLegend && mepColorMode === "pressure" && (
+                      <div style={{ marginTop: 6, fontSize: 11 }}>
+                        <div style={{ display: "flex", height: 10, borderRadius: 2, overflow: "hidden" }}>
+                          {[0, 0.5, 0.9, 1.0, 1.5, 2.0].map((r, idx) => (
+                            <div
+                              key={idx}
+                              style={{
+                                flex: 1,
+                                backgroundColor: pressureHeatmapColor(
+                                  r * sceneData.targetResidualKpa,
+                                  sceneData.targetResidualKpa
+                                ),
+                              }}
+                            />
+                          ))}
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Room + Finishes Inspector */}
-              {selectedRoom && !selectedBimEl && (
-                <div data-room-inspector="1" style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 5 }}>
-                  <div style={{ fontWeight: 700, fontFamily: "var(--f-mono)" }}>
-                    {selectedRoom.name || selectedRoom.label || selectedRoom.id}
-                  </div>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Floor")}</span>
-                    <span style={S.monoReadout}>{`F${selectedRoom.floorIndex ?? 0}`}</span>
-                  </div>
-                  {selectedRoom.area_m2 != null && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Area")}</span>
-                      <span style={S.monoReadout}>{`${Number(selectedRoom.area_m2).toFixed(2)} m²`}</span>
-                    </div>
-                  )}
-                  {(attachedFinishes.coverings.length > 0 || attachedFinishes.inline.length > 0) && (
-                    <div style={{ marginTop: 4, paddingTop: 6, borderTop: "1px dashed var(--ink-faint)", display: "flex", flexDirection: "column", gap: 4 }}>
-                      <div style={S.monoLabel}>{tx("Room Finishes")}</div>
-                      {attachedFinishes.coverings.map((cov) => (
-                        <button
-                          key={cov.id}
-                          type="button"
-                          onClick={() => {
-                            setSelected({ type: "bim", id: cov.id, bimId: cov.id, kind: "covering", discipline: "architectural" });
-                            flyToPoint(cov.center, 3.8);
-                          }}
-                          style={{
-                            textAlign: "left",
-                            padding: "4px 6px",
-                            background: "var(--surface-pop)",
-                            border: "1px solid var(--ink-faint)",
-                            borderRadius: "var(--r-1)",
-                            color: "var(--ink)",
-                            cursor: "pointer",
-                            fontSize: 11,
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 6,
-                          }}
-                        >
-                          <span style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-                            <span style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: cov.colorHex, flexShrink: 0 }} />
-                            <span style={{ fontFamily: "var(--f-mono)", fontWeight: 600 }}>{cov.materialCode || cov.code}</span>
-                            <span style={{ color: "var(--ink-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {finishCategoryLabel(cov.category)}
-                            </span>
-                          </span>
-                          <span style={{ fontFamily: "var(--f-mono)", whiteSpace: "nowrap" }}>
-                            {`${Number(cov.areaM2 || 0).toFixed(2)} m²`}
-                          </span>
-                        </button>
-                      ))}
-                      {attachedFinishes.inline.map((fin, fidx) => (
-                        <div
-                          key={fin.code || fin.material_code || fidx}
-                          style={{
-                            padding: "4px 6px",
-                            background: "var(--surface-pop)",
-                            border: "1px solid var(--ink-faint)",
-                            borderRadius: "var(--r-1)",
-                            fontSize: 11,
-                            display: "flex",
-                            justifyContent: "space-between",
-                          }}
-                        >
-                          <span style={{ fontFamily: "var(--f-mono)", fontWeight: 600 }}>
-                            {fin.material_code || fin.code || finishCategoryLabel(fin.category)}
-                          </span>
-                          <span style={{ fontFamily: "var(--f-mono)", color: "var(--ink-muted)" }}>
-                            {fin.area_m2 != null ? `${Number(fin.area_m2).toFixed(2)} m²` : finishCategoryLabel(fin.category)}
-                          </span>
+                        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, fontFamily: "var(--f-mono)" }}>
+                          <span>{`<${Math.round(sceneData.targetResidualKpa)} kPa`}</span>
+                          <span>{tx("Target {{v}} kPa", { v: Math.round(sceneData.targetResidualKpa) })}</span>
+                          <span>{tx("High")}</span>
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+                      </div>
+                    )}
 
-              {selectedNode && (
-                <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 5 }}>
-                  <div style={{ fontWeight: 700, fontFamily: "var(--f-mono)" }}>{selectedNode.id}</div>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Floor / Role")}</span>
-                    <span>F{selectedNode.floorIndex} · {selectedNode.role}</span>
+                    {showMepLegend && mepColorMode === "velocity" && (
+                      <div style={{ display: "flex", gap: 10, marginTop: 6, fontSize: 11 }}>
+                        <span>● <span style={{ color: "var(--c-positive)" }}>{tx("OK")}</span></span>
+                        <span>● <span style={{ color: "var(--cobalt)" }}>{tx("Low")}</span></span>
+                        <span>● <span style={{ color: "var(--c-danger)" }}>{tx("High")}</span></span>
+                      </div>
+                    )}
+
+                    {showMepLegend && mepColorMode === "issues" && (
+                      <div style={{ display: "flex", gap: 10, marginTop: 6, fontSize: 11 }}>
+                        <span>● <span style={{ color: "var(--c-danger)" }}>{tx("Clash")}</span></span>
+                        <span>● <span style={{ color: "var(--c-warning)" }}>{tx("Issue")}</span></span>
+                        <span style={{ color: "var(--ink-muted)" }}>{tx("● Compliant (dim)")}</span>
+                      </div>
+                    )}
                   </div>
-                  {(selectedNode.component || selectedNode.fixture) && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Type")}</span>
-                      <span>{selectedNode.component || selectedNode.fixture}</span>
-                    </div>
-                  )}
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Plan (X, Y)")}</span>
-                    <span style={S.monoReadout}>
-                      {selectedNode.pos[0].toFixed(2)}, {selectedNode.pos[2].toFixed(2)} m
-                    </span>
-                  </div>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Base Datum")}</span>
-                    <span style={S.monoReadout}>{selectedNode.baseElevationM.toFixed(2)} m</span>
-                  </div>
-                  <label style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Z Offset (m)")}</span>
-                    <input
-                      type="number"
-                      step="0.05"
-                      value={selectedNode.zOffsetM}
-                      onChange={(e) => applyNodeZOffset(selectedNode.id, e.target.value)}
-                      style={{ width: 76, fontFamily: "var(--f-mono)", fontSize: 11.5 }}
-                    />
-                  </label>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Total Z")}</span>
-                    <span style={S.monoReadout}>{selectedNode.elevationM.toFixed(2)} m</span>
-                  </div>
-                  {selectedNode.pressureKpa !== null && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Residual P")}</span>
-                      <span style={S.monoReadout}>{`${selectedNode.pressureKpa.toFixed(1)} kPa`}</span>
-                    </div>
-                  )}
-                  <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                    <button
-                      style={btnStyle(false)}
-                      onClick={() => applyNodeZOffset(selectedNode.id, selectedNode.zOffsetM - 0.45)}
-                      title={tx("Lower node by 0.45 m to duck under structural beam")}
-                    >
-                      {tx("Duck -0.45m")}
-                    </button>
-                    <button
-                      style={btnStyle(false)}
-                      onClick={() => {
-                        commitMechxEdit(deleteElementsInMechx(mechx, { nodeIds: [selectedNode.id] }), { persist: true });
+
+                  {/* Estimator-First Inspector */}
+                  <div style={{ ...S.panelSection, borderBottom: "none" }} data-bim-inspector="1">
+                    <BimInspectorPanel
+                      bimModel={bimModel}
+                      bimSceneData={bimSceneData}
+                      displayFloors={displayFloors}
+                      finishesRollup={finishesRollup}
+                      selectedBimEl={selectedBimEl}
+                      selectedRoom={selectedRoom}
+                      selectedNode={selectedNode}
+                      selectedEdge={selectedEdge}
+                      selectedClash={selectedClash}
+                      attachedFinishes={attachedFinishes}
+                      bimDraft={bimDraft}
+                      setBimDraft={setBimDraft}
+                      busy={busy}
+                      projectId={projectId}
+                      isolateBimId={isolateBimId}
+                      ghostOthersId={ghostOthersId}
+                      moveGizmoEnabled={moveGizmoEnabled}
+                      onToggleIsolate={toggleIsolateBim}
+                      onToggleGhostOthers={toggleGhostOthersBim}
+                      onToggleMoveGizmo={() => setMoveGizmoEnabled((v) => !v)}
+                      onFocusPoint={flyToPoint}
+                      onSaveBimDraft={handleSaveBimDraft}
+                      onDeleteBimElement={deleteBimElement}
+                      onSelectElement={setSelected}
+                      onApplyNodeZOffset={applyNodeZOffset}
+                      onDeleteNode={(nid) => {
+                        commitMechxEdit(deleteElementsInMechx(mechx, { nodeIds: [nid] }), { persist: true });
                         setSelected(null);
                       }}
-                    >
-                      {tx("Delete")}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {selectedEdge && (
-                <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 5 }}>
-                  <div style={{ fontWeight: 700, fontFamily: "var(--f-mono)" }}>{selectedEdge.id}</div>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Service")}</span>
-                    <span>{SERVICE_LABELS[selectedEdge.service]?.name || selectedEdge.service} ({selectedEdge.kind})</span>
-                  </div>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Length")}</span>
-                    <span style={S.monoReadout}>{selectedEdge.lengthM.toFixed(2)} m</span>
-                  </div>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Size")}</span>
-                    <span style={S.monoReadout}>
-                      {selectedEdge.shape === "rectangular"
-                        ? `${Math.round(selectedEdge.widthM * 1000)}×${Math.round(selectedEdge.heightM * 1000)} mm`
-                        : `DN ${Math.round(selectedEdge.diameterMm || selectedEdge.outerDiameterM * 1000)} mm`}
-                    </span>
-                  </div>
-                  {selectedEdge.flowLps !== null && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Flow / Vel")}</span>
-                      <span style={S.monoReadout}>
-                        {`${Number(selectedEdge.flowLps).toFixed(2)} L/s · ${Number(selectedEdge.velocityMps || 0).toFixed(2)} m/s`}
-                      </span>
-                    </div>
-                  )}
-                  <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                    <button
-                      style={btnStyle(false)}
-                      onClick={() => {
+                      onSplitEdge={(edge) => {
                         const mid = [
-                          (selectedEdge.fromPos[0] + selectedEdge.toPos[0]) / 2,
-                          (selectedEdge.fromPos[1] + selectedEdge.toPos[1]) / 2,
-                          (selectedEdge.fromPos[2] + selectedEdge.toPos[2]) / 2,
+                          (edge.fromPos[0] + edge.toPos[0]) / 2,
+                          (edge.fromPos[1] + edge.toPos[1]) / 2,
+                          (edge.fromPos[2] + edge.toPos[2]) / 2,
                         ];
-                        const res = splitEdgeInMechx(mechx, selectedEdge.id, mid, sceneData.building, sceneData.calibrations);
+                        const res = splitEdgeInMechx(mechx, edge.id, mid, sceneData.building, sceneData.calibrations);
                         if (res.teeNodeId) {
                           commitMechxEdit(res.mechx, { persist: true });
                           setSelected({ type: "node", id: res.teeNodeId });
                         }
                       }}
-                    >
-                      {tx("Split / Tee")}
-                    </button>
-                    <button
-                      style={btnStyle(false)}
-                      onClick={() => {
-                        commitMechxEdit(deleteElementsInMechx(mechx, { edgeIds: [selectedEdge.id] }), { persist: true });
+                      onDeleteEdge={(eid) => {
+                        commitMechxEdit(deleteElementsInMechx(mechx, { edgeIds: [eid] }), { persist: true });
                         setSelected(null);
                       }}
-                    >
-                      {tx("Delete")}
-                    </button>
+                      btnStyle={btnStyle}
+                      inputStyle={inputStyle}
+                    />
                   </div>
-                </div>
+                </>
               )}
 
-              {selectedClash && (
-                <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 5 }}>
-                  <div style={{ fontWeight: 700, color: "var(--c-danger)" }}>{selectedClash.title}</div>
-                  <div style={{ fontSize: 11.5 }}>{selectedClash.message}</div>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Overlap")}</span>
-                    <span style={S.monoReadout}>{Math.round(selectedClash.overlapMm)} mm</span>
-                  </div>
-                  <button style={btnStyle(false)} onClick={() => flyToPoint(selectedClash.pos, 3.0)}>
-                    {tx("Focus Camera")}
-                  </button>
-                </div>
-              )}
-
-              {!selectedBimEl && !selectedRoom && !selectedNode && !selectedEdge && !selectedClash && (
-                <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginTop: 6 }}>
-                  {tx("Click any wall, finish covering, column, beam, slab, pipe, duct, node, equipment, or clash sphere in 3D.")}
-                </div>
-              )}
-            </div>
-
-            {/* Finishes Rollup Summary */}
-            {finishesRollup.count > 0 && (
-              <div style={S.panelSection} data-bim-finishes-rollup="1">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span style={S.monoLabel}>{tx("Finishes Rollup ({{n}})", { n: finishesRollup.count })}</span>
-                  <span style={{ ...S.monoReadout, fontSize: 11 }}>{`${finishesRollup.totalVolumeM3.toFixed(3)} m³`}</span>
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 6, fontSize: 11.5 }}>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Ceramic (Floor + Wall)")}</span>
-                    <span style={S.monoReadout}>{`${finishesRollup.ceramicM2.toFixed(2)} m²`}</span>
-                  </div>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Paint")}</span>
-                    <span style={S.monoReadout}>{`${finishesRollup.paintM2.toFixed(2)} m²`}</span>
-                  </div>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Wall Panel")}</span>
-                    <span style={S.monoReadout}>{`${finishesRollup.panelM2.toFixed(2)} m²`}</span>
-                  </div>
-                  <div style={S.kvRow}>
-                    <span style={{ color: "var(--ink-muted)" }}>{tx("Ceiling")}</span>
-                    <span style={S.monoReadout}>{`${finishesRollup.ceilingM2.toFixed(2)} m²`}</span>
-                  </div>
-                  {finishesRollup.floorOtherM2 > 0 && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Other Floor Finishes")}</span>
-                      <span style={S.monoReadout}>{`${finishesRollup.floorOtherM2.toFixed(2)} m²`}</span>
-                    </div>
-                  )}
-                  {finishesRollup.waterproofingM2 > 0 && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Waterproofing")}</span>
-                      <span style={S.monoReadout}>{`${finishesRollup.waterproofingM2.toFixed(2)} m²`}</span>
-                    </div>
-                  )}
-                  {finishesRollup.skirtingM > 0 && (
-                    <div style={S.kvRow}>
-                      <span style={{ color: "var(--ink-muted)" }}>{tx("Skirting")}</span>
-                      <span style={S.monoReadout}>{`${finishesRollup.skirtingM.toFixed(2)} m`}</span>
-                    </div>
-                  )}
-                  <div style={{ ...S.kvRow, borderTop: "1px dashed var(--ink-faint)", paddingTop: 4, marginTop: 2 }}>
-                    <span style={{ fontWeight: 600 }}>{tx("Total Volume")}</span>
-                    <span style={{ ...S.monoReadout, fontWeight: 700 }}>{`${finishesRollup.totalVolumeM3.toFixed(3)} m³`}</span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 3D Clashes List */}
-            <div style={S.panelSection}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={S.monoLabel}>{tx("3D Clashes ({{n}})", { n: sceneData.clashes.length })}</span>
-              </div>
-              {sceneData.clashes.length === 0 ? (
-                <div style={{ fontSize: 11.5, color: "var(--c-positive)", marginTop: 6 }}>
-                  {tx("Zero 3D spatial clashes detected.")}
-                </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 6 }}>
-                  {sceneData.clashes.map((c) => {
-                    const clr = CLASH_COLORS[c.kind] || "#ef4444";
-                    return (
-                      <button
-                        key={c.id}
-                        onClick={() => {
-                          setSelected({ type: "clash", id: c.id, data: c });
-                          flyToPoint(c.pos, 3.2);
-                        }}
-                        style={{
-                          textAlign: "left",
-                          padding: "6px 8px",
-                          background: "var(--surface-pop)",
-                          border: "1px solid var(--ink-faint)",
-                          borderLeft: `3px solid ${clr}`,
-                          color: "var(--ink)",
-                          cursor: "pointer",
-                          fontSize: 11.5,
-                        }}
-                      >
-                        <div style={{ fontWeight: 600 }}>{c.title}</div>
-                        <div style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>{c.message}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Design Issues List */}
-            <div style={S.panelSection}>
-              <div style={S.monoLabel}>
-                {tx("Design Issues ({{n}})", { n: sceneData.issues.filter((i) => !i.is_verify).length })}
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6 }}>
-                {sceneData.issues
-                  .filter((i) => !i.is_verify)
-                  .slice(0, 25)
-                  .map((iss, idx) => (
-                    <button
-                      key={iss.key || idx}
-                      onClick={() => {
-                        if (iss.node_id) {
-                          const nd = sceneData.nodes.find((n) => n.id === iss.node_id);
-                          if (nd) {
-                            setSelected({ type: "node", id: nd.id, nodeId: nd.id, data: nd });
-                            flyToPoint(nd.pos, 3.5);
-                          }
-                        } else if (iss.edge_id) {
-                          const ed = sceneData.edges.find((e) => e.id === iss.edge_id);
-                          if (ed) {
-                            setSelected({ type: "edge", id: ed.id, data: ed });
-                            flyToPoint(
-                              [(ed.fromPos[0] + ed.toPos[0]) / 2, (ed.fromPos[1] + ed.toPos[1]) / 2, (ed.fromPos[2] + ed.toPos[2]) / 2],
-                              3.5
-                            );
-                          }
-                        }
-                      }}
-                      style={{
-                        textAlign: "left",
-                        padding: "5px 7px",
-                        background: "var(--surface-pop)",
-                        border: "1px solid var(--ink-faint)",
-                        color: "var(--ink)",
-                        cursor: "pointer",
-                        fontSize: 11,
-                      }}
-                    >
-                      <div style={{ fontWeight: 600 }}>
-                        [{iss.severity || "info"}] {iss.kind}
+              {/* Issues Tab: 3D Clashes + Design Issues */}
+              {rightTab === "issues" && (
+                <>
+                  <div style={S.panelSection}>
+                    <div style={S.monoLabel}>{tx("3D Clashes ({{n}})", { n: sceneData.clashes.length })}</div>
+                    {sceneData.clashes.length === 0 ? (
+                      <div style={{ fontSize: 11.5, color: "var(--c-positive)", marginTop: 6 }}>
+                        {tx("Zero 3D spatial clashes detected.")}
                       </div>
-                      <div style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>
-                        {iss.node_id || iss.edge_id || iss.panel_id || iss.sheet_id || "Project"}
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 6 }}>
+                        {sceneData.clashes.map((c) => {
+                          const clr = CLASH_COLORS[c.kind] || "#ef4444";
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => {
+                                setSelected({ type: "clash", id: c.id, data: c });
+                                setRightTab("inspector");
+                                flyToPoint(c.pos, 3.2);
+                              }}
+                              style={{
+                                textAlign: "left",
+                                padding: "6px 8px",
+                                background: "var(--surface-pop)",
+                                border: "1px solid var(--ink-faint)",
+                                borderLeft: `3px solid ${clr}`,
+                                borderRadius: "var(--r-1)",
+                                color: "var(--ink)",
+                                cursor: "pointer",
+                                fontSize: 11.5,
+                              }}
+                            >
+                              <div style={{ fontWeight: 600 }}>{c.title}</div>
+                              <div style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>{c.message}</div>
+                            </button>
+                          );
+                        })}
                       </div>
-                    </button>
-                  ))}
-              </div>
+                    )}
+                  </div>
+
+                  <div style={{ ...S.panelSection, borderBottom: "none" }}>
+                    <div style={S.monoLabel}>
+                      {tx("Design Issues ({{n}})", { n: activeDesignIssues.length })}
+                    </div>
+                    {activeDesignIssues.length === 0 ? (
+                      <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginTop: 6 }}>
+                        {tx("No open design issues.")}
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6 }}>
+                        {activeDesignIssues.slice(0, 25).map((iss, idx) => (
+                          <button
+                            key={iss.key || idx}
+                            type="button"
+                            onClick={() => {
+                              if (iss.node_id) {
+                                const nd = sceneData.nodes.find((n) => n.id === iss.node_id);
+                                if (nd) {
+                                  setSelected({ type: "node", id: nd.id, nodeId: nd.id, data: nd });
+                                  setRightTab("inspector");
+                                  flyToPoint(nd.pos, 3.5);
+                                }
+                              } else if (iss.edge_id) {
+                                const ed = sceneData.edges.find((e) => e.id === iss.edge_id);
+                                if (ed) {
+                                  setSelected({ type: "edge", id: ed.id, data: ed });
+                                  setRightTab("inspector");
+                                  flyToPoint(
+                                    [
+                                      (ed.fromPos[0] + ed.toPos[0]) / 2,
+                                      (ed.fromPos[1] + ed.toPos[1]) / 2,
+                                      (ed.fromPos[2] + ed.toPos[2]) / 2,
+                                    ],
+                                    3.5
+                                  );
+                                }
+                              }
+                            }}
+                            style={{
+                              textAlign: "left",
+                              padding: "5px 7px",
+                              background: "var(--surface-pop)",
+                              border: "1px solid var(--ink-faint)",
+                              borderRadius: "var(--r-1)",
+                              color: "var(--ink)",
+                              cursor: "pointer",
+                              fontSize: 11,
+                            }}
+                          >
+                            <div style={{ fontWeight: 600 }}>
+                              [{iss.severity || "info"}] {iss.kind}
+                            </div>
+                            <div style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>
+                              {iss.node_id || iss.edge_id || iss.panel_id || iss.sheet_id || "Project"}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -3903,18 +4157,25 @@ export default function Mep3DAuthoringView({
         }}
       >
         <span>
-          {cursor3d
-            ? `X ${cursor3d[0].toFixed(2)}m · Y ${cursor3d[2].toFixed(2)}m · Z ${cursor3d[1].toFixed(2)}m`
-            : `Work Plane Z = ${activeWorkPlaneY.toFixed(2)} m`}
-          {tool === "draw" && routing.axisLock ? ` · LOCK ${routing.axisLock}` : ""}
+          <span ref={cursorReadoutRef}>
+            {viewerMode === "mep"
+              ? `Work Plane Z = ${activeWorkPlaneY.toFixed(2)} m`
+              : tx("Inspect BIM · Orbit: Drag · Pan: Right-Drag · Move: G")}
+          </span>
+          {viewerMode === "mep" && tool === "draw" && routing.axisLock ? ` · LOCK ${routing.axisLock}` : ""}
         </span>
         <span>
-          {tx("{{bim}} BIM · {{nodes}} nodes · {{runs}} runs · {{clashes}} clashes", {
+          {tx("{{bim}} BIM · {{storeys}} storeys", {
             bim: bimSceneData.counts.total,
-            nodes: sceneData.nodes.length,
-            runs: sceneData.edges.length,
-            clashes: sceneData.clashes.length,
+            storeys: displayFloors.length,
           })}
+          {hasMepElements
+            ? ` · ${tx("{{nodes}} nodes · {{runs}} runs", {
+                nodes: sceneData.nodes.length,
+                runs: sceneData.edges.length,
+              })}`
+            : ""}
+          {sceneData.clashes.length > 0 ? ` · ${tx("{{clashes}} clashes", { clashes: sceneData.clashes.length })}` : ""}
           {statusMsg ? ` · ${statusMsg}` : ""}
         </span>
       </div>

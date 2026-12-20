@@ -64,7 +64,8 @@ export function isPointInsideSectionBox(box, pt) {
 
 export function applySectionBoxToScene(renderer, roots, box) {
   const planes = sectionBoxToThreePlanes(box);
-  if (renderer) renderer.localClippingEnabled = planes.length > 0;
+  const hasClipping = planes.length > 0;
+  if (renderer) renderer.localClippingEnabled = hasClipping;
   for (const root of roots || []) {
     if (!root) continue;
     root.traverse((o) => {
@@ -72,9 +73,13 @@ export function applySectionBoxToScene(renderer, roots, box) {
       const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
       for (const m of mats) {
         if (!m) continue;
-        m.clippingPlanes = planes.length ? planes : null;
-        m.clipShadows = true;
-        m.needsUpdate = true;
+        const hadClipping = Array.isArray(m.clippingPlanes) && m.clippingPlanes.length > 0;
+        if (!hadClipping && !hasClipping) continue;
+        m.clippingPlanes = hasClipping ? planes : null;
+        m.clipShadows = hasClipping;
+        if (hadClipping !== hasClipping) {
+          m.needsUpdate = true;
+        }
       }
     });
   }

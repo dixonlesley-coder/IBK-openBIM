@@ -46,11 +46,17 @@ SHEET_TYPES = {"0": "general", "1": "plans", "2": "elevations", "3": "sections",
                "9": "3d_representations"}
 
 _NUMBER = re.compile(r"^\s*(?:\d{1,4}[-. ])?([A-Z]{1,3})[-. ]?(\d)(\d{0,3})(?:[.\-]\d+)*[A-Z]{0,2}\s*$")
+_ELEV_CALLOUT_RE = re.compile(
+    r"^(?:ELV|EL|ELEV|FFL|SFL|SSL|TOC|TOS|PEIL)(?:[-+±]\d+\.\d{2,3}|[-+±]0\.\d+|[+±]\d+(?:\.\d+)?)$",
+    re.I,
+)
 
 
 def parse_number(sheet_no: str) -> dict:
     """{designator, discipline, sheet_type_digit, sheet_type} from a printed sheet number; {} when it is not one."""
     text = str(sheet_no or "").upper().strip()
+    if not text or _ELEV_CALLOUT_RE.match(text):
+        return {}
     m = _NUMBER.match(text)
     if not m:
         return {}

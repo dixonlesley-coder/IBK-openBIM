@@ -244,7 +244,7 @@ def _normalize_vec(raw_vec: Any) -> list[float] | None:
 
 
 def _preserve_finish_meta(out: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
-    for key in ("room", "room_id", "finishes", "room_finishes", "finish_metadata"):
+    for key in ("room", "room_id", "adjacent_rooms", "finishes", "room_finishes", "finish_metadata"):
         if key in raw and raw[key] is not None:
             out[key] = copy.deepcopy(raw[key])
     return out
