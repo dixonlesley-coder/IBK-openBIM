@@ -20,7 +20,9 @@ but changes no scope status, price, or readiness state.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import Body, APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
@@ -232,6 +234,75 @@ class AnswerBody(ModelWriteBody):
     note: str | None = None
 
 
+def _extract_structural_option_specs(rel: Any) -> dict[str, Any] | None:
+    """Unwrap structural discrepancy ``option_specs`` from either plain-dict or projected ``dict[str, list[str]]``."""
+    if not isinstance(rel, dict):
+        return None
+    kind = rel.get("kind")
+    is_struct = (
+        kind == "structural_discrepancy"
+        or (isinstance(kind, list) and "structural_discrepancy" in kind)
+        or bool(rel.get("structural_discrepancy"))
+    )
+    if not is_struct:
+        return None
+
+    import json as _json
+
+    for key in ("option_specs", "option_specs_json"):
+        raw = rel.get(key)
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, list) and raw:
+            raw = raw[0]
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = _json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                continue
+    return None
+
+
+def _apply_question_side_effects(
+    project_id: str,
+    question_obj: Any,
+    choice: str | None,
+) -> dict[str, Any] | None:
+    """Apply automatic side effects when a question is answered or re-opened.
+
+    For structural discrepancy questions carrying ``relates_to.option_specs``
+    (or its ledger-projected ``option_specs_json: [json_str]`` form), delegates
+    to ``rebar_details.apply_structural_discrepancy_choice`` so the chosen
+    specification (or ``question_obj.carried`` when re-opened with ``""``) is
+    reflected in ``structural_rebar.json``.
+    """
+    if choice is None:
+        return None
+    rel = getattr(question_obj, "relates_to", None)
+    option_specs = _extract_structural_option_specs(rel)
+    if option_specs:
+        effective_choice = (
+            str(choice or "").strip().upper()
+            or str(getattr(question_obj, "carried", "") or "").strip().upper()
+        )
+        if effective_choice and effective_choice in option_specs:
+            try:
+                import rebar_details
+                return rebar_details.apply_structural_discrepancy_choice(
+                    project_id, rel, effective_choice
+                )
+            except Exception as exc:
+                logging.getLogger("spline.questions_api").warning(
+                    "Failed to apply structural discrepancy choice %r for project %s: %s",
+                    effective_choice,
+                    project_id,
+                    exc,
+                )
+    return None
+
+
 @router.patch("/api/projects/{project_id}/questions/{qid}")
 def answer_question(project_id: str, qid: str, body: AnswerBody, request: Request,
                     _: None = Depends(require_auth)) -> dict:
@@ -254,8 +325,11 @@ def answer_question(project_id: str, qid: str, body: AnswerBody, request: Reques
         if body.note is not None:
             fields["note"] = body.note
         model = pipeline.record_and_project(project_id, {"target": "question_answer", "id": qid, "fields": fields}, actor=actor_fields(u), base_rev=model_base_rev(request, body), initial_model=model)
+        applied = _apply_question_side_effects(project_id, q, body.choice)
         out = _payload(model)
         out["question"] = next((x for x in out["questions"] if x["id"] == qid), None)
+        if applied:
+            out["structural_applied"] = applied
         return out
 
 

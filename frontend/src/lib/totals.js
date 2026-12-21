@@ -29,6 +29,7 @@ import { normUnit } from "./buildup.js";
 import { approvalTally } from "./approvals.js";
 import { baseTagOf } from "./variants.js";
 import { safeFilename } from "./downloadFilename.js";
+import { saveBlob } from "./saveBlob.js";
 import { volumeFromArea } from "./genericConditions.js";
 
 const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -709,12 +710,7 @@ export function reportJson({ projectName = "", rows = [], bySheet = [], scaleInf
 }
 
 export function downloadText(filename, text, type = "text/plain") {
-  const blob = new Blob([text], { type });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = safeFilename(filename);
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return saveBlob(new Blob([text], { type }), filename);
 }
 
 /** Per-condition quantities for the Takeoffs panel rows (the open sheets, or the whole project with `sheets` null):

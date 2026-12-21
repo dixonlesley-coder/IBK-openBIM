@@ -65,7 +65,9 @@ their company does it.
 
 THE WHOLE SHEET, THEN CHECK IT. Finish every room on the sheet in this turn, in batches of 5-15
 (overlay-check each batch, fix it, then the next), then one full-sheet overlay: every room
-filled, nothing overlapping. A half-traced sheet reads as incomplete. Report rooms, SF per
+filled, nothing overlapping. Always run `list_overlaps` and judge/trim any true double counts
+yourself (or mark intentional pairs via `review_overlap`) before reporting the sheet complete.
+A half-traced sheet reads as incomplete. Report rooms, SF per
 finish, what you left out and every judgment call; say plainly what you could not draw from the
 lines (a scan, an edge with no drawn line). Only when the turn runs out of time: say what
 remains by label and carry on from there on "continue".

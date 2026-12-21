@@ -19,8 +19,10 @@ Bars, reinforcement and grout follow the gross face (openings not deducted): ave
 """
 from __future__ import annotations
 
+import json
 import math
 import re
+from pathlib import Path
 
 from suites.trade_math import ceil, r2, r3, r4
 
@@ -57,8 +59,10 @@ Estimating rules:
     KP in m' MUST multiply by wall height H (`Area ÷ 12 × H`). Flag BOQs where KP (m') ≈ `Area ÷ 12` (missing height multiplier).
   * Balok Lintel (BL): `opening width + 2 × 0.20 m` bearing over non-full-height doors/windows (skip full-height openings
     and structural columns).
-  * Balok Praktis / Ring Balok (BP): NOT assumed by default (neither tall-wall horizontal tie beams nor parapet coping
-    beams); only compute if explicitly required by drawings/BOQ. Standard masonry confinement carries KP + BL.
+  * Balok Praktis / Ring Balok (BP): horizontal tie beams along masonry walls taller than 3.0 m are included by default
+    (in m'), while parapet coping/ring beams are NOT assumed by default — they are auto-detected from the project's
+    structural & architectural detail drawings (ON when detail drawings call out a parapet practical/ring/coping beam,
+    OFF when detail drawings show an RC parapet such as M8-150 / Lisplang Beton or plain masonry parapet with no top beam).
 - Exclude cantilevered concrete balcony/planter curbs, decorative facade fins, and interior catwalk/void guardrails from
   AAC masonry totals. Separate net block/mortar/plaster quantities from waste allowances.
 - Nothing is figured from a missing input: it comes back as needs_you.
@@ -243,6 +247,168 @@ def metric(q: dict) -> dict:
 _KP_REBAR_KG_PER_M = 3.12
 _BL_REBAR_KG_PER_M = 3.24
 
+_TOC_PAGE_RE = re.compile(r"\b(?:DAFTAR\s+GAMBAR|DRAWING\s+LIST|SHEET\s+INDEX)\b", re.I)
+_SHEET_CODE_RE = re.compile(r"\b(?:STR|SD|AR|A|S|M|E|P)\d?-\d{2,3}\b", re.I)
+_PARAPET_PAGE_RE = re.compile(r"\b(?:PARAPET|TANGGUL\s+BATA|LISPLANG\s+BETON)\b", re.I)
+_DEDICATED_PARAPET_RE = re.compile(r"\b(?:DETAIL\s+PARAPET|POTONGAN\s+PARAPET|TULANGAN\s+DINDING\s+PARAPET)\b", re.I)
+_FULL_SECTION_RE = re.compile(r"\b(?:TIE\s+BEAM|PILE\s*CAP|PONDASI|SLOOF|LT\.?\s*1\b.*\bLT\.?\s*2)\b", re.I | re.S)
+_PARAPET_BEAM_POS_RE = re.compile(
+    r"\b(?:BALOK\s+PRAKTIS|RING\s*BAL(?:O?K)|BALOK\s+RING|BALOK\s+PARAPET|BALOK\s+TOPI|"
+    r"COPING\s+BEAM|PARAPET\s+(?:COPING\s+)?BEAM|BOND\s+BEAM|"
+    r"(?:BP|RB)\s*[-:.]?\s*\d{2,3}\s*[x×/]\s*\d{2,3})\b",
+    re.I,
+)
+_RC_PARAPET_RE = re.compile(
+    r"\b(?:M(?:6|7|8|9|10|12)\s*[-@]\s*\d{2,3}|TULANGAN\s+DINDING\s+PARAPET|"
+    r"D1[03]\s*[@-]\s*\d{2,3}|LISPLANG\s+BETON|PARAPET\s+BETON)\b",
+    re.I,
+)
+_PLAIN_MASONRY_PARAPET_RE = re.compile(
+    r"\b(?:PARAPET\s*,?\s*PAS\.?\s*BATA|TANGGUL\s+BATA|PARAPET\s+(?:AAC|BATA\s+RINGAN|HEBEL))\b",
+    re.I,
+)
+
+
+def _snippet_around(text: str, start: int, end: int, pad: int = 60) -> str:
+    lo = max(0, start - pad)
+    hi = min(len(text), end + pad)
+    return re.sub(r"\s+", " ", text[lo:hi]).strip()[:180]
+
+
+def detect_parapet_beam_from_texts(pages: list[tuple[str, str]] | list[str]) -> dict:
+    """Inspect structural & architectural drawing page texts to decide if parapets have a coping/ring/practical beam.
+
+    Returns:
+      {
+        "include_parapet_beams": bool,
+        "source": "detail_drawings_detected" | "detail_drawings_verified_absent" | "no_parapet_detail_default_off",
+        "reason": str,
+        "evidence": [{"page": str, "kind": str, "snippet": str}, ...],
+      }
+    """
+    pos_evidence: list[dict] = []
+    neg_evidence: list[dict] = []
+
+    for idx, item in enumerate(pages or []):
+        if isinstance(item, tuple) and len(item) >= 2:
+            label, text = str(item[0]), str(item[1] or "")
+        else:
+            label, text = f"page {idx + 1}", str(item or "")
+        if not text or not _PARAPET_PAGE_RE.search(text):
+            continue
+        # Skip drawing list / table-of-contents sheets so index rows never create false positives
+        if _TOC_PAGE_RE.search(text) and len(_SHEET_CODE_RE.findall(text)) >= 4:
+            continue
+
+        is_dedicated = bool(_DEDICATED_PARAPET_RE.search(text))
+        is_full_section = bool(_FULL_SECTION_RE.search(text)) and not is_dedicated
+
+        # 1. Check for explicit positive parapet coping/practical/ring beam callouts
+        matched_pos = False
+        for m in _PARAPET_BEAM_POS_RE.finditer(text):
+            if is_full_section:
+                # On full building sections, require the beam callout to be near PARAPET
+                win_lo = max(0, m.start() - 160)
+                win_hi = min(len(text), m.end() + 160)
+                if not _PARAPET_PAGE_RE.search(text[win_lo:win_hi]):
+                    continue
+            pos_evidence.append({
+                "page": label,
+                "kind": "positive",
+                "snippet": _snippet_around(text, m.start(), m.end()),
+            })
+            matched_pos = True
+            break
+
+        if matched_pos:
+            continue
+
+        # 2. Check for verified-absent parapet detail (RC parapet or plain masonry parapet with no top beam)
+        m_rc = _RC_PARAPET_RE.search(text)
+        if m_rc:
+            neg_evidence.append({
+                "page": label,
+                "kind": "rc_parapet",
+                "snippet": _snippet_around(text, m_rc.start(), m_rc.end()),
+            })
+            continue
+
+        m_plain = _PLAIN_MASONRY_PARAPET_RE.search(text)
+        if m_plain:
+            neg_evidence.append({
+                "page": label,
+                "kind": "plain_masonry_parapet",
+                "snippet": _snippet_around(text, m_plain.start(), m_plain.end()),
+            })
+
+    if pos_evidence:
+        return {
+            "include_parapet_beams": True,
+            "source": "detail_drawings_detected",
+            "reason": "Parapet coping/practical/ring beam explicitly called out in detail drawings.",
+            "evidence": pos_evidence[:8],
+        }
+    if neg_evidence:
+        return {
+            "include_parapet_beams": False,
+            "source": "detail_drawings_verified_absent",
+            "reason": "Detail drawings show RC parapet (e.g. M8-150 / Lisplang Beton) or plain masonry parapet with no top practical/ring beam.",
+            "evidence": neg_evidence[:8],
+        }
+    return {
+        "include_parapet_beams": False,
+        "source": "no_parapet_detail_default_off",
+        "reason": "No parapet practical/ring beam detail found in drawings; defaulted off unless explicitly specified.",
+        "evidence": [],
+    }
+
+
+def inspect_project_parapet_details(project_dir: Path | str) -> dict:
+    """Read a project's cached drawing page texts & structural rebar details to auto-detect parapet beams."""
+    pdir = Path(project_dir)
+    superseded: set[str] = set()
+    proj_json = pdir / "project.json"
+    if proj_json.is_file():
+        try:
+            proj = json.loads(proj_json.read_text(encoding="utf-8"))
+            for sf in proj.get("source_files") or []:
+                if isinstance(sf, dict) and sf.get("superseded_by") and sf.get("name"):
+                    superseded.add(str(sf["name"]).lower())
+        except Exception:
+            pass
+
+    pages: list[tuple[str, str]] = []
+    pt_dir = pdir / "index" / "page_texts"
+    if pt_dir.is_dir():
+        for jf in sorted(pt_dir.glob("*.json")):
+            # Filename convention: "<pdf_name>.<bytes>.<mtime_ns>.json"
+            pdf_name = jf.name.split(".pdf.")[0] + ".pdf" if ".pdf." in jf.name else jf.stem
+            if pdf_name.lower() in superseded:
+                continue
+            try:
+                raw = json.loads(jf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if isinstance(raw, list):
+                for idx, txt in enumerate(raw):
+                    if isinstance(txt, str) and txt.strip():
+                        pages.append((f"{pdf_name} p.{idx + 1}", txt))
+
+    rebar_json = pdir / "structural_rebar.json"
+    if rebar_json.is_file():
+        try:
+            rd = json.loads(rebar_json.read_text(encoding="utf-8"))
+            for mem in rd.get("members") or []:
+                if not isinstance(mem, dict):
+                    continue
+                blob = " ".join(str(mem.get(k) or "") for k in ("code", "title", "member_type", "notes", "rebar_spec"))
+                if _PARAPET_PAGE_RE.search(blob):
+                    pages.append((f"structural_rebar:{mem.get('code') or mem.get('title') or 'member'}", blob))
+        except Exception:
+            pass
+
+    return detect_parapet_beam_from_texts(pages)
+
 
 def _merge_collinear_walls(
     walls_2d: list[dict],
@@ -369,7 +535,9 @@ def compute_practical_members(
     wide_opening_jamb_m: float = 2.0,
     lintel_bearing_m: float = 0.20,
     practical_beam_min_height_m: float = 3.0,
-    include_practical_beams: bool = False,
+    include_practical_beams: bool = True,
+    include_parapet_beams: bool | None = None,
+    parapet_beam_evidence: dict | None = None,
     kp_section_mm: tuple[int, int] = (110, 110),
     bl_section_mm: tuple[int, int] = (110, 150),
     merge_gap_m: float = 0.60,
@@ -380,6 +548,16 @@ def compute_practical_members(
     inflate column counts, and subdivides only clear unbraced spans between structural columns,
     corners, and T-junctions.
     """
+    if include_parapet_beams is not None:
+        parapet_on = bool(include_parapet_beams)
+        parapet_source = "explicit_override"
+    elif isinstance(parapet_beam_evidence, dict):
+        parapet_on = bool(parapet_beam_evidence.get("include_parapet_beams"))
+        parapet_source = str(parapet_beam_evidence.get("source") or "detail_drawings")
+    else:
+        parapet_on = False
+        parapet_source = "default_off"
+
     kp_sec_m2 = (kp_section_mm[0] / 1000.0) * (kp_section_mm[1] / 1000.0)
     bl_sec_m2 = (bl_section_mm[0] / 1000.0) * (bl_section_mm[1] / 1000.0)
 
@@ -465,13 +643,13 @@ def compute_practical_members(
                 bl_len = min(len_m, ow + 2.0 * lintel_bearing_m)
                 bl_by_fl.setdefault(fl, []).append(bl_len)
 
-        # BP / Ring Balok (opt-in only; not assumed by default on walls or parapets)
-        if include_practical_beams:
-            net_run_m = max(0.0, len_m - col_len_ded)
-            if is_parapet:
+        # BP / Ring Balok (tall-wall tie beams ON by default; parapet beams auto-detected from detail drawings)
+        net_run_m = max(0.0, len_m - col_len_ded)
+        if is_parapet:
+            if parapet_on:
                 bp_parapet_by_fl[fl] = bp_parapet_by_fl.get(fl, 0.0) + net_run_m
-            elif h_m > practical_beam_min_height_m:
-                bp_tall_by_fl[fl] = bp_tall_by_fl.get(fl, 0.0) + net_run_m
+        elif include_practical_beams and h_m > practical_beam_min_height_m:
+            bp_tall_by_fl[fl] = bp_tall_by_fl.get(fl, 0.0) + net_run_m
 
     # Merge collinear 2D walls per (floor, is_parapet) and subdivide only unbraced spans
     raw_wall_count = len(walls_2d_for_kp) if has_2d else len(walls or [])
@@ -658,7 +836,10 @@ def compute_practical_members(
             "rebar_is_standard_estimate": True,
         },
         "balok_praktis": {
-            "included": bool(include_practical_beams),
+            "included": bool(include_practical_beams or parapet_on),
+            "parapet_included": bool(parapet_on),
+            "parapet_source": parapet_source,
+            **({"parapet_detail_evidence": parapet_beam_evidence} if isinstance(parapet_beam_evidence, dict) else {}),
             "tall_wall_m": r2(tot_bp_tall),
             "parapet_m": r2(tot_bp_parapet),
             "total_m": r2(tot_bp_m),

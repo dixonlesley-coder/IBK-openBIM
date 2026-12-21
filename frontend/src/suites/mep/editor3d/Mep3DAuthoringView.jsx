@@ -19,6 +19,7 @@ import {
 import {
   BIM_COLOR_MODES,
   buildBimSceneData,
+  buildBimSelectionHighlight,
   buildBimThreeGroup,
   computeBimElementDragPatch,
   getBimColorLegend,
@@ -385,6 +386,7 @@ export default function Mep3DAuthoringView({
   const [showMep, setShowMep] = useState(true);
   const [showGrids, setShowGrids] = useState(true);
   const [showLandscape, setShowLandscape] = useState(true);
+  const [showSiteInfra, setShowSiteInfra] = useState(true);
   const [archOpacity, setArchOpacity] = useState(1.0);
   const [finishOpacity, setFinishOpacity] = useState(1.0);
   const [structOpacity, setStructOpacity] = useState(1.0);
@@ -1164,6 +1166,7 @@ export default function Mep3DAuthoringView({
       powerPreference: "high-performance",
       preserveDrawingBuffer: false,
       stencil: false,
+      logarithmicDepthBuffer: true,
     });
     renderer.shadowMap.enabled = false;
     renderer.setClearColor(0xeef2f6, 1);
@@ -1189,7 +1192,7 @@ export default function Mep3DAuthoringView({
     renderer.setPixelRatio(currentDpr);
 
     const threeScene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 2000);
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.15, 1200);
     camera.position.set(15, 18, 22);
 
     const orbit = new OrbitControls(camera, renderer.domElement);
@@ -1244,8 +1247,8 @@ export default function Mep3DAuthoringView({
           renderer.setPixelRatio(currentDpr);
         }
       }
-      // Motion-LOD fallback: hide decorative edge overlays during motion on slow/software GPUs
-      if ((isSoftwareGpu || rollingFrameMs > 14) && !edgesHiddenForMotion) {
+      // Motion-LOD fallback: hide decorative edge overlays during motion only on software GPUs or heavy frames
+      if ((isSoftwareGpu || rollingFrameMs > 20) && !edgesHiddenForMotion) {
         edgesHiddenForMotion = true;
         setEdgesMotionVisible(false);
       }
@@ -1968,6 +1971,9 @@ export default function Mep3DAuthoringView({
     else if (presetName === "side") pos = new THREE.Vector3(center[0] + dist, center[1] + r * 0.25, center[2]);
     else pos = new THREE.Vector3(center[0] + dist * 0.65, center[1] + dist * 0.58, center[2] + dist * 0.72);
     eng.camera.position.copy(pos);
+    eng.camera.near = Math.max(0.15, Math.min(dist / 250, 0.5));
+    eng.camera.far = Math.max(400, dist * 12);
+    eng.camera.updateProjectionMatrix();
     eng.orbit.target.copy(tgt);
     eng.orbit.update();
     eng.requestRender?.();
@@ -2067,6 +2073,7 @@ export default function Mep3DAuthoringView({
       showGrids,
       showFinishes,
       showLandscape,
+      showSiteInfra,
       instanced: true,
     });
     const pickTargets = [];
@@ -2082,6 +2089,10 @@ export default function Mep3DAuthoringView({
     bimGroupRef.current = bimGroup;
     const lsGrp = bimGroup.getObjectByName("bimLandscapeGroup");
     if (lsGrp) lsGrp.visible = showLandscape;
+    const siGrp = bimGroup.getObjectByName("bimSiteInfra");
+    if (siGrp) siGrp.visible = showSiteInfra;
+    const ssGrp = bimGroup.getObjectByName("bimSiteStructures");
+    if (ssGrp) ssGrp.visible = showSiteInfra;
 
     applySectionBoxToScene(
       eng.renderer,
@@ -2185,7 +2196,14 @@ export default function Mep3DAuthoringView({
     }
     applySectionBoxToScene(
       eng.renderer,
-      [mepGroupRef.current, bimGroupRef.current, archGroupRef.current, archGridGroupRef.current, planUnderlayGroupRef.current],
+      [
+        mepGroupRef.current,
+        bimGroupRef.current,
+        archGroupRef.current,
+        archGridGroupRef.current,
+        planUnderlayGroupRef.current,
+        selectionRingRef.current,
+      ],
       sectionBox
     );
     const helper = buildSectionBoxHelper(sectionBox);
@@ -2230,56 +2248,80 @@ export default function Mep3DAuthoringView({
       helper.visible = false;
     }
 
-    // Crisp selection highlight outline
+    // Exact-geometry selection highlight & vivid color change
     if (selBim) {
-      const sx = Math.max(selBim.max[0] - selBim.min[0] + 0.06, 0.22);
-      const sy = Math.max(selBim.max[1] - selBim.min[1] + 0.06, 0.22);
-      const sz = Math.max(selBim.max[2] - selBim.min[2] + 0.06, 0.22);
-      const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(sx, sy, sz));
-      const boxMat = new THREE.LineBasicMaterial({ color: "#0e636b", transparent: true, opacity: 0.95 });
-      const hl = new THREE.LineSegments(boxGeo, boxMat);
-      hl.position.set(
-        (selBim.min[0] + selBim.max[0]) / 2,
-        (selBim.min[1] + selBim.max[1]) / 2,
-        (selBim.min[2] + selBim.max[2]) / 2
-      );
-      hl.userData.excludeFromFit = true;
-      eng.scene.add(hl);
-      selectionRingRef.current = hl;
+      const hl = buildBimSelectionHighlight(selBim, { bimSceneData });
+      if (hl) {
+        if (sectionBox?.enabled) {
+          applySectionBoxToScene(eng.renderer, [hl], sectionBox);
+        }
+        eng.scene.add(hl);
+        selectionRingRef.current = hl;
+      }
       eng.requestRender?.();
       return;
+    }
+
+    if (selected?.type === "edge") {
+      const ed = sceneData.edges.find((x) => x.id === selected.id);
+      if (ed && ed.fromPos && ed.toPos) {
+        const p0 = new THREE.Vector3(...ed.fromPos);
+        const p1 = new THREE.Vector3(...ed.toPos);
+        const dir = new THREE.Vector3().subVectors(p1, p0);
+        const len = dir.length();
+        if (len > 1e-4) {
+          const rad = Math.max((ed.diameterM || 0.08) * 0.65, 0.045);
+          const cylGeo = new THREE.CylinderGeometry(rad, rad, len, 14);
+          const cylMat = new THREE.MeshLambertMaterial({
+            color: new THREE.Color("#0ea5e9"),
+            emissive: new THREE.Color("#0284c7"),
+            emissiveIntensity: 0.45,
+            transparent: true,
+            opacity: 0.92,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -3,
+            polygonOffsetUnits: -6,
+          });
+          const cyl = new THREE.Mesh(cylGeo, cylMat);
+          cyl.position.copy(p0).addScaledVector(dir, 0.5);
+          cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+          cyl.renderOrder = 5;
+          cyl.userData = { excludeFromFit: true, excludeFromPick: true, isSelectionHighlight: true };
+          if (sectionBox?.enabled) {
+            applySectionBoxToScene(eng.renderer, [cyl], sectionBox);
+          }
+          eng.scene.add(cyl);
+          selectionRingRef.current = cyl;
+          eng.requestRender?.();
+          return;
+        }
+      }
     }
 
     let highlightPos = null;
     if (selNode) highlightPos = selNode.pos;
     else if (selected?.data?.pos) highlightPos = selected.data.pos;
-    else if (selected?.type === "edge") {
-      const ed = sceneData.edges.find((x) => x.id === selected.id);
-      if (ed) {
-        highlightPos = [
-          (ed.fromPos[0] + ed.toPos[0]) / 2,
-          (ed.fromPos[1] + ed.toPos[1]) / 2,
-          (ed.fromPos[2] + ed.toPos[2]) / 2,
-        ];
-      }
-    }
 
     if (highlightPos) {
       const ringGeo = new THREE.SphereGeometry(0.18, 16, 12);
       const ringMat = new THREE.MeshBasicMaterial({
-        color: "#0e636b",
+        color: "#0ea5e9",
         wireframe: true,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.92,
       });
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.position.set(...highlightPos);
-      ring.userData.excludeFromFit = true;
+      ring.userData = { excludeFromFit: true, excludeFromPick: true, isSelectionHighlight: true };
+      if (sectionBox?.enabled) {
+        applySectionBoxToScene(eng.renderer, [ring], sectionBox);
+      }
       eng.scene.add(ring);
       selectionRingRef.current = ring;
     }
     eng.requestRender?.();
-  }, [selected, tool, viewerMode, moveGizmoEnabled, sceneData, bimSceneData]);
+  }, [selected, tool, viewerMode, moveGizmoEnabled, sceneData, bimSceneData, sectionBox]);
 
   // ── Keyboard Shortcuts ───────────────────────────────────────────────────────
   useEffect(() => {
@@ -3462,6 +3504,23 @@ export default function Mep3DAuthoringView({
                           }}
                         />
                         <span>{tx("Ground & Landscape")}</span>
+                      </label>
+
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={showSiteInfra}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setShowSiteInfra(next);
+                            const siGrp = bimGroupRef.current?.getObjectByName("bimSiteInfra");
+                            const ssGrp = bimGroupRef.current?.getObjectByName("bimSiteStructures");
+                            if (siGrp) siGrp.visible = next;
+                            if (ssGrp) ssGrp.visible = next;
+                            engineRef.current?.requestRender?.();
+                          }}
+                        />
+                        <span>{tx("Roads & Site Infra")}</span>
                       </label>
 
                       <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>

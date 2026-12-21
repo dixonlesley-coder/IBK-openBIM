@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import bim_model
+import bim_site_infra
 import mep_api
 import mep_estimating_bridge as est_bridge
 import page_tools
@@ -2264,11 +2265,18 @@ def _build_architectural_elements(
 
     # 5. Synthesize architectural floor footprint slab on any floor with >=3 walls and no arch slab
     slab_floors = {int(s["floor_index"]) for s in slabs}
+    ordered_arch_levels = sorted(
+        (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
+        key=lambda lv: int(_num(lv.get("index"), 0)),
+    )
+    arch_lv_by_idx = {int(_num(lv.get("index"), 0)): lv for lv in ordered_arch_levels}
     walls_by_floor: dict[int, list[dict[str, Any]]] = {}
     for w in walls:
         walls_by_floor.setdefault(int(w["floor_index"]), []).append(w)
     for fl_idx, fl_walls in walls_by_floor.items():
         if fl_idx in slab_floors or len(fl_walls) < 3:
+            continue
+        if fl_idx in arch_lv_by_idx and _is_partial_split_level(arch_lv_by_idx[fl_idx], ordered_arch_levels):
             continue
         slab_walls = fl_walls
         if has_strong_grid_alignment and grid_env is not None:
@@ -2311,6 +2319,48 @@ def _build_architectural_elements(
                 "manual_edit": False,
                 "reviewed": False,
             }))
+            slab_floors.add(fl_idx)
+
+    # Emit room-scoped architectural footprint slab on partial split-levels (e.g. LOBBY ±0.00)
+    for lv in ordered_arch_levels:
+        if not _is_partial_split_level(lv, ordered_arch_levels):
+            continue
+        fl_idx = int(_num(lv.get("index"), 0))
+        if fl_idx in slab_floors:
+            continue
+        matched_rooms = _rooms_for_partial_level(bim, lv)
+        rpts = [
+            (float(p[0]), float(p[1]))
+            for rm in matched_rooms
+            for p in (rm.get("polygon_m") or [])
+            if isinstance(p, (list, tuple)) and len(p) >= 2
+        ]
+        if len(rpts) < 3:
+            continue
+        rx0 = min(p[0] for p in rpts)
+        ry0 = min(p[1] for p in rpts)
+        rx1 = max(p[0] for p in rpts)
+        ry1 = max(p[1] for p in rpts)
+        if (rx1 - rx0) < 0.5 or (ry1 - ry0) < 0.5:
+            continue
+        slabs.append(bim_model.normalize_element({
+            "id": f"arch_slab_auto_fl_{fl_idx}",
+            "kind": "slab",
+            "discipline": "architectural",
+            "name": f"{str(lv.get('name') or f'Level {fl_idx + 1}').strip()} Slab",
+            "code": "",
+            "floor_index": fl_idx,
+            "polygon_m": _rect_poly(rx0, ry0, rx1, ry1),
+            "thickness_m": 0.15,
+            "z_offset_m": -0.15,
+            "concrete_grade": "",
+            "rebar_code": "",
+            "source": "auto_footprint",
+            "source_sheet": str(matched_rooms[0].get("source_sheet") or ""),
+            "manual_edit": False,
+            "reviewed": False,
+        }))
+        slab_floors.add(fl_idx)
 
     # Tight stray grid-bubble / exterior callout filter
     if has_strong_grid_alignment and grid_env is not None:
@@ -2547,6 +2597,137 @@ def _target_levels_for_member_code(
 
     tok = m.group(1)
     return [lv for lv in levels if _level_matches_floor_token(lv, tok)]
+
+
+def _is_partial_split_level(
+    lv: Mapping[str, Any],
+    ordered_levels: Sequence[Mapping[str, Any]],
+) -> bool:
+    """Return True when ``lv`` is a partial/split-level storey (rise to next level < 2.2 m and not highest)."""
+    sorted_lvs = sorted(
+        (x for x in (ordered_levels or []) if isinstance(x, Mapping)),
+        key=lambda x: int(_num(x.get("index"), 0)),
+    )
+    if len(sorted_lvs) < 2:
+        return False
+    lv_idx = int(_num(lv.get("index"), 0))
+    pos = -1
+    for i, item in enumerate(sorted_lvs):
+        if int(_num(item.get("index"), 0)) == lv_idx:
+            pos = i
+            break
+    if pos < 0 or pos >= len(sorted_lvs) - 1:
+        return False
+    elev = float(_num(lv.get("elevation_m"), 0.0))
+    next_elev = float(_num(sorted_lvs[pos + 1].get("elevation_m"), elev))
+    rise = next_elev - elev
+    if rise <= 0.0:
+        rise = float(_num(lv.get("height_m"), 0.0))
+    return 0.0 < rise < 2.2
+
+
+def _rooms_for_partial_level(
+    bim: Mapping[str, Any],
+    lv: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Return non-stair, non-void rooms matching a partial split-level by floor_index or normalized level name."""
+    lv_idx = int(_num(lv.get("index"), 0))
+    lv_name_norm = re.sub(r"[^a-z0-9]+", " ", str(lv.get("name") or "").lower()).strip()
+    matched: list[dict[str, Any]] = []
+    for room in bim.get("rooms") or []:
+        if not isinstance(room, Mapping):
+            continue
+        poly = room.get("polygon_m") or []
+        if len(poly) < 3:
+            continue
+        label = " ".join(
+            str(room.get(k) or "")
+            for k in ("name", "tag", "room", "type", "category")
+        ).strip()
+        if _STAIR_ROOM_RE.search(label) or _VOID_ROOM_RE.search(label):
+            continue
+        r_fl = int(_num(room.get("floor_index"), -999))
+        r_name_norm = re.sub(r"[^a-z0-9]+", " ", str(room.get("name") or room.get("room") or "").lower()).strip()
+        r_tag_norm = re.sub(r"[^a-z0-9]+", " ", str(room.get("tag") or "").lower()).strip()
+        name_match = False
+        if lv_name_norm and len(lv_name_norm) >= 3:
+            pat = rf"\b{re.escape(lv_name_norm)}\b"
+            name_match = bool(
+                r_name_norm == lv_name_norm
+                or r_tag_norm == lv_name_norm
+                or re.search(pat, r_name_norm)
+                or re.search(pat, r_tag_norm)
+            )
+        if r_fl == lv_idx or name_match:
+            matched.append(dict(room))
+    return matched
+
+
+def _scope_partial_level_slabs(bim: Mapping[str, Any], elements: list[dict[str, Any]]) -> int:
+    """Scope auto/grid slabs on partial split-levels to matched rooms, removing phantom full-building slabs."""
+    ordered_levels = sorted(
+        (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
+        key=lambda lv: int(_num(lv.get("index"), 0)),
+    )
+    lv_by_idx = {int(_num(lv.get("index"), 0)): lv for lv in ordered_levels}
+    if not lv_by_idx:
+        return 0
+    changed = 0
+    kept: list[dict[str, Any]] = []
+    for el in elements:
+        if (
+            el.get("kind") != "slab"
+            or el.get("manual_edit")
+            or el.get("site_structure")
+            or str(el.get("source") or "") not in ("structural_grid", "auto_footprint")
+        ):
+            kept.append(el)
+            continue
+        fl_idx = int(_num(el.get("floor_index"), 0))
+        lv = lv_by_idx.get(fl_idx)
+        if lv is None or not _is_partial_split_level(lv, ordered_levels):
+            kept.append(el)
+            continue
+        matched_rooms = _rooms_for_partial_level(bim, lv)
+        rpts = [
+            (float(p[0]), float(p[1]))
+            for rm in matched_rooms
+            for p in (rm.get("polygon_m") or [])
+            if isinstance(p, (list, tuple)) and len(p) >= 2
+        ]
+        if len(rpts) < 3:
+            # Drop phantom full-building structural_grid / auto_footprint slab on unroomed partial split-level
+            changed += 1
+            continue
+        rx0 = min(p[0] for p in rpts)
+        ry0 = min(p[1] for p in rpts)
+        rx1 = max(p[0] for p in rpts)
+        ry1 = max(p[1] for p in rpts)
+        if (rx1 - rx0) < 0.5 or (ry1 - ry0) < 0.5:
+            changed += 1
+            continue
+        poly = el.get("polygon_m") or []
+        target_poly = _rect_poly(rx0, ry0, rx1, ry1)
+        if len(poly) >= 3:
+            sx0, sy0, sx1, sy1 = _poly_bbox(poly)
+            if (
+                abs(sx0 - rx0) > 0.25
+                or abs(sy0 - ry0) > 0.25
+                or abs(sx1 - rx1) > 0.25
+                or abs(sy1 - ry1) > 0.25
+                or len(poly) != 4
+            ):
+                el["polygon_m"] = target_poly
+                gross_a, _ = _polygon_area_and_perimeter(target_poly)
+                el["holes_m"] = []
+                el["gross_area_m2"] = round(gross_a, 4)
+                el["void_area_m2"] = 0.0
+                el["net_area_m2"] = round(gross_a, 4)
+                changed += 1
+        kept.append(el)
+    if changed > 0:
+        elements[:] = kept
+    return changed
 
 
 def _beam_edge_key(
@@ -3231,12 +3412,30 @@ def _build_structural_elements(
                 target_lvs = _target_levels_for_member_code(code, m, levels)
                 if not target_lvs:
                     continue
-                poly = [[xs_grid[0], ys_grid[0]], [xs_grid[-1], ys_grid[0]], [xs_grid[-1], ys_grid[-1]], [xs_grid[0], ys_grid[-1]]]
+                full_poly = [[xs_grid[0], ys_grid[0]], [xs_grid[-1], ys_grid[0]], [xs_grid[-1], ys_grid[-1]], [xs_grid[0], ys_grid[-1]]]
                 placed_any = False
                 for lv in target_lvs:
                     fl_idx = int(lv.get("index") or 0)
                     if fl_idx in occupied_slab_floors:
                         continue
+                    poly = full_poly
+                    if _is_partial_split_level(lv, levels):
+                        matched_rooms = _rooms_for_partial_level(bim, lv)
+                        rpts = [
+                            (float(p[0]), float(p[1]))
+                            for rm in matched_rooms
+                            for p in (rm.get("polygon_m") or [])
+                            if isinstance(p, (list, tuple)) and len(p) >= 2
+                        ]
+                        if len(rpts) < 3:
+                            continue
+                        rx0 = min(p[0] for p in rpts)
+                        ry0 = min(p[1] for p in rpts)
+                        rx1 = max(p[0] for p in rpts)
+                        ry1 = max(p[1] for p in rpts)
+                        if (rx1 - rx0) < 0.5 or (ry1 - ry0) < 0.5:
+                            continue
+                        poly = _rect_poly(rx0, ry0, rx1, ry1)
                     occupied_slab_floors.add(fl_idx)
                     elements.append(bim_model.normalize_element({
                         "id": f"str_slab_{_safe_id(code)}_f{fl_idx}_grid",
@@ -3610,9 +3809,12 @@ def _attach_room_finishes_and_coverings(
         updated_elements.append(el_copy)
 
     if changed_meta:
+        payload: dict[str, Any] = {"elements": updated_elements}
+        if rooms_out:
+            payload["rooms"] = rooms_out
         merged_bim = bim_model.save_bim(
             project_id,
-            {"elements": updated_elements, "rooms": rooms_out},
+            payload,
             preserve_alignment_fields=True,
         )
     return merged_bim
@@ -4046,6 +4248,20 @@ def _extract_shape_room_label(sh: Mapping[str, Any], cond: Mapping[str, Any]) ->
     return ""
 
 
+_WALL_STRIP_ROOM_RE = re.compile(r"(?:^|\s-\s*)wall\s+\d+\b", re.I)
+
+
+def _is_wall_strip_pseudo_room(name: str, poly: Sequence[Sequence[float]]) -> bool:
+    """Return True for wall-finish strip annotations masquerading as rooms."""
+    if _WALL_STRIP_ROOM_RE.search(str(name or "")):
+        return True
+    if poly and len(poly) >= 3:
+        bb = _polygon_bbox(poly)
+        if min(bb[2] - bb[0], bb[3] - bb[1]) < 0.55:
+            return True
+    return False
+
+
 def _extract_rooms_and_finish_zones(
     project_id: str,
     bim: Mapping[str, Any],
@@ -4146,7 +4362,11 @@ def _extract_rooms_and_finish_zones(
             }
             finish_zones_by_floor.setdefault(fl_idx, []).append(fz_entry)
 
-        if room_lbl:
+        is_wall_finish_cat = (
+            fin_info is not None
+            and str(fin_info.get("category") or "").strip().lower().startswith(("wall", "skirting", "base"))
+        )
+        if room_lbl and not is_wall_finish_cat and not _is_wall_strip_pseudo_room(room_lbl, poly_list):
             rm_finishes = []
             if fin_info is not None:
                 rm_finishes.append({
@@ -4278,7 +4498,7 @@ def _extract_rooms_and_finish_zones(
             continue
         rname = _norm_room_name(rm.get("name") or "")
         poly = rm.get("polygon_m") or []
-        if not rname:
+        if not rname or _is_wall_strip_pseudo_room(rname, poly):
             continue
         rm_copy = dict(rm)
         rm_copy["name"] = rname
@@ -4715,241 +4935,16 @@ def _build_landscape_elements(
     project_id: str,
     bim: Mapping[str, Any],
     target_sheets: Sequence[Mapping[str, Any]],
+    *,
+    site_layout: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Synthesize architectural ground apron, lawns, sports court, driveway, indoor garden & trees."""
-    els = bim.get("elements") or []
-    xs_grid, ys_grid = _grid_coords(bim)
-    if len(xs_grid) >= 2 and len(ys_grid) >= 2:
-        bx0, bx1 = xs_grid[0], xs_grid[-1]
-        by0, by1 = ys_grid[0], ys_grid[-1]
-    else:
-        wxs = [c for e in els if e.get("kind") == "wall" for c in (float(e["x1_m"]), float(e["x2_m"]))]
-        wys = [c for e in els if e.get("kind") == "wall" for c in (float(e["y1_m"]), float(e["y2_m"]))]
-        if not wxs or not wys:
-            return []
-        bx0, bx1, by0, by1 = min(wxs), max(wxs), min(wys), max(wys)
-
-    wall_floors = sorted({int(_num(e.get("floor_index"), 0)) for e in els if e.get("kind") == "wall"})
-    site_fl = wall_floors[0] if wall_floors else int(_num(bim.get("ground_index"), 0))
-    out: list[dict[str, Any]] = []
-
-    def _rect(x0: float, y0: float, x1: float, y1: float) -> list[list[float]]:
-        return [[round(x0, 3), round(y0, 3)], [round(x1, 3), round(y0, 3)], [round(x1, 3), round(y1, 3)], [round(x0, 3), round(y1, 3)]]
-
-    # 1. Perimeter concrete walkway apron around the building
-    pad = 2.2
-    out.append(bim_model.normalize_element({
-        "id": "ls_apron_main",
-        "kind": "landscape",
-        "discipline": "architectural",
-        "name": "Perimeter Walkway",
-        "subtype": "paving",
-        "floor_index": site_fl,
-        "polygon_m": _rect(bx0 - pad, by0 - pad, bx1 + pad, by1 + pad),
-        "z_offset_m": -0.18,
-        "thickness_m": 0.14,
-        "color_hex": "#cbd3dc",
-        "material": "Concrete Paving",
-        "source": "site_landscape",
-    }))
-
-    # 2. Detect site plan features (sports court / parking / entrance) from project sheets
-    has_court = False
-    has_parking = False
-    for sh in target_sheets:
-        blob = f"{sh.get('sheet_no') or ''} {sh.get('title') or ''} {sh.get('layout') or ''}".lower()
-        if not any(k in blob for k in ("site", "block", "blok", "situasi", "tapak", "a1-", "a0-")):
-            continue
-        sp, pg = _sheet_pdf_path_and_page(project_id, str(sh["sheet_id"]))
-        if not sp.is_file() or sp.suffix.lower() == ".cad":
-            continue
-        try:
-            txt = " ".join(str(w[4] or "") for w in (pdfdoc.page_words(sp, page=pg) or []) if len(w) >= 5).lower()
-            if "lapangan" in txt or "basket" in txt:
-                has_court = True
-            if "parkir" in txt or "entrance" in txt or "parking" in txt:
-                has_parking = True
-        except Exception:  # noqa: BLE001
-            pass
-
-    # Fallback check in rooms/levels text for Indonesian school site sets
-    rooms = bim.get("rooms") or []
-    for rm in rooms:
-        rnm = str(rm.get("name") or "").lower()
-        if "lapangan" in rnm or "basket" in rnm:
-            has_court = True
-
-    # 3. Framing green lawns on east, west, front (south), and back (north)
-    out.append(bim_model.normalize_element({
-        "id": "ls_lawn_north",
-        "kind": "landscape",
-        "discipline": "architectural",
-        "name": "North Site Lawn",
-        "subtype": "lawn",
-        "floor_index": site_fl,
-        "polygon_m": _rect(bx0 - 16.0, by0 - 22.0, bx1 + 14.0, by0 - pad),
-        "z_offset_m": -0.22,
-        "thickness_m": 0.14,
-        "color_hex": "#89ab78",
-        "material": "Grass Lawn",
-        "source": "site_landscape",
-    }))
-    out.append(bim_model.normalize_element({
-        "id": "ls_lawn_south",
-        "kind": "landscape",
-        "discipline": "architectural",
-        "name": "South Site Lawn",
-        "subtype": "lawn",
-        "floor_index": site_fl,
-        "polygon_m": _rect(bx0 - 16.0, by1 + pad, bx1 + 14.0, by1 + 10.0),
-        "z_offset_m": -0.22,
-        "thickness_m": 0.14,
-        "color_hex": "#89ab78",
-        "material": "Grass Lawn",
-        "source": "site_landscape",
-    }))
-    out.append(bim_model.normalize_element({
-        "id": "ls_lawn_west",
-        "kind": "landscape",
-        "discipline": "architectural",
-        "name": "West Site Lawn",
-        "subtype": "lawn",
-        "floor_index": site_fl,
-        "polygon_m": _rect(bx0 - 16.0, by0 - pad, bx0 - pad, by1 + pad),
-        "z_offset_m": -0.22,
-        "thickness_m": 0.14,
-        "color_hex": "#89ab78",
-        "material": "Grass Lawn",
-        "source": "site_landscape",
-    }))
-    out.append(bim_model.normalize_element({
-        "id": "ls_lawn_east",
-        "kind": "landscape",
-        "discipline": "architectural",
-        "name": "East Site Lawn",
-        "subtype": "lawn",
-        "floor_index": site_fl,
-        "polygon_m": _rect(bx1 + pad, by0 - pad, bx1 + 14.0, by1 + pad),
-        "z_offset_m": -0.22,
-        "thickness_m": 0.14,
-        "color_hex": "#89ab78",
-        "material": "Grass Lawn",
-        "source": "site_landscape",
-    }))
-
-    # 4. Outdoor basketball / sports court (north yard, matching A1-001/A1-002 layout)
-    if has_court:
-        out.append(bim_model.normalize_element({
-            "id": "ls_court_basket",
-            "kind": "landscape",
-            "discipline": "architectural",
-            "name": "Sports / Basketball Court",
-            "subtype": "court",
-            "floor_index": site_fl,
-            "polygon_m": _rect(bx0 + 12.0, by0 - 19.5, bx1 - 2.0, by0 - 4.5),
-            "z_offset_m": -0.17,
-            "thickness_m": 0.12,
-            "color_hex": "#b96a52",
-            "material": "Sports Court Surfacing",
-            "source": "site_landscape",
-        }))
-
-    # 5. Parking & entry driveway connecting to open Lobby entrance
-    if has_parking or has_court:
-        out.append(bim_model.normalize_element({
-            "id": "ls_driveway_entry",
-            "kind": "landscape",
-            "discipline": "architectural",
-            "name": "Parking & Entry Driveway",
-            "subtype": "driveway",
-            "floor_index": site_fl,
-            "polygon_m": _rect(bx0 - 11.5, by0 - 19.5, bx0 + 9.5, by0 - pad),
-            "z_offset_m": -0.19,
-            "thickness_m": 0.12,
-            "color_hex": "#8e99a6",
-            "material": "Asphalt / Paver Driveway",
-            "source": "site_landscape",
-        }))
-
-    # 6. Indoor courtyard gardens (e.g. TAMAN DALAM) from detected rooms
-    g_seq = 0
-    for rm in rooms:
-        rnm = str(rm.get("name") or "")
-        if not re.search(r"\b(?:taman|garden|courtyard)\b", rnm, re.I):
-            continue
-        poly = rm.get("polygon_m") or []
-        if len(poly) < 3:
-            continue
-        g_seq += 1
-        rfl = int(_num(rm.get("floor_index"), site_fl))
-        out.append(bim_model.normalize_element({
-            "id": f"ls_garden_{g_seq}",
-            "kind": "landscape",
-            "discipline": "architectural",
-            "name": rnm.strip() or f"Courtyard Garden {g_seq}",
-            "subtype": "garden",
-            "floor_index": rfl,
-            "polygon_m": poly,
-            "z_offset_m": 0.01,
-            "thickness_m": 0.12,
-            "color_hex": "#6c9a5e",
-            "material": "Planted Courtyard",
-            "source": "site_landscape",
-        }))
-        cx = sum(float(p[0]) for p in poly) / len(poly)
-        cy = sum(float(p[1]) for p in poly) / len(poly)
-        for ti, (ox, oy, rad, h) in enumerate(((-0.7, -0.8, 0.85, 2.9), (0.8, 0.7, 0.75, 2.5)), 1):
-            out.append(bim_model.normalize_element({
-                "id": f"ls_garden_tree_{g_seq}_{ti}",
-                "kind": "landscape",
-                "discipline": "architectural",
-                "name": f"Courtyard Tree {ti}",
-                "subtype": "tree",
-                "floor_index": rfl,
-                "x_m": round(cx + ox, 3),
-                "y_m": round(cy + oy, 3),
-                "radius_m": rad,
-                "height_m": h,
-                "z_offset_m": 0.10,
-                "color_hex": "#5f8c56",
-                "material": "Tree",
-                "source": "site_landscape",
-            }))
-
-    # 7. Stylized perimeter trees around outer lawns
-    tree_pts: list[tuple[float, float, float, float]] = []
-    # South row (front yard)
-    for idx, x in enumerate(range(int(bx0 - 12), int(bx1 + 12), 9)):
-        tree_pts.append((float(x), by1 + 6.8, 1.7 + (idx % 3) * 0.2, 4.8 + (idx % 3) * 0.6))
-    # East row
-    for idx, y in enumerate(range(int(by0 - 16), int(by1 + 6), 8)):
-        tree_pts.append((bx1 + 8.5, float(y), 1.8 + (idx % 2) * 0.25, 5.1 + (idx % 3) * 0.5))
-    # West edge outside driveway
-    for idx, y in enumerate(range(int(by0 - 16), int(by1 + 6), 8)):
-        tree_pts.append((bx0 - 13.8, float(y), 1.65 + (idx % 2) * 0.25, 4.9 + (idx % 2) * 0.7))
-    # North edge behind court
-    for idx, x in enumerate(range(int(bx0 + 14), int(bx1 + 4), 10)):
-        tree_pts.append((float(x), by0 - 20.8, 1.75 + (idx % 2) * 0.2, 5.2 + (idx % 2) * 0.6))
-
-    for ti, (tx_m, ty_m, rad, h) in enumerate(tree_pts, 1):
-        out.append(bim_model.normalize_element({
-            "id": f"ls_tree_{ti}",
-            "kind": "landscape",
-            "discipline": "architectural",
-            "name": f"Tree {ti}",
-            "subtype": "tree",
-            "floor_index": site_fl,
-            "x_m": round(tx_m, 3),
-            "y_m": round(ty_m, 3),
-            "radius_m": round(rad, 2),
-            "height_m": round(h, 2),
-            "z_offset_m": -0.08,
-            "color_hex": "#5f8c56",
-            "material": "Tree",
-            "source": "site_landscape",
-        }))
-
-    return out
+    """Synthesize architectural ground apron, lawns, roads, ramps, parking, curbs, drainage, court & trees."""
+    return bim_site_infra.build_landscape_and_infra_elements(
+        project_id,
+        bim,
+        target_sheets,
+        layout=site_layout,
+    )
 
 
 def _enrich_bim_rooms_and_wall_metadata(
@@ -5037,15 +5032,87 @@ def _sheet_match_entries(
     return entries
 
 
+def _subtract_rect_from_rect_polygon(
+    slab_poly: Sequence[Sequence[float]],
+    cut_box: tuple[float, float, float, float],
+    edge_tol: float = 0.35,
+) -> list[list[float]] | None:
+    """Subtract a boundary-touching rectangular ``cut_box`` from a 4-vertex axis-aligned rectangle.
+
+    Returns a clean CCW 6-vertex L-shaped polygon for a corner cutout, or an 8-vertex
+    U-shaped polygon for a single-edge notch. Returns ``None`` if ``slab_poly`` is not a
+    4-vertex axis-aligned rectangle (ensuring idempotency once notched) or if ``cut_box``
+    does not overlap cleanly at 1 or 2 adjacent edges.
+    """
+    if len(slab_poly) != 4:
+        return None
+    sx0, sy0, sx1, sy1 = _poly_bbox(slab_poly)
+    if (sx1 - sx0) < 0.5 or (sy1 - sy0) < 0.5:
+        return None
+    # Verify all 4 vertices are axis-aligned corners of the bounding rectangle
+    for pt in slab_poly:
+        px, py = float(pt[0]), float(pt[1])
+        if min(abs(px - sx0), abs(px - sx1)) > 0.05 or min(abs(py - sy0), abs(py - sy1)) > 0.05:
+            return None
+
+    cx0, cy0, cx1, cy1 = (float(cut_box[0]), float(cut_box[1]), float(cut_box[2]), float(cut_box[3]))
+    ox0, oy0 = max(sx0, cx0), max(sy0, cy0)
+    ox1, oy1 = min(sx1, cx1), min(sy1, cy1)
+    if (ox1 - ox0) < 0.3 or (oy1 - oy0) < 0.3:
+        return None
+    if (ox1 - ox0) >= (sx1 - sx0) - 0.3 and (oy1 - oy0) >= (sy1 - sy0) - 0.3:
+        return None
+
+    touch_x0 = cx0 <= sx0 + edge_tol
+    touch_x1 = cx1 >= sx1 - edge_tol
+    touch_y0 = cy0 <= sy0 + edge_tol
+    touch_y1 = cy1 >= sy1 - edge_tol
+    n_touch = int(touch_x0) + int(touch_x1) + int(touch_y0) + int(touch_y1)
+
+    pts: list[list[float]] | None = None
+    if n_touch == 2:
+        if touch_x0 and touch_y0 and ox1 < sx1 - 0.2 and oy1 < sy1 - 0.2:
+            # Corner (sx0, sy0): remove [sx0..ox1] x [sy0..oy1]
+            pts = [[ox1, sy0], [sx1, sy0], [sx1, sy1], [sx0, sy1], [sx0, oy1], [ox1, oy1]]
+        elif touch_x1 and touch_y0 and ox0 > sx0 + 0.2 and oy1 < sy1 - 0.2:
+            # Corner (sx1, sy0): remove [ox0..sx1] x [sy0..oy1]
+            pts = [[sx0, sy0], [ox0, sy0], [ox0, oy1], [sx1, oy1], [sx1, sy1], [sx0, sy1]]
+        elif touch_x1 and touch_y1 and ox0 > sx0 + 0.2 and oy0 > sy0 + 0.2:
+            # Corner (sx1, sy1): remove [ox0..sx1] x [oy0..sy1]
+            pts = [[sx0, sy0], [sx1, sy0], [sx1, oy0], [ox0, oy0], [ox0, sy1], [sx0, sy1]]
+        elif touch_x0 and touch_y1 and ox1 < sx1 - 0.2 and oy0 > sy0 + 0.2:
+            # Corner (sx0, sy1): remove [sx0..ox1] x [oy0..sy1]
+            pts = [[sx0, sy0], [sx1, sy0], [sx1, sy1], [ox1, sy1], [ox1, oy0], [sx0, oy0]]
+    elif n_touch == 1:
+        if touch_y0 and ox0 > sx0 + 0.2 and ox1 < sx1 - 0.2 and oy1 < sy1 - 0.2:
+            pts = [[sx0, sy0], [ox0, sy0], [ox0, oy1], [ox1, oy1], [ox1, sy0], [sx1, sy0], [sx1, sy1], [sx0, sy1]]
+        elif touch_x1 and oy0 > sy0 + 0.2 and oy1 < sy1 - 0.2 and ox0 > sx0 + 0.2:
+            pts = [[sx0, sy0], [sx1, sy0], [sx1, oy0], [ox0, oy0], [ox0, oy1], [sx1, oy1], [sx1, sy1], [sx0, sy1]]
+        elif touch_y1 and ox0 > sx0 + 0.2 and ox1 < sx1 - 0.2 and oy0 > sy0 + 0.2:
+            pts = [[sx0, sy0], [sx1, sy0], [sx1, sy1], [ox1, sy1], [ox1, oy0], [ox0, oy0], [ox0, sy1], [sx0, sy1]]
+        elif touch_x0 and oy0 > sy0 + 0.2 and oy1 < sy1 - 0.2 and ox1 < sx1 - 0.2:
+            pts = [[sx0, sy0], [sx1, sy0], [sx1, sy1], [sx0, sy1], [sx0, oy1], [ox1, oy1], [ox1, oy0], [sx0, oy0]]
+
+    if not pts:
+        return None
+    rounded = [[round(p[0], 4), round(p[1], 4)] for p in pts]
+    area, _ = _polygon_area_and_perimeter(rounded)
+    if area < 0.5:
+        return None
+    return rounded
+
+
 def _apply_slab_void_cutouts(bim: Mapping[str, Any], elements: list[dict[str, Any]]) -> int:
-    """Punch detected void/atrium/stairwell cutouts (`holes_m`) into upper slabs.
+    """Punch detected void/atrium/stairwell cutouts (`holes_m`) and corner/edge notches into upper slabs.
 
     Cutouts are driven strictly by explicit `bim["slab_voids"]`, detected rooms
-    whose name/tag indicates a void, atrium, court, or stairwell, and (only when
-    corroborated by a void/atrium/court room tag) genuine column-absence bays
-    between consecutive floors. Never punches hardcoded bays on arbitrary buildings.
+    whose name/tag indicates a void, atrium, court, or stairwell, split-level lobby/stair
+    zones, and (only when corroborated by a void/atrium/court room tag) genuine
+    column-absence bays between consecutive floors. Never punches hardcoded bays on
+    arbitrary buildings.
     """
     holes_by_floor: dict[int, list[list[list[float]]]] = {}
+    split_cutouts_by_floor: dict[int, list[tuple[float, float, float, float]]] = {}
 
     def _add_candidate(fl_idx: int, poly: Sequence[Sequence[float]]) -> None:
         if len(poly) < 3:
@@ -5068,6 +5135,7 @@ def _apply_slab_void_cutouts(bim: Mapping[str, Any], elements: list[dict[str, An
 
     # 2. Detected void / atrium / court / stairwell rooms
     void_floors: set[int] = set()
+    stair_room_entries: list[tuple[int, str, list[list[float]], tuple[float, float, float, float]]] = []
     for room in bim.get("rooms") or []:
         if not isinstance(room, Mapping):
             continue
@@ -5084,7 +5152,87 @@ def _apply_slab_void_cutouts(bim: Mapping[str, Any], elements: list[dict[str, An
             void_floors.add(r_fl)
         poly = room.get("polygon_m") or []
         if len(poly) >= 3:
-            _add_candidate(r_fl, poly)
+            pts = [[round(float(p[0]), 4), round(float(p[1]), 4)] for p in poly if isinstance(p, (list, tuple)) and len(p) >= 2]
+            if len(pts) >= 3:
+                _add_candidate(r_fl, pts)
+                if is_stair:
+                    stair_room_entries.append((r_fl, label, pts, _poly_bbox(pts)))
+
+    # 2b. Split-level lobby + amphitheater/entry stair cutouts on upper floor (fl_upper)
+    ordered_levels = sorted(
+        (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
+        key=lambda lv: int(_num(lv.get("index"), 0)),
+    )
+    lv_by_idx = {int(_num(lv.get("index"), 0)): lv for lv in ordered_levels}
+    for pos in range(len(ordered_levels) - 1):
+        lv_below = ordered_levels[pos]
+        if not _is_partial_split_level(lv_below, ordered_levels):
+            continue
+        fl_below = int(_num(lv_below.get("index"), 0))
+        fl_upper = int(_num(ordered_levels[pos + 1].get("index"), 0))
+        matched_rooms = _rooms_for_partial_level(bim, lv_below)
+        if not matched_rooms:
+            continue
+        r_boxes = [_poly_bbox(rm["polygon_m"]) for rm in matched_rooms if len(rm.get("polygon_m") or []) >= 3]
+        if not r_boxes:
+            continue
+        rx0 = min(b[0] for b in r_boxes)
+        ry0 = min(b[1] for b in r_boxes)
+        rx1 = max(b[2] for b in r_boxes)
+        ry1 = max(b[3] for b in r_boxes)
+        adj_stairs: list[tuple[float, float, float, float]] = []
+        for s_fl, s_lbl, _s_pts, sb in stair_room_entries:
+            if s_fl not in (fl_below, fl_upper):
+                continue
+            sx0, sy0, sx1, sy1 = sb
+            near_x = (sx0 <= rx1 + 1.0) and (sx1 >= rx0 - 1.0)
+            near_y = (sy0 <= ry1 + 1.0) and (sy1 >= ry0 - 1.0)
+            if (near_x and near_y) or ("amphi" in s_lbl.lower()) or ("lobby" in s_lbl.lower()):
+                adj_stairs.append(sb)
+        if adj_stairs:
+            ux0 = min([rx0] + [b[0] for b in adj_stairs])
+            uy0 = min([ry0] + [b[1] for b in adj_stairs])
+            ux1 = max([rx1] + [b[2] for b in adj_stairs])
+            uy1 = max([ry1] + [b[3] for b in adj_stairs])
+            split_cutouts_by_floor.setdefault(fl_upper, []).append(
+                (round(ux0, 4), round(uy0, 4), round(ux1, 4), round(uy1, 4))
+            )
+
+    # 2c. Ensure vertical core stairs also punch stairwell holes on arrival floors (fl_to)
+    elev_by_idx = {int(_num(lv.get("index"), 0)): float(_num(lv.get("elevation_m"), 0.0)) for lv in ordered_levels}
+    for el in elements:
+        if el.get("kind") != "stair":
+            continue
+        fl_from = int(_num(el.get("floor_index"), 0))
+        rise_m = float(_num(el.get("rise_m"), 0.0))
+        if rise_m < 2.2:
+            continue
+        fl_to = el.get("to_floor_index")
+        if fl_to is None:
+            m_span = re.search(r"\(L(\d+)\s*[→\->]+\s*L(\d+)\)", str(el.get("name") or ""))
+            if m_span:
+                fl_to = int(m_span.group(2))
+            elif fl_from in elev_by_idx:
+                target_z = elev_by_idx[fl_from] + rise_m
+                for lidx, lz in elev_by_idx.items():
+                    if abs(lz - target_z) <= 0.25:
+                        fl_to = lidx
+                        break
+        if fl_to is None:
+            continue
+        fl_to = int(fl_to)
+        if fl_to in lv_by_idx and _is_partial_split_level(lv_by_idx[fl_to], ordered_levels):
+            continue
+        st_cx, st_cy = float(_num(el.get("x_m"), 0.0)), float(_num(el.get("y_m"), 0.0))
+        best_poly = None
+        best_d = 2.5
+        for _s_fl, _s_lbl, s_pts, sb in stair_room_entries:
+            d = math.hypot(0.5 * (sb[0] + sb[2]) - st_cx, 0.5 * (sb[1] + sb[3]) - st_cy)
+            if d <= best_d:
+                best_d = d
+                best_poly = s_pts
+        if best_poly is not None:
+            _add_candidate(fl_to, best_poly)
 
     # 3. Column-absence bay detection only when corroborated by a detected void/atrium/court room
     if void_floors:
@@ -5111,29 +5259,80 @@ def _apply_slab_void_cutouts(bim: Mapping[str, Any], elements: list[dict[str, An
                         _rect_poly(min(mxs) + 0.35, min(mys) + 0.35, max(mxs) - 0.35, max(mys) - 0.35),
                     )
 
-    if not holes_by_floor:
+    if not holes_by_floor and not split_cutouts_by_floor:
         return 0
+
+    xs_grid, ys_grid = _grid_coords(bim)
+    grid_bounds = (xs_grid[0], ys_grid[0], xs_grid[-1], ys_grid[-1]) if (len(xs_grid) >= 2 and len(ys_grid) >= 2) else None
 
     def _hole_fits_inside(hole: list[list[float]], slab_poly: Sequence[Sequence[float]]) -> bool:
         sx0, sy0, sx1, sy1 = _poly_bbox(slab_poly)
         hx0, hy0, hx1, hy1 = _poly_bbox(hole)
-        return (hx0 > sx0 + 0.05) and (hx1 < sx1 - 0.05) and (hy0 > sy0 + 0.05) and (hy1 < sy1 - 0.05)
+        if not ((hx0 > sx0 + 0.05) and (hx1 < sx1 - 0.05) and (hy0 > sy0 + 0.05) and (hy1 < sy1 - 0.05)):
+            return False
+        if len(slab_poly) > 4:
+            hcx, hcy = 0.5 * (hx0 + hx1), 0.5 * (hy0 + hy1)
+            test_pts = [
+                (hcx, hcy),
+                (hx0 + 0.05, hy0 + 0.05),
+                (hx1 - 0.05, hy0 + 0.05),
+                (hx1 - 0.05, hy1 - 0.05),
+                (hx0 + 0.05, hy1 - 0.05),
+            ]
+            if not all(_point_in_polygon(px, py, slab_poly) for px, py in test_pts):
+                return False
+        return True
 
     holes_added = 0
     for el in elements:
         if el.get("kind") != "slab" or el.get("manual_edit") or el.get("site_structure"):
             continue
-        poly = el.get("polygon_m") or []
+        poly = list(el.get("polygon_m") or [])
         if len(poly) < 3:
             continue
         fl = int(_num(el.get("floor_index"), 0))
+        split_cuts = split_cutouts_by_floor.get(fl) or []
         cand_holes = holes_by_floor.get(fl) or []
-        if not cand_holes:
+        if not split_cuts and not cand_holes:
             continue
         existing_holes = list(el.get("holes_m") or [])
         added_here = 0
+        poly_changed = False
+
+        # Apply split-level corner/edge cutouts first (notching rectangular slabs into L/U shapes)
+        for cut_box in split_cuts:
+            ux0, uy0, ux1, uy1 = cut_box
+            sx0, sy0, sx1, sy1 = _poly_bbox(poly)
+            # Extend exterior grid-aligned edges across architectural footprint overhangs (<=2.5 m)
+            if grid_bounds is not None:
+                gx0, gy0, gx1, gy1 = grid_bounds
+                if abs(ux0 - gx0) <= 0.5 and sx0 < ux0 <= sx0 + 2.5:
+                    ux0 = sx0
+                if abs(ux1 - gx1) <= 0.5 and sx1 - 2.5 <= ux1 < sx1:
+                    ux1 = sx1
+                if abs(uy0 - gy0) <= 0.5 and sy0 < uy0 <= sy0 + 2.5:
+                    uy0 = sy0
+                if abs(uy1 - gy1) <= 0.5 and sy1 - 2.5 <= uy1 < sy1:
+                    uy1 = sy1
+            notched = _subtract_rect_from_rect_polygon(poly, (ux0, uy0, ux1, uy1))
+            if notched is not None:
+                poly = notched
+                el["polygon_m"] = poly
+                poly_changed = True
+                added_here += 1
+                # Drop any existing interior holes that now lie outside the notched polygon
+                existing_holes = [eh for eh in existing_holes if _hole_fits_inside(eh, poly)]
+
         for h in cand_holes:
             if not _hole_fits_inside(h, poly):
+                # Try boundary-touching corner/edge subtraction on 4-vertex rectangular slabs
+                notched = _subtract_rect_from_rect_polygon(poly, _poly_bbox(h))
+                if notched is not None:
+                    poly = notched
+                    el["polygon_m"] = poly
+                    poly_changed = True
+                    added_here += 1
+                    existing_holes = [eh for eh in existing_holes if _hole_fits_inside(eh, poly)]
                 continue
             hb = _poly_bbox(h)
             dup = False
@@ -5145,7 +5344,7 @@ def _apply_slab_void_cutouts(bim: Mapping[str, Any], elements: list[dict[str, An
             if not dup:
                 existing_holes.append(h)
                 added_here += 1
-        if added_here > 0:
+        if added_here > 0 or poly_changed:
             gross_a, _ = _polygon_area_and_perimeter(poly)
             void_a = sum(_polygon_area_and_perimeter(h)[0] for h in existing_holes)
             el["holes_m"] = existing_holes
@@ -5343,7 +5542,7 @@ def _build_stair_elements(
     bim: Mapping[str, Any],
     target_sheets: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Build 3D multi-flight dog-leg staircases (`kind="stair"`) strictly from detected stair rooms."""
+    """Build 3D single-flight & multi-flight dog-leg staircases (`kind="stair"`) from detected stair rooms."""
     stair_rooms: list[dict[str, Any]] = []
     for room in bim.get("rooms") or []:
         if not isinstance(room, Mapping):
@@ -5358,7 +5557,8 @@ def _build_stair_elements(
         if len(poly) < 3:
             continue
         x0, y0, x1, y1 = _poly_bbox(poly)
-        if (x1 - x0) < 1.5 or (y1 - y0) < 1.8:
+        dx, dy = x1 - x0, y1 - y0
+        if min(dx, dy) < 0.9 or max(dx, dy) < 1.4:
             continue
         stair_rooms.append({
             "name": str(room.get("name") or room.get("room") or "Stair").strip(),
@@ -5376,14 +5576,27 @@ def _build_stair_elements(
         key=lambda lv: int(_num(lv.get("index"), 0)),
     )
     ordered_indices = [int(_num(lv.get("index"), 0)) for lv in levels]
+    lv_by_idx = {int(_num(lv.get("index"), 0)): lv for lv in levels}
     elev_by_idx = {int(_num(lv.get("index"), 0)): float(_num(lv.get("elevation_m"), 0.0)) for lv in levels}
+    full_story_indices = [
+        idx
+        for idx in ordered_indices
+        if not _is_partial_split_level(lv_by_idx[idx], levels)
+        and not re.search(r"\b(?:roof|atap|dak)\b", str(lv_by_idx[idx].get("name") or ""), re.I)
+    ]
+    xs_grid, ys_grid = _grid_coords(bim)
+    grid_mid_x = 0.5 * (xs_grid[0] + xs_grid[-1]) if len(xs_grid) >= 2 else None
+    grid_mid_y = 0.5 * (ys_grid[0] + ys_grid[-1]) if len(ys_grid) >= 2 else None
 
     # Group stair rooms on different floors into vertical cores by horizontal centroid proximity
     cores: list[list[dict[str, Any]]] = []
     for sr in stair_rooms:
         matched_core = None
+        sr_amphi = "amphi" in sr["name"].lower()
         for core in cores:
             ref = core[0]
+            if sr_amphi != ("amphi" in ref["name"].lower()):
+                continue
             if math.hypot(sr["cx"] - ref["cx"], sr["cy"] - ref["cy"]) <= 2.5:
                 matched_core = core
                 break
@@ -5403,32 +5616,176 @@ def _build_stair_elements(
         label = ref["name"] or f"Stair {tag}"
         s_sheet = ref["source_sheet"]
         core_floors = sorted({r["floor_index"] for r in core})
-
-        bay_w = max(2.2, x1 - x0)
-        fl_w = round(min(1.5, max(0.95, (bay_w - 0.5) * 0.5)), 3)
-        cx1 = round(x0 + 0.2 + fl_w * 0.5, 4)
-        cx2 = round(x1 - 0.2 - fl_w * 0.5, 4)
-        landing_d = round(min(1.4, max(1.0, fl_w)), 3)
-        y_start = round(y1 - 0.35, 4)
-        y_land = round(y0 + 0.25 + landing_d, 4)
-        run_len = round(max(1.8, abs(y_start - y_land)), 4)
+        lbl_low = label.lower()
+        is_amphi = "amphi" in lbl_low
 
         spans: list[tuple[int, int]] = []
-        for idx in range(len(core_floors) - 1):
-            spans.append((core_floors[idx], core_floors[idx + 1]))
-        if not spans and core_floors:
-            fl_from = core_floors[0]
-            if fl_from in ordered_indices:
-                pos = ordered_indices.index(fl_from)
+        if len(core_floors) == 1:
+            fl_room = core_floors[0]
+            fl_below = None
+            if fl_room in ordered_indices:
+                pos = ordered_indices.index(fl_room)
+                if pos > 0:
+                    fl_below = ordered_indices[pos - 1]
+            rise_below = (
+                round(elev_by_idx[fl_room] - elev_by_idx[fl_below], 4)
+                if (fl_below is not None and fl_room in elev_by_idx and fl_below in elev_by_idx)
+                else 0.0
+            )
+            if (
+                fl_below is not None
+                and 0.45 <= rise_below < 2.2
+                and (
+                    is_amphi
+                    or "lobby" in lbl_low
+                    or _is_partial_split_level(lv_by_idx[fl_below], levels)
+                )
+            ):
+                spans.append((fl_below, fl_room))
+            elif fl_room in full_story_indices:
+                fpos = full_story_indices.index(fl_room)
+                if fpos + 1 < len(full_story_indices):
+                    spans.append((fl_room, full_story_indices[fpos + 1]))
+            elif fl_room in ordered_indices:
+                pos = ordered_indices.index(fl_room)
                 if pos + 1 < len(ordered_indices):
-                    spans.append((fl_from, ordered_indices[pos + 1]))
+                    spans.append((fl_room, ordered_indices[pos + 1]))
+        elif len(core_floors) >= 2:
+            core_full = [f for f in core_floors if f in full_story_indices]
+            if core_full:
+                lo_pos = full_story_indices.index(min(core_full))
+                hi_pos = full_story_indices.index(max(core_full))
+                if lo_pos > 0:
+                    spans.append((full_story_indices[lo_pos - 1], full_story_indices[lo_pos]))
+                for i in range(lo_pos, hi_pos):
+                    spans.append((full_story_indices[i], full_story_indices[i + 1]))
+                if hi_pos + 1 < len(full_story_indices):
+                    above_fl = full_story_indices[hi_pos + 1]
+                    top_fl = full_story_indices[hi_pos]
+                    if (
+                        ordered_indices
+                        and above_fl < ordered_indices[-1]
+                        and (elev_by_idx.get(above_fl, 0.0) - elev_by_idx.get(top_fl, 0.0)) >= 2.2
+                    ):
+                        spans.append((top_fl, above_fl))
+            else:
+                for idx in range(len(core_floors) - 1):
+                    spans.append((core_floors[idx], core_floors[idx + 1]))
+
+        raw_w = x1 - x0
+        raw_h = y1 - y0
+        aspect = max(raw_w, raw_h) / max(0.1, min(raw_w, raw_h))
+        cx = round(0.5 * (x0 + x1), 4)
+        cy = round(0.5 * (y0 + y1), 4)
 
         for fl_from, fl_to in spans:
             if fl_from not in elev_by_idx or fl_to not in elev_by_idx:
                 continue
             rise_total = round(elev_by_idx[fl_to] - elev_by_idx[fl_from], 4)
-            if rise_total < 1.5:
+            if rise_total < 0.45:
                 continue
+
+            use_single_flight = (
+                (rise_total < 2.2)
+                or (aspect >= 2.0)
+                or (min(raw_w, raw_h) < 2.1)
+                or is_amphi
+            )
+
+            if use_single_flight:
+                risers = max(3, int(round(rise_total / 0.18)))
+                riser_m = round(rise_total / risers, 4)
+                if is_amphi or (raw_w >= 4.0 and raw_h < raw_w):
+                    # Wide amphitheater / split-level stair: flight runs along Y (short axis)
+                    fl_w = round(max(1.2, raw_w - 0.30), 3)
+                    run_len = round(max(0.6, raw_h), 4)
+                    tread_m = round(run_len / risers, 4)
+                    lower_rooms = _rooms_for_partial_level(bim, lv_by_idx[fl_from]) if fl_from in lv_by_idx else []
+                    y_start, y_end = y0, y1
+                    if lower_rooms:
+                        l_cys = [
+                            0.5 * (_poly_bbox(rm["polygon_m"])[1] + _poly_bbox(rm["polygon_m"])[3])
+                            for rm in lower_rooms
+                            if len(rm.get("polygon_m") or []) >= 3
+                        ]
+                        if l_cys:
+                            mean_ly = sum(l_cys) / len(l_cys)
+                            if mean_ly > cy:
+                                y_start, y_end = y1, y0
+                    flights = [{
+                        "x1_m": cx, "y1_m": round(y_start, 4), "z1_m": 0.0,
+                        "x2_m": cx, "y2_m": round(y_end, 4), "z2_m": rise_total,
+                        "width_m": fl_w, "risers": risers, "tread_m": tread_m, "riser_m": riser_m,
+                    }]
+                elif raw_w > raw_h:
+                    # Narrow straight stair running along X (long axis)
+                    fl_w = round(max(0.85, raw_h - 0.10), 3)
+                    run_len = round(max(0.6, raw_w), 4)
+                    tread_m = round(run_len / risers, 4)
+                    if grid_mid_x is None or cx <= grid_mid_x:
+                        x_start, x_end = x0, x1
+                    else:
+                        x_start, x_end = x1, x0
+                    flights = [{
+                        "x1_m": round(x_start, 4), "y1_m": cy, "z1_m": 0.0,
+                        "x2_m": round(x_end, 4), "y2_m": cy, "z2_m": rise_total,
+                        "width_m": fl_w, "risers": risers, "tread_m": tread_m, "riser_m": riser_m,
+                    }]
+                else:
+                    # Narrow straight stair running along Y (long axis)
+                    fl_w = round(max(0.85, raw_w - 0.10), 3)
+                    run_len = round(max(0.6, raw_h), 4)
+                    tread_m = round(run_len / risers, 4)
+                    if grid_mid_y is None or cy <= grid_mid_y:
+                        y_start, y_end = y0, y1
+                    else:
+                        y_start, y_end = y1, y0
+                    flights = [{
+                        "x1_m": cx, "y1_m": round(y_start, 4), "z1_m": 0.0,
+                        "x2_m": cx, "y2_m": round(y_end, 4), "z2_m": rise_total,
+                        "width_m": fl_w, "risers": risers, "tread_m": tread_m, "riser_m": riser_m,
+                    }]
+                st_el = bim_model.normalize_element({
+                    "id": f"bim_stair_{_safe_id(tag)}_{core_i}_fl{fl_from}",
+                    "kind": "stair",
+                    "discipline": "architectural",
+                    "name": f"{label} (L{fl_from}→L{fl_to})",
+                    "tag": tag,
+                    "floor_index": fl_from,
+                    "x_m": cx,
+                    "y_m": cy,
+                    "z_offset_m": 0.0,
+                    "rotation_deg": 0.0,
+                    "width_m": fl_w,
+                    "run_m": run_len,
+                    "rise_m": rise_total,
+                    "risers": risers,
+                    "tread_m": tread_m,
+                    "riser_m": riser_m,
+                    "waist_thickness_m": 0.15,
+                    "landing_depth_m": 0.5,
+                    "material": "Reinforced Concrete",
+                    "flights": flights,
+                    "landings": [],
+                    "source": "auto_stair",
+                    "source_sheet": s_sheet,
+                    "manual_edit": False,
+                    "reviewed": False,
+                })
+                st_el["to_floor_index"] = fl_to
+                out.append(st_el)
+                continue
+
+            # Dog-leg two-flight staircase
+            bay_w = max(2.2, raw_w)
+            fl_w = round(min(1.5, max(0.95, (bay_w - 0.5) * 0.5)), 3)
+            cx1 = round(x0 + 0.2 + fl_w * 0.5, 4)
+            cx2 = round(x1 - 0.2 - fl_w * 0.5, 4)
+            landing_d = round(min(1.4, max(1.0, fl_w)), 3)
+            y_start = round(y1 - 0.35, 4)
+            y_land = round(y0 + 0.25 + landing_d, 4)
+            run_len = round(max(1.8, abs(y_start - y_land)), 4)
+
             half_rise = round(rise_total * 0.5, 4)
             total_risers = max(12, int(round(rise_total / 0.18)))
             r1 = total_risers // 2
@@ -5437,15 +5794,15 @@ def _build_stair_elements(
             riser_m = round(rise_total / total_risers, 4)
             landing_poly = _rect_poly(x0 + 0.15, y0 + 0.25, x1 - 0.15, y_land)
 
-            out.append(bim_model.normalize_element({
+            st_el = bim_model.normalize_element({
                 "id": f"bim_stair_{_safe_id(tag)}_{core_i}_fl{fl_from}",
                 "kind": "stair",
                 "discipline": "architectural",
                 "name": f"{label} (L{fl_from}→L{fl_to})",
                 "tag": tag,
                 "floor_index": fl_from,
-                "x_m": round(0.5 * (x0 + x1), 4),
-                "y_m": round(0.5 * (y0 + y1), 4),
+                "x_m": cx,
+                "y_m": cy,
                 "z_offset_m": 0.0,
                 "rotation_deg": 0.0,
                 "width_m": fl_w,
@@ -5476,8 +5833,485 @@ def _build_stair_elements(
                 "source_sheet": s_sheet,
                 "manual_edit": False,
                 "reviewed": False,
-            }))
+            })
+            st_el["to_floor_index"] = fl_to
+            out.append(st_el)
     return out
+
+
+def _remove_false_walls_inside_stairs(
+    bim: Mapping[str, Any],
+    elements: list[dict[str, Any]],
+) -> int:
+    """Remove false pdf_vector/cad_vector step-line walls lying interior to stair flight footprints."""
+    elev_by_idx = {
+        int(_num(lv.get("index"), 0)): float(_num(lv.get("elevation_m"), 0.0))
+        for lv in (bim.get("levels") or [])
+        if isinstance(lv, Mapping)
+    }
+    flight_zones: list[tuple[set[int], float, float, float, float, str]] = []
+    for el in elements:
+        if el.get("kind") != "stair":
+            continue
+        fl_from = int(_num(el.get("floor_index"), 0))
+        fl_to = el.get("to_floor_index")
+        if fl_to is None:
+            m_span = re.search(r"\(L(\d+)\s*[→\->]+\s*L(\d+)\)", str(el.get("name") or ""))
+            if m_span:
+                fl_to = int(m_span.group(2))
+            elif fl_from in elev_by_idx:
+                target_z = elev_by_idx[fl_from] + float(_num(el.get("rise_m"), 0.0))
+                for lidx, lz in elev_by_idx.items():
+                    if abs(lz - target_z) <= 0.25:
+                        fl_to = lidx
+                        break
+        connected_floors = {fl_from}
+        if fl_to is not None:
+            connected_floors.add(int(fl_to))
+        for fl in el.get("flights") or []:
+            if not isinstance(fl, Mapping):
+                continue
+            x1 = float(_num(fl.get("x1_m"), 0.0))
+            y1 = float(_num(fl.get("y1_m"), 0.0))
+            x2 = float(_num(fl.get("x2_m"), 0.0))
+            y2 = float(_num(fl.get("y2_m"), 0.0))
+            w = float(_num(fl.get("width_m"), _num(el.get("width_m"), 1.2)))
+            dx, dy = abs(x2 - x1), abs(y2 - y1)
+            if max(dx, dy) < 0.2:
+                continue
+            if dy >= dx:
+                fx0, fx1 = min(x1, x2) - 0.5 * w, max(x1, x2) + 0.5 * w
+                fy0, fy1 = min(y1, y2), max(y1, y2)
+                run_axis = "y"
+            else:
+                fx0, fx1 = min(x1, x2), max(x1, x2)
+                fy0, fy1 = min(y1, y2) - 0.5 * w, max(y1, y2) + 0.5 * w
+                run_axis = "x"
+            flight_zones.append((connected_floors, fx0, fy0, fx1, fy1, run_axis))
+
+    if not flight_zones:
+        return 0
+
+    removed = 0
+    kept: list[dict[str, Any]] = []
+    for el in elements:
+        if (
+            el.get("kind") != "wall"
+            or el.get("manual_edit")
+            or el.get("site_structure")
+            or str(el.get("source") or "") not in ("pdf_vector", "cad_vector")
+        ):
+            kept.append(el)
+            continue
+        w_fl = int(_num(el.get("floor_index"), 0))
+        wx1, wy1 = float(_num(el.get("x1_m"), 0.0)), float(_num(el.get("y1_m"), 0.0))
+        wx2, wy2 = float(_num(el.get("x2_m"), 0.0)), float(_num(el.get("y2_m"), 0.0))
+        is_false = False
+        for floors, fx0, fy0, fx1, fy1, run_axis in flight_zones:
+            if w_fl not in floors:
+                continue
+            if not (
+                fx0 - 0.25 <= wx1 <= fx1 + 0.25
+                and fy0 - 0.25 <= wy1 <= fy1 + 0.25
+                and fx0 - 0.25 <= wx2 <= fx1 + 0.25
+                and fy0 - 0.25 <= wy2 <= fy1 + 0.25
+            ):
+                continue
+            if run_axis == "y":
+                # Perpendicular to Y-run => horizontal step line, interior by >= 0.10 m
+                if abs(wy2 - wy1) <= 0.15 and abs(wx2 - wx1) >= 0.30:
+                    wcy = 0.5 * (wy1 + wy2)
+                    if (fy0 + 0.10) <= wcy <= (fy1 - 0.10):
+                        is_false = True
+                        break
+            else:
+                # Perpendicular to X-run => vertical step line, interior by >= 0.10 m
+                if abs(wx2 - wx1) <= 0.15 and abs(wy2 - wy1) >= 0.30:
+                    wcx = 0.5 * (wx1 + wx2)
+                    if (fx0 + 0.10) <= wcx <= (fx1 - 0.10):
+                        is_false = True
+                        break
+        if is_false:
+            removed += 1
+        else:
+            kept.append(el)
+    if removed > 0:
+        elements[:] = kept
+    return removed
+
+
+def _clip_segment_to_aabb(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    bx0: float,
+    by0: float,
+    bx1: float,
+    by1: float,
+) -> tuple[float, float] | None:
+    """Liang-Barsky 1D parametric overlap ``(t0, t1)`` in ``[0, 1]`` of segment with AABB."""
+    dx = x2 - x1
+    dy = y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p, q in (
+        (-dx, x1 - bx0),
+        (dx, bx1 - x1),
+        (-dy, y1 - by0),
+        (dy, by1 - y1),
+    ):
+        if abs(p) < 1e-12:
+            if q < 0.0:
+                return None
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return None
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return None
+                if r < t1:
+                    t1 = r
+    if t1 <= t0:
+        return None
+    return (t0, t1)
+
+
+def _has_collinear_upper_wall_above(
+    seg: tuple[float, float, float, float],
+    upper_walls: Sequence[tuple[float, float, float, float]],
+    perp_tol: float = 0.35,
+    min_ov_frac: float = 0.50,
+) -> bool:
+    """Return True if ``upper_walls`` cover >= ``min_ov_frac`` of ``seg`` within ``perp_tol``."""
+    ax1, ay1, ax2, ay2 = seg
+    adx, ady = ax2 - ax1, ay2 - ay1
+    la = math.hypot(adx, ady)
+    if la < 1e-4 or not upper_walls:
+        return False
+    ux, uy = adx / la, ady / la
+    intervals: list[tuple[float, float]] = []
+    for bx1, by1, bx2, by2 in upper_walls:
+        bdx, bdy = bx2 - bx1, by2 - by1
+        lb = math.hypot(bdx, bdy)
+        if lb < 1e-4:
+            continue
+        vx, vy = bdx / lb, bdy / lb
+        if abs(ux * vx + uy * vy) < 0.96:
+            continue
+        bmx, bmy = 0.5 * (bx1 + bx2), 0.5 * (by1 + by2)
+        perp = abs((bmx - ax1) * (-uy) + (bmy - ay1) * ux)
+        if perp > perp_tol:
+            continue
+        t1 = (bx1 - ax1) * ux + (by1 - ay1) * uy
+        t2 = (bx2 - ax1) * ux + (by2 - ay1) * uy
+        lo, hi = max(0.0, min(t1, t2)), min(la, max(t1, t2))
+        if hi > lo:
+            intervals.append((lo, hi))
+    if not intervals:
+        return False
+    intervals.sort()
+    covered = 0.0
+    cur_lo, cur_hi = intervals[0]
+    for lo, hi in intervals[1:]:
+        if lo <= cur_hi:
+            cur_hi = max(cur_hi, hi)
+        else:
+            covered += cur_hi - cur_lo
+            cur_lo, cur_hi = lo, hi
+    covered += cur_hi - cur_lo
+    return (covered / la) >= min_ov_frac
+
+
+def _remove_floating_walls_on_split_level_cutout(
+    bim: Mapping[str, Any],
+    elements: list[dict[str, Any]],
+) -> int:
+    """Remove floating non-manual pdf_vector/cad_vector exterior walls on ``fl_upper`` over open split-level lobbies."""
+    ordered_levels = sorted(
+        (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
+        key=lambda lv: int(_num(lv.get("index"), 0)),
+    )
+    if len(ordered_levels) < 2:
+        return 0
+    xs_grid, ys_grid = _grid_coords(bim)
+    if len(xs_grid) < 2 or len(ys_grid) < 2:
+        return 0
+    gx_min, gx_max = xs_grid[0], xs_grid[-1]
+    gy_min, gy_max = ys_grid[0], ys_grid[-1]
+
+    cutout_zones: list[tuple[int, float, float, float, float]] = []
+    for pos in range(len(ordered_levels) - 1):
+        lv_split = ordered_levels[pos]
+        if not _is_partial_split_level(lv_split, ordered_levels):
+            continue
+        fl_upper = int(_num(ordered_levels[pos + 1].get("index"), 0))
+        matched_rooms = _rooms_for_partial_level(bim, lv_split)
+        if not matched_rooms:
+            continue
+        r_boxes = [_poly_bbox(rm["polygon_m"]) for rm in matched_rooms if len(rm.get("polygon_m") or []) >= 3]
+        if not r_boxes:
+            continue
+        lx0 = min(b[0] for b in r_boxes)
+        ly0 = min(b[1] for b in r_boxes)
+        lx1 = max(b[2] for b in r_boxes)
+        ly1 = max(b[3] for b in r_boxes)
+        cutout_zones.append((fl_upper, lx0, ly0, lx1, ly1))
+
+    if not cutout_zones:
+        return 0
+
+    tol = 0.35
+    removed = 0
+    kept: list[dict[str, Any]] = []
+    for el in elements:
+        if (
+            el.get("kind") != "wall"
+            or el.get("manual_edit")
+            or el.get("site_structure")
+            or str(el.get("source") or "") not in ("pdf_vector", "cad_vector")
+        ):
+            kept.append(el)
+            continue
+        w_fl = int(_num(el.get("floor_index"), 0))
+        wx1, wy1 = float(_num(el.get("x1_m"), 0.0)), float(_num(el.get("y1_m"), 0.0))
+        wx2, wy2 = float(_num(el.get("x2_m"), 0.0)), float(_num(el.get("y2_m"), 0.0))
+        is_floating = False
+        for fl_upper, lx0, ly0, lx1, ly1 in cutout_zones:
+            if w_fl != fl_upper:
+                continue
+            if not (
+                lx0 - tol <= wx1 <= lx1 + tol
+                and ly0 - tol <= wy1 <= ly1 + tol
+                and lx0 - tol <= wx2 <= lx1 + tol
+                and ly0 - tol <= wy2 <= ly1 + tol
+            ):
+                continue
+            is_vert_outer = abs(wx2 - wx1) <= tol and (
+                abs(0.5 * (wx1 + wx2) - gx_min) <= tol or abs(0.5 * (wx1 + wx2) - gx_max) <= tol
+            )
+            is_horiz_outer = abs(wy2 - wy1) <= tol and (
+                abs(0.5 * (wy1 + wy2) - gy_min) <= tol or abs(0.5 * (wy1 + wy2) - gy_max) <= tol
+            )
+            if is_vert_outer or is_horiz_outer:
+                is_floating = True
+                break
+        if is_floating:
+            removed += 1
+        else:
+            kept.append(el)
+
+    if removed > 0:
+        elements[:] = kept
+    return removed
+
+
+def _cap_walls_under_partial_split_slabs(
+    bim: Mapping[str, Any],
+    elements: list[dict[str, Any]],
+) -> int:
+    """Cap (or cleanly split) lower-level walls poking up through a partial split-level slab."""
+    ordered_levels = sorted(
+        (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
+        key=lambda lv: int(_num(lv.get("index"), 0)),
+    )
+    if len(ordered_levels) < 2:
+        return 0
+    elev_by_idx = {
+        int(_num(lv.get("index"), 0)): float(_num(lv.get("elevation_m"), 0.0))
+        for lv in ordered_levels
+    }
+
+    split_zones: list[tuple[int, int, float, float, tuple[float, float, float, float]]] = []
+    for pos in range(len(ordered_levels) - 1):
+        lv_split = ordered_levels[pos]
+        if not _is_partial_split_level(lv_split, ordered_levels):
+            continue
+        fl_split = int(_num(lv_split.get("index"), 0))
+        fl_upper = int(_num(ordered_levels[pos + 1].get("index"), 0))
+        elev_split = float(_num(lv_split.get("elevation_m"), 0.0))
+        fl_slabs = [
+            el for el in elements
+            if el.get("kind") == "slab"
+            and not el.get("site_structure")
+            and int(_num(el.get("floor_index"), 0)) == fl_split
+            and len(el.get("polygon_m") or []) >= 3
+        ]
+        if not fl_slabs:
+            continue
+        s_boxes = [_poly_bbox(s["polygon_m"]) for s in fl_slabs]
+        lx0 = min(b[0] for b in s_boxes)
+        ly0 = min(b[1] for b in s_boxes)
+        lx1 = max(b[2] for b in s_boxes)
+        ly1 = max(b[3] for b in s_boxes)
+        slab_thick = max(float(_num(s.get("thickness_m"), 0.15)) or 0.15 for s in fl_slabs)
+        split_zones.append((fl_split, fl_upper, elev_split, slab_thick, (lx0, ly0, lx1, ly1)))
+
+    if not split_zones:
+        return 0
+
+    upper_walls_by_fl: dict[int, list[tuple[float, float, float, float]]] = {}
+    for el in elements:
+        if el.get("kind") == "wall" and not el.get("site_structure"):
+            fl_u = int(_num(el.get("floor_index"), 0))
+            upper_walls_by_fl.setdefault(fl_u, []).append((
+                float(_num(el.get("x1_m"), 0.0)),
+                float(_num(el.get("y1_m"), 0.0)),
+                float(_num(el.get("x2_m"), 0.0)),
+                float(_num(el.get("y2_m"), 0.0)),
+            ))
+
+    total_changed = 0
+    tol = 0.35
+
+    for fl_split, fl_upper, elev_split, slab_thick, (lx0, ly0, lx1, ly1) in split_zones:
+        bx0, by0, bx1, by1 = lx0 - tol, ly0 - tol, lx1 + tol, ly1 + tol
+        upper_walls = upper_walls_by_fl.get(fl_upper) or []
+        zone_changed = 0
+        out_elements: list[dict[str, Any]] = []
+
+        for el in elements:
+            if (
+                el.get("kind") != "wall"
+                or el.get("manual_edit")
+                or el.get("site_structure")
+            ):
+                out_elements.append(el)
+                continue
+            fl_w = int(_num(el.get("floor_index"), 0))
+            if fl_w >= fl_split or fl_w not in elev_by_idx:
+                out_elements.append(el)
+                continue
+            elev_w = elev_by_idx[fl_w]
+            z_off = float(_num(el.get("z_offset_m"), 0.0))
+            height_m = float(_num(el.get("height_m"), 0.0))
+            if (elev_w + z_off + height_m) <= (elev_split + 0.05):
+                out_elements.append(el)
+                continue
+
+            x1 = float(_num(el.get("x1_m"), 0.0))
+            y1 = float(_num(el.get("y1_m"), 0.0))
+            x2 = float(_num(el.get("x2_m"), 0.0))
+            y2 = float(_num(el.get("y2_m"), 0.0))
+            dx, dy = x2 - x1, y2 - y1
+            wlen = math.hypot(dx, dy)
+            if wlen < 0.40:
+                out_elements.append(el)
+                continue
+
+            ov_exp = _clip_segment_to_aabb(x1, y1, x2, y2, bx0, by0, bx1, by1)
+            if ov_exp is None:
+                out_elements.append(el)
+                continue
+            t0, t1 = ov_exp
+            if (t1 - t0) * wlen < 0.40:
+                out_elements.append(el)
+                continue
+
+            capped_h = round(max(0.30, (elev_split - slab_thick) - (elev_w + z_off)), 4)
+            if height_m <= capped_h + 0.02:
+                out_elements.append(el)
+                continue
+
+            is_full_overlap = (t0 <= 0.05 and t1 >= 0.95)
+            if is_full_overlap:
+                clip_seg = (x1, y1, x2, y2)
+                if _has_collinear_upper_wall_above(clip_seg, upper_walls, perp_tol=tol, min_ov_frac=0.50):
+                    out_elements.append(el)
+                    continue
+                el["height_m"] = capped_h
+                out_elements.append(el)
+                zone_changed += 1
+                continue
+
+            # Partial overlap: split cleanly at the un-expanded slab edge along the wall's run axis
+            if abs(dx) >= abs(dy):
+                ov_exact = _clip_segment_to_aabb(x1, y1, x2, y2, lx0, by0, lx1, by1)
+            else:
+                ov_exact = _clip_segment_to_aabb(x1, y1, x2, y2, bx0, ly0, bx1, ly1)
+            if ov_exact is None:
+                out_elements.append(el)
+                continue
+            et0, et1 = ov_exact
+            if et0 * wlen < 0.25:
+                et0 = 0.0
+            if (1.0 - et1) * wlen < 0.25:
+                et1 = 1.0
+            if (et1 - et0) * wlen < 0.40:
+                out_elements.append(el)
+                continue
+
+            ix1 = x1 + et0 * dx
+            iy1 = y1 + et0 * dy
+            ix2 = x1 + et1 * dx
+            iy2 = y1 + et1 * dy
+            if _has_collinear_upper_wall_above((ix1, iy1, ix2, iy2), upper_walls, perp_tol=tol, min_ov_frac=0.50):
+                out_elements.append(el)
+                continue
+
+            if et0 <= 0.0 and et1 >= 1.0:
+                el["height_m"] = capped_h
+                out_elements.append(el)
+                zone_changed += 1
+                continue
+
+            orig_id = str(el.get("id") or "wall")
+            orig_ops = list(el.get("openings") or [])
+            segs_spec: list[tuple[float, float, float, str]] = []
+            full_count = 0
+            if et0 > 0.0 and et0 * wlen >= 0.25:
+                full_count += 1
+                segs_spec.append((0.0, et0, height_m, f"{orig_id}_full"))
+            if (et1 - et0) * wlen >= 0.25:
+                segs_spec.append((et0, et1, capped_h, f"{orig_id}_below_split"))
+            if et1 < 1.0 and (1.0 - et1) * wlen >= 0.25:
+                full_count += 1
+                suffix = "_full" if full_count == 1 else "_full_2"
+                segs_spec.append((et1, 1.0, height_m, f"{orig_id}{suffix}"))
+
+            for ta, tb, seg_h, seg_id in segs_spec:
+                sx1 = round(x1 + ta * dx, 4)
+                sy1 = round(y1 + ta * dy, 4)
+                sx2 = round(x1 + tb * dx, 4)
+                sy2 = round(y1 + tb * dy, 4)
+                d0, d1 = ta * wlen, tb * wlen
+                seg_len = d1 - d0
+                seg_ops: list[dict[str, Any]] = []
+                for op in orig_ops:
+                    if not isinstance(op, Mapping):
+                        continue
+                    op_off = float(_num(op.get("offset_m"), 0.0))
+                    op_w = float(_num(op.get("width_m"), 0.9))
+                    op_mid = op_off + 0.5 * op_w
+                    if d0 <= op_mid <= d1 and seg_len >= 0.35:
+                        op_copy = dict(op)
+                        op_sill = float(_num(op_copy.get("sill_m"), 0.0))
+                        op_copy["offset_m"] = round(
+                            max(0.02, min(op_off - d0, max(0.02, seg_len - op_w - 0.02))), 4
+                        )
+                        op_h = float(_num(op_copy.get("height_m"), 2.1))
+                        if op_sill + op_h > seg_h - 0.05:
+                            op_copy["height_m"] = round(max(0.30, seg_h - op_sill - 0.05), 4)
+                        seg_ops.append(bim_model.normalize_opening(op_copy, len(seg_ops)))
+                seg_el = dict(el)
+                seg_el["id"] = seg_id
+                seg_el["x1_m"] = sx1
+                seg_el["y1_m"] = sy1
+                seg_el["x2_m"] = sx2
+                seg_el["y2_m"] = sy2
+                seg_el["height_m"] = seg_h
+                seg_el["openings"] = seg_ops
+                out_elements.append(bim_model.normalize_element(seg_el))
+            zone_changed += 1
+
+        if zone_changed > 0:
+            elements[:] = out_elements
+            total_changed += zone_changed
+
+    return total_changed
 
 
 def _build_roof_parapet_and_framing(bim: Mapping[str, Any], elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -5629,265 +6463,16 @@ def _build_site_structure_elements(
     project_id: str,
     bim: Mapping[str, Any],
     target_sheets: Sequence[Mapping[str, Any]],
+    *,
+    site_layout: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Synthesize 3D site structures (`site_structure=True`) only when matching site sheets exist."""
-    sheet_entries = _sheet_match_entries(bim, target_sheets)
-    if not sheet_entries:
-        return []
-
-    def _find_site_sheet(prefix: str, pattern: re.Pattern[str]) -> str | None:
-        for ent in sheet_entries:
-            sno = ent["sheet_no"]
-            stitle = ent["sheet_title"]
-            if (prefix and sno.startswith(prefix)) or (stitle and pattern.search(stitle)):
-                return sno or stitle
-        return None
-
-    canteen_sheet = _find_site_sheet("A12-", _SITE_CANTEEN_RE)
-    guardhouse_sheet = _find_site_sheet("", _SITE_GUARDHOUSE_RE) or _find_site_sheet("A13-", _SITE_GUARDHOUSE_RE)
-    utility_sheet = _find_site_sheet("", _SITE_UTILITY_RE)
-    if utility_sheet is None:
-        for ent in sheet_entries:
-            if ent["sheet_no"].startswith("A13-") and not _SITE_GUARDHOUSE_RE.search(ent["sheet_title"]):
-                utility_sheet = ent["sheet_no"]
-                break
-    fence_sheet = _find_site_sheet("A14-", _SITE_FENCE_RE)
-
-    if not any((canteen_sheet, guardhouse_sheet, utility_sheet, fence_sheet)):
-        return []
-
-    els = bim.get("elements") or []
-    xs_grid, ys_grid = _grid_coords(bim)
-    if len(xs_grid) >= 2 and len(ys_grid) >= 2:
-        bx0, bx1 = xs_grid[0], xs_grid[-1]
-        by0, by1 = ys_grid[0], ys_grid[-1]
-    else:
-        return []
-    wall_floors = sorted({int(_num(e.get("floor_index"), 0)) for e in els if e.get("kind") == "wall" and not e.get("site_structure")})
-    site_fl = wall_floors[0] if wall_floors else int(_num(bim.get("ground_index"), 0))
-    out: list[dict[str, Any]] = []
-
-    def _add_box_building(
-        bldg: str,
-        label: str,
-        sheet: str,
-        x0: float,
-        y0: float,
-        x1: float,
-        y1: float,
-        height_m: float,
-        *,
-        open_front: bool = False,
-        has_door: bool = True,
-        roof_style: str = "flat",
-        slope_deg: float = 0.0,
-    ) -> None:
-        # Floor slab
-        out.append(bim_model.normalize_element({
-            "id": f"site_{bldg}_slab",
-            "kind": "slab",
-            "discipline": "architectural",
-            "name": f"{label} Floor Slab",
-            "floor_index": site_fl,
-            "polygon_m": _rect_poly(x0, y0, x1, y1),
-            "thickness_m": 0.15,
-            "z_offset_m": -0.08,
-            "source": "site_structures",
-            "source_sheet": sheet,
-            "site_structure": True,
-            "building": bldg,
-        }))
-        # Walls
-        w_segs = [
-            ("north", x0, y0, x1, y0),
-            ("west", x0, y0, x0, y1),
-            ("east", x1, y0, x1, y1),
-        ]
-        if not open_front:
-            w_segs.append(("south", x0, y1, x1, y1))
-        else:
-            # Open-front canteen: 4 columns along south edge
-            for ci in range(4):
-                cx = round(x0 + (x1 - x0) * (ci / 3.0), 4)
-                out.append(bim_model.normalize_element({
-                    "id": f"site_{bldg}_col_{ci}",
-                    "kind": "column",
-                    "discipline": "structural",
-                    "name": f"{label} Column {ci + 1}",
-                    "code": "KP",
-                    "floor_index": site_fl,
-                    "x_m": cx,
-                    "y_m": round(y1, 4),
-                    "width_m": 0.25,
-                    "depth_m": 0.25,
-                    "height_m": height_m,
-                    "z_offset_m": 0.07,
-                    "concrete_grade": "K-250",
-                    "source": "site_structures",
-                    "source_sheet": sheet,
-                    "site_structure": True,
-                    "building": bldg,
-                }))
-        for sn, px1, py1, px2, py2 in w_segs:
-            ops: list[dict[str, Any]] = []
-            slen = math.hypot(px2 - px1, py2 - py1)
-            if has_door and sn == "south" and slen >= 2.2:
-                ops.append(bim_model.normalize_opening({
-                    "id": f"op_{bldg}_door",
-                    "kind": "door",
-                    "offset_m": round(0.5 * (slen - 0.9), 4),
-                    "width_m": 0.9,
-                    "height_m": 2.1,
-                    "sill_m": 0.0,
-                    "tag": "D",
-                }))
-            elif sn in ("east", "west") and slen >= 3.2 and bldg == "guardhouse":
-                ops.append(bim_model.normalize_opening({
-                    "id": f"op_{bldg}_win_{sn}",
-                    "kind": "window",
-                    "offset_m": round(0.5 * (slen - 1.4), 4),
-                    "width_m": 1.4,
-                    "height_m": 1.1,
-                    "sill_m": 0.95,
-                    "tag": "W",
-                }))
-            out.append(bim_model.normalize_element({
-                "id": f"site_{bldg}_wall_{sn}",
-                "kind": "wall",
-                "discipline": "architectural",
-                "name": f"{label} Wall ({sn.title()})",
-                "tag": "W-SITE",
-                "floor_index": site_fl,
-                "x1_m": round(px1, 4),
-                "y1_m": round(py1, 4),
-                "x2_m": round(px2, 4),
-                "y2_m": round(py2, 4),
-                "thickness_m": 0.15,
-                "height_m": height_m,
-                "z_offset_m": 0.07,
-                "material": "Masonry / Plaster",
-                "openings": ops,
-                "source": "site_structures",
-                "source_sheet": sheet,
-                "site_structure": True,
-                "building": bldg,
-            }))
-        # Roof with slight overhang
-        ov = 0.6
-        out.append(bim_model.normalize_element({
-            "id": f"site_{bldg}_roof",
-            "kind": "roof",
-            "discipline": "architectural",
-            "name": f"{label} Roof",
-            "tag": "RF-SITE",
-            "floor_index": site_fl,
-            "polygon_m": _rect_poly(x0 - ov, y0 - ov, x1 + ov, y1 + ov),
-            "thickness_m": 0.15,
-            "z_offset_m": round(height_m + 0.07, 4),
-            "slope_deg": slope_deg,
-            "roof_style": roof_style,
-            "ridge_axis": "x",
-            "material": "Spandek Metal Roof" if slope_deg > 0 else "Concrete Roof Deck",
-            "source": "site_structures",
-            "source_sheet": sheet,
-            "site_structure": True,
-            "building": bldg,
-        }))
-
-    if canteen_sheet:
-        _add_box_building(
-            "canteen", "Kantin / Canteen", canteen_sheet,
-            bx1 + 4.0, by0 - 14.0, bx1 + 12.5, by0 - 6.0, 3.2,
-            open_front=True, has_door=False, roof_style="shed", slope_deg=6.0,
-        )
-    if guardhouse_sheet:
-        _add_box_building(
-            "guardhouse", "Pos Jaga / Guardhouse", guardhouse_sheet,
-            bx0 - 11.0, by0 - 19.0, bx0 - 7.0, by0 - 15.0, 2.9,
-            open_front=False, has_door=True, roof_style="flat", slope_deg=0.0,
-        )
-    if utility_sheet:
-        _add_box_building(
-            "utility", "Ruang Utilitas / Utility", utility_sheet,
-            bx0 - 11.5, by1 + 3.2, bx0 - 4.5, by1 + 8.4, 3.1,
-            open_front=False, has_door=True, roof_style="flat", slope_deg=0.0,
-        )
-
-    if fence_sheet:
-        fx0, fy0 = bx0 - 15.5, by0 - 21.5
-        fx1, fy1 = bx1 + 13.5, by1 + 9.5
-        fence_segs = [
-            ("north_w", fx0, fy0, bx0 - 5.5, fy0),   # leave 6m entrance gate opening at west-north driveway
-            ("north_e", bx0 + 0.5, fy0, fx1, fy0),
-            ("south", fx0, fy1, fx1, fy1),
-            ("west", fx0, fy0, fx0, fy1),
-            ("east", fx1, fy0, fx1, fy1),
-        ]
-        for fn, px1, py1, px2, py2 in fence_segs:
-            out.append(bim_model.normalize_element({
-                "id": f"site_fence_{fn}",
-                "kind": "wall",
-                "discipline": "architectural",
-                "name": f"Perimeter Fence ({fn.replace('_', ' ').title()})",
-                "tag": "PG",
-                "floor_index": site_fl,
-                "x1_m": round(px1, 4),
-                "y1_m": round(py1, 4),
-                "x2_m": round(px2, 4),
-                "y2_m": round(py2, 4),
-                "thickness_m": 0.20,
-                "height_m": 2.20,
-                "z_offset_m": -0.05,
-                "material": "Masonry / Steel Fence",
-                "openings": [],
-                "source": "site_structures",
-                "source_sheet": fence_sheet,
-                "site_structure": True,
-                "building": "fence",
-            }))
-
-        gate_x0, gate_x1 = bx0 - 5.5, bx0 + 0.5
-        for gi, gx in enumerate((gate_x0, gate_x1), 1):
-            out.append(bim_model.normalize_element({
-                "id": f"site_portal_pillar_{gi}",
-                "kind": "column",
-                "discipline": "structural",
-                "name": f"Entrance Portal Pillar {gi}",
-                "code": "PORTAL",
-                "floor_index": site_fl,
-                "x_m": round(gx, 4),
-                "y_m": round(fy0, 4),
-                "width_m": 0.45,
-                "depth_m": 0.45,
-                "height_m": 4.2,
-                "z_offset_m": -0.05,
-                "concrete_grade": "K-300 / Steel",
-                "source": "site_structures",
-                "source_sheet": fence_sheet,
-                "site_structure": True,
-                "building": "fence",
-            }))
-        out.append(bim_model.normalize_element({
-            "id": "site_portal_beam",
-            "kind": "beam",
-            "discipline": "structural",
-            "name": "Entrance Portal Sign Beam",
-            "code": "PORTAL",
-            "floor_index": site_fl,
-            "x1_m": round(gate_x0 - 0.3, 4),
-            "y1_m": round(fy0, 4),
-            "x2_m": round(gate_x1 + 0.3, 4),
-            "y2_m": round(fy0, 4),
-            "width_m": 0.40,
-            "depth_m": 0.70,
-            "z_offset_m": 3.75,
-            "concrete_grade": "SS400 Steel / Cladding",
-            "source": "site_structures",
-            "source_sheet": fence_sheet,
-            "site_structure": True,
-            "building": "fence",
-        }))
-    return out
+    """Synthesize 3D site structures (`site_structure=True`) from registered site plans or matching site sheets."""
+    return bim_site_infra.build_site_structure_elements(
+        project_id,
+        bim,
+        target_sheets,
+        layout=site_layout,
+    )
 
 
 # ── Main Entry Point ────────────────────────────────────────────────────────
@@ -5956,6 +6541,27 @@ def build_3d_bim(
         rebar_data = rebar_details.resolve_project_rebar(project_id, ann=ann)
     except Exception:  # noqa: BLE001
         rebar_data = {"members": []}
+
+    pre_rebar_cids: set[str] = set()
+    pre_rebar_codes: set[str] = set()
+    for m in rebar_data.get("members") or []:
+        if isinstance(m, Mapping):
+            if m.get("linked_condition_id"):
+                pre_rebar_cids.add(str(m["linked_condition_id"]))
+            if m.get("code"):
+                pre_rebar_codes.add(str(m["code"]).strip().upper())
+
+    pre_rooms: list[dict[str, Any]] = []
+    if "architectural" in disc_set or "structural" in disc_set:
+        try:
+            pre_rooms, _ = _extract_rooms_and_finish_zones(
+                project_id, bim, ann, mechx, target_sheets, pre_rebar_cids, pre_rebar_codes
+            )
+            if pre_rooms:
+                bim = dict(bim)
+                bim["rooms"] = pre_rooms
+        except Exception:  # noqa: BLE001
+            log.debug("bim_builder: pre-extract rooms skipped for %s", project_id, exc_info=True)
 
     new_elements: list[dict[str, Any]] = []
     replace_bim_disciplines: list[str] = []
@@ -6049,13 +6655,18 @@ def build_3d_bim(
                             "reviewed": False,
                         }))
 
-    # Apply slab void cutouts (basketball court double-height void, west atrium, stairwells)
-    if "architectural" in disc_set or "structural" in disc_set:
-        _apply_slab_void_cutouts(bim, new_elements)
-
-    # Add 3D multi-flight staircases (main B-C & emergency G-H)
+    # Add 3D staircases (single-flight split-level & multi-flight dog-leg) and strip false step-line walls
     if "architectural" in disc_set:
         new_elements.extend(_build_stair_elements(project_id, bim, target_sheets))
+        _remove_false_walls_inside_stairs(bim, new_elements)
+
+    # Apply partial-level slab scoping, slab void cutouts, floating split-cutout wall removal,
+    # and lower-wall capping under partial split-level slabs.
+    if "architectural" in disc_set or "structural" in disc_set:
+        _scope_partial_level_slabs(bim, new_elements)
+        _apply_slab_void_cutouts(bim, new_elements)
+        _remove_floating_walls_on_split_level_cutout(bim, new_elements)
+        _cap_walls_under_partial_split_slabs(bim, new_elements)
 
     # Add roof parapet, stair penthouse enclosure walls & steel purlins on roof floor
     if "architectural" in disc_set and "structural" in disc_set:
@@ -6071,14 +6682,26 @@ def build_3d_bim(
     else:
         bim = bim_model.load_bim(project_id)
 
+    if pre_rooms:
+        bim["rooms"] = pre_rooms
+
     # Enrich merged elements (including pre-existing reviewed=True, manual_edit=False elements)
-    # with slab void cutouts (`holes_m`) and A8/annotation door & window openings.
+    # with partial-level slab scoping, slab void cutouts (`holes_m`), false stair-wall removal,
+    # and A8/annotation door & window openings.
     # Never touches manual_edit=True elements and keeps reviewed=True intact.
     post_changed = False
     if "architectural" in disc_set or "structural" in disc_set:
+        if _scope_partial_level_slabs(bim, bim["elements"]) > 0:
+            post_changed = True
         if _apply_slab_void_cutouts(bim, bim["elements"]) > 0:
             post_changed = True
+        if _remove_floating_walls_on_split_level_cutout(bim, bim["elements"]) > 0:
+            post_changed = True
+        if _cap_walls_under_partial_split_slabs(bim, bim["elements"]) > 0:
+            post_changed = True
     if "architectural" in disc_set:
+        if _remove_false_walls_inside_stairs(bim, bim["elements"]) > 0:
+            post_changed = True
         merged_walls = [e for e in bim["elements"] if e.get("kind") == "wall" and not e.get("site_structure")]
         if _snap_annotations_and_a8_openings(project_id, bim, ann, mechx, target_sheets, merged_walls) > 0:
             post_changed = True
@@ -6112,9 +6735,16 @@ def build_3d_bim(
         except Exception:  # noqa: BLE001
             log.warning("bim_builder: room & wall metadata enrichment skipped for %s", project_id, exc_info=True)
 
-        # Synthesize architectural ground apron, lawns, sports court, driveway, indoor garden & trees
+        # Extract registered site plan layout once and synthesize landscape + site structures
+        site_layout = None
         try:
-            ls_els = _build_landscape_elements(project_id, bim, target_sheets)
+            site_layout = bim_site_infra.extract_site_plan_layout(project_id, bim, target_sheets)
+        except Exception:  # noqa: BLE001
+            log.warning("bim_builder: site plan layout extraction skipped for %s", project_id, exc_info=True)
+
+        # Synthesize architectural ground apron, lawns, roads, ramps, parking, curbs, drainage, court & trees
+        try:
+            ls_els = _build_landscape_elements(project_id, bim, target_sheets, site_layout=site_layout)
             if ls_els:
                 bim = bim_model.merge_elements(
                     project_id,
@@ -6125,9 +6755,9 @@ def build_3d_bim(
         except Exception:  # noqa: BLE001
             log.warning("bim_builder: landscape synthesis skipped for %s", project_id, exc_info=True)
 
-        # Synthesize 3D site structures (Canteen, Guardhouse, Utility Building, Perimeter Fence & Portal)
+        # Synthesize 3D site structures (Canteen, Canopies, Guardhouse, Utility Building, Perimeter Fence & Portals)
         try:
-            site_els = _build_site_structure_elements(project_id, bim, target_sheets)
+            site_els = _build_site_structure_elements(project_id, bim, target_sheets, site_layout=site_layout)
             if site_els:
                 bim = bim_model.merge_elements(
                     project_id,

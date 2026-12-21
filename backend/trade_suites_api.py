@@ -1218,7 +1218,8 @@ async def masonry_card(project_id: str, body: MasonryCardBody, request: Request)
                     {"width_m": float(w) * masonry.M_PER_FT, "height_m": 1.2, "sill_m": 0.9, "kind": "window"}
                     for w in (widths * n)
                 ]
-            pm = masonry.compute_practical_members(pm_walls)
+            parapet_ev = await run_in_threadpool(masonry.inspect_project_parapet_details, store.PROJECTS_DIR / project_id)
+            pm = masonry.compute_practical_members(pm_walls, parapet_beam_evidence=parapet_ev)
             out["practical_members"] = pm
             q["practical_columns"] = pm["kolom_praktis"]
             q["practical_beams"] = pm["balok_praktis"]

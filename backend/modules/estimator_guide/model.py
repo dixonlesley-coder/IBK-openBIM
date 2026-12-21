@@ -641,6 +641,21 @@ class ScopeItem(_Tolerant):
     building_id: str = ""          # the Building this scope sits in (multi-building jobs); derived from its rooms
     finish_tag: str = ""
     flooring_type: FlooringType = FlooringType.unknown
+
+    @field_validator("flooring_type", mode="before")
+    @classmethod
+    def _coerce_flooring_type(cls, v):
+        if isinstance(v, FlooringType):
+            return v
+        if v is None:
+            return FlooringType.unknown
+        s = str(v).strip().lower()
+        if not s:
+            return FlooringType.unknown
+        try:
+            return FlooringType(s)
+        except ValueError:
+            return FlooringType.other
     surface: str = "floor"         # floor | wall | ceiling — drives the labor rate (wall tile installs slower than floor)
     # Install-pattern labor subgroup (pattern/herringbone/broadloom/heat-weld/…) —
     # set with the flooring type by the grouped condition-type picker; labor lines
@@ -1259,6 +1274,26 @@ class WorksheetModel(_Tolerant):
     transition_sticks: str = ""
     attic_stock: list[AtticStockReq] = Field(default_factory=list)  # maintenance material the spec makes the bidder furnish — detected from the documents, estimator-confirmable
     exclusions: list[str] = Field(default_factory=list)   # standard bid exclusions / by-others (e.g. asbestos/hazmat abatement)
+
+    @field_validator("exclusions", mode="before")
+    @classmethod
+    def _coerce_exclusions(cls, v):
+        if v is None:
+            return []
+        if isinstance(v, str):
+            return [v] if v.strip() else []
+        if not isinstance(v, list):
+            return [str(v)]
+        out: list[str] = []
+        for item in v:
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, dict):
+                parts = [str(item.get(k) or "").strip() for k in ("code", "name", "title", "reason", "description", "text") if item.get(k)]
+                out.append(" — ".join(parts) if parts else str(item))
+            elif item is not None:
+                out.append(str(item))
+        return out
     inclusions: list[str] = Field(default_factory=list)   # curated bid inclusions — seeded from live scope, estimator-edited
     # Costs no measure implies — supervision, deployments, difficulty. Typed by the
     # estimator, priced at the estimator's own rate, margined by section. See EstimateAddon.

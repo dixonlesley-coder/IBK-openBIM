@@ -237,6 +237,40 @@ def _normalize_xy_poly(poly_raw: Any) -> list[list[float]]:
     return poly
 
 
+def _normalize_xyz_poly(poly_raw: Any) -> list[list[float]]:
+    """Normalize a sequence of 3D `[x_m, y_m, z_offset_m]` points for sloped surfaces/polylines."""
+    poly: list[list[float]] = []
+    if not isinstance(poly_raw, Sequence) or isinstance(poly_raw, (str, bytes)):
+        return poly
+    for pt in poly_raw:
+        if isinstance(pt, (list, tuple)) and len(pt) >= 3:
+            poly.append([_r4(pt[0]), _r4(pt[1]), _r4(pt[2])])
+        elif isinstance(pt, Mapping) and ("x" in pt or "x_m" in pt) and ("y" in pt or "y_m" in pt):
+            z_val = pt.get("z_m", pt.get("z_offset_m", pt.get("z", 0.0)))
+            poly.append([_r4(pt.get("x_m", pt.get("x"))), _r4(pt.get("y_m", pt.get("y"))), _r4(z_val)])
+    return poly
+
+
+def _normalize_polyline(line_raw: Any) -> list[list[float]]:
+    """Normalize a 2D `[x, y]` or 3D `[x, y, z_offset_m]` polyline for curbs, drainage, and markings."""
+    pts: list[list[float]] = []
+    if not isinstance(line_raw, Sequence) or isinstance(line_raw, (str, bytes)):
+        return pts
+    for pt in line_raw:
+        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+            if len(pt) >= 3 and pt[2] is not None:
+                pts.append([_r4(pt[0]), _r4(pt[1]), _r4(pt[2])])
+            else:
+                pts.append([_r4(pt[0]), _r4(pt[1])])
+        elif isinstance(pt, Mapping) and ("x" in pt or "x_m" in pt) and ("y" in pt or "y_m" in pt):
+            if any(k in pt for k in ("z", "z_m", "z_offset_m")):
+                z_val = pt.get("z_m", pt.get("z_offset_m", pt.get("z", 0.0)))
+                pts.append([_r4(pt.get("x_m", pt.get("x"))), _r4(pt.get("y_m", pt.get("y"))), _r4(z_val)])
+            else:
+                pts.append([_r4(pt.get("x_m", pt.get("x"))), _r4(pt.get("y_m", pt.get("y")))])
+    return pts
+
+
 def _normalize_vec(raw_vec: Any) -> list[float] | None:
     if isinstance(raw_vec, (list, tuple)) and len(raw_vec) >= 2:
         out = [_r4(raw_vec[0]), _r4(raw_vec[1])]
@@ -432,6 +466,8 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
     if kind == "landscape":
         subtype = str(raw.get("subtype") or "lawn").strip().lower()
         poly = _normalize_xy_poly(raw.get("polygon_m"))
+        poly3d = _normalize_xyz_poly(raw.get("polygon_3d_m"))
+        pline = _normalize_polyline(raw.get("polyline_m"))
         out_ls: dict[str, Any] = {
             "id": eid,
             "kind": "landscape",
@@ -440,7 +476,7 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
             "subtype": subtype,
             "floor_index": floor_index,
             "z_offset_m": _r4(raw.get("z_offset_m"), 0.0),
-            "thickness_m": _pos(raw.get("thickness_m"), 0.12, minimum=0.02),
+            "thickness_m": _pos(raw.get("thickness_m"), 0.12, minimum=0.01),
             "color_hex": str(raw.get("color_hex") or "").strip(),
             "material": str(raw.get("material") or subtype.title()).strip(),
             "source": source,
@@ -450,11 +486,36 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
         }
         if poly:
             out_ls["polygon_m"] = poly
-        if subtype == "tree" or raw.get("x_m") is not None:
+        if len(poly3d) >= 3:
+            out_ls["polygon_3d_m"] = poly3d
+            if not poly:
+                out_ls["polygon_m"] = [[p[0], p[1]] for p in poly3d]
+        if len(pline) >= 2:
+            out_ls["polyline_m"] = pline
+        if raw.get("width_m") is not None:
+            out_ls["width_m"] = _pos(raw.get("width_m"), 0.2, minimum=0.04)
+        if raw.get("grated") is not None:
+            out_ls["grated"] = bool(raw.get("grated"))
+        if raw.get("rotation_deg") is not None:
+            out_ls["rotation_deg"] = _r4(raw.get("rotation_deg"), 0.0)
+        if subtype == "tree":
             out_ls["x_m"] = _r4(raw.get("x_m"), 0.0)
             out_ls["y_m"] = _r4(raw.get("y_m"), 0.0)
             out_ls["radius_m"] = _pos(raw.get("radius_m"), 1.8, minimum=0.3)
             out_ls["height_m"] = _pos(raw.get("height_m"), 5.0, minimum=0.8)
+        elif subtype == "hoop":
+            out_ls["x_m"] = _r4(raw.get("x_m"), 0.0)
+            out_ls["y_m"] = _r4(raw.get("y_m"), 0.0)
+            out_ls["height_m"] = _pos(raw.get("height_m"), 3.05, minimum=1.5)
+            out_ls["rotation_deg"] = _r4(raw.get("rotation_deg"), 0.0)
+        else:
+            if raw.get("x_m") is not None:
+                out_ls["x_m"] = _r4(raw.get("x_m"), 0.0)
+                out_ls["y_m"] = _r4(raw.get("y_m"), 0.0)
+                if raw.get("radius_m") is not None:
+                    out_ls["radius_m"] = _pos(raw.get("radius_m"), 1.8, minimum=0.3)
+            if raw.get("height_m") is not None:
+                out_ls["height_m"] = _pos(raw.get("height_m"), 0.15, minimum=0.01)
         return _preserve_finish_meta(out_ls, raw)
 
     if kind == "stair":
@@ -506,6 +567,9 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
 
     if kind == "roof":
         poly = _normalize_xy_poly(raw.get("polygon_m"))
+        poly3d = _normalize_xyz_poly(raw.get("polygon_3d_m"))
+        if len(poly3d) >= 3 and not poly:
+            poly = [[p[0], p[1]] for p in poly3d]
         thickness_m = _pos(raw.get("thickness_m"), 0.15, minimum=0.03)
         z_off = _r4(raw.get("z_offset_m"), 0.0)
         slope_deg = round(max(0.0, min(60.0, _num(raw.get("slope_deg"), 0.0))), 2)
@@ -514,7 +578,7 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
         raw_axis = str(raw.get("ridge_axis") or "auto").strip().lower()
         ridge_axis = raw_axis if raw_axis in ("auto", "x", "y") else "auto"
         code = str(raw.get("code") or raw.get("tag") or "").strip().upper()
-        return _preserve_finish_meta({
+        out_rf: dict[str, Any] = {
             "id": eid,
             "kind": "roof",
             "discipline": disc,
@@ -533,7 +597,10 @@ def normalize_element(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
             "source_sheet": source_sheet,
             "manual_edit": manual_edit,
             "reviewed": reviewed,
-        }, raw)
+        }
+        if len(poly3d) >= 3:
+            out_rf["polygon_3d_m"] = poly3d
+        return _preserve_finish_meta(out_rf, raw)
 
     if kind == "slab":
         poly = _normalize_xy_poly(raw.get("polygon_m"))

@@ -21,6 +21,8 @@ import io
 import logging
 import math
 import re
+import xml.etree.ElementTree as ET
+import zipfile
 
 log = logging.getLogger("spline.boq_export")
 from datetime import date
@@ -174,7 +176,7 @@ _ARCH_PRIORITY_KW = (
     "wall ceramic", "wall tile", "keramik", "homogeneous tile", "porcelain",
     "porcelain tile", "porcelain slab", "marble slab", "granite slab", "marmer",
     "batu alam", "natural stone", "terrazzo", "plafon", "cat dinding", "cat tembok", "cat plafon",
-    "wall panel", "wpc", "fluted", "fluted panel", "hpl", "plint", "skirting",
+    "wall panel", "wpc", "fluted", "fluted panel", "hpl", "plint", "skirting", "meja wastafel",
 )
 _ARCH_KW = (
     "tile", "keramik", "homogeneous tile", "ht", "porcelain", "porcelain tile",
@@ -448,6 +450,30 @@ def _is_labor_line(role: str, category: str) -> bool:
     r = str(role or "").strip().lower()
     c = str(category or "").strip().lower()
     return r == "labor" or c == "labor"
+
+
+_STICK_RUN_RX = re.compile(
+    r"(\d+)\s*[×x]\s*(\d+(?:\.\d+)?)\s*(?:ft|lf)\s+sticks\s*[—–-]\s*(\d+(?:\.\d+)?)\s*(?:lf|ft)\s+(?:of\s+)?run\s+rounded\s+up\s+to\s+whole\s+sticks",
+    re.IGNORECASE,
+)
+_IMPERIAL_LEN_RX = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:ft|lf)\b", re.IGNORECASE)
+
+
+def _sanitize_metric_note(note: str, units_system: str) -> str:
+    """Convert imperial ft/lf stick & run notes to meters when exporting metric BOQs."""
+    text = str(note or "")
+    if not text or str(units_system or "").strip().lower() != "metric":
+        return text
+
+    def _repl_stick(m: re.Match[str]) -> str:
+        cnt = m.group(1)
+        stick_m = float(m.group(2)) * 0.3048
+        run_m = float(m.group(3)) * 0.3048
+        return f"{cnt} × {stick_m:.2f} m lengths — {run_m:.2f} m run rounded up to whole lengths"
+
+    out = _STICK_RUN_RX.sub(_repl_stick, text)
+    out = _IMPERIAL_LEN_RX.sub(lambda m: f"{float(m.group(1)) * 0.3048:.2f} m", out)
+    return out
 
 
 def _nice_unit(unit: Any, units_system: str) -> str:
@@ -839,9 +865,13 @@ def build(
         rooms: Iterable[str] = (),
         note: str = "",
         pair_key: str = "",
+        is_labor: bool = False,
         rebar_link: Mapping[str, Any] | None = None,
         thickness_mm: float | None = None,
         volume_m3: float | None = None,
+        group_key: str = "",
+        group_title: str = "",
+        group_tag: str = "",
     ) -> None:
         if not description or (qty == 0 and base_mat is None and base_lab is None):
             return
@@ -856,13 +886,18 @@ def build(
             "base_lab": base_lab,
             "sheets": [s for s in sheets if s],
             "rooms": [r for r in rooms if r],
-            "note": str(note or "").strip(),
+            "note": _sanitize_metric_note(str(note or "").strip(), resolved_units),
             "pair_key": pair_key,
+            "is_labor": bool(is_labor),
             "thickness_mm": thickness_mm,
             "volume_m3": volume_m3,
         }
         if rebar_link:
             entry["rebar_link"] = dict(rebar_link)
+        if group_key:
+            entry["group_key"] = str(group_key)
+            entry["group_title"] = " ".join(str(group_title or tag).split())
+            entry["group_tag"] = str(group_tag or tag).strip()
         raw_items.append(entry)
 
     # ── Source 0: Structural Rebar Details (Columns, Beams, Tie Beams, Footings, Slabs) ──
@@ -888,21 +923,36 @@ def build(
             covered_tags.add(t_s)
             rebar_covered_tags.add(t_s.upper())
 
+        lc_spec = rebar_data.get("lean_concrete") or rebar_details.inspect_project_lean_concrete_spec(store.PROJECTS_DIR / project_id)
+        lc_thick_mm = float(lc_spec.get("thickness_mm", (rebar_data.get("settings") or {}).get("lean_concrete_thickness_mm", 50.0)))
+        lc_grade = str(lc_spec.get("grade") or "K-100 / B0")
+        exc_clr_m = float((rebar_data.get("settings") or {}).get("excavation_clearance_m", 0.20))
+
         for mem in rebar_data.get("members") or []:
             measured_q = float(mem.get("measured_qty") or 0.0)
             if measured_q <= 0:
                 continue
             code = str(mem.get("code") or "").strip()
             mem_name = str(mem.get("name") or code).strip()
+            m_type = str(mem.get("type") or "").strip().lower()
             grade = str(mem.get("concrete_grade") or "K-300 / fc' 25 MPa").strip()
             spec_sum = str(mem.get("spec_summary") or "").strip()
+            mem_notes = str(mem.get("notes") or "").strip()
             metrics = mem.get("metrics") or {}
-            basis = str(metrics.get("basis_unit") or "m")
-            c_unit = float(metrics.get("concrete_unit_m3") or 0.0)
-            f_unit = float(metrics.get("formwork_unit_m2") or 0.0)
-            r_unit = float(metrics.get("rebar_unit_kg") or 0.0)
+            basis = str(metrics.get("basis_unit") or mem.get("basis") or "m")
+            c_unit = float(metrics.get("concrete_unit_m3") or mem.get("concrete_m3_per_unit") or 0.0)
+            f_unit = float(metrics.get("formwork_unit_m2") or mem.get("formwork_m2_per_unit") or 0.0)
+            r_unit = float(metrics.get("rebar_unit_kg") or mem.get("rebar_kg_per_unit") or 0.0)
             r_ratio = float(metrics.get("rebar_ratio_kg_per_m3") or 0.0)
             r_kg_m2 = metrics.get("rebar_kg_per_m2")
+            raw_drill = metrics.get("drilling_m_per_unit")
+            if raw_drill is None:
+                raw_drill = mem.get("drilling_m_per_unit")
+            drill_unit = float(raw_drill) if raw_drill is not None else (1.0 if m_type == "bored_pile" else 0.0)
+            raw_drive = metrics.get("driving_m_per_unit")
+            if raw_drive is None:
+                raw_drive = mem.get("driving_m_per_unit")
+            drive_unit = float(raw_drive) if raw_drive is not None else (1.0 if m_type == "driven_pile" else 0.0)
 
             linked_cid = str(mem.get("linked_condition_id") or "")
             l_cond = conds_raw.get(linked_cid, {}) if linked_cid else {}
@@ -924,50 +974,24 @@ def build(
                 sh_list = list(ab.get("sheets") or ())
                 rm_list = list(ab.get("rooms") or ())
                 qty_note = f"Basis: {a_qty:g} {basis} ({mem.get('qty_source') or 'manual'})"
+                if mem_notes:
+                    qty_note = f"{qty_note}; {mem_notes}"
+                g_key = f"struct:{code}"
+                g_title = f"{code} — {mem_name}"
 
-                if c_unit > 0:
-                    c_desc = f"{code} — {mem_name} — Cast-in-place Concrete ({grade}) [{c_unit:.3f} m³/{basis}]"
-                    _emit_item(
-                        disc="structural",
-                        area=a_name,
-                        description=c_desc,
-                        tag=code,
-                        qty=round(a_qty * c_unit, 2),
-                        unit="m³",
-                        base_mat=l_mat,
-                        base_lab=l_lab,
-                        sheets=sh_list,
-                        rooms=rm_list,
-                        note=qty_note,
-                        rebar_link={"code": code, "metric": "concrete", "area_qty": round(a_qty, 4)},
-                    )
-                if f_unit > 0:
-                    f_desc = f"{code} — {mem_name} — Formwork [{f_unit:.3f} m²/{basis}]"
-                    _emit_item(
-                        disc="structural",
-                        area=a_name,
-                        description=f_desc,
-                        tag=code,
-                        qty=round(a_qty * f_unit, 2),
-                        unit="m²",
-                        base_mat=None,
-                        base_lab=None,
-                        sheets=sh_list,
-                        rooms=rm_list,
-                        note=qty_note,
-                        rebar_link={"code": code, "metric": "formwork", "area_qty": round(a_qty, 4)},
-                    )
+                # Standard Indonesian RAB order: 1 parent member -> Rebar (kg), Concrete (m³), Formwork (m²)
                 if r_unit > 0:
                     if basis == "ea" and r_kg_m2:
                         rate_label = f"{float(r_kg_m2):.2f} kg/m² ({r_unit:.2f} kg/ea, {r_ratio:.1f} kg/m³)"
                     else:
                         rate_label = f"{r_unit:.2f} kg/{basis}, {r_ratio:.1f} kg/m³"
                     spec_part = f" ({spec_sum})" if spec_sum else ""
-                    r_desc = f"{code} — {mem_name} — Reinforcing Steel{spec_part} [{rate_label}]"
+                    r_sub_desc = f"- Reinforcing Steel{spec_part} [{rate_label}]"
+                    r_audit_desc = f"{code} — {mem_name} — Reinforcing Steel{spec_part} [{rate_label}]"
                     _emit_item(
                         disc="structural",
                         area=a_name,
-                        description=r_desc,
+                        description=r_sub_desc,
                         tag=code,
                         qty=round(a_qty * r_unit, 2),
                         unit="kg",
@@ -977,6 +1001,9 @@ def build(
                         rooms=rm_list,
                         note=qty_note,
                         rebar_link={"code": code, "metric": "rebar", "area_qty": round(a_qty, 4)},
+                        group_key=g_key,
+                        group_title=g_title,
+                        group_tag=code,
                     )
                     audit_rows.append({
                         "discipline": _DISC_MAP["structural"][1],
@@ -984,12 +1011,284 @@ def build(
                         "room": ", ".join(rm_list),
                         "sheet": ", ".join(sh_list),
                         "tag": code,
-                        "description": r_desc,
+                        "description": r_audit_desc,
                         "measure": f"{basis} rebar factor",
                         "qty": round(a_qty * r_unit, 2),
                         "unit": "kg",
                         "source": "rebar_detail",
                         "ref_id": str(mem.get("id") or code),
+                    })
+                if c_unit > 0:
+                    c_sub_desc = f"- Cast-in-place Concrete ({grade}) [{c_unit:.3f} m³/{basis}]"
+                    _emit_item(
+                        disc="structural",
+                        area=a_name,
+                        description=c_sub_desc,
+                        tag=code,
+                        qty=round(a_qty * c_unit, 2),
+                        unit="m³",
+                        base_mat=l_mat,
+                        base_lab=l_lab,
+                        sheets=sh_list,
+                        rooms=rm_list,
+                        note=qty_note,
+                        rebar_link={"code": code, "metric": "concrete", "area_qty": round(a_qty, 4)},
+                        group_key=g_key,
+                        group_title=g_title,
+                        group_tag=code,
+                    )
+                if f_unit > 0:
+                    f_sub_desc = f"- Formwork [{f_unit:.3f} m²/{basis}]"
+                    _emit_item(
+                        disc="structural",
+                        area=a_name,
+                        description=f_sub_desc,
+                        tag=code,
+                        qty=round(a_qty * f_unit, 2),
+                        unit="m²",
+                        base_mat=None,
+                        base_lab=None,
+                        sheets=sh_list,
+                        rooms=rm_list,
+                        note=qty_note,
+                        rebar_link={"code": code, "metric": "formwork", "area_qty": round(a_qty, 4)},
+                        group_key=g_key,
+                        group_title=g_title,
+                        group_tag=code,
+                    )
+                if m_type == "bored_pile" or drill_unit > 0:
+                    eff_drill = drill_unit if drill_unit > 0 else 1.0
+                    dia_mm = float(mem.get("diameter_mm") or mem.get("width_mm") or 0.0)
+                    drill_qty = round(a_qty * eff_drill, 2)
+                    dia_part = f" Ø{int(round(dia_mm))} mm" if dia_mm > 0 else ""
+                    drill_sub_desc = f"- Borepile Drilling / Pengeboran{dia_part} [{eff_drill:.3f} m/{basis}]"
+                    drill_audit_desc = f"{code} — {mem_name} — Borepile Drilling / Pengeboran{dia_part}"
+                    _emit_item(
+                        disc="structural",
+                        area=a_name,
+                        description=drill_sub_desc,
+                        tag=code,
+                        qty=drill_qty,
+                        unit="m",
+                        base_mat=None,
+                        base_lab=None,
+                        sheets=sh_list,
+                        rooms=rm_list,
+                        note=qty_note,
+                        rebar_link={
+                            "code": code,
+                            "metric": "drilling",
+                            "area_qty": round(a_qty, 4),
+                            "drill_unit": round(eff_drill, 4),
+                        },
+                        group_key=g_key,
+                        group_title=g_title,
+                        group_tag=code,
+                    )
+                    audit_rows.append({
+                        "discipline": _DISC_MAP["structural"][1],
+                        "area": a_name,
+                        "room": ", ".join(rm_list),
+                        "sheet": ", ".join(sh_list),
+                        "tag": code,
+                        "description": drill_audit_desc,
+                        "measure": "bored pile drilling",
+                        "qty": drill_qty,
+                        "unit": "m",
+                        "source": "bored_pile_drilling",
+                        "ref_id": f"{mem.get('id') or code}:drill",
+                    })
+                if m_type == "driven_pile" or drive_unit > 0:
+                    eff_drive = drive_unit if drive_unit > 0 else 1.0
+                    p_dia = float(mem.get("diameter_mm") or 0.0)
+                    p_w = float(mem.get("width_mm") or 0.0)
+                    p_d = float(mem.get("depth_mm") or 0.0)
+                    if p_dia > 0:
+                        dim_label = f"Ø{int(round(p_dia))} mm"
+                    elif p_w > 0 and p_d > 0:
+                        dim_label = f"{int(round(p_w))}×{int(round(p_d))} mm"
+                    elif p_w > 0:
+                        dim_label = f"{int(round(p_w))}×{int(round(p_w))} mm"
+                    else:
+                        dim_label = "Precast"
+                    drive_qty = round(a_qty * eff_drive, 2)
+                    drive_sub_desc = (
+                        f"- Precast Pile Supply & Driving / Pengadaan & Pemancangan Tiang "
+                        f"({dim_label}) [{eff_drive:.3f} m/{basis}]"
+                    )
+                    drive_audit_desc = f"{code} — {mem_name} — Precast Pile Supply & Driving ({dim_label})"
+                    _emit_item(
+                        disc="structural",
+                        area=a_name,
+                        description=drive_sub_desc,
+                        tag=code,
+                        qty=drive_qty,
+                        unit="m",
+                        base_mat=None,
+                        base_lab=None,
+                        sheets=sh_list,
+                        rooms=rm_list,
+                        note=qty_note,
+                        group_key=g_key,
+                        group_title=g_title,
+                        group_tag=code,
+                    )
+                    audit_rows.append({
+                        "discipline": _DISC_MAP["structural"][1],
+                        "area": a_name,
+                        "room": ", ".join(rm_list),
+                        "sheet": ", ".join(sh_list),
+                        "tag": code,
+                        "description": drive_audit_desc,
+                        "measure": "driven pile supply & driving",
+                        "qty": drive_qty,
+                        "unit": "m",
+                        "source": "driven_pile_driving",
+                        "ref_id": f"{mem.get('id') or code}:drive",
+                    })
+                    pile_count_raw = int(round(float(mem.get("pile_count") or 0)))
+                    pile_len_m = float(mem.get("pile_length_m") or 0.0)
+                    if pile_count_raw > 0:
+                        cut_qty = round(pile_count_raw * (a_qty / measured_q)) if measured_q > 0 else pile_count_raw
+                        if cut_qty <= 0:
+                            cut_qty = pile_count_raw
+                    else:
+                        cut_qty = round(a_qty / max(1.0, pile_len_m))
+                    cut_sub_desc = "- Pile Head Cutting & Hacking / Bobokan Kepala Tiang"
+                    cut_audit_desc = f"{code} — {mem_name} — Pile Head Cutting & Hacking / Bobokan Kepala Tiang"
+                    _emit_item(
+                        disc="structural",
+                        area=a_name,
+                        description=cut_sub_desc,
+                        tag=code,
+                        qty=float(cut_qty),
+                        unit="ea",
+                        base_mat=None,
+                        base_lab=None,
+                        sheets=sh_list,
+                        rooms=rm_list,
+                        note=qty_note,
+                        group_key=g_key,
+                        group_title=g_title,
+                        group_tag=code,
+                    )
+                    audit_rows.append({
+                        "discipline": _DISC_MAP["structural"][1],
+                        "area": a_name,
+                        "room": ", ".join(rm_list),
+                        "sheet": ", ".join(sh_list),
+                        "tag": code,
+                        "description": cut_audit_desc,
+                        "measure": "pile head cutting",
+                        "qty": float(cut_qty),
+                        "unit": "ea",
+                        "source": "pile_head_cutting",
+                        "ref_id": f"{mem.get('id') or code}:cut",
+                    })
+                lc_fp_unit = (
+                    0.0
+                    if m_type in ("bored_pile", "driven_pile")
+                    else rebar_details.lean_concrete_footprint_unit(mem, a_name, sh_list)
+                )
+                if lc_thick_mm > 0 and lc_fp_unit > 0:
+                    lc_unit_m3 = lc_fp_unit * (lc_thick_mm / 1000.0)
+                    lc_qty = round(a_qty * lc_unit_m3, 2)
+                    lc_sub_desc = f"- Lean Concrete / Lantai Kerja (LC, t={lc_thick_mm:g} mm, {lc_grade}) [{lc_unit_m3:.4f} m³/{basis}]"
+                    lc_audit_desc = f"{code} — {mem_name} — Lean Concrete / Lantai Kerja (LC, t={lc_thick_mm:g} mm, {lc_grade})"
+                    _emit_item(
+                        disc="structural",
+                        area=a_name,
+                        description=lc_sub_desc,
+                        tag=code,
+                        qty=lc_qty,
+                        unit="m³",
+                        base_mat=None,
+                        base_lab=None,
+                        sheets=sh_list,
+                        rooms=rm_list,
+                        note=qty_note,
+                        rebar_link={
+                            "code": code,
+                            "metric": "lean_concrete",
+                            "area_qty": round(a_qty, 4),
+                            "footprint_unit": round(lc_fp_unit, 6),
+                        },
+                        group_key=g_key,
+                        group_title=g_title,
+                        group_tag=code,
+                        thickness_mm=lc_thick_mm,
+                        volume_m3=lc_qty,
+                    )
+                    audit_rows.append({
+                        "discipline": _DISC_MAP["structural"][1],
+                        "area": a_name,
+                        "room": ", ".join(rm_list),
+                        "sheet": ", ".join(sh_list),
+                        "tag": code,
+                        "description": lc_audit_desc,
+                        "measure": f"lean concrete (t={lc_thick_mm:g} mm)",
+                        "qty": lc_qty,
+                        "unit": "m³",
+                        "thickness_mm": lc_thick_mm,
+                        "volume_m3": lc_qty,
+                        "source": "lean_concrete",
+                        "ref_id": f"{mem.get('id') or code}:lc",
+                    })
+                exc_p = (
+                    None
+                    if m_type in ("bored_pile", "driven_pile")
+                    else rebar_details.soil_excavation_params(mem, lc_thickness_mm=lc_thick_mm)
+                )
+                if exc_p:
+                    if exc_p["kind"] == "footing":
+                        exc_unit_m3 = (exc_p["w_m"] + 2.0 * exc_clr_m) * (exc_p["l_m"] + 2.0 * exc_clr_m) * exc_p["depth_m"]
+                    else:
+                        exc_unit_m3 = (exc_p["w_m"] + 2.0 * exc_clr_m) * exc_p["depth_m"]
+                    exc_qty = round(a_qty * exc_unit_m3, 2)
+                    exc_sub_desc = (
+                        f"- Soil Excavation / Galian Tanah Pondasi "
+                        f"(H={exc_p['depth_m']:.2f} m, +{exc_clr_m:g} m/side) [{exc_unit_m3:.3f} m³/{basis}]"
+                    )
+                    exc_audit_desc = f"{code} — {mem_name} — Soil Excavation / Galian Tanah Pondasi (H={exc_p['depth_m']:.2f} m)"
+                    _emit_item(
+                        disc="structural",
+                        area=a_name,
+                        description=exc_sub_desc,
+                        tag=code,
+                        qty=exc_qty,
+                        unit="m³",
+                        base_mat=None,
+                        base_lab=None,
+                        sheets=sh_list,
+                        rooms=rm_list,
+                        note=qty_note,
+                        rebar_link={
+                            "code": code,
+                            "metric": "excavation",
+                            "area_qty": round(a_qty, 4),
+                            "exc_kind": exc_p["kind"],
+                            "w_m": exc_p["w_m"],
+                            "l_m": exc_p["l_m"],
+                            "depth_m": exc_p["depth_m"],
+                        },
+                        group_key=g_key,
+                        group_title=g_title,
+                        group_tag=code,
+                        volume_m3=exc_qty,
+                    )
+                    audit_rows.append({
+                        "discipline": _DISC_MAP["structural"][1],
+                        "area": a_name,
+                        "room": ", ".join(rm_list),
+                        "sheet": ", ".join(sh_list),
+                        "tag": code,
+                        "description": exc_audit_desc,
+                        "measure": f"soil excavation (H={exc_p['depth_m']:.2f} m)",
+                        "qty": exc_qty,
+                        "unit": "m³",
+                        "volume_m3": exc_qty,
+                        "source": "soil_excavation",
+                        "ref_id": f"{mem.get('id') or code}:exc",
                     })
     except Exception as exc:  # noqa: BLE001 — broken rebar payload must never block BOQ export
         log.warning("boq_export: could not resolve rebar details for %s: %s", project_id, exc)
@@ -1125,8 +1424,13 @@ def build(
             else:
                 area_slices = [{"area": "General / Unassigned", "frac": 1.0, "rooms": [], "sheets": []}]
 
-            # Pair primary material and primary labor for same scope_item + unit when clearly paired
-            pair_k = f"{scope_ref}:{unit_out}:{tag}" if scope_ref else ""
+            # Pair primary material and primary labor for same scope_item + unit (or arch tag + unit)
+            if scope_ref:
+                pair_k = f"{scope_ref}:{unit_out}:{tag}"
+            elif tag and disc == "architectural":
+                pair_k = f"tag:{unit_out}:{tag.upper()}"
+            else:
+                pair_k = ""
             note_txt = str(src_line.get("qty_note") or getattr(est, "qty_note", "") or "")
             cond_thick = next((cs.get("thickness_mm") for cs in cond_shapes if cs.get("thickness_mm")), None)
             cond_vol_total = sum(float(cs.get("volume_m3") or 0.0) for cs in cond_shapes)
@@ -1146,6 +1450,7 @@ def build(
                     rooms=sl["rooms"],
                     note=note_txt,
                     pair_key=pair_k,
+                    is_labor=is_lab,
                     thickness_mm=cond_thick if sl_vol else None,
                     volume_m3=sl_vol,
                 )
@@ -1208,6 +1513,8 @@ def build(
                         sheets=sorted(sl["sheets"]),
                         rooms=sorted(sl["rooms"]),
                         note=str(b.get("qty_note") or ""),
+                        pair_key=f"buildup:{cid}:{b_unit}:{tag}",
+                        is_labor=is_lab,
                         thickness_mm=(sl["thick_mm"] if sl_vol else None),
                         volume_m3=sl_vol,
                     )
@@ -1322,11 +1629,26 @@ def build(
 
     merged_stage: list[dict[str, Any]] = list(unpaired)
     for (_d, _a, _pk), grp in paired_groups.items():
-        if len(grp) == 2:
-            mats = [g for g in grp if g["base_lab"] is None and g["base_mat"] is not None]
-            labs = [g for g in grp if g["base_mat"] is None and g["base_lab"] is not None]
-            if len(mats) == 1 and len(labs) == 1 and abs(mats[0]["qty"] - labs[0]["qty"]) <= max(0.01, 0.02 * abs(mats[0]["qty"])):
-                m_row, l_row = dict(mats[0]), labs[0]
+        mats = [g for g in grp if not g.get("is_labor")]
+        labs = [g for g in grp if g.get("is_labor")]
+        if len(mats) == 1 and len(labs) == 1:
+            m_row, l_row = dict(mats[0]), labs[0]
+            m_qty = float(m_row["qty"])
+            l_qty = float(l_row["qty"])
+            qty_compat = (
+                (l_qty > 0 and 0.98 * l_qty <= m_qty <= 1.25 * l_qty)
+                or abs(m_qty - l_qty) <= max(0.05, 0.25 * max(abs(m_qty), abs(l_qty)))
+            )
+            if qty_compat:
+                if l_qty > 0:
+                    m_row["qty"] = l_qty
+                    if m_row["base_mat"] is not None:
+                        m_row["base_mat"] = round(float(m_row["base_mat"]) * (m_qty / l_qty), 4)
+                    if m_qty > l_qty * 1.005:
+                        waste_pct = ((m_qty / l_qty) - 1.0) * 100.0
+                        waste_note = f"Gross mat. qty: {m_qty:.2f} {m_row['unit']} (+{waste_pct:.1f}% waste)"
+                        if waste_note not in m_row["note"]:
+                            m_row["note"] = "; ".join(x for x in (m_row["note"], waste_note) if x)
                 m_row["base_lab"] = l_row["base_lab"]
                 m_row["sheets"] = list(dict.fromkeys([*m_row["sheets"], *l_row["sheets"]]))
                 m_row["rooms"] = list(dict.fromkeys([*m_row["rooms"], *l_row["rooms"]]))
@@ -1366,6 +1688,9 @@ def build(
                 "rebar_link": dict(it["rebar_link"]) if it.get("rebar_link") else None,
                 "thickness_mm": it.get("thickness_mm"),
                 "volume_m3": float(it["volume_m3"]) if it.get("volume_m3") else 0.0,
+                "group_key": it.get("group_key") or "",
+                "group_title": it.get("group_title") or "",
+                "group_tag": it.get("group_tag") or "",
             }
         else:
             add_q = float(it["qty"])
@@ -1451,6 +1776,10 @@ def build(
                     item_payload["volume_m3"] = round(float(row["volume_m3"]), 6)
                 if row.get("rebar_link"):
                     item_payload["rebar_link"] = row["rebar_link"]
+                if row.get("group_key"):
+                    item_payload["group_key"] = row["group_key"]
+                    item_payload["group_title"] = row.get("group_title") or row["tag"]
+                    item_payload["group_tag"] = row.get("group_tag") or row["tag"]
                 area_items.append(item_payload)
             if area_items:
                 sorted_areas.append({"name": area_name, "items": area_items})
@@ -1516,6 +1845,111 @@ def _print_setup(ws, *, print_area: str, title_rows: str | None = None, landscap
         ws.print_title_rows = title_rows
 
 
+def _format_cached_val(val: Any) -> tuple[str | None, str]:
+    if isinstance(val, str):
+        return ("str", csv_export.xml_safe(val))
+    try:
+        f = float(val or 0.0)
+    except (TypeError, ValueError):
+        f = 0.0
+    if not math.isfinite(f) or abs(f) < 1e-12:
+        return (None, "0")
+    s = f"{f:.10f}".rstrip("0").rstrip(".")
+    return (None, s or "0")
+
+
+def _formula_cell(
+    ws: Any,
+    row: int,
+    col: int,
+    formula: str,
+    cached_val: Any,
+    cached_map: dict[str, dict[str, tuple[str | None, str]]],
+) -> Any:
+    cell = ws.cell(row=row, column=col, value=formula)
+    cached_map.setdefault(ws.title, {})[cell.coordinate] = _format_cached_val(cached_val)
+    return cell
+
+
+def _inject_cached_formula_values(
+    xlsx_bytes: bytes,
+    cached_map: Mapping[str, Mapping[str, tuple[str | None, str]]],
+) -> bytes:
+    """Populate OOXML ``<v>`` cached results on formula cells so Protected View, previewers,
+    and ``openpyxl(..., data_only=True)`` display computed numbers while keeping live formulas."""
+    if not cached_map:
+        return xlsx_bytes
+
+    NS_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    NS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    NS_PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
+    ET.register_namespace("", NS_MAIN)
+    ET.register_namespace("r", NS_REL)
+
+    in_buf = io.BytesIO(xlsx_bytes)
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(in_buf, "r") as zin:
+        # Map sheet title -> xl/worksheets/sheetN.xml via workbook.xml + workbook.xml.rels
+        rel_targets: dict[str, str] = {}
+        try:
+            rels_root = ET.fromstring(zin.read("xl/_rels/workbook.xml.rels"))
+            for rel in rels_root.findall(f"{{{NS_PKG_REL}}}Relationship"):
+                rid = rel.attrib.get("Id")
+                target = rel.attrib.get("Target") or ""
+                if rid and target:
+                    norm = target.lstrip("/")
+                    if not norm.startswith("xl/"):
+                        norm = f"xl/{norm}"
+                    rel_targets[rid] = norm
+        except KeyError:
+            pass
+
+        path_to_cache: dict[str, Mapping[str, tuple[str | None, str]]] = {}
+        try:
+            wb_root = ET.fromstring(zin.read("xl/workbook.xml"))
+            for sh in wb_root.findall(f".//{{{NS_MAIN}}}sheet"):
+                name = sh.attrib.get("name") or ""
+                rid = sh.attrib.get(f"{{{NS_REL}}}id") or ""
+                target = rel_targets.get(rid)
+                if name in cached_map and cached_map[name] and target:
+                    path_to_cache[target] = cached_map[name]
+        except KeyError:
+            pass
+
+        with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                raw = zin.read(item.filename)
+                sheet_cache = path_to_cache.get(item.filename)
+                if sheet_cache:
+                    root = ET.fromstring(raw)
+                    c_tag = f"{{{NS_MAIN}}}c"
+                    f_tag = f"{{{NS_MAIN}}}f"
+                    v_tag = f"{{{NS_MAIN}}}v"
+                    for c_el in root.iter(c_tag):
+                        coord = c_el.attrib.get("r")
+                        if not coord or coord not in sheet_cache:
+                            continue
+                        f_el = c_el.find(f_tag)
+                        if f_el is None:
+                            continue
+                        val_type, val_str = sheet_cache[coord]
+                        if val_type == "str":
+                            c_el.set("t", "str")
+                        elif "t" in c_el.attrib:
+                            del c_el.attrib["t"]
+                        v_el = c_el.find(v_tag)
+                        if v_el is None:
+                            v_el = ET.Element(v_tag)
+                            children = list(c_el)
+                            f_idx = children.index(f_el)
+                            c_el.insert(f_idx + 1, v_el)
+                        v_el.text = val_str
+                    raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+                zout.writestr(item, raw)
+
+    return out_buf.getvalue()
+
+
 def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
     """Render standardized multi-tab BOQ workbook as ``.xlsx`` bytes."""
     from openpyxl import Workbook
@@ -1537,6 +1971,7 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
     navy = "1B365D"
     slate = "334E68"
     sec_fill = PatternFill("solid", fgColor="DCE6F2")
+    grp_fill = PatternFill("solid", fgColor="F8FAFC")
     hdr_fill = PatternFill("solid", fgColor=navy)
     sub_fill = PatternFill("solid", fgColor="EEF2F8")
     tot_fill = PatternFill("solid", fgColor="D0DEEE")
@@ -1561,13 +1996,41 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
     f_note = Font(name="Calibri", size=8, italic=True, color="475569")
 
     # ── Render Discipline Tabs First to Know Each Sheet's Total Row ───────────
+    cached_map: dict[str, dict[str, tuple[str | None, str]]] = {}
+    mat_frac = float(data.get("material_margin_pct") or 0.0) / 100.0
+    lab_frac = float(data.get("labor_margin_pct") or 0.0) / 100.0
+    vat_frac = float(data.get("vat_pct") or 0.0) / 100.0
+
     rebar_sched = data.get("rebar_schedule") if isinstance(data.get("rebar_schedule"), Mapping) else {}
     rebar_members = [m for m in (rebar_sched.get("members") or []) if isinstance(m, Mapping)]
+    rb_waste_frac = float((rebar_sched.get("settings") or {}).get("waste_pct", 5.0)) / 100.0
+    lc_thick_mm_xlsx = float(
+        (rebar_sched.get("lean_concrete") or {}).get(
+            "thickness_mm",
+            (rebar_sched.get("settings") or {}).get("lean_concrete_thickness_mm", 50.0),
+        )
+    )
+    exc_clr_xlsx = float((rebar_sched.get("settings") or {}).get("excavation_clearance_m", 0.20))
     rebar_row_by_code: dict[str, int] = {
         str(m.get("code") or "").strip().upper(): 9 + i
         for i, m in enumerate(rebar_members)
         if str(m.get("code") or "").strip()
     }
+    rebar_factors_by_code: dict[str, dict[str, float]] = {}
+    for m in rebar_members:
+        mcode = str(m.get("code") or "").strip().upper()
+        if not mcode:
+            continue
+        mm = m.get("metrics") or {}
+        net_u = float(mm.get("net_kg_per_unit") or 0.0)
+        lh_u = float(mm.get("lap_hook_kg_per_unit") or 0.0)
+        if net_u == 0.0 and lh_u == 0.0 and float(m.get("rebar_kg_per_unit") or 0.0) > 0.0:
+            net_u = round(float(m["rebar_kg_per_unit"]) / (1.0 + rb_waste_frac), 3)
+        rebar_factors_by_code[mcode] = {
+            "J": round((net_u + lh_u) * (1.0 + rb_waste_frac), 3),
+            "K": float(mm.get("concrete_unit_m3") or m.get("concrete_m3_per_unit") or 0.0),
+            "L": float(mm.get("formwork_unit_m2") or m.get("formwork_m2_per_unit") or 0.0),
+        }
     summary_links: list[dict[str, Any]] = []
     disciplines = list(data.get("disciplines") or [])
 
@@ -1589,14 +2052,14 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
         ws.merge_cells("B2:E2")
         _text_cell(ws, 2, 2, data.get("project_name") or "").font = f_val
         _text_cell(ws, 2, 6, "Material Margin:").font = f_lbl
-        c_m = ws.cell(row=2, column=7, value="=SUMMARY!$C$8")
+        c_m = _formula_cell(ws, 2, 7, "=SUMMARY!$C$8", round(mat_frac, 6), cached_map)
         c_m.number_format = pct_fmt
         c_m.font = f_sub
         _text_cell(ws, 2, 8, "Labor Margin:").font = f_lbl
-        c_l = ws.cell(row=2, column=9, value="=SUMMARY!$C$9")
+        c_l = _formula_cell(ws, 2, 9, "=SUMMARY!$C$9", round(lab_frac, 6), cached_map)
         c_l.number_format = pct_fmt
         c_l.font = f_sub
-        c_cur = ws.cell(row=2, column=10, value="=SUMMARY!$F$3")
+        c_cur = _formula_cell(ws, 2, 10, "=SUMMARY!$F$3", currency, cached_map)
         c_cur.font = f_lbl
         c_cur.alignment = Alignment(horizontal="right")
 
@@ -1645,6 +2108,9 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
 
         r = 6
         subtotal_rows: list[int] = []
+        sub_mat_vals: list[float] = []
+        sub_lab_vals: list[float] = []
+        sub_tot_vals: list[float] = []
 
         for a_idx, area in enumerate(disc.get("areas") or []):
             sec_letter = get_column_letter(a_idx + 1) if a_idx < 26 else str(a_idx + 1)
@@ -1660,53 +2126,138 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
             r += 1
 
             first_item_row = r
-            for i_idx, item in enumerate(area.get("items") or [], start=1):
-                _text_cell(ws, r, 1, f"{sec_letter}.{i_idx}").alignment = Alignment(horizontal="center", vertical="top")
+            area_mat_sum = 0.0
+            area_lab_sum = 0.0
+            area_tot_sum = 0.0
+            item_no = 0
+            active_group = ""
+            for item in (area.get("items") or []):
+                gkey = str(item.get("group_key") or "")
+                if gkey:
+                    if gkey != active_group:
+                        active_group = gkey
+                        item_no += 1
+                        # Parent member header row (Cols D..I & K..L left strictly None so SUMPRODUCT/SUM stay clean)
+                        c_pno = _text_cell(ws, r, 1, f"{sec_letter}.{item_no}")
+                        c_pno.alignment = Alignment(horizontal="center", vertical="center")
+                        c_pdesc = _text_cell(ws, r, 2, str(item.get("group_title") or item["tag"]))
+                        c_pdesc.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+                        c_ptag = _text_cell(ws, r, 3, str(item.get("group_tag") or item["tag"]))
+                        c_ptag.alignment = Alignment(horizontal="left", vertical="center")
+                        c_prem = _text_cell(ws, r, 10, item["remarks"])
+                        c_prem.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+                        for c in range(1, 13):
+                            cell = ws.cell(row=r, column=c)
+                            cell.fill = grp_fill
+                            cell.border = border_data
+                            cell.font = f_note if c == 10 else f_sub
+                        ws.row_dimensions[r].height = 20
+                        r += 1
+                else:
+                    active_group = ""
+                    item_no += 1
+
+                if not gkey:
+                    _text_cell(ws, r, 1, f"{sec_letter}.{item_no}").alignment = Alignment(horizontal="center", vertical="top")
                 c_desc = _text_cell(ws, r, 2, item["description"])
-                c_desc.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+                c_desc.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True, indent=(1 if gkey else 0))
                 _text_cell(ws, r, 3, item["tag"]).alignment = Alignment(horizontal="left", vertical="top")
 
                 rlink = item.get("rebar_link") if isinstance(item.get("rebar_link"), Mapping) else None
-                qty_cell_val: Any = float(item["qty"])
+                qty_num: float = float(item["qty"])
+                qty_formula: str | None = None
                 if rlink:
-                    rb_sr = rebar_row_by_code.get(str(rlink.get("code") or "").strip().upper())
-                    rb_col = {"rebar": "J", "concrete": "K", "formwork": "L"}.get(str(rlink.get("metric") or ""), "")
+                    rb_code = str(rlink.get("code") or "").strip().upper()
+                    rb_sr = rebar_row_by_code.get(rb_code)
+                    rb_metric = str(rlink.get("metric") or "")
                     rb_area_q = float(rlink.get("area_qty") or 0.0)
-                    if rb_sr and rb_col and rb_area_q > 0:
-                        qty_cell_val = f"=ROUND({rb_area_q:.4f}*REBAR_SCHEDULE!{rb_col}{rb_sr},2)"
-                c_qty = ws.cell(row=r, column=4, value=qty_cell_val)
+                    if rb_metric == "lean_concrete":
+                        fp_u = float(rlink.get("footprint_unit") or 0.0)
+                        if rebar_members and rb_area_q > 0 and fp_u > 0:
+                            qty_formula = f"=ROUND({rb_area_q:.4f}*{fp_u:.6f}*(REBAR_SCHEDULE!$C$2/1000),2)"
+                            qty_num = round(rb_area_q * fp_u * (lc_thick_mm_xlsx / 1000.0), 2)
+                    elif rb_metric == "excavation":
+                        ek = str(rlink.get("exc_kind") or "footing")
+                        ew = float(rlink.get("w_m") or 0.0)
+                        el = float(rlink.get("l_m") or 1.0)
+                        ed = float(rlink.get("depth_m") or 0.0)
+                        if rebar_members and rb_area_q > 0 and ew > 0 and ed > 0:
+                            if ek == "footing":
+                                qty_formula = f"=ROUND({rb_area_q:.4f}*({ew:.4f}+2*REBAR_SCHEDULE!$C$7)*({el:.4f}+2*REBAR_SCHEDULE!$C$7)*{ed:.3f},2)"
+                                qty_num = round(rb_area_q * (ew + 2.0 * exc_clr_xlsx) * (el + 2.0 * exc_clr_xlsx) * ed, 2)
+                            else:
+                                qty_formula = f"=ROUND({rb_area_q:.4f}*({ew:.4f}+2*REBAR_SCHEDULE!$C$7)*{ed:.3f},2)"
+                                qty_num = round(rb_area_q * (ew + 2.0 * exc_clr_xlsx) * ed, 2)
+                    elif rb_metric == "drilling":
+                        du = float(rlink.get("drill_unit") or 1.0)
+                        if rb_area_q > 0 and du > 0:
+                            if abs(du - 1.0) < 1e-6:
+                                qty_formula = f"=ROUND({rb_area_q:.4f},2)"
+                            else:
+                                qty_formula = f"=ROUND({rb_area_q:.4f}*{du:.4f},2)"
+                            qty_num = round(rb_area_q * du, 2)
+                    else:
+                        rb_col = {"rebar": "J", "concrete": "K", "formwork": "L"}.get(rb_metric, "")
+                        if rb_sr and rb_col and rb_area_q > 0:
+                            qty_formula = f"=ROUND({rb_area_q:.4f}*REBAR_SCHEDULE!{rb_col}{rb_sr},2)"
+                            rb_fac = (rebar_factors_by_code.get(rb_code) or {}).get(rb_col)
+                            if rb_fac is not None:
+                                qty_num = round(rb_area_q * rb_fac, 2)
+                if qty_formula is not None:
+                    c_qty = _formula_cell(ws, r, 4, qty_formula, qty_num, cached_map)
+                else:
+                    c_qty = ws.cell(row=r, column=4, value=qty_num)
                 c_qty.number_format = qty_fmt
                 c_qty.alignment = Alignment(horizontal="right", vertical="top")
 
                 _text_cell(ws, r, 5, item["unit"]).alignment = Alignment(horizontal="center", vertical="top")
 
+                bm_val = item["base_mat"]
+                bl_val = item["base_lab"]
+                mr_num = (
+                    round(float(bm_val) / (1.0 - mat_frac), 2)
+                    if isinstance(bm_val, (int, float)) and not isinstance(bm_val, bool) and mat_frac < 1.0
+                    else 0.0
+                )
+                lr_num = (
+                    round(float(bl_val) / (1.0 - lab_frac), 2)
+                    if isinstance(bl_val, (int, float)) and not isinstance(bl_val, bool) and lab_frac < 1.0
+                    else 0.0
+                )
+                ur_num = round(mr_num + lr_num, 2)
+                tot_num = round(qty_num * ur_num, 2)
+                area_mat_sum += qty_num * mr_num
+                area_lab_sum += qty_num * lr_num
+                area_tot_sum += tot_num
+
                 # Client-facing sold rates computed from editable SUMMARY margins & K/L base costs
-                c_mr = ws.cell(row=r, column=6, value=f"=IF(ISNUMBER(K{r}),IF(SUMMARY!$C$8<1,ROUND(K{r}/(1-SUMMARY!$C$8),2),0),0)")
+                c_mr = _formula_cell(ws, r, 6, f"=IF(ISNUMBER(K{r}),IF(SUMMARY!$C$8<1,ROUND(K{r}/(1-SUMMARY!$C$8),2),0),0)", mr_num, cached_map)
                 c_mr.number_format = money_fmt
                 c_mr.alignment = Alignment(horizontal="right", vertical="top")
 
-                c_lr = ws.cell(row=r, column=7, value=f"=IF(ISNUMBER(L{r}),IF(SUMMARY!$C$9<1,ROUND(L{r}/(1-SUMMARY!$C$9),2),0),0)")
+                c_lr = _formula_cell(ws, r, 7, f"=IF(ISNUMBER(L{r}),IF(SUMMARY!$C$9<1,ROUND(L{r}/(1-SUMMARY!$C$9),2),0),0)", lr_num, cached_map)
                 c_lr.number_format = money_fmt
                 c_lr.alignment = Alignment(horizontal="right", vertical="top")
 
-                c_ur = ws.cell(row=r, column=8, value=f"=F{r}+G{r}")
+                c_ur = _formula_cell(ws, r, 8, f"=F{r}+G{r}", ur_num, cached_map)
                 c_ur.number_format = money_fmt
                 c_ur.alignment = Alignment(horizontal="right", vertical="top")
 
-                c_tot = ws.cell(row=r, column=9, value=f"=ROUND(D{r}*H{r},2)")
+                c_tot = _formula_cell(ws, r, 9, f"=ROUND(D{r}*H{r},2)", tot_num, cached_map)
                 c_tot.number_format = money_fmt
                 c_tot.alignment = Alignment(horizontal="right", vertical="top")
 
-                c_rem = _text_cell(ws, r, 10, item["remarks"])
-                c_rem.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+                if not gkey:
+                    c_rem = _text_cell(ws, r, 10, item["remarks"])
+                    c_rem.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
                 # Collapsed yellow base cost input cells at columns K & L
-                c_bm = ws.cell(row=r, column=11, value=item["base_mat"])
+                c_bm = ws.cell(row=r, column=11, value=bm_val)
                 c_bm.number_format = money_fmt
                 c_bm.fill = input_fill
                 c_bm.alignment = Alignment(horizontal="right", vertical="top")
 
-                c_bl = ws.cell(row=r, column=12, value=item["base_lab"])
+                c_bl = ws.cell(row=r, column=12, value=bl_val)
                 c_bl.number_format = money_fmt
                 c_bl.fill = input_fill
                 c_bl.alignment = Alignment(horizontal="right", vertical="top")
@@ -1719,12 +2270,15 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
 
             last_item_row = r - 1
             if last_item_row >= first_item_row:
+                sm_v = round(area_mat_sum, 2)
+                sl_v = round(area_lab_sum, 2)
+                st_v = round(area_tot_sum, 2)
                 _text_cell(ws, r, 2, f"Subtotal — {area['name']}").font = f_sub
-                c_sm = ws.cell(row=r, column=6, value=f"=ROUND(SUMPRODUCT(D{first_item_row}:D{last_item_row},F{first_item_row}:F{last_item_row}),2)")
+                c_sm = _formula_cell(ws, r, 6, f"=ROUND(SUMPRODUCT(D{first_item_row}:D{last_item_row},F{first_item_row}:F{last_item_row}),2)", sm_v, cached_map)
                 c_sm.number_format = money_fmt
-                c_sl = ws.cell(row=r, column=7, value=f"=ROUND(SUMPRODUCT(D{first_item_row}:D{last_item_row},G{first_item_row}:G{last_item_row}),2)")
+                c_sl = _formula_cell(ws, r, 7, f"=ROUND(SUMPRODUCT(D{first_item_row}:D{last_item_row},G{first_item_row}:G{last_item_row}),2)", sl_v, cached_map)
                 c_sl.number_format = money_fmt
-                c_st = ws.cell(row=r, column=9, value=f"=SUM(I{first_item_row}:I{last_item_row})")
+                c_st = _formula_cell(ws, r, 9, f"=SUM(I{first_item_row}:I{last_item_row})", st_v, cached_map)
                 c_st.number_format = money_fmt
                 for c in range(1, 13):
                     cell = ws.cell(row=r, column=c)
@@ -1733,18 +2287,24 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
                     cell.border = border_sub
                 ws.row_dimensions[r].height = 20
                 subtotal_rows.append(r)
+                sub_mat_vals.append(sm_v)
+                sub_lab_vals.append(sl_v)
+                sub_tot_vals.append(st_v)
                 r += 1
 
         # Discipline Total Row
         disc_total_row = r
+        disc_mat_total = round(sum(sub_mat_vals), 2)
+        disc_lab_total = round(sum(sub_lab_vals), 2)
+        disc_tot_total = round(sum(sub_tot_vals), 2)
         _text_cell(ws, disc_total_row, 2, f"TOTAL — {str(disc['title']).upper()}").font = f_tot
         if subtotal_rows:
             mat_refs = ",".join(f"F{sr}" for sr in subtotal_rows)
             lab_refs = ",".join(f"G{sr}" for sr in subtotal_rows)
             tot_refs = ",".join(f"I{sr}" for sr in subtotal_rows)
-            c_tm = ws.cell(row=disc_total_row, column=6, value=f"=SUM({mat_refs})")
-            c_tl = ws.cell(row=disc_total_row, column=7, value=f"=SUM({lab_refs})")
-            c_tt = ws.cell(row=disc_total_row, column=9, value=f"=SUM({tot_refs})")
+            c_tm = _formula_cell(ws, disc_total_row, 6, f"=SUM({mat_refs})", disc_mat_total, cached_map)
+            c_tl = _formula_cell(ws, disc_total_row, 7, f"=SUM({lab_refs})", disc_lab_total, cached_map)
+            c_tt = _formula_cell(ws, disc_total_row, 9, f"=SUM({tot_refs})", disc_tot_total, cached_map)
         else:
             c_tm = ws.cell(row=disc_total_row, column=6, value=0)
             c_tl = ws.cell(row=disc_total_row, column=7, value=0)
@@ -1766,6 +2326,9 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
             "title": disc["title"],
             "sheet_name": tab_name,
             "total_row": disc_total_row,
+            "mat_total": disc_mat_total,
+            "lab_total": disc_lab_total,
+            "tot_total": disc_tot_total,
         })
 
     # ── Render Executive SUMMARY Sheet ────────────────────────────────────────
@@ -1840,20 +2403,27 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
     sub_row = first_disc_row + max(1, n_disc)
     vat_row = sub_row + 1
     grand_row = sub_row + 2
+    grand_sub_mat = round(sum(float(lk.get("mat_total") or 0.0) for lk in summary_links), 2)
+    grand_sub_lab = round(sum(float(lk.get("lab_total") or 0.0) for lk in summary_links), 2)
+    grand_sub_tot = round(sum(float(lk.get("tot_total") or 0.0) for lk in summary_links), 2)
 
     if summary_links:
         for i, link in enumerate(summary_links):
             rr = first_disc_row + i
             tr = link["total_row"]
             sn = link["sheet_name"]
+            lk_mat = float(link.get("mat_total") or 0.0)
+            lk_lab = float(link.get("lab_total") or 0.0)
+            lk_tot = float(link.get("tot_total") or 0.0)
+            lk_pct = (lk_tot / grand_sub_tot) if grand_sub_tot > 0 else 0.0
             ws_sum.cell(row=rr, column=1, value=link["no"]).alignment = Alignment(horizontal="center")
             _text_cell(ws_sum, rr, 2, link["title"])
             _text_cell(ws_sum, rr, 3, sn).alignment = Alignment(horizontal="center")
 
-            c_dm = ws_sum.cell(row=rr, column=4, value=f"='{sn}'!F{tr}")
-            c_dl = ws_sum.cell(row=rr, column=5, value=f"='{sn}'!G{tr}")
-            c_dt = ws_sum.cell(row=rr, column=6, value=f"='{sn}'!I{tr}")
-            c_dp = ws_sum.cell(row=rr, column=7, value=f"=IF($F${sub_row}>0,F{rr}/$F${sub_row},0)")
+            c_dm = _formula_cell(ws_sum, rr, 4, f"='{sn}'!F{tr}", lk_mat, cached_map)
+            c_dl = _formula_cell(ws_sum, rr, 5, f"='{sn}'!G{tr}", lk_lab, cached_map)
+            c_dt = _formula_cell(ws_sum, rr, 6, f"='{sn}'!I{tr}", lk_tot, cached_map)
+            c_dp = _formula_cell(ws_sum, rr, 7, f"=IF($F${sub_row}>0,F{rr}/$F${sub_row},0)", lk_pct, cached_map)
             for c_num in (c_dm, c_dl, c_dt):
                 c_num.number_format = money_fmt
                 c_num.alignment = Alignment(horizontal="right")
@@ -1871,13 +2441,13 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
     _text_cell(ws_sum, sub_row, 2, "SUBTOTAL (BEFORE VAT)")
     if summary_links:
         last_disc_row = first_disc_row + len(summary_links) - 1
-        ws_sum.cell(row=sub_row, column=4, value=f"=SUM(D{first_disc_row}:D{last_disc_row})").number_format = money_fmt
-        ws_sum.cell(row=sub_row, column=5, value=f"=SUM(E{first_disc_row}:E{last_disc_row})").number_format = money_fmt
-        ws_sum.cell(row=sub_row, column=6, value=f"=SUM(F{first_disc_row}:F{last_disc_row})").number_format = money_fmt
+        _formula_cell(ws_sum, sub_row, 4, f"=SUM(D{first_disc_row}:D{last_disc_row})", grand_sub_mat, cached_map).number_format = money_fmt
+        _formula_cell(ws_sum, sub_row, 5, f"=SUM(E{first_disc_row}:E{last_disc_row})", grand_sub_lab, cached_map).number_format = money_fmt
+        _formula_cell(ws_sum, sub_row, 6, f"=SUM(F{first_disc_row}:F{last_disc_row})", grand_sub_tot, cached_map).number_format = money_fmt
     else:
         for col_i in (4, 5, 6):
             ws_sum.cell(row=sub_row, column=col_i, value=0).number_format = money_fmt
-    c_spct = ws_sum.cell(row=sub_row, column=7, value=f"=IF(F{sub_row}>0,1,0)")
+    c_spct = _formula_cell(ws_sum, sub_row, 7, f"=IF(F{sub_row}>0,1,0)", 1.0 if grand_sub_tot > 0 else 0.0, cached_map)
     c_spct.number_format = pct_fmt
     for c in range(1, 8):
         cell = ws_sum.cell(row=sub_row, column=c)
@@ -1886,13 +2456,13 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
         cell.border = border_sub
 
     # VAT row
-    vat_frac = float(data.get("vat_pct") or 0.0) / 100.0
+    vat_amt = round(grand_sub_tot * vat_frac, 2)
     _text_cell(ws_sum, vat_row, 2, "VAT (%)")
     c_vr = ws_sum.cell(row=vat_row, column=5, value=round(vat_frac, 6))
     c_vr.number_format = pct_fmt
     c_vr.fill = input_fill
     c_vr.alignment = Alignment(horizontal="right")
-    c_va = ws_sum.cell(row=vat_row, column=6, value=f"=ROUND(F{sub_row}*E{vat_row},2)")
+    c_va = _formula_cell(ws_sum, vat_row, 6, f"=ROUND(F{sub_row}*E{vat_row},2)", vat_amt, cached_map)
     c_va.number_format = money_fmt
     c_va.alignment = Alignment(horizontal="right")
     for c in range(1, 8):
@@ -1900,8 +2470,9 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
         ws_sum.cell(row=vat_row, column=c).border = border_data
 
     # Grand Total row
+    grand_tot = round(grand_sub_tot + vat_amt, 2)
     _text_cell(ws_sum, grand_row, 2, "GRAND TOTAL")
-    c_gt = ws_sum.cell(row=grand_row, column=6, value=f"=F{sub_row}+F{vat_row}")
+    c_gt = _formula_cell(ws_sum, grand_row, 6, f"=F{sub_row}+F{vat_row}", grand_tot, cached_map)
     c_gt.number_format = money_fmt
     c_gt.alignment = Alignment(horizontal="right")
     for c in range(1, 8):
@@ -1926,10 +2497,12 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
         ws_rb.row_dimensions[1].height = 26
 
         assumptions = [
+            (2, "Lean Concrete Thickness (mm):", float(lc_thick_mm_xlsx), "0.0", "Editable yellow cell: updates Lean Concrete / Lantai Kerja (LC) volume across ground floor, basement, and substructure items in 01_STRUCTURAL."),
             (3, "Lap Splice Length (× d):", float(rb_settings.get("lap_d", 40.0)), "0.0", "Used in longitudinal splice allowance per stock bar length (default 40d)."),
             (4, "Stock Bar Length (m):", float(rb_settings.get("stock_length_m", 12.0)), "0.0", "Standard bar delivery length used to estimate stock bar counts and lap frequency."),
             (5, "Cutting Waste Allowance (%):", float(rb_settings.get("waste_pct", 5.0)) / 100.0, pct_fmt, "Editable yellow cell: updates every member's Rebar Factor (Col J) and flows live into 01_STRUCTURAL."),
             (6, "135° Stirrup Hook (× d):", float(rb_settings.get("hook_d", 10.0)), "0.0", "Seismic hook bend allowance per closed hoop/crosstie end (min 75 mm each side)."),
+            (7, "Excavation Clearance / Side (m):", exc_clr_xlsx, "0.00", "Editable yellow cell: working space per side around footings & tie beams for Soil Excavation (Galian Tanah) in 01_STRUCTURAL."),
         ]
         for ar, lbl, val, num_fmt, hint in assumptions:
             ws_rb.merge_cells(start_row=ar, start_column=1, end_row=ar, end_column=2)
@@ -1974,7 +2547,11 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
             "tie_beam": "Tie Beam / Sloof",
             "footing": "Footing / Pile Cap",
             "slab": "Concrete Slab",
+            "bored_pile": "Bored / Strauss Pile",
+            "driven_pile": "Precast Mini / Spun Pile",
         }
+        rb_tot_rebar_sum = 0.0
+        rb_stock_len = float(rb_settings.get("stock_length_m", 12.0))
         for idx_m, mem in enumerate(rebar_members):
             rb_r = 9 + idx_m
             m_metrics = mem.get("metrics") or {}
@@ -1983,10 +2560,19 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
             h_mm = int(round(float(mem.get("depth_mm") or 0)))
             ln_mm = int(round(float(mem.get("length_mm") or 0)))
             t_mm = int(round(float(mem.get("thickness_mm") or 0)))
+            dia_mm = int(round(float(mem.get("diameter_mm") or 0)))
+            pile_len_m = float(mem.get("pile_length_m") or 0.0)
             if mtype == "footing":
                 dims_txt = f"{b_mm}×{ln_mm or b_mm}×{h_mm}"
             elif mtype == "slab":
                 dims_txt = f"t={t_mm or h_mm}"
+            elif mtype == "bored_pile":
+                dims_txt = f"Ø{dia_mm or b_mm}" + (f" × L={pile_len_m:g}m" if pile_len_m > 0 else "")
+            elif mtype == "driven_pile":
+                if dia_mm > 0:
+                    dims_txt = f"Ø{dia_mm}" + (f" × L={pile_len_m:g}m" if pile_len_m > 0 else "")
+                else:
+                    dims_txt = f"{b_mm}×{h_mm or b_mm}" + (f" × L={pile_len_m:g}m" if pile_len_m > 0 else "")
             else:
                 dims_txt = f"{b_mm}×{h_mm}"
 
@@ -2002,23 +2588,35 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
             _text_cell(ws_rb, rb_r, 5, mem.get("concrete_grade") or "").alignment = Alignment(horizontal="left", vertical="top")
             c_sp = _text_cell(ws_rb, rb_r, 6, spec_txt)
             c_sp.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
-            _text_cell(ws_rb, rb_r, 7, m_metrics.get("basis_unit") or "m").alignment = Alignment(horizontal="center", vertical="top")
+            _text_cell(ws_rb, rb_r, 7, m_metrics.get("basis_unit") or mem.get("basis") or "m").alignment = Alignment(horizontal="center", vertical="top")
 
-            c_net = ws_rb.cell(row=rb_r, column=8, value=float(m_metrics.get("net_kg_per_unit") or 0.0))
+            net_kg_u = float(m_metrics.get("net_kg_per_unit") or 0.0)
+            lh_kg_u = float(m_metrics.get("lap_hook_kg_per_unit") or 0.0)
+            if net_kg_u == 0.0 and lh_kg_u == 0.0 and float(mem.get("rebar_kg_per_unit") or 0.0) > 0.0:
+                net_kg_u = round(float(mem["rebar_kg_per_unit"]) / (1.0 + rb_waste_frac), 3)
+            fac_kg_u = round((net_kg_u + lh_kg_u) * (1.0 + rb_waste_frac), 3)
+            conc_u = float(m_metrics.get("concrete_unit_m3") or mem.get("concrete_m3_per_unit") or 0.0)
+            form_u = float(m_metrics.get("formwork_unit_m2") or mem.get("formwork_m2_per_unit") or 0.0)
+            ratio_u = round(fac_kg_u / conc_u, 1) if conc_u > 0 else 0.0
+            meas_q = float(mem.get("measured_qty") or 0.0)
+            tot_rb_kg = round(fac_kg_u * meas_q, 2)
+            rb_tot_rebar_sum += tot_rb_kg
+
+            c_net = ws_rb.cell(row=rb_r, column=8, value=net_kg_u)
             c_net.number_format = "#,##0.000"
-            c_lh = ws_rb.cell(row=rb_r, column=9, value=float(m_metrics.get("lap_hook_kg_per_unit") or 0.0))
+            c_lh = ws_rb.cell(row=rb_r, column=9, value=lh_kg_u)
             c_lh.number_format = "#,##0.000"
-            c_fac = ws_rb.cell(row=rb_r, column=10, value=f"=ROUND((H{rb_r}+I{rb_r})*(1+$C$5),3)")
+            c_fac = _formula_cell(ws_rb, rb_r, 10, f"=ROUND((H{rb_r}+I{rb_r})*(1+$C$5),3)", fac_kg_u, cached_map)
             c_fac.number_format = "#,##0.000"
-            c_con = ws_rb.cell(row=rb_r, column=11, value=float(m_metrics.get("concrete_unit_m3") or 0.0))
+            c_con = ws_rb.cell(row=rb_r, column=11, value=conc_u)
             c_con.number_format = "#,##0.000"
-            c_frm = ws_rb.cell(row=rb_r, column=12, value=float(m_metrics.get("formwork_unit_m2") or 0.0))
+            c_frm = ws_rb.cell(row=rb_r, column=12, value=form_u)
             c_frm.number_format = "#,##0.000"
-            c_rat = ws_rb.cell(row=rb_r, column=13, value=f"=IF(K{rb_r}>0,ROUND(J{rb_r}/K{rb_r},1),0)")
+            c_rat = _formula_cell(ws_rb, rb_r, 13, f"=IF(K{rb_r}>0,ROUND(J{rb_r}/K{rb_r},1),0)", ratio_u, cached_map)
             c_rat.number_format = "#,##0.0"
-            c_mq = ws_rb.cell(row=rb_r, column=14, value=float(mem.get("measured_qty") or 0.0))
+            c_mq = ws_rb.cell(row=rb_r, column=14, value=meas_q)
             c_mq.number_format = qty_fmt
-            c_tot_rb = ws_rb.cell(row=rb_r, column=15, value=f"=ROUND(J{rb_r}*N{rb_r},2)")
+            c_tot_rb = _formula_cell(ws_rb, rb_r, 15, f"=ROUND(J{rb_r}*N{rb_r},2)", tot_rb_kg, cached_map)
             c_tot_rb.number_format = qty_fmt
 
             for c_num in (c_net, c_lh, c_fac, c_con, c_frm, c_rat, c_mq, c_tot_rb):
@@ -2031,7 +2629,7 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
         last_mem_row = 8 + len(rebar_members)
         rb_tot_row = last_mem_row + 1
         _text_cell(ws_rb, rb_tot_row, 3, "TOTAL STRUCTURAL REINFORCEMENT").font = f_tot
-        c_sum_rb = ws_rb.cell(row=rb_tot_row, column=15, value=f"=SUM(O9:O{last_mem_row})")
+        c_sum_rb = _formula_cell(ws_rb, rb_tot_row, 15, f"=SUM(O9:O{last_mem_row})", round(rb_tot_rebar_sum, 2), cached_map)
         c_sum_rb.number_format = qty_fmt
         c_sum_rb.alignment = Alignment(horizontal="right", vertical="center")
         for c in range(1, 16):
@@ -2064,20 +2662,28 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
         dia_rows = list((rebar_sched.get("totals") or {}).get("by_diameter") or [])
         dia_first_r = dia_hdr_r + 1
         if dia_rows:
+            dia_kg_sum = 0.0
+            dia_ton_sum = 0.0
             for d_i, dr_item in enumerate(dia_rows):
                 dr = dia_first_r + d_i
+                d_len = float(dr_item.get("total_length_m") or 0.0)
+                d_kg = float(dr_item.get("total_kg") or 0.0)
+                d_bars = math.ceil(d_len / rb_stock_len) if rb_stock_len > 0 else 0
+                d_ton = round(d_kg / 1000.0, 3)
+                dia_kg_sum += d_kg
+                dia_ton_sum += d_ton
                 _text_cell(ws_rb, dr, 1, dr_item.get("label") or "").alignment = Alignment(horizontal="center")
                 c_dmm = ws_rb.cell(row=dr, column=2, value=float(dr_item.get("dia_mm") or 0.0))
                 c_dmm.number_format = "0.0#"
                 c_uw = ws_rb.cell(row=dr, column=3, value=float(dr_item.get("unit_weight_kg_per_m") or 0.0))
                 c_uw.number_format = "0.000"
-                c_dl = ws_rb.cell(row=dr, column=4, value=float(dr_item.get("total_length_m") or 0.0))
+                c_dl = ws_rb.cell(row=dr, column=4, value=d_len)
                 c_dl.number_format = qty_fmt
-                c_sb = ws_rb.cell(row=dr, column=5, value=f"=IF($C$4>0,ROUNDUP(D{dr}/$C$4,0),0)")
+                c_sb = _formula_cell(ws_rb, dr, 5, f"=IF($C$4>0,ROUNDUP(D{dr}/$C$4,0),0)", d_bars, cached_map)
                 c_sb.number_format = "#,##0"
-                c_wk = ws_rb.cell(row=dr, column=6, value=float(dr_item.get("total_kg") or 0.0))
+                c_wk = ws_rb.cell(row=dr, column=6, value=d_kg)
                 c_wk.number_format = qty_fmt
-                c_wt = ws_rb.cell(row=dr, column=7, value=f"=ROUND(F{dr}/1000,3)")
+                c_wt = _formula_cell(ws_rb, dr, 7, f"=ROUND(F{dr}/1000,3)", d_ton, cached_map)
                 c_wt.number_format = "#,##0.000"
                 for c_n in (c_dmm, c_uw, c_dl, c_sb, c_wk, c_wt):
                     c_n.alignment = Alignment(horizontal="right")
@@ -2088,9 +2694,9 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
             dia_last_r = dia_first_r + len(dia_rows) - 1
             dia_tot_r = dia_last_r + 1
             _text_cell(ws_rb, dia_tot_r, 1, "TOTAL")
-            c_df = ws_rb.cell(row=dia_tot_r, column=6, value=f"=SUM(F{dia_first_r}:F{dia_last_r})")
+            c_df = _formula_cell(ws_rb, dia_tot_r, 6, f"=SUM(F{dia_first_r}:F{dia_last_r})", round(dia_kg_sum, 2), cached_map)
             c_df.number_format = qty_fmt
-            c_dg = ws_rb.cell(row=dia_tot_r, column=7, value=f"=SUM(G{dia_first_r}:G{dia_last_r})")
+            c_dg = _formula_cell(ws_rb, dia_tot_r, 7, f"=SUM(G{dia_first_r}:G{dia_last_r})", round(dia_ton_sum, 3), cached_map)
             c_dg.number_format = "#,##0.000"
             for c_n in (c_df, c_dg):
                 c_n.alignment = Alignment(horizontal="right")
@@ -2164,4 +2770,4 @@ def xlsx(data: Mapping[str, Any], *, include_audit: bool = False) -> bytes:
 
     buf = io.BytesIO()
     wb.save(buf)
-    return buf.getvalue()
+    return _inject_cached_formula_values(buf.getvalue(), cached_map)

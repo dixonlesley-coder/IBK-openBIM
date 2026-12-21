@@ -479,7 +479,7 @@ export default function ProposalStage({ id, project, model, priced, exportWithRe
           </>}
           {step === "send" && <button type="button" className="ot-btn ot-btn-sm" onClick={refreshGate} disabled={gateLoading}><Icon name="refresh" size={14} />{gateLoading ? tx("Checking…") : tx("Check again")}</button>}
           {step === "track" && !sent && <button type="button" className="ot-btn ot-btn-sm" onClick={() => onGo("proposal", "send")}>{tx("Go to Send")}<Icon name="arrowRight" size={14} /></button>}
-          <ExportMenu projectId={id} exportWithReadiness={exportWithReadiness} onMore={() => { onGo("proposal", "track"); requestAnimationFrame(() => document.getElementById("bid-outputs")?.scrollIntoView({ block: "start" })); }} />
+          <ExportMenu projectId={id} projectName={project?.name || ""} exportWithReadiness={exportWithReadiness} onMore={() => { onGo("proposal", "track"); requestAnimationFrame(() => document.getElementById("bid-outputs")?.scrollIntoView({ block: "start" })); }} />
         </div>
       </div>
 
@@ -583,7 +583,7 @@ export default function ProposalStage({ id, project, model, priced, exportWithRe
             <div className="pp-col-side">
               <section className="pp-block" data-section="exports" aria-labelledby="pp-h-files">
                 <div className="pp-block-head"><h3 id="pp-h-files" className="pp-block-h">{tx("Files")}</h3></div>
-                <OutputsPanel bare projectId={id} isManager={isManager} exportWithReadiness={exportWithReadiness}
+                <OutputsPanel bare projectId={id} projectName={project?.name || ""} isManager={isManager} exportWithReadiness={exportWithReadiness}
                   extra={<>
                     <li><span>{tx("Condition report")}</span><button type="button" className="ot-btn ot-btn-sm" onClick={downloadConditionReport} disabled={crBusy} title={tx("Every condition's material, supporting materials and labor — quantities only, no pricing")}>{crBusy ? tx("Building…") : "XLSX"}</button></li>
                     <li><span>{tx("Scope report link")}</span><button type="button" className="ot-btn ot-btn-sm" onClick={shareReport} title={tx("A read-only scope report for the GC — scope gaps, open RFIs and exclusions; nothing internal")}>{shareCopied ? tx("Link copied") : tx("Copy link")}</button></li>

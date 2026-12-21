@@ -51,6 +51,15 @@ class HarnessPromptTests(unittest.TestCase):
         self.assertIn("stirrup legs", structural["method"])
         self.assertIn("footprint x depth", structural["method"])
         self.assertIn("CNP 200x3.2", structural["method"])
+        self.assertIn("Lean Concrete", structural["method"])
+        self.assertIn("Lantai Kerja", structural["method"])
+        self.assertIn("Soil Excavation", structural["method"])
+        self.assertIn("Galian Tanah", structural["method"])
+        self.assertIn("ground-floor", structural["method"].lower())
+        self.assertIn("bored_pile", structural["method"])
+        self.assertIn("driven_pile", structural["method"])
+        self.assertIn("PC2×2", structural["method"])
+        self.assertIn("Questions tab", structural["method"])
         self.assertEqual(takeoff_methods.method("rebar")["kind"], "structural_boq")
 
     def test_takeoff_methods_upgraded_sections(self):
@@ -101,6 +110,23 @@ class HarnessPromptTests(unittest.TestCase):
         section = local_plan_indexer._vision_index_prompt_for_sheet("A-301 Building Section A-A")
         self.assertIn("SECTION / ELEVATION", section)
 
+        # Site plan / civil infrastructure focus block
+        site = local_plan_indexer._vision_index_prompt_for_sheet("A1-002 Site Plan 2 & Entrance")
+        self.assertIn("SITE PLAN / CIVIL INFRASTRUCTURE", site)
+        self.assertIn("rotated 2D similarity transform", site)
+        self.assertIn("U-DITCH", site)
+        self.assertIn("KANSTIN", site)
+
+        # Architectural plan split-level lobby & amphitheater stair focus block
+        arch_plan = local_plan_indexer._vision_index_prompt_for_sheet("A2-002 DENAH LANTAI 1")
+        self.assertIn("ARCHITECTURAL PLAN", arch_plan)
+        self.assertIn("split-level", arch_plan)
+        self.assertIn("LOBBY", arch_plan)
+        self.assertIn("TANGGA / AMPHI", arch_plan)
+        self.assertIn("RUANG PANEL", arch_plan)
+        self.assertIn("lobby slab soffit", arch_plan)
+        self.assertIn("open-porch entry", arch_plan)
+
     def test_auto_scale_prompt_separates_scales_and_slopes(self):
         p = auto_scale._VISION_SCALE_PROMPT
         self.assertIn("1:50", p)
@@ -147,7 +173,11 @@ class HarnessPromptTests(unittest.TestCase):
         self.assertIn("Area ÷ 12 × H", mw)
         self.assertIn("collinear", mw)
         self.assertIn("unbraced spans", mw)
+        self.assertIn("3.0 m", mw)
+        self.assertIn("parapet", mw.lower())
         self.assertIn("NOT assumed by default", mw)
+        self.assertIn("auto-detect", mw.lower())
+        self.assertIn("detail drawings", mw.lower())
 
         mg = masonry.GUIDANCE
         self.assertIn("Kolom Praktis", mg)
@@ -155,12 +185,31 @@ class HarnessPromptTests(unittest.TestCase):
         self.assertIn("Area ÷ 12 × H", mg)
         self.assertIn("collinear", mg)
         self.assertIn("unbraced spans", mg)
+        self.assertIn("3.0 m", mg)
+        self.assertIn("parapet", mg.lower())
         self.assertIn("NOT assumed by default", mg)
+        self.assertIn("auto-detected", mg.lower())
+        self.assertIn("detail drawings", mg.lower())
 
         rp = rebar_details._REBAR_EXTRACT_PROMPT
         self.assertIn("Kolom Praktis", rp)
         self.assertIn("Balok Praktis", rp)
         self.assertIn("never double-counted", rp)
+        self.assertIn("bored_pile", rp)
+        self.assertIn("driven_pile", rp)
+        self.assertIn("SPIRAL", rp)
+        self.assertIn("PC2×2", rp)
+        self.assertIn("Questions tab", rp)
+
+    def test_double_count_auto_trim_guardrails(self):
+        self.assertIn("list_overlaps", loop.SYSTEM)
+        self.assertIn("review_overlap", loop.SYSTEM)
+        gen = takeoff_methods.method("general")["method"]
+        self.assertIn("list_overlaps", gen)
+        self.assertIn("judge/trim", gen)
+        mw = takeoff_methods.method("masonry_walls")["method"]
+        self.assertIn("list_overlaps", mw)
+        self.assertIn("list_overlaps", flooring_guidance.FLOOR_TAKEOFF_GUIDANCE)
 
     def test_suite_guidances(self):
         self.assertIn("beam-column joint", concrete.GUIDANCE)

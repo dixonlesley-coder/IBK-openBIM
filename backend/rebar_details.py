@@ -6,6 +6,8 @@ Supports full reinforced-concrete scope:
   - tie_beam   (basis: m)   — ground/tie beams / sloof (side formwork by default, top/bot + stirrups)
   - footing    (basis: ea)  — isolated footings & pile caps (bottom/top X+Y mats + perimeter ties, plus kg/m² factor)
   - slab       (basis: m²)  — bottom/top X+Y bars or wiremesh (M6..M12), plus concrete m³/m² & formwork m²/m²
+  - bored_pile (basis: m)   — cast-in-place bored/strauss piles (longitudinal bars + helical spiral, drilling m', concrete m³, no formwork)
+  - driven_pile(basis: m)   — precast mini/spun/driven piles (supply & driving m', zero site rebar/concrete/formwork)
 
 Uses ISO / SNI standard steel unit weight ``w = 0.00616537558 * d^2`` kg/m, explicit ``40d`` lap splices
 per ``12m`` stock bar, ``135°`` hooks (`2 * max(hook_d * d, 75 mm)`), and editable cutting waste % (default 5%).
@@ -20,7 +22,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 import store
 from project_lock import project_write_lock
@@ -32,7 +34,15 @@ STORAGE_FILENAME = "structural_rebar.json"
 
 STEEL_CONST_KG_PER_MM2_M = math.pi * 7850.0 / 4.0 / 1_000_000.0  # 0.006165375582...
 
-VALID_MEMBER_TYPES: tuple[str, ...] = ("column", "beam", "tie_beam", "footing", "slab")
+VALID_MEMBER_TYPES: tuple[str, ...] = (
+    "column",
+    "beam",
+    "tie_beam",
+    "footing",
+    "slab",
+    "bored_pile",
+    "driven_pile",
+)
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "lap_d": 40.0,
@@ -44,12 +54,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "cover_tie_beam_mm": 50.0,
     "cover_footing_mm": 75.0,
     "cover_slab_mm": 25.0,
+    "cover_bored_pile_mm": 75.0,
     "beam_support_ratio": 0.5,
     "column_confine_ratio": 0.3333,
     "column_splice_per_story": True,
     "beam_anchorage_d": 40.0,
     "beam_default_span_m": 5.0,
     "deduct_joints": False,
+    "lean_concrete_thickness_mm": 50.0,
+    "excavation_clearance_m": 0.20,
 }
 
 # ASTM A615 / Imperial bar #3..#11 nominal metric diameters (mm)
@@ -72,6 +85,194 @@ def bar_unit_weight_kg_per_m(dia_mm: float) -> float:
     if d <= 0:
         return 0.0
     return STEEL_CONST_KG_PER_MM2_M * (d ** 2)
+
+
+_LC_KEY_RE = re.compile(r"\b(?:LANTAI\s+KERJA|LEAN\s+CONCRETE|BLINDING\s+CONCRETE)\b", re.I)
+_LC_THICK_UNIT_RE = re.compile(r"\b(?:t\s*[=:]?\s*)?(\d{1,3}(?:\.\d+)?)\s*(mm|cm)\b", re.I)
+_LC_THICK_BARE_RE = re.compile(r"\b(30|40|50|60|70|75|80|100|120|150)\b")
+_LC_GRADE_RE = re.compile(r"\b(K-?\s*(?:100|125|150|175)|B0|fc['’]?\s*(?:10|12|14\.5)\s*MPa)\b", re.I)
+
+_GROUND_AREA_RE = re.compile(
+    r"\b(?:FOUNDATION|SUBSTRUCTURE|BASEMENT|SEMI[\s-]*BASEMENT|LOWER\s+GROUND|UPPER\s+GROUND|"
+    r"GROUND\s+FLOOR|LANTAI\s+DASAR|LT\.?\s*DASAR|LT\.?\s*UG|LT\.?\s*LG|SOG|SLAB\s+ON\s+GRADE|"
+    r"AT\s+GRADE|LEVEL\s*0|FLOOR\s*0|B[1-4]|P\.?UG|P\.?LG|UG|LG|PEDESTAL|PONDASI|TIE\s+BEAM|SLOOF)\b",
+    re.I,
+)
+_ELEVATED_AREA_RE = re.compile(
+    r"\b(?:LEVEL\s*[1-9]|LT\.?\s*[1-9]|LANTAI\s*[1-9]|MEZZANINE|MEP|ROOF|ATAP|DAK|PENTHOUSE|"
+    r"UPPER\s+FLOOR|TYPICAL\s+FLOOR)\b",
+    re.I,
+)
+
+
+def detect_lean_concrete_spec_from_texts(pages: list[tuple[str, str]] | list[str]) -> dict[str, Any]:
+    """Detect Lean Concrete / Lantai Kerja (LC) thickness (mm) and grade from structural/arch detail drawings."""
+    evidence: list[dict[str, Any]] = []
+    detected_mm: list[float] = []
+    detected_grade: str = ""
+
+    for idx, item in enumerate(pages or []):
+        if isinstance(item, tuple) and len(item) >= 2:
+            label, text = str(item[0]), str(item[1] or "")
+        else:
+            label, text = f"page {idx + 1}", str(item or "")
+        if not text:
+            continue
+        for m in _LC_KEY_RE.finditer(text):
+            lo, hi = max(0, m.start() - 80), min(len(text), m.end() + 80)
+            window = text[lo:hi]
+            thick_mm: float | None = None
+            mu = _LC_THICK_UNIT_RE.search(window)
+            if mu:
+                val = float(mu.group(1))
+                unit = mu.group(2).lower()
+                mm = val * 10.0 if unit == "cm" else val
+                if 30.0 <= mm <= 150.0:
+                    thick_mm = round(mm, 1)
+            if thick_mm is None:
+                # Look for bare mm callout right beside LANTAI KERJA / LEAN CONCRETE (e.g. "50 LANTAI KERJA", "LEAN CONCRETE ELV-1.05 50")
+                near_lo, near_hi = max(0, m.start() - 40), min(len(text), m.end() + 40)
+                mb = _LC_THICK_BARE_RE.search(text[near_lo:near_hi])
+                if mb:
+                    thick_mm = float(mb.group(1))
+            if not detected_grade:
+                mg = _LC_GRADE_RE.search(window)
+                if mg:
+                    detected_grade = re.sub(r"\s+", " ", mg.group(1)).strip().upper()
+            if thick_mm is not None:
+                detected_mm.append(thick_mm)
+                evidence.append({
+                    "page": label,
+                    "thickness_mm": thick_mm,
+                    "snippet": re.sub(r"\s+", " ", window).strip()[:160],
+                })
+                break
+
+    if detected_mm:
+        # Most frequent detected thickness (ties broken by first seen)
+        best_mm = max(dict.fromkeys(detected_mm), key=lambda v: detected_mm.count(v))
+        return {
+            "thickness_mm": float(best_mm),
+            "grade": detected_grade or "K-100 / B0",
+            "source": "detail_drawings_detected",
+            "evidence": evidence[:6],
+        }
+    return {
+        "thickness_mm": 50.0,
+        "grade": detected_grade or "K-100 / B0",
+        "source": "standard_default_50mm",
+        "evidence": [],
+    }
+
+
+def inspect_project_lean_concrete_spec(project_dir: Path | str) -> dict[str, Any]:
+    """Read a project's cached drawing page texts to auto-detect Lean Concrete / Lantai Kerja thickness & grade."""
+    pdir = Path(project_dir)
+    superseded: set[str] = set()
+    proj_json = pdir / "project.json"
+    if proj_json.is_file():
+        try:
+            proj = json.loads(proj_json.read_text(encoding="utf-8"))
+            for sf in proj.get("source_files") or []:
+                if isinstance(sf, dict) and sf.get("superseded_by") and sf.get("name"):
+                    superseded.add(str(sf["name"]).lower())
+        except Exception:
+            pass
+
+    pages: list[tuple[str, str]] = []
+    pt_dir = pdir / "index" / "page_texts"
+    if pt_dir.is_dir():
+        for jf in sorted(pt_dir.glob("*.json")):
+            pdf_name = jf.name.split(".pdf.")[0] + ".pdf" if ".pdf." in jf.name else jf.stem
+            if pdf_name.lower() in superseded:
+                continue
+            try:
+                raw = json.loads(jf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if isinstance(raw, list):
+                for idx, txt in enumerate(raw):
+                    if isinstance(txt, str) and txt.strip():
+                        pages.append((f"{pdf_name} p.{idx + 1}", txt))
+    return detect_lean_concrete_spec_from_texts(pages)
+
+
+def is_ground_or_basement_area(area_name: str, sheets: Iterable[str] = ()) -> bool:
+    """True when an area/sheet represents ground floor, basement, or substructure (eligible for Lean Concrete)."""
+    area_s = str(area_name or "").strip()
+    if area_s:
+        if _GROUND_AREA_RE.search(area_s):
+            return True
+        if _ELEVATED_AREA_RE.search(area_s):
+            return False
+    for sh in sheets or ():
+        sh_s = str(sh or "").strip()
+        if sh_s and _GROUND_AREA_RE.search(sh_s) and not _ELEVATED_AREA_RE.search(sh_s):
+            return True
+    return False
+
+
+def lean_concrete_footprint_unit(
+    member: Mapping[str, Any],
+    area_name: str,
+    sheets: Iterable[str] = (),
+) -> float:
+    """Ground-contact Lean Concrete footprint area (m²) per member basis unit (ea, m, or m²).
+
+    - Footings & pile caps: always ground-contact -> width * length (m²/ea).
+    - Tie beams / sloof: always ground-contact -> width (m²/m).
+    - Slabs: ground/basement/substructure only -> 1.0 (m²/m²); 0.0 on elevated floors.
+    - Bored piles, driven piles, columns & elevated beams: 0.0.
+    """
+    mtype = normalize_member_type(member.get("type"), str(member.get("code") or ""), str(member.get("name") or ""))
+    if mtype in ("bored_pile", "driven_pile"):
+        return 0.0
+    if mtype == "footing":
+        w_m = _num(member.get("width_mm"), 0.0) / 1000.0
+        l_m = (_num(member.get("length_mm"), 0.0) or _num(member.get("width_mm"), 0.0)) / 1000.0
+        return round(w_m * l_m, 6) if (w_m > 0 and l_m > 0) else 0.0
+    if mtype == "tie_beam":
+        w_m = _num(member.get("width_mm"), 0.0) / 1000.0
+        return round(w_m, 6) if w_m > 0 else 0.0
+    if mtype == "slab":
+        return 1.0 if is_ground_or_basement_area(area_name, sheets) else 0.0
+    return 0.0
+
+
+def soil_excavation_params(
+    member: Mapping[str, Any],
+    *,
+    lc_thickness_mm: float = 50.0,
+) -> dict[str, Any] | None:
+    """Return foundation pit / tie-beam trench excavation geometry for footings and tie beams.
+
+    Applies ONLY to ``footing`` (pile caps / pad footings) and ``tie_beam`` (sloof / ground beams),
+    never bored/driven piles, elevated beams, columns, or bulk site cut-and-fill.
+    """
+    mtype = normalize_member_type(member.get("type"), str(member.get("code") or ""), str(member.get("name") or ""))
+    if mtype in ("bored_pile", "driven_pile"):
+        return None
+    lc_m = max(0.0, float(lc_thickness_mm or 0.0)) / 1000.0
+    if mtype == "footing":
+        w_m = _num(member.get("width_mm"), 0.0) / 1000.0
+        l_m = (_num(member.get("length_mm"), 0.0) or _num(member.get("width_mm"), 0.0)) / 1000.0
+        d_m = _num(member.get("depth_mm"), 0.0) / 1000.0
+        if w_m <= 0 or l_m <= 0:
+            return None
+        h_exc = _num(member.get("excavation_depth_m"), 0.0)
+        if h_exc <= 0:
+            h_exc = round(d_m + lc_m + 0.30, 3)
+        return {"kind": "footing", "w_m": round(w_m, 4), "l_m": round(l_m, 4), "depth_m": round(h_exc, 3)}
+    if mtype == "tie_beam":
+        w_m = _num(member.get("width_mm"), 0.0) / 1000.0
+        d_m = _num(member.get("depth_mm"), 0.0) / 1000.0
+        if w_m <= 0 or d_m <= 0:
+            return None
+        h_exc = _num(member.get("excavation_depth_m"), 0.0)
+        if h_exc <= 0:
+            h_exc = round(d_m + lc_m, 3)
+        return {"kind": "tie_beam", "w_m": round(w_m, 4), "l_m": 1.0, "depth_m": round(h_exc, 3)}
+    return None
 
 
 def _num(val: Any, default: float = 0.0) -> float:
@@ -98,7 +299,7 @@ def normalize_settings(raw: Mapping[str, Any] | None) -> dict[str, Any]:
             v = _num(raw.get(k), float(default_v))
             if k in ("stock_length_m", "lap_d", "beam_default_span_m") and v <= 0:
                 continue
-            if k in ("waste_pct", "beam_anchorage_d") and v < 0:
+            if k in ("waste_pct", "beam_anchorage_d", "lean_concrete_thickness_mm", "excavation_clearance_m") and v < 0:
                 v = 0.0
             if k in ("beam_support_ratio", "column_confine_ratio"):
                 v = max(0.0, min(1.0, v))
@@ -115,11 +316,25 @@ def normalize_member_type(raw: Any, code: str = "", title: str = "") -> str:
         "pondasi": "footing", "pile_cap": "footing", "pilecap": "footing", "footings": "footing",
         "footplat": "footing", "pad_footing": "footing", "telapak": "footing",
         "pelat": "slab", "plat": "slab", "slabs": "slab", "slab_on_grade": "slab",
+        "pile": "bored_pile", "bored_pile": "bored_pile", "borepile": "bored_pile",
+        "bore_pile": "bored_pile", "strauss": "bored_pile", "strauss_pile": "bored_pile",
+        "straus_pile": "bored_pile", "tiang_bor": "bored_pile",
+        "driven_pile": "driven_pile", "mini_pile": "driven_pile", "minipile": "driven_pile",
+        "spun_pile": "driven_pile", "pc_pile": "driven_pile", "tiang_pancang": "driven_pile",
+        "pancang": "driven_pile",
     }
     s = aliases.get(s, s)
     if s in VALID_MEMBER_TYPES:
         return s
     hint = f"{code} {title}".upper()
+    if re.search(r"\b(?:STRAUSS?|BORED\s*PILE|BORE\s*PILE|TIANG\s*BOR)\b", hint):
+        return "bored_pile"
+    if re.search(r"\b(?:MINI\s*PILE|MINIPILE|SPUN\s*PILE|DRIVEN\s*PILE|TIANG\s*PANCANG|PANCANG)\b", hint):
+        return "driven_pile"
+    if re.search(r"\bBP(?:\d+|-[A-Z0-9]*)\b", hint) and not re.search(r"\bBALOK\b", hint):
+        return "bored_pile"
+    if re.search(r"\bMP(?:\d+|-[A-Z0-9]*)\b", hint):
+        return "driven_pile"
     if re.search(r"\b(?:TB|SLF|SLOOF)\d*\b", hint):
         return "tie_beam"
     if re.search(r"\b(?:PC|FP|FT|F)\d+\b|PILE\s*CAP|FOOT|PONDASI", hint):
@@ -311,13 +526,71 @@ def _is_pedestal_member(member: Mapping[str, Any]) -> bool:
     return bool(re.search(r"\bPEDESTAL\b", blob, re.I))
 
 
+def _extract_pile_main_bars(member: Mapping[str, Any]) -> tuple[int, float, str]:
+    """Extract (count, dia_mm, grade) for a bored_pile from dict or string main_bars."""
+    mb = member.get("main_bars")
+    if isinstance(mb, Mapping):
+        cnt = max(0, int(_num(mb.get("count"), 0)))
+        dia = max(0.0, _num(mb.get("dia_mm"), 0.0))
+        grade = str(mb.get("grade") or "D").strip().upper() or "D"
+        return cnt, dia, grade
+    if isinstance(mb, str) and mb.strip():
+        for sp in parse_bar_spec(mb):
+            if sp.get("kind") == "count":
+                return int(sp.get("count") or 0), float(sp.get("dia_mm") or 0.0), str(sp.get("grade") or "D")
+    return 0, 0.0, "D"
+
+
+def _extract_pile_stirrups(member: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract normalized spiral/hoop stirrup dict for a bored_pile from dict or string fields."""
+    st_raw = member.get("stirrups")
+    if isinstance(st_raw, Mapping):
+        dia = max(0.0, _num(st_raw.get("dia_mm"), 0.0))
+        sp_c = max(25.0, _num(st_raw.get("spacing_confine_mm"), 150.0))
+        sp_m = max(25.0, _num(st_raw.get("spacing_mid_mm"), sp_c))
+        legs = max(1, int(_num(st_raw.get("legs"), 1)))
+        is_spiral = bool(st_raw.get("is_spiral", True))
+        grade = str(st_raw.get("grade") or "D").strip().upper() or "D"
+        return {
+            "dia_mm": round(dia, 2),
+            "spacing_confine_mm": round(sp_c, 1),
+            "spacing_mid_mm": round(sp_m, 1),
+            "legs": legs,
+            "is_spiral": is_spiral,
+            "grade": grade,
+        }
+    raw_end = str(st_raw if isinstance(st_raw, str) else (member.get("stirrups_end") or "")).strip()
+    raw_mid = str(member.get("stirrups_mid") or "").strip()
+    if not raw_end and not raw_mid:
+        return {"dia_mm": 0.0, "spacing_confine_mm": 150.0, "spacing_mid_mm": 200.0, "legs": 1, "is_spiral": True, "grade": "D"}
+    blob = f"{raw_end} {raw_mid}".upper()
+    is_spiral = not (bool(re.search(r"\b(?:HOOP|RING|CLOSED\s+TIE)\b", blob)) and "SPIRAL" not in blob)
+    clean_end = re.sub(r"\b(?:SPIRAL|SENGKANG|BEGEL|HOOP|TIES)\b", "", raw_end, flags=re.I).strip()
+    clean_mid = re.sub(r"\b(?:SPIRAL|SENGKANG|BEGEL|HOOP|TIES)\b", "", raw_mid, flags=re.I).strip()
+    p_end = parse_bar_spec(clean_end)
+    p_mid = parse_bar_spec(clean_mid) if (clean_mid and "/" not in clean_end) else []
+    item = p_end[0] if p_end else (p_mid[0] if p_mid else None)
+    if not item:
+        return {"dia_mm": 0.0, "spacing_confine_mm": 150.0, "spacing_mid_mm": 200.0, "legs": 1, "is_spiral": is_spiral, "grade": "D"}
+    sp_c = max(25.0, _num(item.get("end_spacing_mm") or item.get("spacing_mm"), 150.0))
+    sp_m = max(25.0, _num((p_mid[0].get("spacing_mm") if p_mid else item.get("mid_spacing_mm")), sp_c))
+    return {
+        "dia_mm": round(float(item.get("dia_mm") or 0.0), 2),
+        "spacing_confine_mm": round(sp_c, 1),
+        "spacing_mid_mm": round(sp_m, 1),
+        "legs": max(1, int(_num(item.get("count"), 1))),
+        "is_spiral": is_spiral,
+        "grade": str(item.get("grade") or "D"),
+    }
+
+
 def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Deterministically compute unit & total steel/concrete/formwork factors for one structural member."""
+    """Deterministically compute unit & total steel/concrete/formwork/pile factors for one structural member."""
     st = normalize_settings(settings_raw)
     mtype = normalize_member_type(member.get("type"), str(member.get("code") or ""), str(member.get("name") or ""))
 
-    b_mm = max(0.0, _num(member.get("width_mm"), 400.0 if mtype in ("column", "beam", "tie_beam") else 1500.0))
-    h_mm = max(0.0, _num(member.get("depth_mm"), 400.0 if mtype == "column" else (600.0 if mtype == "beam" else 500.0)))
+    b_mm = max(0.0, _num(member.get("width_mm"), 400.0 if mtype in ("column", "beam", "tie_beam", "bored_pile") else (250.0 if mtype == "driven_pile" else 1500.0)))
+    h_mm = max(0.0, _num(member.get("depth_mm"), 400.0 if mtype in ("column", "bored_pile") else (250.0 if mtype == "driven_pile" else (600.0 if mtype == "beam" else 500.0))))
     len_mm = max(0.0, _num(member.get("length_mm"), b_mm if mtype == "footing" else 0.0))
     thick_mm = max(0.0, _num(member.get("thickness_mm"), 120.0 if mtype == "slab" else h_mm))
 
@@ -334,6 +607,8 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
     formwork_m2 = 0.0
     net_concrete_m3 = 0.0
     net_formwork_m2 = 0.0
+    drilling_m = 0.0
+    driving_m = 0.0
     basis_unit = "m"
     extra: dict[str, Any] = {}
 
@@ -633,6 +908,50 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
                     lap_frac = (lap_d * spec["dia_mm"] / 1000.0) / stock_m
                     _add_bar_weight(by_dia, spec["dia_mm"], spec["grade"], net_kg, lap_splice_kg=net_kg * lap_frac, hook_anchorage_kg=0.0)
 
+    elif mtype == "bored_pile":
+        basis_unit = "m"
+        dia_mm = max(100.0, _num(member.get("diameter_mm"), b_mm or 400.0))
+        cov = max(0.0, _num(member.get("cover_mm"), st.get("cover_bored_pile_mm", 75.0)))
+        concrete_m3 = round(math.pi * (dia_mm / 2000.0) ** 2, 6)
+        formwork_m2 = 0.0
+        net_concrete_m3 = concrete_m3
+        net_formwork_m2 = 0.0
+        drilling_m = 1.0
+        driving_m = 0.0
+
+        cnt_main, d_main, g_main = _extract_pile_main_bars(member)
+        if cnt_main > 0 and d_main > 0:
+            w_main = bar_unit_weight_kg_per_m(d_main)
+            net_main = cnt_main * w_main
+            lap_frac = (lap_d * d_main / 1000.0) / max(0.5, stock_m)
+            _add_bar_weight(by_dia, d_main, g_main, net_main, lap_splice_kg=net_main * lap_frac, hook_anchorage_kg=0.0)
+
+        sp_info = _extract_pile_stirrups(member)
+        d_spiral = float(sp_info.get("dia_mm") or 0.0)
+        if d_spiral > 0:
+            core_dia_m = max(0.10, (dia_mm - 2.0 * cov) / 1000.0)
+            sp_conf = max(25.0, float(sp_info.get("spacing_confine_mm") or 150.0))
+            sp_mid = max(25.0, float(sp_info.get("spacing_mid_mm") or sp_conf))
+            avg_sp_m = max(0.05, 0.5 * (sp_conf + sp_mid) / 1000.0)
+            w_spiral = bar_unit_weight_kg_per_m(d_spiral)
+            if sp_info.get("is_spiral", True):
+                spiral_len_per_m = math.hypot(math.pi * core_dia_m, avg_sp_m) / avg_sp_m
+                _add_bar_weight(by_dia, d_spiral, str(sp_info.get("grade") or "D"), spiral_len_per_m * w_spiral, lap_splice_kg=0.0, hook_anchorage_kg=0.0)
+            else:
+                hoops_per_m = 1.0 / avg_sp_m
+                hoop_len_m = math.pi * core_dia_m
+                hook_len_m = (2.0 * max(hook_d * d_spiral, 75.0)) / 1000.0
+                _add_bar_weight(by_dia, d_spiral, str(sp_info.get("grade") or "D"), hoops_per_m * hoop_len_m * w_spiral, lap_splice_kg=0.0, hook_anchorage_kg=hoops_per_m * hook_len_m * w_spiral)
+
+    elif mtype == "driven_pile":
+        basis_unit = "m"
+        concrete_m3 = 0.0
+        formwork_m2 = 0.0
+        net_concrete_m3 = 0.0
+        net_formwork_m2 = 0.0
+        drilling_m = 0.0
+        driving_m = 1.0
+
     net_kg = round(sum(v["net_kg_per_unit"] for v in by_dia.values()), 4)
     lap_splice_kg = round(sum(v["lap_splice_kg_per_unit"] for v in by_dia.values()), 4)
     hook_anchorage_kg = round(sum(v["hook_anchorage_kg_per_unit"] for v in by_dia.values()), 4)
@@ -651,14 +970,25 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         b_tot = round((b["net_kg_per_unit"] + b["lap_hook_kg_per_unit"]) * (1.0 + waste_pct / 100.0), 4)
         bars_breakdown.append({**b, "total_kg_per_unit": b_tot})
 
+    conc_digits = 6 if mtype in ("bored_pile", "driven_pile") else 4
+    conc_val = round(concrete_m3, conc_digits)
+    fw_val = round(formwork_m2, 4)
+    net_conc_val = round(net_concrete_m3, conc_digits)
+    net_fw_val = round(net_formwork_m2, 4)
+    spec_summary = format_rebar_spec_summary(member)
+
     return {
         "basis_unit": basis_unit,
-        "concrete_unit_m3": round(concrete_m3, 4),
-        "formwork_unit_m2": round(formwork_m2, 4),
-        "net_concrete_unit_m3": round(net_concrete_m3, 4),
-        "net_formwork_unit_m2": round(net_formwork_m2, 4),
-        "net_concrete_m3": round(net_concrete_m3, 4),
-        "net_formwork_m2": round(net_formwork_m2, 4),
+        "concrete_unit_m3": conc_val,
+        "concrete_m3_per_unit": conc_val,
+        "formwork_unit_m2": fw_val,
+        "formwork_m2_per_unit": fw_val,
+        "drilling_m_per_unit": round(drilling_m, 4),
+        "driving_m_per_unit": round(driving_m, 4),
+        "net_concrete_unit_m3": net_conc_val,
+        "net_formwork_unit_m2": net_fw_val,
+        "net_concrete_m3": net_conc_val,
+        "net_formwork_m2": net_fw_val,
         "net_kg_per_unit": net_kg,
         "lap_splice_kg_per_unit": lap_splice_kg,
         "hook_anchorage_kg_per_unit": hook_anchorage_kg,
@@ -666,10 +996,18 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         "lap_hook_kg_per_unit": lap_hook_kg,
         "waste_kg_per_unit": waste_kg,
         "rebar_unit_kg": rebar_unit_kg,
+        "rebar_kg_per_unit": rebar_unit_kg,
         "rebar_ratio_kg_per_m3": ratio_kg_m3,
         "bars_by_diameter": bars_breakdown,
+        "bar_summary": spec_summary,
+        "spec_summary": spec_summary,
         **extra,
     }
+
+
+def compute_member_factors(member: Mapping[str, Any], settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Alias for ``compute_member_metrics`` using the ``settings`` parameter name."""
+    return compute_member_metrics(member, settings_raw=settings)
 
 
 def normalize_member(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
@@ -694,17 +1032,33 @@ def normalize_member(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
     ai_cnt = raw.get("ai_count")
     ai_cnt_val = round(max(0.0, _num(ai_cnt, 0.0)), 4) if ai_cnt not in (None, "") else None
 
-    b_mm = max(0.0, _num(raw.get("width_mm"), 400.0 if mtype in ("column", "beam", "tie_beam") else 1500.0))
-    h_mm = max(0.0, _num(raw.get("depth_mm"), 400.0 if mtype == "column" else (600.0 if mtype == "beam" else 500.0)))
-    len_mm = max(0.0, _num(raw.get("length_mm"), b_mm if mtype == "footing" else 0.0))
-    thick_mm = max(0.0, _num(raw.get("thickness_mm"), 120.0 if mtype == "slab" else h_mm))
-    if mtype == "column":
-        raw_height = _num(raw.get("height_m"), 3.5)
-        is_ped = bool(re.search(r"\bPEDESTAL\b", f"{code} {name} {raw.get('floor_tag') or ''}", re.I))
-        min_col_h = 0.6 if is_ped else 1.8
-        height_m = max(0.1, raw_height) if raw.get("manual_edit") else (raw_height if raw_height >= min_col_h else (1.5 if is_ped else 3.5))
-    else:
+    if mtype == "bored_pile":
+        dia_mm = _num(raw.get("diameter_mm"), 0.0) or _num(raw.get("width_mm"), 0.0) or 400.0
+        dia_mm = max(100.0, dia_mm)
+        b_mm = dia_mm
+        h_mm = dia_mm
+        len_mm = 0.0
+        thick_mm = 0.0
         height_m = 0.0
+    elif mtype == "driven_pile":
+        opt_dia = _num(raw.get("diameter_mm"), 0.0)
+        b_mm = max(0.0, _num(raw.get("width_mm"), opt_dia if opt_dia > 0 else 250.0))
+        h_mm = max(0.0, _num(raw.get("depth_mm"), opt_dia if opt_dia > 0 else 250.0))
+        len_mm = 0.0
+        thick_mm = 0.0
+        height_m = 0.0
+    else:
+        b_mm = max(0.0, _num(raw.get("width_mm"), 400.0 if mtype in ("column", "beam", "tie_beam") else 1500.0))
+        h_mm = max(0.0, _num(raw.get("depth_mm"), 400.0 if mtype == "column" else (600.0 if mtype == "beam" else 500.0)))
+        len_mm = max(0.0, _num(raw.get("length_mm"), b_mm if mtype == "footing" else 0.0))
+        thick_mm = max(0.0, _num(raw.get("thickness_mm"), 120.0 if mtype == "slab" else h_mm))
+        if mtype == "column":
+            raw_height = _num(raw.get("height_m"), 3.5)
+            is_ped = bool(re.search(r"\bPEDESTAL\b", f"{code} {name} {raw.get('floor_tag') or ''}", re.I))
+            min_col_h = 0.6 if is_ped else 1.8
+            height_m = max(0.1, raw_height) if raw.get("manual_edit") else (raw_height if raw_height >= min_col_h else (1.5 if is_ped else 3.5))
+        else:
+            height_m = 0.0
 
     default_grade = "K-300 / fc' 25 MPa"
     plan_tag = str(raw.get("plan_tag") or "").strip().upper() or code
@@ -737,6 +1091,7 @@ def normalize_member(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
         "length_mm": round(len_mm, 1),
         "thickness_mm": round(thick_mm, 1),
         "height_m": round(height_m, 3),
+        "excavation_depth_m": round(_num(raw.get("excavation_depth_m"), 0.0), 3) if _num(raw.get("excavation_depth_m"), 0.0) > 0 else None,
         "cover_mm": _num(raw.get("cover_mm"), 0.0) or None,
         "legs_x": _int_opt(raw.get("legs_x"), 2),
         "legs_y": _int_opt(raw.get("legs_y"), 2),
@@ -773,6 +1128,35 @@ def normalize_member(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
         "assumed_defaults": [str(x) for x in (raw.get("assumed_defaults") or []) if str(x).strip()],
         "low_confidence": bool(raw.get("low_confidence") or raw.get("assumed_defaults")),
     }
+    if mtype == "bored_pile":
+        cnt_m, dia_m, _g_m = _extract_pile_main_bars(raw)
+        sp_info = _extract_pile_stirrups(raw)
+        out["basis"] = "m"
+        out["diameter_mm"] = round(b_mm, 1)
+        out["pile_length_m"] = round(max(0.0, _num(raw.get("pile_length_m"), 0.0)), 3)
+        out["pile_count"] = max(0, int(_num(raw.get("pile_count"), 0)))
+        out["cover_mm"] = round(_num(raw.get("cover_mm"), 75.0) or 75.0, 1)
+        out["main_bars"] = {"count": cnt_m, "dia_mm": round(dia_m, 2)}
+        out["stirrups"] = {
+            "dia_mm": round(float(sp_info.get("dia_mm") or 0.0), 2),
+            "spacing_confine_mm": round(float(sp_info.get("spacing_confine_mm") or 150.0), 1),
+            "spacing_mid_mm": round(float(sp_info.get("spacing_mid_mm") or 150.0), 1),
+            "legs": int(sp_info.get("legs") or 1),
+            "is_spiral": bool(sp_info.get("is_spiral", True)),
+        }
+        if not out["stirrups_end"] and out["stirrups"]["dia_mm"] > 0:
+            d_i = int(round(out["stirrups"]["dia_mm"]))
+            sc_i = int(round(out["stirrups"]["spacing_confine_mm"]))
+            sm_i = int(round(out["stirrups"]["spacing_mid_mm"]))
+            out["stirrups_end"] = f"D{d_i}-{sc_i}"
+            out["stirrups_mid"] = f"D{d_i}-{sm_i}"
+    elif mtype == "driven_pile":
+        opt_dia = _num(raw.get("diameter_mm"), 0.0)
+        out["basis"] = "m"
+        if opt_dia > 0:
+            out["diameter_mm"] = round(opt_dia, 1)
+        out["pile_length_m"] = round(max(0.0, _num(raw.get("pile_length_m"), 0.0)), 3)
+        out["pile_count"] = max(0, int(_num(raw.get("pile_count"), 0)))
     return out
 
 
@@ -785,11 +1169,38 @@ def _default_member_name(mtype: str, code: str, b: float, h: float, l: float, t:
         return f"Tie Beam / Sloof {code} ({int(round(b))}x{int(round(h))} mm)"
     if mtype == "footing":
         return f"Footing / Pile Cap {code} ({int(round(b))}x{int(round(l))}x{int(round(h))} mm)"
+    if mtype == "bored_pile":
+        return f"Bored / Strauss Pile {code} (Ø{int(round(b))} mm)"
+    if mtype == "driven_pile":
+        return f"Driven / Mini Pile {code} ({int(round(b))}x{int(round(h))} mm)"
     return f"Concrete Slab {code} (t={int(round(t))} mm)"
 
 
 def format_rebar_spec_summary(m: Mapping[str, Any]) -> str:
-    mtype = m.get("type")
+    mtype = normalize_member_type(m.get("type"), str(m.get("code") or ""), str(m.get("name") or ""))
+    if mtype == "bored_pile":
+        parts = []
+        cnt_m, dia_m, g_m = _extract_pile_main_bars(m)
+        if cnt_m > 0 and dia_m > 0:
+            d_s = str(int(round(dia_m))) if abs(dia_m - round(dia_m)) < 0.05 else f"{dia_m:g}"
+            parts.append(f"{cnt_m}{g_m}{d_s}")
+        sp = _extract_pile_stirrups(m)
+        d_sp = float(sp.get("dia_mm") or 0.0)
+        if d_sp > 0:
+            d_s = str(int(round(d_sp))) if abs(d_sp - round(d_sp)) < 0.05 else f"{d_sp:g}"
+            sc = int(round(float(sp.get("spacing_confine_mm") or 150.0)))
+            sm = int(round(float(sp.get("spacing_mid_mm") or sc)))
+            sp_str = f"{sc}/{sm}" if sm != sc else f"{sc}"
+            prefix = "Spiral" if sp.get("is_spiral", True) else "Hoop"
+            parts.append(f"{prefix} {sp.get('grade') or 'D'}{d_s}-{sp_str}")
+        return "; ".join(parts)
+    if mtype == "driven_pile":
+        dia = _num(m.get("diameter_mm"), 0.0)
+        w = _num(m.get("width_mm"), 250.0)
+        h = _num(m.get("depth_mm"), 250.0)
+        p_len = _num(m.get("pile_length_m"), 0.0)
+        dim_s = f"Ø{int(round(dia))} mm" if dia > 0 else f"{int(round(w))}x{int(round(h))} mm"
+        return f"Precast {dim_s}" + (f", L={p_len:g} m" if p_len > 0 else "")
     if mtype == "column":
         parts = [m.get("main_bars") or ""]
         st = m.get("stirrups_end") or ""
@@ -889,6 +1300,15 @@ def save_raw(project_id: str, settings: Mapping[str, Any] | None, members: list[
     tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
     return payload
+
+
+def save_rebar_details(
+    project_id: str,
+    settings: Mapping[str, Any] | None,
+    members: list[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Atomically save structural_rebar.json (alias for ``save_raw``)."""
+    return save_raw(project_id, settings, members)
 
 
 def _norm_sheet_key(sid: Any) -> str:
@@ -1073,7 +1493,12 @@ def resolve_project_rebar(
                 else:
                     eff_q = q_raw
                     sh_cnt = int(round(q_raw)) if cs["unit"] == "EA" else 1
-                sl = by_area.setdefault(cs["area"], {"area": cs["area"], "qty": 0.0, "sheets": set(), "rooms": set()})
+                area_cs = cs["area"]
+                if mem["type"] in ("bored_pile", "driven_pile"):
+                    area_cs = "Foundation / Substructure"
+                elif mem["type"] in ("footing", "tie_beam") and not is_ground_or_basement_area(area_cs):
+                    area_cs = "Foundation / Substructure"
+                sl = by_area.setdefault(area_cs, {"area": area_cs, "qty": 0.0, "sheets": set(), "rooms": set()})
                 sl["qty"] += eff_q
                 if cs["sheet_label"]:
                     sl["sheets"].add(cs["sheet_label"])
@@ -1098,15 +1523,16 @@ def resolve_project_rebar(
 
         # Fallback to explicit override, geometric plan measurement, or AI tag counts when canvas shapes don't provide quantity
         if measured_qty <= 0:
+            default_area = "Foundation / Substructure" if mem["type"] in ("bored_pile", "driven_pile") else "General / Unassigned"
             if mem.get("quantity_override") is not None and mem["quantity_override"] > 0:
                 qty_source = "override"
                 measured_qty = float(mem["quantity_override"])
-                by_area = {"General / Unassigned": {"area": "General / Unassigned", "qty": measured_qty, "sheets": set(), "rooms": set()}}
+                by_area = {default_area: {"area": default_area, "qty": measured_qty, "sheets": set(), "rooms": set()}}
                 if linked_cid:
                     covered_condition_ids.add(linked_cid)
                 covered_tags.add(mem["code"])
             elif (
-                (mem["type"] in ("column", "beam", "tie_beam") and float(mem.get("measured_length_m") or 0.0) > 0)
+                (mem["type"] in ("column", "beam", "tie_beam", "bored_pile", "driven_pile") and float(mem.get("measured_length_m") or 0.0) > 0)
                 or (mem["type"] == "slab" and float(mem.get("measured_area_m2") or 0.0) > 0)
                 or (mem["type"] == "footing" and int(mem.get("measured_count") or 0) > 0)
             ):
@@ -1115,8 +1541,12 @@ def resolve_project_rebar(
                 for fb in fb_rows:
                     if not isinstance(fb, Mapping):
                         continue
-                    area_nm = str(fb.get("floor_name") or "General / Unassigned")
-                    if mem["type"] in ("column", "beam", "tie_beam"):
+                    area_nm = str(fb.get("floor_name") or default_area)
+                    if mem["type"] in ("bored_pile", "driven_pile"):
+                        area_nm = "Foundation / Substructure"
+                    elif mem["type"] in ("footing", "tie_beam") and not is_ground_or_basement_area(area_nm):
+                        area_nm = "Foundation / Substructure"
+                    if mem["type"] in ("column", "beam", "tie_beam", "bored_pile", "driven_pile"):
                         q_val = float(fb.get("length_m") or 0.0)
                     elif mem["type"] == "slab":
                         q_val = float(fb.get("area_m2") or 0.0)
@@ -1148,13 +1578,20 @@ def resolve_project_rebar(
                             sb["height_m"] = float(fb["height_m"])
                 measured_qty = sum(sl["qty"] for sl in by_area.values())
                 if measured_qty <= 0:
-                    if mem["type"] in ("column", "beam", "tie_beam"):
+                    if mem["type"] in ("column", "beam", "tie_beam", "bored_pile", "driven_pile"):
                         measured_qty = float(mem.get("measured_length_m") or 0.0)
                     elif mem["type"] == "slab":
                         measured_qty = float(mem.get("measured_area_m2") or 0.0)
                     else:
                         measured_qty = float(mem.get("measured_count") or 0.0)
-                    by_area = {"General / Unassigned": {"area": "General / Unassigned", "qty": measured_qty, "sheets": set(), "rooms": set()}}
+                    by_area = {default_area: {"area": default_area, "qty": measured_qty, "sheets": set(), "rooms": set()}}
+                if linked_cid:
+                    covered_condition_ids.add(linked_cid)
+                covered_tags.add(mem["code"])
+            elif mem["type"] in ("bored_pile", "driven_pile") and int(mem.get("pile_count") or 0) > 0 and float(mem.get("pile_length_m") or 0.0) > 0:
+                qty_source = "pile_schedule"
+                measured_qty = round(int(mem["pile_count"]) * float(mem["pile_length_m"]), 4)
+                by_area = {"Foundation / Substructure": {"area": "Foundation / Substructure", "qty": measured_qty, "sheets": set(), "rooms": set()}}
                 if linked_cid:
                     covered_condition_ids.add(linked_cid)
                 covered_tags.add(mem["code"])
@@ -1162,10 +1599,17 @@ def resolve_project_rebar(
                 qty_source = "ai_count"
                 ac_map = dict(mem.get("area_counts") or {})
                 if not ac_map and mem.get("ai_count"):
-                    ac_map = {"General / Unassigned": float(mem["ai_count"])}
+                    ac_map = {default_area: float(mem["ai_count"])}
                 for area_nm, cnt_val in ac_map.items():
-                    q_use = cnt_val * float(mem.get("height_m") or 3.5) if mem["type"] == "column" else float(cnt_val)
-                    by_area[area_nm] = {"area": area_nm, "qty": q_use, "sheets": set(), "rooms": set()}
+                    target_area = "Foundation / Substructure" if mem["type"] in ("bored_pile", "driven_pile") else area_nm
+                    if mem["type"] == "column":
+                        q_use = cnt_val * float(mem.get("height_m") or 3.5)
+                    elif mem["type"] in ("bored_pile", "driven_pile") and float(mem.get("pile_length_m") or 0.0) > 0:
+                        q_use = cnt_val * float(mem["pile_length_m"])
+                    else:
+                        q_use = float(cnt_val)
+                    sl = by_area.setdefault(target_area, {"area": target_area, "qty": 0.0, "sheets": set(), "rooms": set()})
+                    sl["qty"] += q_use
                 measured_qty = sum(sl["qty"] for sl in by_area.values())
                 if linked_cid:
                     covered_condition_ids.add(linked_cid)
@@ -1410,10 +1854,17 @@ def resolve_project_rebar(
         sh["rebar_ton"] = round(sh["rebar_kg"] / 1000.0, 3)
         sheets_summary.append(sh)
 
+    lc_spec = inspect_project_lean_concrete_spec(store.PROJECTS_DIR / project_id)
+    if "lean_concrete_thickness_mm" in (raw.get("settings") or {}):
+        lc_spec = {**lc_spec, "thickness_mm": float(settings.get("lean_concrete_thickness_mm", 50.0)), "source": "user_setting"}
+    else:
+        settings["lean_concrete_thickness_mm"] = float(lc_spec.get("thickness_mm", 50.0))
+
     return {
         "schema": SCHEMA_VERSION,
         "project_id": project_id,
         "settings": settings,
+        "lean_concrete": lc_spec,
         "members": resolved_members,
         "sheets_summary": sheets_summary,
         "covered_condition_ids": sorted(covered_condition_ids),
@@ -1453,7 +1904,7 @@ Return ONLY a valid JSON object with this exact shape:
   "members": [
     {
       "code": "K1",
-      "type": "column | beam | tie_beam | footing | slab",
+      "type": "column | beam | tie_beam | footing | slab | bored_pile | driven_pile",
       "name": "Column K1 (400x400 mm)",
       "concrete_grade": "K-300 / fc' 25 MPa",
       "width_mm": 400,
@@ -1495,14 +1946,18 @@ Rules:
   * Put main vertical bars in `main_bars` (e.g. "12D16") and hoop/tie spacing in `stirrups_end` / `stirrups_mid` (and count `legs_x` / `legs_y` from internal crossties drawn in the section).
   * Capture compound stirrup/tie sets completely (closed outer hoop + inner diamond/crossties separated with `+` or spaces) so leg counts and steel weights are never dropped.
   * Capture floor-scoped column codes verbatim (e.g. `K1-LG`, `K1-1`, `K1-2`, `K1-M`) and note the applicable storey/floor range in `notes`.
-  * Clearly mark practical/stiffener columns (e.g. `KP`, `Kolom Praktis`) and masonry lintel beams (`BL`, `Balok Lintel`, plus `BP` / `Ring Balok Praktis` only when explicitly drawn; typically `11x11`/`11x15 cm`, `4D10 + Ø6-150`, measured in `m'`) in `notes` so they stay separated from primary structural columns (`K1`/`K2`) and beams (`B1`/`B2`) and are never double-counted.
+  * Clearly mark practical/stiffener columns (e.g. `KP`, `Kolom Praktis`) and masonry lintel / tall-wall practical beams (`BL`, `Balok Lintel`, `BP`, `Balok Praktis` — excluding parapets by default; typically `11x11`/`11x15 cm`, `4D10 + Ø6-150`, measured in `m'`) in `notes` so they stay separated from primary structural columns (`K1`/`K2`) and beams (`B1`/`B2`) and are never double-counted.
 - Joint & dimension accuracy:
   * Double-check member section dimensions (`width_mm`, `depth_mm`, `length_mm`, `thickness_mm`) against the printed units (`cm` vs `mm` vs `m`) to avoid 10x decimal typos (e.g. pile cap depth `700 mm`, not `7000 mm`).
   * Record the exact printed bar spacing and diameter (e.g. `D13-150`, `Ø10-100/150`) and never collapse separate `TUMPUAN` and `LAPANGAN` zones into one averaged spacing.
   * Note whether structural framing dimensions represent center-to-center gross spans (so joint deductions at beam-column and slab-beam intersections can be audited explicitly).
 - For footings / pile caps: `width_mm` (B), `length_mm` (L), `depth_mm` (H), and mat bars in `bot_x`, `bot_y`, `top_x`, `top_y`.
 - For slabs: `thickness_mm` and mesh/bars in `bot_x`, `bot_y`, `top_x`, `top_y` (e.g. "M8-150" or "Ø10-150").
-- Preserve exact member codes (K1, K1-1, K2, KP, B1, TB1, PC1, S1, etc.).
+- For foundation piles (`bored_pile` & `driven_pile`):
+  * Cast-in-place `bored_pile` (Strauss / Bored Pile / Tiang Bor): extract `diameter_mm` (`ØD`), `pile_length_m` (`L`), `pile_count`, longitudinal `main_bars` (e.g. `10D13`), and helical `stirrups` (`SPIRAL D10-150/200`) — includes drilling (`m'`), cast-in-place concrete (`m³`), and rebar (`kg`), with zero formwork.
+  * Precast `driven_pile` (Mini Pile / Spun Pile / Tiang Pancang): extract `width_mm`/`depth_mm` (`WxH`, e.g. `250x250`) or `diameter_mm` (`ØD`), `pile_length_m` (`L`), and `pile_count` — supply & driving (`m'`), no cast-in-place rebar/concrete/formwork.
+  * Cross-check total pile count against pile caps (`PC2×2 + PC3×3 + PC4×4`, etc.) and flag any conflict across foundation drawings (e.g. Strauss/Bored Pile vs Precast Mini Pile) as a cited multiple-choice Question in the Questions tab.
+- Preserve exact member codes (K1, K1-1, K2, KP, B1, TB1, PC1, S1, BP1, MP1, etc.).
 - DO NOT extract (skip): general/typical detailing notes, stair rebar (`Tangga`), canopies (`Kanopi`), fences (`Pagar`), GWT/STP tanks, and facade fins (`Sirip Fasad`).
 - If there are NO qualifying structural concrete member rebar details on this sheet, return {"members": []}."""
 
@@ -2323,6 +2778,8 @@ def extract_rebar_details(
         "tie_beam": "TB",
         "footing": "FTG",
         "slab": "SLAB",
+        "bored_pile": "BP",
+        "driven_pile": "MP",
     }
 
     superseded_files: set[str] = set()
@@ -3625,7 +4082,7 @@ def sync_to_canvas(project_id: str) -> dict[str, Any]:
             mtype = mem["type"]
             if mtype in ("column", "footing"):
                 m_kind = "count"
-            elif mtype in ("beam", "tie_beam"):
+            elif mtype in ("beam", "tie_beam", "bored_pile", "driven_pile"):
                 m_kind = "linear"
             else:
                 m_kind = "area"
@@ -3788,4 +4245,484 @@ def push_to_estimate(project_id: str) -> dict[str, Any]:
             "scope_items_written": scope_written,
             "lines_written": lines_written,
         },
+    }
+
+
+# ── Generalized Pile Count, Discrepancy Detection & Questions Integration ────
+
+_PILE_CAP_COUNT_RE = re.compile(r"\bPC\s*[-]?\s*(\d+)\b", re.I)
+
+_BORED_PILE_KEY_RE = re.compile(
+    r"\b(?:STRAUSS?\s*PILE|BORED\s*PILE|BORE\s*PILE|BOREPILE|TIANG\s*BOR|STRAUSS)\b",
+    re.I,
+)
+_DRIVEN_PILE_KEY_RE = re.compile(
+    r"\b(?:MINI\s*PILE|MINIPILE|SPUN\s*PILE|PC\s*PILE|TIANG\s*PANCANG|DRIVEN\s*PILE)\b"
+    r"|\bMP(?:\d+|-[A-Z0-9]+)?(?=\s*[:=]?\s*(?:\d{2,4}\s*[xX×]\s*\d{2,4}|[Ø∅D]\s*\d{2,4}))",
+    re.I,
+)
+_PILE_DIA_RE = re.compile(
+    r"(?:[Ø∅]|DIA\.?|DIAMETER|(?<![A-Z0-9])D)\s*(\d{2,4})(?:\s*(mm|cm))?\b",
+    re.I,
+)
+_PILE_RECT_RE = re.compile(
+    r"\b(\d{2,4})\s*[xX×]\s*(\d{2,4})\s*(mm|cm)?\b",
+    re.I,
+)
+_PILE_LEN_RE = re.compile(
+    r"\bL\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(m|mm|cm)?\b",
+    re.I,
+)
+_PILE_MAIN_REBAR_RE = re.compile(
+    r"\b(\d{1,2})\s*[-]?\s*(D|Ø|∅|P|T)\s*(\d{1,2})\b",
+    re.I,
+)
+_PILE_SPIRAL_RE = re.compile(
+    r"\b(SPIRAL|SENGKANG|BEGEL|HOOP)?\s*(D|Ø|∅|P|T)\s*(\d{1,2})\s*[-@]\s*(\d{2,3})(?:\s*/\s*(\d{2,3}))?\b",
+    re.I,
+)
+_PILE_GRADE_RE = re.compile(
+    r"\b(K-?\s*\d{3}|fc['’]?\s*\d{2}(?:\.\d+)?\s*MPa)\b",
+    re.I,
+)
+
+
+def count_piles_from_pile_caps(members: Iterable[Mapping[str, Any]]) -> int:
+    """Sum total foundation piles implied by pile caps (e.g. PC2×2 + PC3×3 + PC4×4)."""
+    total = 0
+    for mem in members or ():
+        if not isinstance(mem, Mapping):
+            continue
+        code = str(mem.get("code") or mem.get("plan_tag") or "").strip()
+        name = str(mem.get("name") or "").strip()
+        mtype = normalize_member_type(mem.get("type"), code, name)
+        if mtype != "footing":
+            continue
+        n_piles = int(_num(mem.get("piles_per_cap"), 0.0))
+        if n_piles <= 0:
+            m_pc = _PILE_CAP_COUNT_RE.search(code) or _PILE_CAP_COUNT_RE.search(name)
+            if not m_pc:
+                continue
+            n_piles = int(m_pc.group(1))
+        if n_piles <= 0:
+            continue
+
+        qty = 0.0
+        for key in ("measured_qty", "quantity_override", "measured_count", "ai_count", "count"):
+            v = _num(mem.get(key), 0.0)
+            if v > 0:
+                qty = v
+                break
+        if qty <= 0 and isinstance(mem.get("area_counts"), Mapping):
+            qty = sum(_num(v, 0.0) for v in mem["area_counts"].values() if _num(v, 0.0) > 0)
+        if qty > 0:
+            total += int(round(qty)) * n_piles
+    return total
+
+
+def _parse_pile_length_m(window: str) -> float:
+    m = _PILE_LEN_RE.search(window)
+    if not m:
+        return 0.0
+    val = float(m.group(1))
+    unit = (m.group(2) or "m").lower()
+    if unit == "mm" or (unit == "m" and val > 200.0):
+        return round(val / 1000.0, 3)
+    if unit == "cm":
+        return round(val / 100.0, 3)
+    return round(val, 3)
+
+
+def detect_pile_specs_from_texts(pages: list[tuple[str, str]] | list[str]) -> dict[str, Any]:
+    """Parse cast-in-place bored/strauss piles and precast driven/mini/spun piles from sheet texts.
+
+    Flags ``has_discrepancy: True`` when >= 2 conflicting pile specs appear across sheets.
+    """
+    bored_by_sig: dict[tuple[Any, ...], dict[str, Any]] = {}
+    driven_by_sig: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+    for idx, item in enumerate(pages or ()):
+        if isinstance(item, tuple) and len(item) >= 2:
+            sheet_label, text = str(item[0]).strip(), str(item[1] or "")
+        else:
+            sheet_label, text = f"page {idx + 1}", str(item or "")
+        if not text:
+            continue
+
+        # 1. Cast-in-place Bored / Strauss pile matches
+        for m in _BORED_PILE_KEY_RE.finditer(text):
+            lo, hi = max(0, m.start() - 30), min(len(text), m.end() + 180)
+            window = text[lo:hi]
+            after = text[m.start():hi]
+            snippet = re.sub(r"\s+", " ", window).strip()[:180]
+
+            dia_mm = 0.0
+            for md in _PILE_DIA_RE.finditer(after):
+                raw_d = float(md.group(1))
+                unit = (md.group(2) or "").lower()
+                d_mm = raw_d * 10.0 if (unit == "cm" or (raw_d <= 120.0 and raw_d >= 20.0 and unit != "mm")) else raw_d
+                if 150.0 <= d_mm <= 2000.0:
+                    dia_mm = round(d_mm, 1)
+                    break
+            if dia_mm <= 0.0:
+                dia_mm = 400.0
+
+            pile_len_m = _parse_pile_length_m(after)
+
+            main_bars: dict[str, Any] = {"count": 0, "dia_mm": 0.0}
+            for mb in _PILE_MAIN_REBAR_RE.finditer(after):
+                cnt = int(mb.group(1))
+                d_bar = float(mb.group(3))
+                if 3 <= cnt <= 40 and 8.0 <= d_bar <= 40.0:
+                    main_bars = {"count": cnt, "dia_mm": round(d_bar, 2)}
+                    break
+
+            stirrups: dict[str, Any] = {
+                "dia_mm": 0.0,
+                "spacing_confine_mm": 150.0,
+                "spacing_mid_mm": 200.0,
+                "legs": 1,
+                "is_spiral": True,
+            }
+            for ms in _PILE_SPIRAL_RE.finditer(after):
+                d_sp = float(ms.group(3))
+                sp1 = float(ms.group(4))
+                sp2 = float(ms.group(5) or sp1)
+                if 6.0 <= d_sp <= 19.0 and 50.0 <= sp1 <= 400.0:
+                    kw = (ms.group(1) or "").upper()
+                    stirrups = {
+                        "dia_mm": round(d_sp, 2),
+                        "spacing_confine_mm": round(sp1, 1),
+                        "spacing_mid_mm": round(sp2, 1),
+                        "legs": 1,
+                        "is_spiral": kw != "HOOP",
+                    }
+                    break
+
+            mg = _PILE_GRADE_RE.search(after)
+            grade = re.sub(r"\s+", " ", mg.group(1)).strip() if mg else "K-300 / fc' 25 MPa"
+
+            sig = ("bored_pile", dia_mm, pile_len_m)
+            entry = bored_by_sig.get(sig)
+            if entry is None:
+                code = f"BP{len(bored_by_sig) + 1}"
+                len_lbl = f" L={pile_len_m:g}m" if pile_len_m > 0 else ""
+                entry = {
+                    "code": code,
+                    "type": "bored_pile",
+                    "name": f"Strauss / Bored Pile Ø{int(round(dia_mm))} mm{len_lbl}",
+                    "diameter_mm": dia_mm,
+                    "width_mm": dia_mm,
+                    "depth_mm": dia_mm,
+                    "pile_length_m": pile_len_m,
+                    "cover_mm": 75.0,
+                    "main_bars": main_bars,
+                    "stirrups": stirrups,
+                    "concrete_grade": grade,
+                    "source_sheet": sheet_label,
+                    "sheets": [],
+                    "snippets": [],
+                }
+                bored_by_sig[sig] = entry
+            else:
+                if main_bars["count"] > 0 and entry["main_bars"]["count"] <= 0:
+                    entry["main_bars"] = main_bars
+                if stirrups["dia_mm"] > 0 and entry["stirrups"]["dia_mm"] <= 0:
+                    entry["stirrups"] = stirrups
+            if sheet_label and sheet_label not in entry["sheets"]:
+                entry["sheets"].append(sheet_label)
+            if len(entry["snippets"]) < 4:
+                entry["snippets"].append({"sheet": sheet_label, "snippet": snippet})
+
+        # 2. Precast Driven / Mini / Spun pile matches
+        for m in _DRIVEN_PILE_KEY_RE.finditer(text):
+            lo, hi = max(0, m.start() - 30), min(len(text), m.end() + 180)
+            window = text[lo:hi]
+            after = text[m.start():hi]
+            snippet = re.sub(r"\s+", " ", window).strip()[:180]
+            matched_kw = m.group(0).upper()
+
+            w_mm = 0.0
+            h_mm = 0.0
+            dia_mm: float | None = None
+            mr = _PILE_RECT_RE.search(after)
+            if mr and "SPUN" not in matched_kw:
+                a, b = float(mr.group(1)), float(mr.group(2))
+                unit = (mr.group(3) or "").lower()
+                if unit == "cm" or (a <= 80.0 and b <= 80.0 and unit != "mm"):
+                    a *= 10.0
+                    b *= 10.0
+                if 150.0 <= a <= 1000.0 and 150.0 <= b <= 1000.0:
+                    w_mm, h_mm = round(a, 1), round(b, 1)
+            if w_mm <= 0.0:
+                for md in _PILE_DIA_RE.finditer(after):
+                    raw_d = float(md.group(1))
+                    unit = (md.group(2) or "").lower()
+                    d_mm = raw_d * 10.0 if (unit == "cm" or (raw_d <= 120.0 and raw_d >= 20.0 and unit != "mm")) else raw_d
+                    if 150.0 <= d_mm <= 1500.0:
+                        dia_mm = round(d_mm, 1)
+                        w_mm = h_mm = dia_mm
+                        break
+            if w_mm <= 0.0:
+                w_mm = h_mm = 250.0
+
+            pile_len_m = _parse_pile_length_m(after)
+            mg = _PILE_GRADE_RE.search(after)
+            grade = re.sub(r"\s+", " ", mg.group(1)).strip() if mg else "K-450 / fc' 40 MPa"
+
+            sig = ("driven_pile", dia_mm or 0.0, w_mm, h_mm, pile_len_m)
+            entry = driven_by_sig.get(sig)
+            if entry is None:
+                code = f"MP{len(driven_by_sig) + 1}"
+                len_lbl = f" L={pile_len_m:g}m" if pile_len_m > 0 else ""
+                if dia_mm:
+                    nm = f"Spun / Driven Pile Ø{int(round(dia_mm))} mm{len_lbl}"
+                else:
+                    nm = f"Precast Mini Pile {int(round(w_mm))}x{int(round(h_mm))} mm{len_lbl}"
+                entry = {
+                    "code": code,
+                    "type": "driven_pile",
+                    "name": nm,
+                    "width_mm": w_mm,
+                    "depth_mm": h_mm,
+                    **({"diameter_mm": dia_mm} if dia_mm else {}),
+                    "pile_length_m": pile_len_m,
+                    "concrete_grade": grade,
+                    "source_sheet": sheet_label,
+                    "sheets": [],
+                    "snippets": [],
+                }
+                driven_by_sig[sig] = entry
+            if sheet_label and sheet_label not in entry["sheets"]:
+                entry["sheets"].append(sheet_label)
+            if len(entry["snippets"]) < 4:
+                entry["snippets"].append({"sheet": sheet_label, "snippet": snippet})
+
+    bored_list = list(bored_by_sig.values())
+    driven_list = list(driven_by_sig.values())
+    all_specs = bored_list + driven_list
+    has_discrepancy = len(all_specs) >= 2
+    if has_discrepancy:
+        summary = "Conflicting pile specs across sheets: " + " vs ".join(
+            f"{s['name']} ({', '.join(s['sheets'])})" for s in all_specs
+        )
+    elif len(all_specs) == 1:
+        s0 = all_specs[0]
+        summary = f"Single pile spec detected: {s0['name']} ({', '.join(s0['sheets'])})"
+    else:
+        summary = "No foundation pile specifications detected."
+
+    return {
+        "bored_piles": bored_list,
+        "driven_piles": driven_list,
+        "specs": all_specs,
+        "has_discrepancy": has_discrepancy,
+        "summary": summary,
+    }
+
+
+def _normalize_question_citations(
+    raw_cits: Iterable[Any] | None,
+    fallback_spec: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for c in raw_cits or ():
+        if isinstance(c, Mapping):
+            d = dict(c)
+            if d.get("sheet_id") or d.get("ref"):
+                out.append(d)
+            elif d.get("sheet_label"):
+                out.append({**d, "ref": str(d["sheet_label"])})
+        elif isinstance(c, str) and c.strip():
+            s = c.strip()
+            out.append({"ref": s, "sheet_label": s})
+    if not out:
+        sheets = fallback_spec.get("sheets") or (
+            [fallback_spec["source_sheet"]] if fallback_spec.get("source_sheet") else []
+        )
+        for sh in sheets:
+            sh_s = str(sh or "").strip()
+            if sh_s:
+                out.append({"ref": sh_s, "sheet_label": sh_s})
+    if not out:
+        out.append({"ref": str(fallback_spec.get("code") or "Foundation Drawing")})
+    return out
+
+
+def build_pile_discrepancy_question(
+    option_a_spec: Mapping[str, Any],
+    option_b_spec: Mapping[str, Any],
+    *,
+    title: str = "",
+    context: str = "",
+    citations_a: Iterable[Any] | None = None,
+    citations_b: Iterable[Any] | None = None,
+) -> dict[str, Any]:
+    """Build a valid ``questions.validate_raise`` payload for a foundation pile type discrepancy."""
+    opt_a = normalize_member(option_a_spec, 0)
+    opt_b = normalize_member(option_b_spec, 1)
+
+    cits_a = _normalize_question_citations(citations_a, option_a_spec)
+    cits_b = _normalize_question_citations(citations_b, option_b_spec)
+
+    label_a = opt_a.get("name") or f"{opt_a['code']} ({opt_a['type']})"
+    label_b = opt_b.get("name") or f"{opt_b['code']} ({opt_b['type']})"
+    detail_a = format_rebar_spec_summary(opt_a) or opt_a.get("notes") or ""
+    detail_b = format_rebar_spec_summary(opt_b) or opt_b.get("notes") or ""
+
+    q_title = str(title or "").strip() or (
+        f"Foundation pile type discrepancy: {label_a} vs {label_b}"
+    )
+    q_context = str(context or "").strip() or (
+        f"Foundation drawings show conflicting pile specifications: Option A ({label_a}) "
+        f"vs Option B ({label_b}). Select the governing pile specification to carry in the BOQ."
+    )
+
+    replace_codes = list(dict.fromkeys([opt_a["code"], opt_b["code"]]))
+    option_specs = {"A": opt_a, "B": opt_b}
+
+    return {
+        "title": q_title,
+        "context": q_context,
+        "options": [
+            {
+                "key": "A",
+                "label": label_a,
+                "detail": detail_a,
+                "citations": cits_a,
+            },
+            {
+                "key": "B",
+                "label": label_b,
+                "detail": detail_b,
+                "citations": cits_b,
+            },
+        ],
+        "citations": cits_a + cits_b,
+        "recommended": "A",
+        "carried": "A",
+        "audience": "estimator",
+        "rank": 1,
+        "source": "engine:structural_discrepancy",
+        "relates_to": {
+            "kind": "structural_discrepancy",
+            "discrepancy_key": "foundation_pile_type",
+            "member_code": opt_a["code"],
+            "replace_codes": replace_codes,
+            "option_specs": option_specs,
+            "structural_discrepancy": ["foundation_pile_type"],
+            "option_specs_json": [json.dumps(option_specs, ensure_ascii=False)],
+        },
+    }
+
+
+def apply_structural_discrepancy_choice(
+    project_id: str,
+    relates_to: Mapping[str, Any],
+    choice: str,
+) -> dict[str, Any]:
+    """Apply an estimator's selected structural discrepancy option to ``structural_rebar.json``."""
+    choice_key = str(choice or "").strip().upper()
+    option_specs: dict[str, Any] = {}
+    if isinstance(relates_to, Mapping):
+        for key in ("option_specs", "option_specs_json"):
+            raw_specs = relates_to.get(key)
+            if isinstance(raw_specs, Mapping):
+                option_specs = dict(raw_specs)
+                break
+            if isinstance(raw_specs, list) and raw_specs:
+                raw_specs = raw_specs[0]
+            if isinstance(raw_specs, str) and raw_specs.strip():
+                try:
+                    parsed = json.loads(raw_specs)
+                    if isinstance(parsed, dict):
+                        option_specs = parsed
+                        break
+                except ValueError:
+                    continue
+
+    spec = option_specs.get(choice_key)
+    if not isinstance(spec, Mapping):
+        return {"applied": False, "choice": choice_key, "reason": "unknown_choice"}
+
+    replace_codes_raw = relates_to.get("replace_codes") if isinstance(relates_to, Mapping) else None
+    replace_codes: set[str] = set()
+    if isinstance(replace_codes_raw, (list, tuple, set)):
+        for c in replace_codes_raw:
+            cs = str(c or "").strip().upper()
+            if cs:
+                replace_codes.add(cs)
+    if not replace_codes and isinstance(relates_to, Mapping) and relates_to.get("member_code"):
+        mc = relates_to["member_code"]
+        if isinstance(mc, (list, tuple, set)):
+            for c in mc:
+                cs = str(c or "").strip().upper()
+                if cs:
+                    replace_codes.add(cs)
+        else:
+            replace_codes.add(str(mc).strip().upper())
+    for opt_s in option_specs.values():
+        if isinstance(opt_s, Mapping) and opt_s.get("code"):
+            replace_codes.add(str(opt_s["code"]).strip().upper())
+
+    with project_write_lock(project_id):
+        cur = load_raw(project_id)
+        kept = [
+            m for m in (cur.get("members") or [])
+            if str(m.get("code") or "").strip().upper() not in replace_codes
+        ]
+        norm_spec = normalize_member(spec, len(kept))
+        kept.append(norm_spec)
+        save_rebar_details(project_id, cur.get("settings"), kept)
+
+    return {
+        "applied": True,
+        "choice": choice_key,
+        "code": norm_spec["code"],
+        "type": norm_spec["type"],
+    }
+
+
+def sync_pile_discrepancy_question(
+    project_id: str,
+    question_payload: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Idempotently raise a pile discrepancy question and sync ``structural_rebar.json`` to the active choice."""
+    from modules.estimator_guide import pipeline
+    from modules.estimator_guide import questions as Q
+    from modules.estimator_guide.model import WorksheetModel, question_id
+
+    clean_fields, warnings = Q.validate_raise(dict(question_payload))
+    qid = question_id(clean_fields["title"])
+    clean_fields.setdefault("raised_by", "OpenTakeoff")
+    clean_fields.setdefault("raised_at", datetime.now(timezone.utc).isoformat())
+    clean_fields.setdefault("reviewed", True)
+
+    with project_write_lock(project_id):
+        model = pipeline.load_model(project_id)
+        if model is None:
+            model = WorksheetModel(project_id=project_id)
+        model = pipeline.record_and_project(
+            project_id,
+            [{"target": "question_raise", "id": qid, "fields": clean_fields}],
+            actor={"by": "OpenTakeoff", "actor_kind": "system", "on_behalf_of": ""},
+            initial_model=model,
+        )
+        q = next((x for x in (getattr(model, "questions", None) or []) if x.id == qid), None)
+        if q is not None and q.status == "decided" and str(q.choice or "").strip():
+            active_choice = str(q.choice).strip().upper()
+            q_status = "decided"
+        else:
+            active_choice = str((q.carried if q is not None else "") or clean_fields.get("carried") or "A").strip().upper()
+            q_status = q.status if q is not None else "open"
+
+        rel_source = question_payload.get("relates_to") if isinstance(question_payload.get("relates_to"), Mapping) else (q.relates_to if q is not None else {})
+        applied = apply_structural_discrepancy_choice(project_id, rel_source, active_choice)
+
+    return {
+        "question_id": qid,
+        "status": q_status,
+        "choice": active_choice,
+        "applied": applied,
+        "warnings": warnings,
     }

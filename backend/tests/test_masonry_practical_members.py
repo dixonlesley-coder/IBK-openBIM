@@ -105,18 +105,20 @@ class PracticalMembersTests(unittest.TestCase):
                 "is_parapet": True,  # parapet coping ring beam
             },
         ]
-        # Default: Balok Praktis (tall walls & parapets) is OFF by default
+        # Default: tall-wall Balok Praktis (> 3.0 m) is ON by default, parapet beams are OFF by default
         res_default = masonry.compute_practical_members(walls)
         bp_def = res_default["balok_praktis"]
-        self.assertFalse(bp_def["included"])
-        self.assertAlmostEqual(bp_def["tall_wall_m"], 0.0, places=2)
+        self.assertTrue(bp_def["included"])
+        self.assertFalse(bp_def["parapet_included"])
+        self.assertAlmostEqual(bp_def["tall_wall_m"], 4.6, places=2)
         self.assertAlmostEqual(bp_def["parapet_m"], 0.0, places=2)
-        self.assertAlmostEqual(bp_def["total_m"], 0.0, places=2)
+        self.assertAlmostEqual(bp_def["total_m"], 4.6, places=2)
 
-        # Opt-in: include_practical_beams=True computes tall-wall & parapet beams
-        res = masonry.compute_practical_members(walls, include_practical_beams=True)
+        # Opt-in: include_parapet_beams=True also adds parapet coping beams
+        res = masonry.compute_practical_members(walls, include_parapet_beams=True)
         bp = res["balok_praktis"]
         self.assertTrue(bp["included"])
+        self.assertTrue(bp["parapet_included"])
         self.assertAlmostEqual(bp["tall_wall_m"], 4.6, places=2)
         self.assertAlmostEqual(bp["parapet_m"], 10.0, places=2)
         self.assertAlmostEqual(bp["total_m"], 14.6, places=2)
@@ -209,6 +211,65 @@ class PracticalMembersTests(unittest.TestCase):
             structural_columns={1: [(0.0, 0.0), (4.0, 0.0), (8.0, 0.0), (4.0, 3.0)]},
         )
         self.assertEqual(res2["kolom_praktis"]["count"], 2)
+
+    def test_detect_parapet_beam_positive_when_detail_drawing_calls_out_ring_or_practical_beam(self):
+        ev = masonry.detect_parapet_beam_from_texts([
+            ("AR p.12", "DETAIL PARAPET ATAP - PAS. BATA RINGAN 10 CM + BALOK PRAKTIS 11x15 / RING BALOK ATAS"),
+        ])
+        self.assertTrue(ev["include_parapet_beams"])
+        self.assertEqual(ev["source"], "detail_drawings_detected")
+        self.assertEqual(len(ev["evidence"]), 1)
+        self.assertEqual(ev["evidence"][0]["kind"], "positive")
+
+    def test_detect_parapet_beam_negative_for_rc_parapet_and_plain_masonry_parapet(self):
+        ev = masonry.detect_parapet_beam_from_texts([
+            ("STR p.36", "DETAIL PARAPET PARAPET A SKALA 1:50 M8-150 BU4-1 BA4-2 S3 PARAPET B M8-150"),
+            ("STR p.5", "STANDARD DETAIL 3B (7). TULANGAN DINDING PARAPET (H < 1200 MM) 2D13 D10@200MM RANGKAP"),
+            ("AR p.30", "POTONGAN PRINSIP LISPLANG BETON TANGGUL BATA + WATER PROOF"),
+            ("AR p.90", "POTONGAN 3-3 GREEN BELT PARAPET, PAS. BATA"),
+        ])
+        self.assertFalse(ev["include_parapet_beams"])
+        self.assertEqual(ev["source"], "detail_drawings_verified_absent")
+        self.assertGreaterEqual(len(ev["evidence"]), 3)
+
+    def test_detect_parapet_beam_ignores_toc_and_unrelated_full_section_beams(self):
+        ev = masonry.detect_parapet_beam_from_texts([
+            (
+                "STR p.1",
+                "DAFTAR GAMBAR STR-01-01 STR-01-02 STR-01-03 STR-01-04 STR-01-28 DETAIL PARAPET BALOK PRAKTIS",
+            ),
+            (
+                "STR p.31",
+                "POTONGAN 1-1 TIE BEAM PILE CAP PONDASI BALOK PRAKTIS " + ("X " * 120) + "PARAPET A",
+            ),
+        ])
+        self.assertFalse(ev["include_parapet_beams"])
+
+    def test_compute_practical_members_auto_enables_or_disables_parapet_from_evidence_and_honors_override(self):
+        walls = [
+            {"floor_index": 1, "x1_m": 0.0, "y1_m": 0.0, "x2_m": 5.0, "y2_m": 0.0, "length_m": 5.0, "height_m": 3.4, "is_parapet": False},
+            {"floor_index": 2, "x1_m": 0.0, "y1_m": 0.0, "x2_m": 10.0, "y2_m": 0.0, "length_m": 10.0, "height_m": 1.1, "is_parapet": True},
+        ]
+        ev_yes = {"include_parapet_beams": True, "source": "detail_drawings_detected", "evidence": []}
+        ev_no = {"include_parapet_beams": False, "source": "detail_drawings_verified_absent", "evidence": []}
+
+        r_yes = masonry.compute_practical_members(walls, parapet_beam_evidence=ev_yes)
+        self.assertTrue(r_yes["balok_praktis"]["parapet_included"])
+        self.assertEqual(r_yes["balok_praktis"]["parapet_source"], "detail_drawings_detected")
+        self.assertAlmostEqual(r_yes["balok_praktis"]["parapet_m"], 10.0, places=2)
+        self.assertAlmostEqual(r_yes["balok_praktis"]["tall_wall_m"], 5.0, places=2)
+
+        r_no = masonry.compute_practical_members(walls, parapet_beam_evidence=ev_no)
+        self.assertFalse(r_no["balok_praktis"]["parapet_included"])
+        self.assertEqual(r_no["balok_praktis"]["parapet_source"], "detail_drawings_verified_absent")
+        self.assertAlmostEqual(r_no["balok_praktis"]["parapet_m"], 0.0, places=2)
+        self.assertAlmostEqual(r_no["balok_praktis"]["tall_wall_m"], 5.0, places=2)
+
+        # Explicit override wins over drawing evidence
+        r_override = masonry.compute_practical_members(walls, include_parapet_beams=False, parapet_beam_evidence=ev_yes)
+        self.assertFalse(r_override["balok_praktis"]["parapet_included"])
+        self.assertEqual(r_override["balok_praktis"]["parapet_source"], "explicit_override")
+        self.assertAlmostEqual(r_override["balok_praktis"]["parapet_m"], 0.0, places=2)
 
 
 if __name__ == "__main__":

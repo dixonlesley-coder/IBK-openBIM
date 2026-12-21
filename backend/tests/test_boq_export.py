@@ -575,3 +575,151 @@ def test_boq_http_units_query_waste_pct_full_desc_and_sub1m3_vol_remarks(boq_env
     assert rows_i["PT-UPPER"][0] * 0.09290304 == pytest.approx(rows_m["PT-UPPER"][1], rel=1e-4)
 
 
+def test_xlsx_formula_cells_include_cached_values_for_protected_view_and_data_only():
+    import boq_export
+
+    data = {
+        "schema": "ibk.boq_export.v1",
+        "project_name": "Cached Formula Test",
+        "project_address": "",
+        "client_name": "",
+        "prepared_by": "IBK-openBIM",
+        "date": "2026-12-21",
+        "currency": "IDR",
+        "units": "metric",
+        "material_margin_pct": 20.0,
+        "labor_margin_pct": 10.0,
+        "vat_pct": 11.0,
+        "disciplines": [
+            {
+                "key": "structural",
+                "title": "Structural Works",
+                "sheet_name": "01_STRUCTURAL",
+                "areas": [
+                    {
+                        "name": "Foundation / Substructure",
+                        "items": [
+                            {
+                                "description": "- Reinforcing Steel (8D22) [59.97 kg/m, 244.8 kg/m³]",
+                                "tag": "TB1",
+                                "qty": 17799.70,
+                                "unit": "kg",
+                                "base_mat": 16000.0,
+                                "base_lab": 4500.0,
+                                "remarks": "Sheet: STR-01-05 · Basis: 296.81 m",
+                                "rebar_link": {"code": "TB1", "metric": "rebar", "area_qty": 296.81},
+                                "group_key": "struct:TB1",
+                                "group_title": "TB1 — Tie Beam TB1 (350x700 mm)",
+                                "group_tag": "TB1",
+                            },
+                            {
+                                "description": "- Cast-in-place Concrete (K-300) [0.245 m³/m]",
+                                "tag": "TB1",
+                                "qty": 72.72,
+                                "unit": "m³",
+                                "base_mat": 1000000.0,
+                                "base_lab": 270000.0,
+                                "remarks": "Sheet: STR-01-05 · Basis: 296.81 m",
+                                "rebar_link": {"code": "TB1", "metric": "concrete", "area_qty": 296.81},
+                                "group_key": "struct:TB1",
+                                "group_title": "TB1 — Tie Beam TB1 (350x700 mm)",
+                                "group_tag": "TB1",
+                            },
+                            {
+                                "description": "- Formwork [1.400 m²/m]",
+                                "tag": "TB1",
+                                "qty": 415.53,
+                                "unit": "m²",
+                                "base_mat": 150000.0,
+                                "base_lab": 90000.0,
+                                "remarks": "Sheet: STR-01-05 · Basis: 296.81 m",
+                                "rebar_link": {"code": "TB1", "metric": "formwork", "area_qty": 296.81},
+                                "group_key": "struct:TB1",
+                                "group_title": "TB1 — Tie Beam TB1 (350x700 mm)",
+                                "group_tag": "TB1",
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+        "rebar_schedule": {
+            "settings": {"lap_d": 40.0, "stock_length_m": 12.0, "waste_pct": 5.0, "hook_d": 10.0},
+            "members": [
+                {
+                    "code": "TB1",
+                    "type": "tie_beam",
+                    "name": "Tie Beam TB1",
+                    "width_mm": 350,
+                    "depth_mm": 700,
+                    "concrete_grade": "K-300",
+                    "spec_summary": "8D22",
+                    "measured_qty": 296.81,
+                    "metrics": {
+                        "basis_unit": "m",
+                        "net_kg_per_unit": 50.0,
+                        "lap_hook_kg_per_unit": 7.114,
+                        "concrete_unit_m3": 0.245,
+                        "formwork_unit_m2": 1.400,
+                    },
+                }
+            ],
+            "totals": {
+                "by_diameter": [
+                    {"label": "D22", "dia_mm": 22.0, "unit_weight_kg_per_m": 2.984, "total_length_m": 600.0, "total_kg": 1790.4}
+                ]
+            },
+        },
+        "audit_rows": [],
+    }
+
+    raw = boq_export.xlsx(data, include_audit=False)
+    wb_f = load_workbook(io.BytesIO(raw), data_only=False)
+    wb_v = load_workbook(io.BytesIO(raw), data_only=True)
+
+    # Every formula cell across every worksheet must have a non-None cached value
+    missing_cached = []
+    for sname in wb_f.sheetnames:
+        ws_f = wb_f[sname]
+        ws_v = wb_v[sname]
+        for row in ws_f.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    if ws_v[cell.coordinate].value is None:
+                        missing_cached.append(f"{sname}!{cell.coordinate} ({cell.value})")
+    assert missing_cached == []
+
+    # Parent header row A.1 at row 7 (numeric cols strictly None for SUMPRODUCT safety)
+    assert wb_v["01_STRUCTURAL"]["A7"].value == "A.1"
+    assert wb_v["01_STRUCTURAL"]["B7"].value == "TB1 — Tie Beam TB1 (350x700 mm)"
+    assert wb_v["01_STRUCTURAL"]["D7"].value is None
+    assert wb_v["01_STRUCTURAL"]["F7"].value is None
+
+    # 3 indented sub-rows in Rebar (kg) -> Concrete (m³) -> Formwork (m²) order
+    assert wb_v["01_STRUCTURAL"]["A8"].value is None
+    assert wb_v["01_STRUCTURAL"]["E8"].value == "kg"
+    assert wb_v["01_STRUCTURAL"]["E9"].value == "m³"
+    assert wb_v["01_STRUCTURAL"]["E10"].value == "m²"
+
+    # Live formulas remain intact
+    assert str(wb_f["01_STRUCTURAL"]["D8"].value).startswith("=ROUND(296.8100*REBAR_SCHEDULE!J9")
+    assert str(wb_f["01_STRUCTURAL"]["D9"].value).startswith("=ROUND(296.8100*REBAR_SCHEDULE!K9")
+    assert str(wb_f["01_STRUCTURAL"]["D10"].value).startswith("=ROUND(296.8100*REBAR_SCHEDULE!L9")
+    assert wb_f["01_STRUCTURAL"]["G2"].value == "=SUMMARY!$C$8"
+
+    # Cached values match exact computed results
+    assert float(wb_v["01_STRUCTURAL"]["D8"].value) > 17000.0
+    assert abs(float(wb_v["01_STRUCTURAL"]["D9"].value) - 72.72) < 1e-2
+    assert abs(float(wb_v["01_STRUCTURAL"]["D10"].value) - 415.53) < 1e-2
+    assert abs(float(wb_v["01_STRUCTURAL"]["G2"].value) - 0.20) < 1e-6
+    assert abs(float(wb_v["01_STRUCTURAL"]["I2"].value) - 0.10) < 1e-6
+    assert wb_v["01_STRUCTURAL"]["J2"].value == "IDR"
+    assert abs(float(wb_v["01_STRUCTURAL"]["F9"].value) - 1250000.0) < 1e-2
+    assert abs(float(wb_v["01_STRUCTURAL"]["G9"].value) - 300000.0) < 1e-2
+    assert abs(float(wb_v["01_STRUCTURAL"]["H9"].value) - 1550000.0) < 1e-2
+    assert float(wb_v["SUMMARY"]["F12"].value) > 0
+    assert float(wb_v["REBAR_SCHEDULE"]["J9"].value) > 59.0
+    assert float(wb_v["REBAR_SCHEDULE"]["O10"].value) > 17000.0
+
+
+

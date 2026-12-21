@@ -2661,6 +2661,16 @@ def _vision_index_prompt_for_sheet(sheet_hint: str = "") -> str:
 
     focus = ""
     if re.search(
+        r"\b(?:site\s*plan|block\s*plan|blok\s*plan|situasi|tapak|cut\s*(?:&|and)\s*fill|"
+        r"entrance|portal|pagar|u[\s-]*ditch|kanstin|road|jalan|parkir|parking|landscape|lansekap)\b",
+        hint,
+    ):
+        focus = (
+            "\nSheet-kind focus (SITE PLAN / CIVIL INFRASTRUCTURE):\n"
+            "- Site plans (`A1-*`, `SITE PLAN`, `CUT & FILL`, `DETAIL AREA ENTRANCE`) are frequently drawn rotated relative to building floor plans (e.g. north-up at `-15°`) and at smaller scales (`1:150`–`1:500`). Capture the main building's rotated structural `grid_bubbles` so 3D BIM can fit a rotated 2D similarity transform instead of axis-aligned alignment.\n"
+            "- Extract spot elevations (`ELV`, road/entrance/parking vs lower yard/court), access roads (`JALAN`), sloped entrance/exit ramps, `PARKIR` zones, `KANSTIN` curbs, open vs grated `U-DITCH` (`TERBUKA` vs `+ GRILL BESI`), retaining walls (`PAS. BATA` / `ROLLAG BATA`), stepped amphitheater terraces, perimeter `PAGAR` / `PORTAL`, and auxiliary buildings (`KANTIN`, `POS SATPAM`, `RUANG UTILITAS`).\n"
+        )
+    elif re.search(
         r"\b(?:finish\w*|material|interior|detail|details|dado|wainscot|keramik|waterproof\w*|skirting|plint|toilet|kamar\s*mandi)\b",
         hint,
     ) and not re.search(
@@ -2730,6 +2740,7 @@ def _vision_index_prompt_for_sheet(sheet_hint: str = "") -> str:
         focus = (
             "\nSheet-kind focus (ARCHITECTURAL PLAN):\n"
             "- Prioritize `rooms` (tag/name/bbox), `grid_bubbles` along the plan perimeter, primary plan `scale`, and `floor_name`/`elevation_m`.\n"
+            "- Tag split-level lobbies (e.g. `LOBBY ±0.00`), amphitheater/entry stairs (`TANGGA / AMPHI`), and sunken sub-level rooms/stairs (`RUANG PANEL`, `TANGGA`) with their exact printed room names and elevations so 3D BIM scopes partial slabs, notches upper slabs over split-level lobbies, caps retaining walls below at the lobby slab soffit, omits solid upper-level exterior walls across the open-porch entry, and generates single-flight stairs.\n"
             "- Extract door/window/finish schedules and material `legends` completely with exact printed codes.\n"
             "- Ignore detail callout bubbles, section pointers, and door/window marks when extracting `grid_bubbles`.\n"
         )

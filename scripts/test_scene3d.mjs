@@ -16,7 +16,7 @@ import { buildLaneLayer, lineInside, clipBox } from "../frontend/src/lib/scene3d
 import { tileGridOf, piecePolygon, surfaceLayout, TILE_LAYOUT_SCHEMA, groutColorOf, clipRegion, clipPiece } from "../frontend/src/lib/scene3dTile.js";
 import { getPattern } from "../frontend/src/lib/tile/tilePatterns/index.js";
 import { buildSplineScene } from "../frontend/src/lib/scene3dSpline.js";
-import { buildBimSceneData, buildBimThreeGroup, buildStairGeometry } from "../frontend/src/lib/scene3dBim.js";
+import { BIM_ZFIGHT_CLEARANCE, buildBimSceneData, buildBimSelectionHighlight, buildBimThreeGroup, buildStairGeometry } from "../frontend/src/lib/scene3dBim.js";
 import { slabGeometry, ribbonGeometry, planSkinMesh, fitToContent, cameraPreset, quadsGeometry, barsGeometry, flatsGeometry, polysGeometry } from "../frontend/src/lib/scene3dThree.js";
 import { buildWallModel } from "../frontend/src/lib/wallModel.js";
 import { figureRollPlans, seamLfForStrips, computeRollLayout, rollConfigFromSetup, defaultRollSetup } from "../frontend/src/lib/rollgoods.js";
@@ -763,6 +763,203 @@ test("BIM site structures: excludeFromFit, grouped under bimLandscapeGroup, pick
     if (o.isMesh && o.userData?.bimPick && o.userData?.pickMeta?.some((m) => m.siteStructure && m.building === "canteen")) sitePickable = true;
   });
   ok(sitePickable, "site structure meshes are pickable with building metadata");
+});
+
+test("BIM full site infrastructure: sloped ramps, curbs, grated U-ditch, hoops, canted roof, showSiteInfra toggle", () => {
+  const bim = {
+    schema: "ibk.bim_model.v1",
+    ground_index: 0,
+    levels: [{ index: 0, name: "L1", elevation_m: 0, height_m: 3.5 }],
+    elements: [
+      { id: "main_wall", kind: "wall", discipline: "architectural", floor_index: 0, x1_m: 0, y1_m: 0, x2_m: 10, y2_m: 0, height_m: 3.5, thickness_m: 0.2 },
+      { id: "site_road_main", kind: "landscape", subtype: "road", floor_index: 0, polygon_m: [[-12, -20], [12, -20], [12, -14], [-12, -14]], z_offset_m: -1.65, thickness_m: 0.16, color_hex: "#4b5563" },
+      { id: "site_ramp_ent", kind: "landscape", subtype: "driveway", floor_index: 0, polygon_3d_m: [[0, -14, -1.49], [4, -14, -1.49], [4, -8, -0.49], [0, -8, -0.49]], thickness_m: 0.16, color_hex: "#64748b" },
+      { id: "site_curb_1", kind: "landscape", subtype: "curb", floor_index: 0, polyline_m: [[-12, -14, -1.49], [12, -14, -1.49]], width_m: 0.18, height_m: 0.16 },
+      { id: "site_uditch_1", kind: "landscape", subtype: "drainage", floor_index: 0, polyline_m: [[0, -13.7, -1.73], [4, -13.7, -1.73]], width_m: 0.36, height_m: 0.26, grated: true },
+      { id: "site_mark_1", kind: "landscape", subtype: "road_marking", floor_index: 0, polyline_m: [[-10, -17, -1.47], [10, -17, -1.47]], width_m: 0.14, height_m: 0.015, color_hex: "#facc15" },
+      { id: "site_hoop_1", kind: "landscape", subtype: "hoop", floor_index: 0, x_m: 8, y_m: -10, height_m: 3.05, rotation_deg: 90 },
+      { id: "site_canteen_roof", kind: "roof", discipline: "architectural", floor_index: 0, polygon_3d_m: [[14, -5, 3.2], [20, -5, 3.8], [21, -15, 3.8], [15, -15, 3.2]], thickness_m: 0.12, slope_deg: 6, roof_style: "shed", site_structure: true, building: "canteen" },
+    ],
+  };
+  const sd = buildBimSceneData(bim);
+  const rampEl = sd.elements.find((e) => e.id === "site_ramp_ent");
+  ok(rampEl && Array.isArray(rampEl.polygon3dM) && rampEl.polygon3dM.length === 4, "sloped ramp polygon3dM normalized");
+  ok(rampEl.isSiteInfra === true, "driveway tagged as isSiteInfra");
+
+  const grp = buildBimThreeGroup(sd, { instanced: true, showLandscape: true, showSiteInfra: true });
+  const siGrp = grp.getObjectByName("bimSiteInfra");
+  ok(siGrp && siGrp.visible === true, "bimSiteInfra visible when showSiteInfra=true");
+  ok(Boolean(siGrp.getObjectByName("bimSiteCurbs")), "batched curbs mesh created");
+  ok(Boolean(siGrp.getObjectByName("bimSiteDrainageChannels")), "batched drainage channel mesh created");
+  ok(Boolean(siGrp.getObjectByName("bimSiteDrainageGrates")), "batched drainage grate mesh created");
+  ok(Boolean(siGrp.getObjectByName("bimSiteRoadMarkings_0")), "batched road markings mesh created");
+  ok(Boolean(siGrp.getObjectByName("bimLandscape_site_hoop_1")), "basketball hoop group created");
+
+  const grpInfraOff = buildBimThreeGroup(sd, { instanced: true, showLandscape: true, showSiteInfra: false });
+  const siOff = grpInfraOff.getObjectByName("bimSiteInfra");
+  const ssOff = grpInfraOff.getObjectByName("bimSiteStructures");
+  ok(siOff && siOff.visible === false, "showSiteInfra=false hides bimSiteInfra");
+  ok(ssOff && ssOff.visible === false, "showSiteInfra=false hides bimSiteStructures");
+});
+
+test("BIM Z-fighting clearance invariants: beams, columns, walls, coplanar slabs, polygonOffset", () => {
+  const bim = {
+    schema: "ibk.bim_model.v1",
+    ground_index: 0,
+    levels: [
+      { index: 0, name: "L1", elevation_m: 0, height_m: 3.5 },
+      { index: 1, name: "L2", elevation_m: 3.5, height_m: 3.5 },
+    ],
+    elements: [
+      { id: "col_1", kind: "column", discipline: "structural", floor_index: 0, x_m: 0, y_m: 0, width_m: 0.3, depth_m: 0.3, height_m: 3.5 },
+      { id: "beam_1", kind: "beam", discipline: "structural", floor_index: 0, x1_m: 0, y1_m: 0, x2_m: 6, y2_m: 0, width_m: 0.3, depth_m: 0.5 },
+      { id: "wall_1", kind: "wall", discipline: "architectural", floor_index: 0, x1_m: 0, y1_m: 0, x2_m: 6, y2_m: 0, height_m: 3.5, thickness_m: 0.3 },
+      { id: "slab_arch_l2", kind: "slab", discipline: "architectural", floor_index: 1, thickness_m: 0.15, polygon_m: [[0, 0], [6, 0], [6, 4], [0, 4]] },
+      { id: "slab_struct_l2", kind: "slab", discipline: "structural", floor_index: 1, thickness_m: 0.15, polygon_m: [[0, 0], [6, 0], [6, 4], [0, 4]] },
+    ],
+  };
+  const sd = buildBimSceneData(bim);
+
+  // Named mode checks
+  const grpNamed = buildBimThreeGroup(sd, { instanced: false });
+  const colMesh = grpNamed.getObjectByName("bimColumn_col_1");
+  const beamMesh = grpNamed.getObjectByName("bimBeam_beam_1");
+  const archSlabMesh = grpNamed.getObjectByName("bimSlab_slab_arch_l2");
+  const structSlabMesh = grpNamed.getObjectByName("bimSlab_slab_struct_l2");
+  ok(colMesh && beamMesh && archSlabMesh && structSlabMesh, "named structural/arch meshes built");
+
+  const beamTop = beamMesh.position.y + beamMesh.geometry.parameters.height / 2;
+  const slabTop = archSlabMesh.position.y + 0.15;
+  ok(beamTop < slabTop - 0.01, `beam top (${beamTop.toFixed(4)}) sits strictly below coplanar slab top (${slabTop.toFixed(4)})`);
+  ok(
+    beamMesh.geometry.parameters.depth < colMesh.geometry.parameters.depth,
+    `beam width (${beamMesh.geometry.parameters.depth.toFixed(4)}) narrower than same-width column (${colMesh.geometry.parameters.depth.toFixed(4)})`
+  );
+
+  const colTop = colMesh.position.y + colMesh.geometry.parameters.height / 2;
+  ok(colMesh.geometry.parameters.width > 0.3, "column sits proud of nominal coplanar wall width");
+  ok(colTop < 3.5, `column top (${colTop.toFixed(4)}) leaves top seam clearance below 3.5m`);
+
+  const slabSep = Math.abs(archSlabMesh.position.y - structSlabMesh.position.y);
+  ok(slabSep >= 0.01, `coplanar structural & architectural slabs separated by ${slabSep.toFixed(4)}m (>= 0.01m)`);
+
+  // Instanced mode checks: column proud of wall, beam narrower than column, polygonOffset enabled on solid instanced/merged meshes
+  const grpInst = buildBimThreeGroup(sd, { instanced: true });
+  let instCount = 0;
+  let mergedCount = 0;
+  let wallScaleZ = 0;
+  let colScaleZ = 0;
+  let beamScaleZ = 0;
+  const m4 = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scl = new THREE.Vector3();
+  grpInst.traverse((o) => {
+    if (o.isInstancedMesh && o.userData?.isInstancedBim && !o.userData?.subPart) {
+      instCount++;
+      ok(o.material.polygonOffset === true, `instanced BIM mesh ${o.name} has polygonOffset enabled`);
+      o.getMatrixAt(0, m4);
+      m4.decompose(pos, quat, scl);
+      if (o.userData.kind === "wall") wallScaleZ = scl.z;
+      if (o.userData.kind === "column") colScaleZ = scl.z;
+      if (o.userData.kind === "beam") beamScaleZ = scl.z;
+    }
+    if (o.isMesh && o.userData?.isMergedBim) {
+      mergedCount++;
+      ok(o.material.polygonOffset === true, `merged BIM mesh ${o.name} has polygonOffset enabled`);
+    }
+  });
+  ok(instCount >= 3 && mergedCount >= 2, `instanced (${instCount}) and merged (${mergedCount}) BIM batches checked`);
+  ok(colScaleZ > wallScaleZ && beamScaleZ < colScaleZ, `instanced widths satisfy beam (${beamScaleZ.toFixed(4)}) < wall (${wallScaleZ.toFixed(4)}) < col (${colScaleZ.toFixed(4)})`);
+  ok(BIM_ZFIGHT_CLEARANCE.structSlabDropY >= 0.01, "structSlabDropY clearance constant >= 0.01m");
+});
+
+test("buildBimSelectionHighlight: exact-geometry solid fill + glowing edges for all BIM element kinds", () => {
+  const bim = {
+    schema: "ibk.bim_model.v1",
+    ground_index: 0,
+    levels: [{ index: 0, name: "L1", elevation_m: 0, height_m: 3.5 }],
+    elements: [
+      { id: "w_solid", kind: "wall", discipline: "architectural", floor_index: 0, x1_m: 0, y1_m: 0, x2_m: 5, y2_m: 0, height_m: 3.2, thickness_m: 0.15 },
+      {
+        id: "w_open",
+        kind: "wall",
+        discipline: "architectural",
+        floor_index: 0,
+        x1_m: 0,
+        y1_m: 4,
+        x2_m: 6,
+        y2_m: 4,
+        height_m: 3.2,
+        thickness_m: 0.15,
+        openings: [
+          { id: "d1", kind: "door", offset_m: 1.0, width_m: 0.9, height_m: 2.1, sill_m: 0 },
+          { id: "win1", kind: "window", offset_m: 3.5, width_m: 1.2, height_m: 1.2, sill_m: 0.9 },
+        ],
+      },
+      { id: "b_rot", kind: "beam", discipline: "structural", floor_index: 0, x1_m: 0, y1_m: 0, x2_m: 4, y2_m: 3, width_m: 0.3, depth_m: 0.5 },
+      {
+        id: "s_void",
+        kind: "slab",
+        discipline: "structural",
+        floor_index: 0,
+        thickness_m: 0.2,
+        polygon_m: [[0, 0], [8, 0], [8, 6], [0, 6]],
+        holes_m: [[[2, 2], [4, 2], [4, 4], [2, 4]]],
+      },
+      {
+        id: "r_canted",
+        kind: "roof",
+        discipline: "architectural",
+        floor_index: 0,
+        polygon_3d_m: [[0, 0, 3.4], [8, 0, 4.0], [8, 6, 4.0], [0, 6, 3.4]],
+        thickness_m: 0.12,
+        slope_deg: 5,
+        roof_style: "shed",
+      },
+      {
+        id: "ls_road",
+        kind: "landscape",
+        subtype: "road",
+        floor_index: 0,
+        polygon_m: [[-10, -10], [10, -10], [10, -4], [-10, -4]],
+        z_offset_m: -0.2,
+        thickness_m: 0.15,
+      },
+      {
+        id: "ls_curb",
+        kind: "landscape",
+        subtype: "curb",
+        floor_index: 0,
+        polyline_m: [[-10, -4, -0.05], [10, -4, -0.05]],
+        width_m: 0.18,
+        height_m: 0.16,
+      },
+    ],
+  };
+  const sd = buildBimSceneData(bim);
+  const targetIds = ["w_solid", "w_open", "b_rot", "s_void", "r_canted", "ls_road", "ls_curb"];
+  for (const id of targetIds) {
+    const el = sd.byId.get(id);
+    const hl = buildBimSelectionHighlight(el, { bimSceneData: sd });
+    ok(hl && hl.isGroup && hl.name === "bimSelectionHighlight", `${id}: returns THREE.Group named bimSelectionHighlight`);
+    ok(hl.userData.excludeFromPick === true && hl.userData.excludeFromFit === true, `${id}: group excludes pick & fit`);
+
+    const meshes = [];
+    const lines = [];
+    hl.traverse((child) => {
+      ok(child.userData.excludeFromPick === true && child.userData.excludeFromFit === true, `${id}: child excludes pick & fit`);
+      if (child.isMesh) meshes.push(child);
+      if (child.isLineSegments) lines.push(child);
+    });
+    ok(meshes.length >= 1, `${id}: has solid highlight mesh`);
+    ok(lines.length >= 1, `${id}: has glowing LineSegments outline`);
+    const m = meshes[0];
+    ok(m.material.polygonOffset === true && m.material.polygonOffsetFactor < 0, `${id}: solid mesh has negative polygonOffset`);
+    eq(`#${m.material.color.getHexString()}`, "#0ea5e9", `${id}: solid highlight color is #0ea5e9`);
+    eq(m.renderOrder, 5, `${id}: solid mesh renderOrder is 5`);
+    eq(lines[0].renderOrder, 6, `${id}: edge LineSegments renderOrder is 6`);
+  }
 });
 
 console.log(`test_scene3d: ${n} assertions passed`);

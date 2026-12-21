@@ -18,7 +18,7 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, Url, Webview, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 /// The app's webview, placed as a child of [`FRAME`].
@@ -341,12 +341,32 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: DownloadEvent<'
     match event {
         DownloadEvent::Requested { url, destination } => {
             let kind = download_kind(&url, destination, state.port.load(Ordering::SeqCst), cfg!(target_os = "linux"));
-            let folder = if kind == DownloadKind::ViewPdf { view_folder() } else { downloads_folder() };
-            if destination.parent() != Some(folder.as_path()) {
-                // The webview falls back to its working directory when the OS names no Downloads folder.
+            if kind == DownloadKind::Save {
+                let folder = downloads_folder();
                 let _ = std::fs::create_dir_all(&folder);
-                let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                *destination = unique_in(&folder, &name);
+                let name = destination
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "download".to_string());
+                let Some(FilePath::Path(chosen)) = app
+                    .dialog()
+                    .file()
+                    .set_directory(&folder)
+                    .set_file_name(&name)
+                    .blocking_save_file()
+                else {
+                    return false;
+                };
+                *destination = chosen;
+            } else {
+                let folder = view_folder();
+                if destination.parent() != Some(folder.as_path()) {
+                    // The webview falls back to its working directory when the OS names no Downloads folder.
+                    let _ = std::fs::create_dir_all(&folder);
+                    let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    *destination = unique_in(&folder, &name);
+                }
             }
             if let Ok(mut views) = state.views.lock() {
                 if kind == DownloadKind::ViewPdf {

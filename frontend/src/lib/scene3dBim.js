@@ -75,7 +75,17 @@ export const BIM_COLORS = {
   lawn: "#89ab78",
   garden: "#6c9a5e",
   paving: "#cbd3dc",
-  driveway: "#8e99a6",
+  sidewalk: "#cbd5e1",
+  road: "#4b5563",
+  driveway: "#64748b",
+  parking: "#788596",
+  road_marking: "#f8fafc",
+  curb: "#9ca3af",
+  drainage: "#374151",
+  drainageGrate: "#94a3b8",
+  terrace: "#b8b2a6",
+  retaining_wall: "#8c7a6b",
+  hoop: "#334155",
   court: "#b96a52",
   treeCanopy: "#5f8c56",
   treeTrunk: "#7a583b",
@@ -335,6 +345,58 @@ function normalizeDiscipline(el) {
     return "structural";
   }
   return "architectural";
+}
+
+const SITE_INFRA_SUBTYPES = new Set([
+  "road",
+  "driveway",
+  "parking",
+  "sidewalk",
+  "road_marking",
+  "curb",
+  "drainage",
+  "terrace",
+  "retaining_wall",
+  "hoop",
+]);
+
+function normalizePolygon3d(poly) {
+  if (!Array.isArray(poly)) return [];
+  const pts = [];
+  for (const p of poly) {
+    if (Array.isArray(p) && p.length >= 3) {
+      const x = Number(p[0]);
+      const y = Number(p[1]);
+      const z = Number(p[2]);
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) pts.push([x, y, z]);
+    } else if (p && typeof p === "object") {
+      const x = Number(p.x ?? p.x_m);
+      const y = Number(p.y ?? p.y_m);
+      const z = Number(p.z ?? p.z_m ?? p.z_offset_m ?? 0);
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) pts.push([x, y, z]);
+    }
+  }
+  return pts;
+}
+
+function normalizePolyline(line, defaultZ = 0) {
+  if (!Array.isArray(line)) return [];
+  const pts = [];
+  for (const p of line) {
+    if (Array.isArray(p) && p.length >= 2) {
+      const x = Number(p[0]);
+      const y = Number(p[1]);
+      const z = p.length >= 3 && Number.isFinite(Number(p[2])) ? Number(p[2]) : defaultZ;
+      if (Number.isFinite(x) && Number.isFinite(y)) pts.push([x, y, z]);
+    } else if (p && typeof p === "object") {
+      const x = Number(p.x ?? p.x_m);
+      const y = Number(p.y ?? p.y_m);
+      const rawZ = p.z ?? p.z_m ?? p.z_offset_m;
+      const z = Number.isFinite(Number(rawZ)) ? Number(rawZ) : defaultZ;
+      if (Number.isFinite(x) && Number.isFinite(y)) pts.push([x, y, z]);
+    }
+  }
+  return pts;
 }
 
 function normalizePolygon(poly) {
@@ -1040,6 +1102,7 @@ function normalizeElement(el, levelsInfo, roomFinishContext = null) {
   if (kind === "landscape") {
     const subtype = String(el.subtype || "lawn").trim().toLowerCase();
     const excludeFromFit = subtype !== "garden";
+    const isSiteInfra = SITE_INFRA_SUBTYPES.has(subtype);
     const colorHex = String(el.color_hex || BIM_COLORS[subtype] || BIM_COLORS.lawn);
     if (subtype === "tree") {
       const x = finiteNum(el.x_m, 0);
@@ -1052,6 +1115,7 @@ function normalizeElement(el, levelsInfo, roomFinishContext = null) {
       return {
         ...common,
         subtype,
+        isSiteInfra: false,
         colorHex,
         material: String(el.material || "Tree"),
         excludeFromFit,
@@ -1067,29 +1131,129 @@ function normalizeElement(el, levelsInfo, roomFinishContext = null) {
         max: [x + radiusM, yTop, y + radiusM],
       };
     }
-    const polygonM = normalizePolygon(el.polygon_m);
+    if (subtype === "hoop") {
+      const x = finiteNum(el.x_m, 0);
+      const y = finiteNum(el.y_m, 0);
+      const heightM = positiveNum(el.height_m, 3.05);
+      const rotationDeg = finiteNum(el.rotation_deg, 0);
+      const zOffsetM = rawZOff ?? 0;
+      const y0 = baseElev + zOffsetM;
+      const yTop = y0 + heightM + 0.9;
+      return {
+        ...common,
+        subtype,
+        isSiteInfra: true,
+        colorHex,
+        material: String(el.material || "Basketball Hoop"),
+        excludeFromFit: true,
+        x,
+        y,
+        heightM,
+        rotationDeg,
+        zOffsetM,
+        y0,
+        yTop,
+        center: [x, y0 + heightM / 2, y],
+        min: [x - 1.2, y0, y - 1.2],
+        max: [x + 1.2, yTop, y + 1.2],
+      };
+    }
+    const zOffsetMDefault = rawZOff ?? 0;
+    const polylineM = normalizePolyline(el.polyline_m, zOffsetMDefault);
+    if (polylineM.length >= 2) {
+      const widthM = positiveNum(el.width_m, subtype === "road_marking" ? 0.12 : subtype === "drainage" ? 0.35 : 0.18);
+      const heightM = positiveNum(el.height_m ?? el.thickness_m, subtype === "road_marking" ? 0.015 : subtype === "drainage" ? 0.26 : 0.16);
+      const grated = Boolean(el.grated);
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      let totalLen = 0;
+      let sumX = 0, sumZ = 0;
+      for (let i = 0; i < polylineM.length; i++) {
+        const [px, py, pz] = polylineM[i];
+        const wy = baseElev + pz;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (wy < minY) minY = wy;
+        if (wy + heightM > maxY) maxY = wy + heightM;
+        if (py < minZ) minZ = py;
+        if (py > maxZ) maxZ = py;
+        sumX += px;
+        sumZ += py;
+        if (i > 0) {
+          const [qx, qy, qz] = polylineM[i - 1];
+          totalLen += Math.hypot(px - qx, py - qy, pz - qz);
+        }
+      }
+      const areaRaw = totalLen * widthM;
+      return {
+        ...common,
+        subtype,
+        isSiteInfra,
+        colorHex,
+        material: String(el.material || subtype),
+        excludeFromFit,
+        polylineM,
+        widthM,
+        heightM,
+        thicknessM: heightM,
+        grated,
+        lengthM: round4(totalLen),
+        zOffsetM: zOffsetMDefault,
+        grossAreaM2: round4(areaRaw),
+        netAreaM2: round4(areaRaw),
+        volumeM3: round6(areaRaw * heightM),
+        y0: minY,
+        yTop: maxY,
+        center: [sumX / polylineM.length, (minY + maxY) / 2, sumZ / polylineM.length],
+        min: [minX - widthM / 2, minY, minZ - widthM / 2],
+        max: [maxX + widthM / 2, maxY, maxZ + widthM / 2],
+      };
+    }
+
+    const polygon3dM = normalizePolygon3d(el.polygon_3d_m);
+    const polygonM = polygon3dM.length >= 3
+      ? polygon3dM.map(([x, y]) => [x, y])
+      : normalizePolygon(el.polygon_m);
     if (polygonM.length < 3) return null;
     const thicknessM = positiveNum(el.thickness_m, 0.12);
     const zOffsetM = rawZOff ?? -thicknessM;
-    const y0 = baseElev + zOffsetM;
-    const yTop = y0 + thicknessM;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, sumX = 0, sumZ = 0;
-    for (const [px, py] of polygonM) {
-      if (px < minX) minX = px;
-      if (px > maxX) maxX = px;
-      if (py < minZ) minZ = py;
-      if (py > maxZ) maxZ = py;
-      sumX += px;
-      sumZ += py;
+    let y0 = baseElev + zOffsetM;
+    let yTop = y0 + thicknessM;
+    if (polygon3dM.length >= 3) {
+      let minTop = Infinity, maxTop = -Infinity;
+      for (const [px, py, pz] of polygon3dM) {
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minZ) minZ = py;
+        if (py > maxZ) maxZ = py;
+        sumX += px;
+        sumZ += py;
+        const wy = baseElev + pz;
+        if (wy < minTop) minTop = wy;
+        if (wy > maxTop) maxTop = wy;
+      }
+      y0 = minTop - thicknessM;
+      yTop = maxTop;
+    } else {
+      for (const [px, py] of polygonM) {
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minZ) minZ = py;
+        if (py > maxZ) maxZ = py;
+        sumX += px;
+        sumZ += py;
+      }
     }
     const areaRaw = polygonArea2d(polygonM);
     return {
       ...common,
       subtype,
+      isSiteInfra,
       colorHex,
       material: String(el.material || subtype),
       excludeFromFit,
       polygonM,
+      polygon3dM: polygon3dM.length >= 3 ? polygon3dM : null,
       thicknessM,
       zOffsetM,
       grossAreaM2: round4(areaRaw),
@@ -1104,7 +1268,10 @@ function normalizeElement(el, levelsInfo, roomFinishContext = null) {
   }
 
   if (kind === "roof") {
-    const polygonM = normalizePolygon(el.polygon_m);
+    const polygon3dM = normalizePolygon3d(el.polygon_3d_m);
+    const polygonM = polygon3dM.length >= 3
+      ? polygon3dM.map(([x, y]) => [x, y])
+      : normalizePolygon(el.polygon_m);
     if (polygonM.length < 3) return null;
     const thicknessM = positiveNum(el.thickness_m, 0.15);
     const zOffsetM = rawZOff ?? floorH;
@@ -1140,8 +1307,19 @@ function normalizeElement(el, levelsInfo, roomFinishContext = null) {
       slopeDeg > 0.5 && roofStyle !== "flat"
         ? (roofStyle === "shed" ? shortSpan : shortSpan * 0.5) * Math.tan((slopeDeg * Math.PI) / 180)
         : 0;
-    const y0 = baseElev + zOffsetM;
-    const yTop = y0 + thicknessM + ridgeRiseM;
+    let y0 = baseElev + zOffsetM;
+    let yTop = y0 + thicknessM + ridgeRiseM;
+    if (polygon3dM.length >= 3) {
+      let minTop = Infinity;
+      let maxTop = -Infinity;
+      for (const [, , pz] of polygon3dM) {
+        const wy = baseElev + pz;
+        if (wy < minTop) minTop = wy;
+        if (wy > maxTop) maxTop = wy;
+      }
+      y0 = minTop - thicknessM;
+      yTop = maxTop;
+    }
     const planArea = polygonArea2d(polygonM);
     const cosSlope = Math.max(0.5, Math.cos((slopeDeg * Math.PI) / 180));
     const grossAreaM2 = round4(planArea / cosSlope);
@@ -1151,6 +1329,7 @@ function normalizeElement(el, levelsInfo, roomFinishContext = null) {
       ...common,
       zOffsetM,
       polygonM,
+      polygon3dM: polygon3dM.length >= 3 ? polygon3dM : null,
       thicknessM,
       slopeDeg,
       roofStyle,
@@ -1807,15 +1986,40 @@ const _UNIT_BOX_EDGE_PAIRS = [
   [0, 4], [1, 5], [2, 6], [3, 7],
 ];
 
+// Render-only coplanar clearances (meters) preventing WebGL Z-fighting between
+// overlapping architectural/structural BIM solids without altering takeoff quantities.
+export const BIM_ZFIGHT_CLEARANCE = {
+  structSlabDropY: 0.014,
+  beamTopInset: 0.018,
+  beamSideInset: 0.008,
+  colProudPad: 0.006,
+  colTopInset: 0.004,
+  wallBaseLift: 0.003,
+  wallTopInset: 0.005,
+  wallThickInset: 0.002,
+  siteRampLift: 0.004,
+};
+
 function makeBimMat(
   color,
-  { opacity = 1, wireframe = false, doubleSide = false, selected = false, vertexColors = false } = {},
+  {
+    opacity = 1,
+    wireframe = false,
+    doubleSide = false,
+    selected = false,
+    vertexColors = false,
+    polygonOffsetFactor = 0,
+    polygonOffsetUnits = 0,
+  } = {},
   cache = null
 ) {
   const clamped = Math.max(0.05, Math.min(1, opacity));
   const transparent = clamped < 0.995;
+  const pof = Number(polygonOffsetFactor) || 0;
+  const pou = Number(polygonOffsetUnits) || 0;
+  const usePolyOffset = pof !== 0 || pou !== 0;
   const key = cache
-    ? `${color}|${clamped.toFixed(3)}|${wireframe ? 1 : 0}|${doubleSide ? 1 : 0}|${selected ? 1 : 0}|${vertexColors ? 1 : 0}`
+    ? `${color}|${clamped.toFixed(3)}|${wireframe ? 1 : 0}|${doubleSide ? 1 : 0}|${selected ? 1 : 0}|${vertexColors ? 1 : 0}|${pof}|${pou}`
     : null;
   if (cache && cache.has(key)) return cache.get(key);
   const mat = new THREE.MeshLambertMaterial({
@@ -1828,6 +2032,9 @@ function makeBimMat(
     side: doubleSide || transparent ? THREE.DoubleSide : THREE.FrontSide,
     emissive: selected ? new THREE.Color(BIM_COLORS.selectedEmissive) : new THREE.Color(0x000000),
     emissiveIntensity: selected ? 0.35 : 0,
+    polygonOffset: usePolyOffset,
+    polygonOffsetFactor: pof,
+    polygonOffsetUnits: pou,
   });
   if (cache) cache.set(key, mat);
   return mat;
@@ -1893,17 +2100,25 @@ function computeInstancedBoxTransform(el) {
   const yAxis = new THREE.Vector3(0, 1, 0);
 
   if (el.kind === "wall") {
-    pos.set((el.x1 + el.x2) / 2, el.y0 + el.heightM / 2, (el.y1 + el.y2) / 2);
+    const h = Math.max(0.05, el.heightM - BIM_ZFIGHT_CLEARANCE.wallBaseLift - BIM_ZFIGHT_CLEARANCE.wallTopInset);
+    const t = Math.max(0.03, el.thicknessM - BIM_ZFIGHT_CLEARANCE.wallThickInset);
+    pos.set((el.x1 + el.x2) / 2, el.y0 + BIM_ZFIGHT_CLEARANCE.wallBaseLift + h / 2, (el.y1 + el.y2) / 2);
     quat.setFromAxisAngle(yAxis, el.yawRad || 0);
-    scale.set(el.lengthM, el.heightM, el.thicknessM);
+    scale.set(el.lengthM, h, t);
   } else if (el.kind === "column") {
-    pos.set(el.center[0], el.center[1], el.center[2]);
+    const h = Math.max(0.05, el.heightM - BIM_ZFIGHT_CLEARANCE.colTopInset);
+    const w = el.widthM + BIM_ZFIGHT_CLEARANCE.colProudPad;
+    const d = el.depthM + BIM_ZFIGHT_CLEARANCE.colProudPad;
+    pos.set(el.center[0], el.y0 + h / 2, el.center[2]);
     if (el.rotationDeg) quat.setFromAxisAngle(yAxis, (-el.rotationDeg * Math.PI) / 180);
-    scale.set(el.widthM, el.heightM, el.depthM);
+    scale.set(w, h, d);
   } else if (el.kind === "beam" || el.kind === "tie_beam") {
-    pos.set(el.center[0], el.center[1], el.center[2]);
+    const d = Math.max(0.04, el.depthM - BIM_ZFIGHT_CLEARANCE.beamTopInset);
+    const w = Math.max(0.04, el.widthM - BIM_ZFIGHT_CLEARANCE.beamSideInset);
+    const len = Math.max(0.05, el.lengthM - BIM_ZFIGHT_CLEARANCE.beamSideInset);
+    pos.set(el.center[0], el.y0 + d / 2, el.center[2]);
     quat.setFromAxisAngle(yAxis, el.yawRad || 0);
-    scale.set(el.lengthM, el.depthM, el.widthM);
+    scale.set(len, d, w);
   } else if (el.kind === "footing") {
     pos.set(el.center[0], el.center[1], el.center[2]);
     if (el.rotationDeg) quat.setFromAxisAngle(yAxis, (-el.rotationDeg * Math.PI) / 180);
@@ -2242,7 +2457,198 @@ export function buildStairGeometry(el) {
   return merged;
 }
 
+function buildSlopedPolygonGeometry(el) {
+  const pts3 = el.polygon3dM;
+  if (!Array.isArray(pts3) || pts3.length < 3) {
+    return buildSlabExtrudeGeometry(el);
+  }
+  const cx = el.center[0];
+  const cz = el.center[2];
+  const baseY = el.baseElevM || 0;
+  const yRef = el.y0 || 0;
+  const t = Math.max(0.02, el.thicknessM || 0.12);
+
+  // Local 3D top and bottom vertices (origin at [cx, yRef, cz])
+  const topVerts = pts3.map(([px, py, pzOff]) => [px - cx, (baseY + pzOff) - yRef, py - cz]);
+  const botVerts = topVerts.map(([vx, vy, vz]) => [vx, vy - t, vz]);
+
+  // Triangulate top face in 2D XZ projection
+  const contour2d = topVerts.map(([vx, , vz]) => new THREE.Vector2(vx, vz));
+  const faces = THREE.ShapeUtils.triangulateShape(contour2d, []);
+
+  const pos = [];
+  const pushTri = (a, b, c) => {
+    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  };
+
+  for (const [i0, i1, i2] of faces) {
+    // Top face (+Y normal)
+    pushTri(topVerts[i0], topVerts[i2], topVerts[i1]);
+    // Bottom face (-Y normal)
+    pushTri(botVerts[i0], botVerts[i1], botVerts[i2]);
+  }
+  // Vertical side skirts
+  const n = topVerts.length;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    pushTri(botVerts[i], botVerts[j], topVerts[j]);
+    pushTri(botVerts[i], topVerts[j], topVerts[i]);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function appendBoxStripSegment(pos, p0, p1, halfW, h) {
+  const dx = p1[0] - p0[0];
+  const dz = p1[2] - p0[2];
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-4) return;
+  const nx = (-dz / len) * halfW;
+  const nz = (dx / len) * halfW;
+
+  const b0L = [p0[0] + nx, p0[1], p0[2] + nz];
+  const b0R = [p0[0] - nx, p0[1], p0[2] - nz];
+  const b1L = [p1[0] + nx, p1[1], p1[2] + nz];
+  const b1R = [p1[0] - nx, p1[1], p1[2] - nz];
+
+  const t0L = [b0L[0], b0L[1] + h, b0L[2]];
+  const t0R = [b0R[0], b0R[1] + h, b0R[2]];
+  const t1L = [b1L[0], b1L[1] + h, b1L[2]];
+  const t1R = [b1R[0], b1R[1] + h, b1R[2]];
+
+  const quad = (a, b, c, d) => {
+    pos.push(
+      a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2],
+      a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]
+    );
+  };
+  // Top, bottom, left, right, start cap, end cap
+  quad(t0L, t1L, t1R, t0R);
+  quad(b0R, b1R, b1L, b0L);
+  quad(b0L, b1L, t1L, t0L);
+  quad(b1R, b0R, t0R, t1R);
+  quad(b0R, b0L, t0L, t0R);
+  quad(b1L, b1R, t1R, t1L);
+}
+
+function buildPolylineStripGeometry(el) {
+  const pts = el.polylineM;
+  const pos = [];
+  if (Array.isArray(pts) && pts.length >= 2) {
+    const baseY = el.baseElevM || 0;
+    const halfW = Math.max(0.02, (el.widthM || 0.16) * 0.5);
+    const h = Math.max(0.01, el.heightM || el.thicknessM || 0.15);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = [pts[i][0], baseY + pts[i][2], pts[i][1]];
+      const p1 = [pts[i + 1][0], baseY + pts[i + 1][2], pts[i + 1][1]];
+      appendBoxStripSegment(pos, p0, p1, halfW, h);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function buildDrainageChannelGeometries(el) {
+  // Returns { channelPos: number[], gratePos: number[] } in world coordinates
+  const pts = el.polylineM;
+  const channelPos = [];
+  const gratePos = [];
+  if (!Array.isArray(pts) || pts.length < 2) return { channelPos, gratePos };
+  const baseY = el.baseElevM || 0;
+  const totalW = Math.max(0.24, el.widthM || 0.36);
+  const wallT = Math.min(0.08, totalW * 0.22);
+  const h = Math.max(0.14, el.heightM || 0.26);
+  const wallOff = totalW * 0.5 - wallT * 0.5;
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = [pts[i][0], baseY + pts[i][2], pts[i][1]];
+    const p1 = [pts[i + 1][0], baseY + pts[i + 1][2], pts[i + 1][1]];
+    const dx = p1[0] - p0[0];
+    const dz = p1[2] - p0[2];
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) continue;
+    const nx = -dz / len;
+    const nz = dx / len;
+    // Trench bottom slab
+    appendBoxStripSegment(channelPos, p0, p1, totalW * 0.5, 0.05);
+    // Left & right precast U-ditch sidewalls
+    appendBoxStripSegment(
+      channelPos,
+      [p0[0] + nx * wallOff, p0[1], p0[2] + nz * wallOff],
+      [p1[0] + nx * wallOff, p1[1], p1[2] + nz * wallOff],
+      wallT * 0.5,
+      h
+    );
+    appendBoxStripSegment(
+      channelPos,
+      [p0[0] - nx * wallOff, p0[1], p0[2] - nz * wallOff],
+      [p1[0] - nx * wallOff, p1[1], p1[2] - nz * wallOff],
+      wallT * 0.5,
+      h
+    );
+    // Metallic grate bars (+ GRILL BESI) when grated
+    if (el.grated) {
+      const nBars = Math.max(2, Math.floor(len / 0.28));
+      const innerHalf = totalW * 0.5 - wallT * 0.4;
+      for (let bi = 0; bi <= nBars; bi++) {
+        const t = bi / nBars;
+        const bx = p0[0] + dx * t;
+        const by = p0[1] + (p1[1] - p0[1]) * t + h - 0.025;
+        const bz = p0[2] + dz * t;
+        appendBoxStripSegment(
+          gratePos,
+          [bx - nx * innerHalf, by, bz - nz * innerHalf],
+          [bx + nx * innerHalf, by, bz + nz * innerHalf],
+          0.025,
+          0.03
+        );
+      }
+    }
+  }
+  return { channelPos, gratePos };
+}
+
+function buildBasketballHoopGroup(el, matCache) {
+  const grp = new THREE.Group();
+  grp.name = `bimLandscape_${el.id}`;
+  const h = Math.max(2.4, el.heightM || 3.05);
+  const poleMat = makeBimMat(BIM_COLORS.hoop, { opacity: 1.0 }, matCache);
+  const boardMat = makeBimMat("#f8fafc", { opacity: 1.0 }, matCache);
+  const rimMat = makeBimMat("#ea580c", { opacity: 1.0 }, matCache);
+
+  const pole = new THREE.Mesh(new THREE.BoxGeometry(0.14, h + 0.45, 0.14), poleMat);
+  pole.position.set(0, (h + 0.45) * 0.5, 0);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.12, 0.12), poleMat);
+  arm.position.set(0.42, h + 0.25, 0);
+  const board = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.05, 1.8), boardMat);
+  board.position.set(0.86, h + 0.35, 0);
+  const rim = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.05, 0.48), rimMat);
+  rim.position.set(1.12, h, 0);
+
+  const ud = { ...makePickUserData(el), excludeFromFit: true, bimLandscape: true, bimSiteInfra: true };
+  for (const m of [pole, arm, board, rim]) {
+    m.userData = ud;
+    grp.add(m);
+  }
+  grp.position.set(el.x, el.y0, el.y);
+  grp.rotation.y = ((el.rotationDeg || 0) * Math.PI) / 180;
+  grp.userData = ud;
+  return grp;
+}
+
 function buildRoofGeometry(el) {
+  if (Array.isArray(el.polygon3dM) && el.polygon3dM.length >= 3) {
+    return buildSlopedPolygonGeometry(el);
+  }
   if (!(el.slopeDeg > 0.5) || el.roofStyle === "flat") {
     return buildSlabExtrudeGeometry(el);
   }
@@ -2502,7 +2908,10 @@ function buildWallGroup(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, 
 }
 
 function buildColumnMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, wireframe, selected, matCache }) {
-  const geo = new THREE.BoxGeometry(el.widthM, el.heightM, el.depthM);
+  const w = el.widthM + BIM_ZFIGHT_CLEARANCE.colProudPad;
+  const d = el.depthM + BIM_ZFIGHT_CLEARANCE.colProudPad;
+  const h = Math.max(0.05, el.heightM - BIM_ZFIGHT_CLEARANCE.colTopInset);
+  const geo = new THREE.BoxGeometry(w, h, d);
   const mat = makeBimMat(
     surfaceColor || BIM_COLORS.column,
     {
@@ -2511,12 +2920,14 @@ function buildColumnMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity,
       selected,
       roughness: 0.65,
       metalness: 0.1,
+      polygonOffsetFactor: 0.5,
+      polygonOffsetUnits: 1,
     },
     matCache
   );
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = `bimColumn_${el.id}`;
-  mesh.position.set(el.center[0], el.center[1], el.center[2]);
+  mesh.position.set(el.center[0], el.y0 + h / 2, el.center[2]);
   if (el.rotationDeg) mesh.rotation.y = (-el.rotationDeg * Math.PI) / 180;
   mesh.userData = makePickUserData(el);
   addOutline(mesh, geo, edgeColor, edgeOpacity, matCache);
@@ -2524,7 +2935,10 @@ function buildColumnMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity,
 }
 
 function buildBeamMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, wireframe, selected, matCache }) {
-  const geo = new THREE.BoxGeometry(el.lengthM, el.depthM, el.widthM);
+  const len = Math.max(0.05, el.lengthM - BIM_ZFIGHT_CLEARANCE.beamSideInset);
+  const d = Math.max(0.04, el.depthM - BIM_ZFIGHT_CLEARANCE.beamTopInset);
+  const w = Math.max(0.04, el.widthM - BIM_ZFIGHT_CLEARANCE.beamSideInset);
+  const geo = new THREE.BoxGeometry(len, d, w);
   const fallbackColor = el.kind === "tie_beam" ? BIM_COLORS.tie_beam : BIM_COLORS.beam;
   const mat = makeBimMat(
     surfaceColor || fallbackColor,
@@ -2534,12 +2948,14 @@ function buildBeamMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, w
       selected,
       roughness: 0.62,
       metalness: 0.12,
+      polygonOffsetFactor: 1.5,
+      polygonOffsetUnits: 2,
     },
     matCache
   );
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = `bimBeam_${el.id}`;
-  mesh.position.set(el.center[0], el.center[1], el.center[2]);
+  mesh.position.set(el.center[0], el.y0 + d / 2, el.center[2]);
   mesh.rotation.y = el.yawRad;
   mesh.userData = makePickUserData(el);
   addOutline(mesh, geo, edgeColor, edgeOpacity, matCache);
@@ -2585,7 +3001,7 @@ function buildRoofMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, w
   return mesh;
 }
 
-function buildSlabMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, wireframe, selected, matCache }) {
+function buildSlabMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, wireframe, selected, matCache, slabRenderYOffset = 0 }) {
   const cx = el.center[0];
   const cz = el.center[2];
   const geo = buildSlabExtrudeGeometry(el);
@@ -2598,12 +3014,14 @@ function buildSlabMesh(el, { effOpacity, surfaceColor, edgeColor, edgeOpacity, w
       wireframe,
       doubleSide: true,
       selected,
+      polygonOffsetFactor: el.discipline === "structural" ? 1.5 : 1,
+      polygonOffsetUnits: el.discipline === "structural" ? 2 : 1,
     },
     matCache
   );
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = `bimSlab_${el.id}`;
-  mesh.position.set(cx, el.y0, cz);
+  mesh.position.set(cx, el.y0 + slabRenderYOffset, cz);
   mesh.userData = makePickUserData(el);
   addOutline(mesh, geo, edgeColor, edgeOpacity, matCache);
   return mesh;
@@ -2927,6 +3345,7 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     showGrids = true,
     showFinishes = true,
     showLandscape = true,
+    showSiteInfra = true,
     archOpacity = 1.0,
     structOpacity = 1.0,
     finishOpacity = 1.0,
@@ -2973,7 +3392,8 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
 
   const siteStructuresGroup = new THREE.Group();
   siteStructuresGroup.name = "bimSiteStructures";
-  siteStructuresGroup.userData = { discipline: "site", siteStructure: true, excludeFromFit: true };
+  siteStructuresGroup.visible = Boolean(showSiteInfra);
+  siteStructuresGroup.userData = { discipline: "site", siteStructure: true, excludeFromFit: true, bimSiteInfra: true };
 
   const matCache = new Map();
   const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -3052,6 +3472,19 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     fBucket.colors.push(colorHex);
     fBucket.pickMeta.push(meta);
   };
+
+  // Detect floors that have BOTH architectural and structural slabs so structural slabs
+  // drop by 14mm in 3D rendering only (preventing coplanar floor Z-fighting without mutating quantities).
+  const archSlabFloors = new Set();
+  for (const el of sceneData.elements) {
+    if (el.visible && !el.isCovering && el.kind === "slab" && !el.siteStructure && el.discipline !== "structural") {
+      archSlabFloors.add(el.floorIndex);
+    }
+  }
+  const slabRenderYOffsetFor = (el) =>
+    el.kind === "slab" && !el.siteStructure && el.discipline === "structural" && archSlabFloors.has(el.floorIndex)
+      ? -BIM_ZFIGHT_CLEARANCE.structSlabDropY
+      : 0;
 
   for (const el of sceneData.elements) {
     if (!el.visible) continue;
@@ -3211,7 +3644,7 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
       // 3) Slabs & Roofs -> world-space merged BufferGeometry + merged edges
       if (!el.isCovering && el.kind === "slab") {
         const slabGeo = buildSlabExtrudeGeometry(el);
-        slabGeo.translate(el.center[0], el.y0, el.center[2]);
+        slabGeo.translate(el.center[0], el.y0 + slabRenderYOffsetFor(el), el.center[2]);
         pushGeoEdge(disc, edgeColor, edgeOpacity, slabGeo);
         pushMergedGeo(disc, effOpacity, true, slabGeo, surfaceColor, makePickUserData(el));
         continue;
@@ -3321,7 +3754,7 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     else if (el.kind === "column") obj = buildColumnMesh(el, buildOpts);
     else if (el.kind === "beam" || el.kind === "tie_beam") obj = buildBeamMesh(el, buildOpts);
     else if (el.kind === "footing") obj = buildFootingMesh(el, buildOpts);
-    else if (el.kind === "slab") obj = buildSlabMesh(el, buildOpts);
+    else if (el.kind === "slab") obj = buildSlabMesh(el, { ...buildOpts, slabRenderYOffset: slabRenderYOffsetFor(el) });
     else if (el.kind === "stair") obj = buildStairMesh(el, buildOpts);
     else if (el.kind === "roof") obj = buildRoofMesh(el, buildOpts);
 
@@ -3344,7 +3777,17 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
   // Emit box InstancedMeshes (walls without openings, columns, beams, tie_beams, footings)
   for (const bucket of instBuckets.values()) {
     // material.color MUST be white (#ffffff) when using instanceColor so Three.js does not double-multiply colors
-    const mat = makeBimMat("#ffffff", { opacity: bucket.effOpacity, wireframe: isWireframe }, matCache);
+    const isColBucket = bucket.kind === "column";
+    const mat = makeBimMat(
+      "#ffffff",
+      {
+        opacity: bucket.effOpacity,
+        wireframe: isWireframe,
+        polygonOffsetFactor: isColBucket ? 0.5 : 1,
+        polygonOffsetUnits: 1,
+      },
+      matCache
+    );
     const count = bucket.items.length;
     const inst = new THREE.InstancedMesh(unitBoxGeo, mat, count);
     inst.name = `bimInst_${bucket.discipline}_${bucket.kind}`;
@@ -3442,6 +3885,7 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
   for (const mBucket of mergedMeshBuckets.values()) {
     const merged = mergeColoredGeometries(mBucket.entries);
     if (!merged) continue;
+    const isStructMerged = mBucket.groupKey === "structural";
     const mat = makeBimMat(
       "#ffffff",
       {
@@ -3449,6 +3893,8 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
         wireframe: isWireframe,
         doubleSide: mBucket.doubleSide,
         vertexColors: true,
+        polygonOffsetFactor: isStructMerged ? 1.5 : 1,
+        polygonOffsetUnits: isStructMerged ? 2 : 1,
       },
       matCache
     );
@@ -3495,10 +3941,16 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
 
   const gridsGroup = buildGridsGroup(showGrids ? sceneData.grids : [], { instanced: Boolean(instanced) });
 
-  // Architectural ground plane + site landscape pads + instanced trees (2 draw calls)
+  // Architectural ground plane + site landscape pads + batched site infrastructure + instanced trees
   const landscapeGroup = new THREE.Group();
   landscapeGroup.name = "bimLandscapeGroup";
   landscapeGroup.visible = Boolean(showLandscape);
+
+  const siteInfraGroup = new THREE.Group();
+  siteInfraGroup.name = "bimSiteInfra";
+  siteInfraGroup.visible = Boolean(showSiteInfra);
+  siteInfraGroup.userData = { discipline: "site", excludeFromFit: true, bimLandscape: true, bimSiteInfra: true };
+
   if (siteStructuresGroup.children.length > 0) {
     landscapeGroup.add(siteStructuresGroup);
   }
@@ -3509,13 +3961,24 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     const gx1 = Number.isFinite(b.max?.[0]) ? b.max[0] : 44;
     const gz0 = Number.isFinite(b.min?.[2]) ? b.min[2] : -15;
     const gz1 = Number.isFinite(b.max?.[2]) ? b.max[2] : 0;
-    const padEls = lsElements.filter((e) => e.subtype !== "tree" && Array.isArray(e.polygonM) && e.polygonM.length >= 3);
+    const padEls = lsElements.filter(
+      (e) => e.subtype !== "tree" && e.subtype !== "hoop" && !e.polylineM && Array.isArray(e.polygonM) && e.polygonM.length >= 3
+    );
+    const polyLineEls = lsElements.filter((e) => Array.isArray(e.polylineM) && e.polylineM.length >= 2);
+    const hoopEls = lsElements.filter((e) => e.subtype === "hoop");
     const treeEls = lsElements.filter((e) => e.subtype === "tree");
 
-    // Outer architectural ground plane at site grade with cutout around the building footprint
-    const sitePadRef = padEls.find((e) => e.subtype === "lawn" || e.subtype === "paving");
-    const gradeY = sitePadRef ? sitePadRef.y0 - 0.04 : (Number.isFinite(b.min?.[1]) ? b.min[1] + 0.8 : -2.95);
-    const margin = 55;
+    // Outer architectural ground plane seated below lowest site pad so it never clips lower yard or roads
+    let lowestPadY = Infinity;
+    for (const pel of padEls) {
+      if (pel.subtype !== "garden" && Number.isFinite(pel.y0) && pel.y0 < lowestPadY) {
+        lowestPadY = pel.y0;
+      }
+    }
+    const gradeY = Number.isFinite(lowestPadY)
+      ? lowestPadY - 0.08
+      : (Number.isFinite(b.min?.[1]) ? b.min[1] + 0.8 : -3.15);
+    const margin = 65;
     const outerShape = new THREE.Shape([
       new THREE.Vector2(gx0 - margin, -(gz0 - margin)),
       new THREE.Vector2(gx1 + margin, -(gz0 - margin)),
@@ -3531,7 +3994,11 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     outerShape.holes.push(hole);
     const groundGeo = new THREE.ShapeGeometry(outerShape);
     groundGeo.rotateX(-Math.PI / 2);
-    const groundMat = new THREE.MeshLambertMaterial({ color: BIM_COLORS.ground, side: THREE.DoubleSide });
+    const groundMat = makeBimMat(
+      BIM_COLORS.ground,
+      { opacity: 1.0, doubleSide: true, polygonOffsetFactor: 3, polygonOffsetUnits: 4 },
+      matCache
+    );
     const groundMesh = new THREE.Mesh(groundGeo, groundMat);
     groundMesh.name = "bimSiteGround";
     groundMesh.position.y = gradeY;
@@ -3553,15 +4020,150 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
     sGrid.userData = { excludeFromFit: true, bimLandscape: true };
     landscapeGroup.add(sGrid);
 
-    // Landscape surface pads (paving, lawns, basketball court, driveway, indoor garden)
+    // Surface pads (roads, sloped ramps, driveway, parking, amphitheater terraces, court, paving, lawns, gardens)
     for (const pel of padEls) {
-      const pGeo = buildSlabExtrudeGeometry(pel);
-      const pMat = new THREE.MeshLambertMaterial({ color: pel.colorHex || BIM_COLORS[pel.subtype] || BIM_COLORS.lawn, side: THREE.DoubleSide });
+      const isSloped = Array.isArray(pel.polygon3dM) && pel.polygon3dM.length >= 3;
+      const pGeo = isSloped
+        ? buildSlopedPolygonGeometry(pel)
+        : buildSlabExtrudeGeometry(pel);
+      const pColor = pel.colorHex || BIM_COLORS[pel.subtype] || BIM_COLORS.lawn;
+      const isBasePaving = pel.subtype === "paving" || pel.subtype === "lawn";
+      const pMat = makeBimMat(
+        pColor,
+        {
+          opacity: 1.0,
+          doubleSide: true,
+          polygonOffsetFactor: isBasePaving ? 2 : 1,
+          polygonOffsetUnits: isBasePaving ? 2 : 1,
+        },
+        matCache
+      );
       const pMesh = new THREE.Mesh(pGeo, pMat);
       pMesh.name = `bimLandscape_${pel.id}`;
-      pMesh.position.set(pel.center[0], pel.y0, pel.center[2]);
-      pMesh.userData = { ...makePickUserData(pel), excludeFromFit: pel.excludeFromFit, bimLandscape: true };
-      landscapeGroup.add(pMesh);
+      const yLift = isSloped ? BIM_ZFIGHT_CLEARANCE.siteRampLift : 0;
+      pMesh.position.set(pel.center[0], pel.y0 + yLift, pel.center[2]);
+      pMesh.userData = {
+        ...makePickUserData(pel),
+        excludeFromFit: pel.excludeFromFit,
+        bimLandscape: true,
+        bimSiteInfra: Boolean(pel.isSiteInfra),
+      };
+      if (pel.isSiteInfra) {
+        siteInfraGroup.add(pMesh);
+      } else {
+        landscapeGroup.add(pMesh);
+      }
+    }
+
+    // Batched linear site infrastructure: road/court markings (by color), curbs, retaining walls, and U-ditch drainage
+    const markingBuckets = new Map();
+    const curbPositions = [];
+    const retainingPositions = [];
+    const drainChannelPos = [];
+    const drainGratePos = [];
+
+    for (const lel of polyLineEls) {
+      if (lel.subtype === "drainage") {
+        const { channelPos, gratePos } = buildDrainageChannelGeometries(lel);
+        for (let i = 0; i < channelPos.length; i++) drainChannelPos.push(channelPos[i]);
+        for (let i = 0; i < gratePos.length; i++) drainGratePos.push(gratePos[i]);
+      } else if (lel.subtype === "road_marking") {
+        const mGeo = buildPolylineStripGeometry(lel);
+        const arr = mGeo.getAttribute("position")?.array;
+        if (arr && arr.length) {
+          const mCol = lel.colorHex || BIM_COLORS.road_marking;
+          let bucket = markingBuckets.get(mCol);
+          if (!bucket) {
+            bucket = [];
+            markingBuckets.set(mCol, bucket);
+          }
+          for (let i = 0; i < arr.length; i++) bucket.push(arr[i]);
+        }
+        mGeo.dispose();
+      } else if (lel.subtype === "curb") {
+        const cGeo = buildPolylineStripGeometry(lel);
+        const arr = cGeo.getAttribute("position")?.array;
+        if (arr && arr.length) {
+          for (let i = 0; i < arr.length; i++) curbPositions.push(arr[i]);
+        }
+        cGeo.dispose();
+      } else if (lel.subtype === "retaining_wall") {
+        const rGeo = buildPolylineStripGeometry(lel);
+        const arr = rGeo.getAttribute("position")?.array;
+        if (arr && arr.length) {
+          for (let i = 0; i < arr.length; i++) retainingPositions.push(arr[i]);
+        }
+        rGeo.dispose();
+      } else {
+        const sGeo = buildPolylineStripGeometry(lel);
+        const sMat = makeBimMat(lel.colorHex || BIM_COLORS[lel.subtype] || BIM_COLORS.curb, { opacity: 1.0, doubleSide: true }, matCache);
+        const sMesh = new THREE.Mesh(sGeo, sMat);
+        sMesh.name = `bimLandscape_${lel.id}`;
+        sMesh.userData = { ...makePickUserData(lel), excludeFromFit: true, bimLandscape: true, bimSiteInfra: true };
+        siteInfraGroup.add(sMesh);
+      }
+    }
+
+    const addMergedInfraMesh = (name, positions, colorHex, sampleEl, pof = 0, pou = 0) => {
+      if (!positions.length) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+      geo.computeVertexNormals();
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
+      const mat = makeBimMat(
+        colorHex,
+        { opacity: 1.0, doubleSide: true, polygonOffsetFactor: pof, polygonOffsetUnits: pou },
+        matCache
+      );
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = name;
+      mesh.userData = {
+        ...(sampleEl ? makePickUserData(sampleEl) : {}),
+        excludeFromFit: true,
+        bimLandscape: true,
+        bimSiteInfra: true,
+      };
+      siteInfraGroup.add(mesh);
+    };
+
+    let markIdx = 0;
+    for (const [mCol, posArr] of markingBuckets.entries()) {
+      const sample = polyLineEls.find((e) => e.subtype === "road_marking" && (e.colorHex || BIM_COLORS.road_marking) === mCol);
+      addMergedInfraMesh(`bimSiteRoadMarkings_${markIdx++}`, posArr, mCol, sample, -1, -1);
+    }
+    addMergedInfraMesh(
+      "bimSiteCurbs",
+      curbPositions,
+      BIM_COLORS.curb,
+      polyLineEls.find((e) => e.subtype === "curb")
+    );
+    addMergedInfraMesh(
+      "bimSiteRetainingWalls",
+      retainingPositions,
+      BIM_COLORS.retaining_wall,
+      polyLineEls.find((e) => e.subtype === "retaining_wall")
+    );
+    addMergedInfraMesh(
+      "bimSiteDrainageChannels",
+      drainChannelPos,
+      BIM_COLORS.drainage,
+      polyLineEls.find((e) => e.subtype === "drainage")
+    );
+    addMergedInfraMesh(
+      "bimSiteDrainageGrates",
+      drainGratePos,
+      BIM_COLORS.drainageGrate,
+      polyLineEls.find((e) => e.subtype === "drainage" && e.grated)
+    );
+
+    // Basketball hoops / sports equipment
+    for (const hel of hoopEls) {
+      siteInfraGroup.add(buildBasketballHoopGroup(hel, matCache));
+    }
+
+    if (siteInfraGroup.children.length > 0) {
+      landscapeGroup.add(siteInfraGroup);
     }
 
     // Instanced trees (1 draw call trunks + 1 draw call canopies)
@@ -3624,4 +4226,212 @@ export function buildBimThreeGroup(bimModelOrData, opts = {}) {
   });
 
   return root;
+}
+
+/**
+ * Builds an exact-geometry Three.js selection highlight overlay (`THREE.Group`,
+ * name `"bimSelectionHighlight"`) for any normalized `bimSceneData` element `el`.
+ * Uses negative `polygonOffset` and `renderOrder` so the selected element is
+ * vividly recolored and outlined over instanced/merged meshes with zero Z-fighting
+ * and zero scene rebuild.
+ */
+export function buildBimSelectionHighlight(el, opts = {}) {
+  if (!el || typeof el !== "object") return null;
+
+  const fillColor = opts.fillColor || "#0ea5e9";
+  const emissiveColor = opts.emissiveColor || "#0284c7";
+  const edgeColor = opts.edgeColor || "#38bdf8";
+
+  const grp = new THREE.Group();
+  grp.name = "bimSelectionHighlight";
+
+  const hlUserData = {
+    excludeFromFit: true,
+    excludeFromPick: true,
+    isSelectionHighlight: true,
+  };
+  grp.userData = { ...hlUserData };
+
+  const solidMat = new THREE.MeshLambertMaterial({
+    color: new THREE.Color(fillColor),
+    emissive: new THREE.Color(emissiveColor),
+    emissiveIntensity: 0.42,
+    transparent: true,
+    opacity: 0.92,
+    depthTest: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -6,
+  });
+
+  const edgeMat = new THREE.LineBasicMaterial({
+    color: new THREE.Color(edgeColor),
+    transparent: true,
+    opacity: 0.98,
+    depthTest: true,
+  });
+
+  const addGeoPart = (target, geo, pos = null, rotY = 0) => {
+    if (!geo || !geo.attributes?.position || geo.attributes.position.count === 0) {
+      if (geo && typeof geo.dispose === "function") geo.dispose();
+      return;
+    }
+    const mesh = new THREE.Mesh(geo, solidMat);
+    mesh.renderOrder = 5;
+    if (pos) mesh.position.set(pos[0], pos[1], pos[2]);
+    if (rotY) mesh.rotation.y = rotY;
+    mesh.userData = { ...hlUserData };
+    target.add(mesh);
+
+    const edgeGeo = new THREE.EdgesGeometry(geo, 24);
+    const edges = new THREE.LineSegments(edgeGeo, edgeMat);
+    edges.renderOrder = 6;
+    if (pos) edges.position.set(pos[0], pos[1], pos[2]);
+    if (rotY) edges.rotation.y = rotY;
+    edges.userData = { ...hlUserData };
+    target.add(edges);
+  };
+
+  const addFallbackBox = () => {
+    if (!Array.isArray(el.min) || !Array.isArray(el.max)) return;
+    const sx = Math.max(el.max[0] - el.min[0] + 0.04, 0.2);
+    const sy = Math.max(el.max[1] - el.min[1] + 0.04, 0.2);
+    const sz = Math.max(el.max[2] - el.min[2] + 0.04, 0.2);
+    const geo = new THREE.BoxGeometry(sx, sy, sz);
+    addGeoPart(grp, geo, [
+      (el.min[0] + el.max[0]) / 2,
+      (el.min[1] + el.max[1]) / 2,
+      (el.min[2] + el.max[2]) / 2,
+    ]);
+  };
+
+  const kind = el.isCovering ? "covering" : el.kind;
+
+  if (kind === "wall") {
+    if (Array.isArray(el.openings) && el.openings.length > 0) {
+      const geo = buildWallExtrudeGeometry(el);
+      addGeoPart(grp, geo, [el.x1, el.y0, el.y1], el.yawRad || 0);
+    } else {
+      const h = Math.max(
+        0.05,
+        el.heightM - BIM_ZFIGHT_CLEARANCE.wallBaseLift - BIM_ZFIGHT_CLEARANCE.wallTopInset
+      );
+      const t = Math.max(0.03, el.thicknessM - BIM_ZFIGHT_CLEARANCE.wallThickInset);
+      const geo = new THREE.BoxGeometry(el.lengthM + 0.008, h + 0.008, t + 0.008);
+      addGeoPart(
+        grp,
+        geo,
+        [(el.x1 + el.x2) / 2, el.y0 + BIM_ZFIGHT_CLEARANCE.wallBaseLift + h / 2, (el.y1 + el.y2) / 2],
+        el.yawRad || 0
+      );
+    }
+  } else if (kind === "column") {
+    const h = Math.max(0.05, el.heightM - BIM_ZFIGHT_CLEARANCE.colTopInset);
+    const geo = new THREE.BoxGeometry(
+      el.widthM + BIM_ZFIGHT_CLEARANCE.colProudPad + 0.008,
+      h + 0.008,
+      el.depthM + BIM_ZFIGHT_CLEARANCE.colProudPad + 0.008
+    );
+    const rotY = el.rotationDeg ? (-el.rotationDeg * Math.PI) / 180 : 0;
+    addGeoPart(grp, geo, [el.center[0], el.y0 + h / 2, el.center[2]], rotY);
+  } else if (kind === "beam" || kind === "tie_beam") {
+    const len = Math.max(0.05, el.lengthM - BIM_ZFIGHT_CLEARANCE.beamSideInset);
+    const d = Math.max(0.04, el.depthM - BIM_ZFIGHT_CLEARANCE.beamTopInset);
+    const w = Math.max(0.04, el.widthM - BIM_ZFIGHT_CLEARANCE.beamSideInset);
+    const geo = new THREE.BoxGeometry(len + 0.008, d + 0.008, w + 0.008);
+    addGeoPart(grp, geo, [el.center[0], el.y0 + d / 2, el.center[2]], el.yawRad || 0);
+  } else if (kind === "footing") {
+    const geo = new THREE.BoxGeometry(el.widthM + 0.008, el.depthM + 0.008, el.lengthM + 0.008);
+    const rotY = el.rotationDeg ? (-el.rotationDeg * Math.PI) / 180 : 0;
+    addGeoPart(grp, geo, [el.center[0], el.center[1], el.center[2]], rotY);
+  } else if (kind === "slab") {
+    let slabYOffset = 0;
+    if (opts.slabRenderYOffset !== undefined && Number.isFinite(Number(opts.slabRenderYOffset))) {
+      slabYOffset = Number(opts.slabRenderYOffset);
+    } else if (el.discipline === "structural" && !el.siteStructure && opts.bimSceneData) {
+      const els = Array.isArray(opts.bimSceneData.elements) ? opts.bimSceneData.elements : [];
+      const hasArchSlabOnFloor = els.some(
+        (other) =>
+          other.visible !== false &&
+          !other.isCovering &&
+          other.kind === "slab" &&
+          !other.siteStructure &&
+          other.discipline !== "structural" &&
+          other.floorIndex === el.floorIndex
+      );
+      if (hasArchSlabOnFloor) slabYOffset = -BIM_ZFIGHT_CLEARANCE.structSlabDropY;
+    }
+    const geo = buildSlabExtrudeGeometry(el);
+    addGeoPart(grp, geo, [el.center[0], el.y0 + slabYOffset, el.center[2]]);
+  } else if (kind === "roof") {
+    const geo = buildRoofGeometry(el);
+    addGeoPart(grp, geo, [el.center[0], el.y0, el.center[2]]);
+  } else if (kind === "stair") {
+    const geo = buildStairGeometry(el);
+    addGeoPart(grp, geo, [el.center[0], el.y0, el.center[2]]);
+  } else if (kind === "covering") {
+    if (el.coveringShape === "wall_band") {
+      const sub = new THREE.Group();
+      sub.position.set(
+        el.x1 + el.normalM[0] * el.centerOffsetM,
+        el.y0,
+        el.y1 + el.normalM[1] * el.centerOffsetM
+      );
+      sub.rotation.y = el.yawRad || 0;
+      sub.userData = { ...hlUserData };
+      const rects = el.solidRects?.length ? el.solidRects : [[0, el.spanLenM, 0, el.bandHeightM]];
+      for (const [u0, u1, v0, v1] of rects) {
+        const w = u1 - u0;
+        const h = v1 - v0;
+        if (w < 0.005 || h < 0.005) continue;
+        const geo = new THREE.BoxGeometry(w + 0.004, h + 0.004, el.thicknessM + 0.006);
+        addGeoPart(sub, geo, [(u0 + u1) / 2, (v0 + v1) / 2, 0]);
+      }
+      if (sub.children.length > 0) grp.add(sub);
+    } else if (el.coveringShape === "skirting_poly" && Array.isArray(el.polygonM) && el.polygonM.length >= 2) {
+      const h = Math.max(0.02, el.yTop - el.y0);
+      const pts = el.polygonM;
+      for (let i = 0; i < pts.length; i++) {
+        const [x1, y1] = pts[i];
+        const [x2, y2] = pts[(i + 1) % pts.length];
+        const len = Math.hypot(x2 - x1, y2 - y1);
+        if (len < 1e-4) continue;
+        const geo = new THREE.BoxGeometry(len + 0.004, h + 0.004, el.thicknessM + 0.006);
+        addGeoPart(
+          grp,
+          geo,
+          [(x1 + x2) / 2, (el.y0 + el.yTop) / 2, (y1 + y2) / 2],
+          Math.atan2(-(y2 - y1), x2 - x1)
+        );
+      }
+    } else if (Array.isArray(el.polygonM) && el.polygonM.length >= 3) {
+      const geo = buildCoveringPolygonGeometry(el);
+      addGeoPart(grp, geo, [el.center[0], el.y0, el.center[2]]);
+    }
+  } else if (kind === "landscape") {
+    if (Array.isArray(el.polylineM) && el.polylineM.length >= 2) {
+      const geo = buildPolylineStripGeometry(el);
+      addGeoPart(grp, geo);
+    } else if (Array.isArray(el.polygon3dM) && el.polygon3dM.length >= 3) {
+      const geo = buildSlopedPolygonGeometry(el);
+      addGeoPart(grp, geo, [el.center[0], el.y0 + BIM_ZFIGHT_CLEARANCE.siteRampLift, el.center[2]]);
+    } else if (Array.isArray(el.polygonM) && el.polygonM.length >= 3) {
+      const geo = buildSlabExtrudeGeometry(el);
+      addGeoPart(grp, geo, [el.center[0], el.y0, el.center[2]]);
+    } else {
+      addFallbackBox();
+    }
+  }
+
+  if (grp.children.length === 0) {
+    addFallbackBox();
+  }
+
+  grp.traverse((child) => {
+    child.userData = { ...child.userData, ...hlUserData };
+  });
+
+  return grp;
 }

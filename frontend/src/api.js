@@ -1,5 +1,6 @@
 // Thin API client. Credentials come from authToken.js (the session cookie).
 import { downloadFilename, safeFilename } from "./lib/downloadFilename.js";
+import { saveFromFetch } from "./lib/saveBlob.js";
 import { authHeaders, authedFetch } from "./authToken.js";
 import { withLockedConfirm } from "./lib/lockedRetry.js";
 import { tx } from "./i18n/index.js";
@@ -193,16 +194,16 @@ async function fetchFile(path) {
   return res;
 }
 async function download(path, fallbackName, opts = {}) {
-  const res = await fetchFile(path);
-  const blob = await res.blob();
-  const cd = res.headers.get("Content-Disposition") || "";
-  const name = opts.name || (opts.prefix || "") + downloadFilename(cd, fallbackName);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = safeFilename(name);
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);   // revoking at once can cancel the save before the browser reads the blob (Safari, Firefox)
-  return { name, document: res.headers.get("X-OTP-Document") || "" };
+  const suggested = opts.name || (opts.prefix || "") + (opts.projectName ? `${opts.projectName} ` : "") + fallbackName;
+  const saved = await saveFromFetch(suggested, async () => {
+    const res = await fetchFile(path);
+    const blob = await res.blob();
+    const cd = res.headers.get("Content-Disposition") || "";
+    const name = opts.name || (opts.prefix || "") + downloadFilename(cd, fallbackName);
+    const document = res.headers.get("X-OTP-Document") || "";
+    return { blob, name, meta: { document } };
+  });
+  return { name: saved.name, cancelled: saved.cancelled, document: saved.meta?.document || "" };
 }
 // A file to show in the page (the proposal preview, the send step's attachment): an object URL the caller revokes.
 async function fileUrl(path) {
@@ -609,7 +610,7 @@ function makeApi(sendRequest = req) {
   exportBidSheet: (id, opts) => download(`/projects/${id}/bidsheet`, "Bid sheet.xlsx", opts),
   // The proposal is the client document only when the readiness gate is clear; otherwise the server returns the
   // watermarked Internal draft (draft: true asks for it regardless). Resolves to { name, document }.
-  exportProposal: (id, format = "pdf", { draft = false, open = [] } = {}) => download(`/projects/${id}/proposal?format=${format}${draft ? "&draft=1" : ""}${openParam(draft, open)}`, `Proposal.${format}`),
+  exportProposal: (id, format = "pdf", { draft = false, open = [], ...opts } = {}) => download(`/projects/${id}/proposal?format=${format}${draft ? "&draft=1" : ""}${openParam(draft, open)}`, `Proposal.${format}`, opts),
   // view "estimate": the Estimate spreadsheet (estimator columns); "data": every field, for integrations
   exportTakeoff: (id, format = "xlsx", prices = "none", { view = "data", ...opts } = {}) => download(`/projects/${id}/exports/takeoff.${format}?prices=${prices}&view=${view}`, view === "estimate" ? `Estimate.${format}` : `Takeoff data.${format}`, opts),
   exportBoq: (id, { audit = false, ...opts } = {}) => download(`/projects/${id}/exports/boq.xlsx?audit=${audit ? "true" : "false"}`, audit ? "BOQ (with Audit).xlsx" : "BOQ.xlsx", opts),
@@ -630,7 +631,7 @@ function makeApi(sendRequest = req) {
   // the takeoff room by room (backend room_export.py): every accepted shape, plus totals per condition and per sheet
   exportRooms: (id, format = "xlsx") => download(`/projects/${id}/exports/rooms.${format}`, `Takeoff by room.${format}`),
   // the marked takeoff set as a saved PDF (the canvas's own export renders the same file)
-  downloadMarkedSet: (id) => download(`/projects/${id}/canvas/export`, "Marked set.pdf"),
+  downloadMarkedSet: (id, opts) => download(`/projects/${id}/canvas/export`, "Marked set.pdf", opts),
   // CAD: one .dxf for one sheet, a .zip of per-sheet drawings for several (main.py canvas/dxf)
   exportDxf: (id) => download(`/projects/${id}/canvas/dxf`, "Takeoff.dxf"),
   // Structural Rebar Details, kg/m & kg/m² factors, AI Vision extraction, and Canvas sync
@@ -642,7 +643,7 @@ function makeApi(sendRequest = req) {
   pushRebarToEstimate: (id) => estimateMoved(sendRequest(`/projects/${id}/rebar-details/push-estimate`, { method: "POST" }), id),
   architecturalSummary: (id) => sendRequest(`/projects/${encodeURIComponent(id)}/architectural-summary`),
   pushArchitecturalToEstimate: (id) => estimateMoved(sendRequest(`/projects/${encodeURIComponent(id)}/architectural-summary/push-estimate`, { method: "POST" }), id),
-  exportProposalHtml: (id, { draft = false, open = [] } = {}) => download(`/projects/${id}/proposal?format=html${draft ? "&draft=1" : ""}${openParam(draft, open)}`, "Proposal.html"),
+  exportProposalHtml: (id, { draft = false, open = [], ...opts } = {}) => download(`/projects/${id}/proposal?format=html${draft ? "&draft=1" : ""}${openParam(draft, open)}`, "Proposal.html", opts),
   accountingPreset: (profile) => sendRequest(`/library/accounting-presets/${profile}`),
   saveAccountingPreset: (profile, preset) => sendRequest(`/library/accounting-presets/${profile}`, { method: "PUT", body: JSON.stringify(preset) }),
   // Company Library — bid sheets, estimate/proposal/RFI templates (library_api.py)
@@ -1251,33 +1252,29 @@ function makeApi(sendRequest = req) {
     });
   },
   exportCad: async (id, payload = {}) => {
-    const res = await authedFetch(`/api/projects/${encodeURIComponent(id)}/cad/export`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload || {}),
-    });
-    if (!res.ok) {
-      const b = await res.json().catch(() => ({}));
-      const locked = paidFeatureDetail(res.status, b.detail);
-      throw Object.assign(
-        new Error(errorMessage(b.detail, `${res.status} ${res.statusText}`)),
-        { status: res.status, detail: b.detail, ...(locked ? { paidFeature: locked } : {}) },
-      );
-    }
-    const blob = await res.blob();
     const fmt = String(payload?.format || "dxf").toLowerCase();
     const ext = payload?.scope === "all_zip" && (fmt === "dwg" || fmt === "dxf" || fmt === "pdf") ? "zip" : fmt;
-    const cd = res.headers.get("Content-Disposition") || "";
-    const filename = downloadFilename(cd, `cad-export.${ext}`);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = safeFilename(filename);
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    return { filename, ok: true };
+    const fallback = `cad-export.${ext}`;
+    const saved = await saveFromFetch(fallback, async () => {
+      const res = await authedFetch(`/api/projects/${encodeURIComponent(id)}/cad/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {}),
+      });
+      if (!res.ok) {
+        const b = await res.json().catch(() => ({}));
+        const locked = paidFeatureDetail(res.status, b.detail);
+        throw Object.assign(
+          new Error(errorMessage(b.detail, `${res.status} ${res.statusText}`)),
+          { status: res.status, detail: b.detail, ...(locked ? { paidFeature: locked } : {}) },
+        );
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get("Content-Disposition") || "";
+      const filename = downloadFilename(cd, fallback);
+      return { blob, name: filename };
+    });
+    return { filename: saved.name || fallback, ok: !saved.cancelled, cancelled: !!saved.cancelled };
   },
   // Architectural Detail Finishes AI Vision + multi-surface 3D BIM / Takeoff sync (backend/finishes_api.py)
   getDetailFinishes: (id) =>

@@ -14074,6 +14074,8 @@ class MasonryTakeoffBody(BaseModel):
     parapet_height_m: float = 1.1
     window_height_m: float = 1.55
     include_parapets: bool = True
+    include_practical_beams: bool = True
+    include_parapet_beams: bool | None = None
     deduct_columns: bool = True
     detect_pdf_windows: bool = True
     tag: str = "M-AAC100"
@@ -14689,9 +14691,16 @@ async def agent_masonry_takeoff(project_id: str, body: MasonryTakeoffBody, reque
         _fl = int(_meta.get("floor_index") or 0)
         if _meta.get("floor_columns_xy"):
             cols_by_floor[_fl] = list(_meta["floor_columns_xy"])
+    parapet_ev = await run_in_threadpool(
+        _masonry_suite.inspect_project_parapet_details,
+        store.PROJECTS_DIR / project_id,
+    )
     practical = _masonry_suite.compute_practical_members(
         [r for _, r in all_runs],
         structural_columns=cols_by_floor,
+        include_practical_beams=body.include_practical_beams,
+        include_parapet_beams=body.include_parapet_beams,
+        parapet_beam_evidence=parapet_ev,
     )
     kp_m = float((practical.get("kolom_praktis") or {}).get("total_m") or 0.0)
     bl_m = float((practical.get("balok_lintel") or {}).get("total_m") or 0.0)

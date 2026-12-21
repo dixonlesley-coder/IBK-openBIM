@@ -3,7 +3,27 @@ import { tx } from "../../../i18n/index.js";
 import { S } from "../../../lib/ui.js";
 import { SERVICE_LABELS } from "../../../lib/scene3dMep.js";
 
-export function bimKindLabel(kind) {
+export function bimKindLabel(kind, subtype = "") {
+  if (kind === "landscape" && subtype) {
+    switch (String(subtype).toLowerCase()) {
+      case "road": return tx("Road");
+      case "driveway": return tx("Driveway / Ramp");
+      case "parking": return tx("Parking Area");
+      case "sidewalk": return tx("Sidewalk");
+      case "curb": return tx("Curb (Kanstin)");
+      case "drainage": return tx("Drainage (U-Ditch)");
+      case "terrace": return tx("Amphitheater / Terrace");
+      case "retaining_wall": return tx("Retaining Wall");
+      case "road_marking": return tx("Road / Court Marking");
+      case "court": return tx("Sports Court");
+      case "hoop": return tx("Sports Equipment");
+      case "garden": return tx("Garden / Planter");
+      case "paving": return tx("Paving");
+      case "lawn": return tx("Lawn");
+      case "tree": return tx("Tree");
+      default: break;
+    }
+  }
   switch (kind) {
     case "wall": return tx("Wall");
     case "column": return tx("Column");
@@ -22,9 +42,13 @@ export function bimKindLabel(kind) {
 export function siteBuildingLabel(building) {
   switch (String(building || "").toLowerCase()) {
     case "canteen": return tx("Kantin / Canteen");
+    case "canopy": return tx("Kanopi & Pergola / Canopy");
     case "guardhouse": return tx("Pos Jaga / Guardhouse");
     case "utility": return tx("Ruang Utilitas / Utility Building");
     case "fence": return tx("Pagar & Portal / Fence & Portal");
+    case "road": return tx("Roads & Circulation");
+    case "drainage": return tx("Drainage (U-Ditch)");
+    case "site_infra": return tx("Site Infrastructure");
     case "main": return tx("Main Building");
     default: return String(building || "");
   }

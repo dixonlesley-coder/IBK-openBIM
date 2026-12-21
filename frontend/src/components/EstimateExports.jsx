@@ -53,14 +53,19 @@ export default function OutputsLink() {
  * Compose's Download PDF), so each file is built and gated one way. Client files go through `exportWithReadiness`
  * when the page has it (with open items they download as an Internal draft), else straight through the server's gate.
  */
-export function useOutputActions(projectId, exportWithReadiness) {
+export function useOutputActions(projectId, exportWithReadiness, projectName = "") {
   const [busy, setBusy] = useState(""), [error, setError] = useState("");
   const pending = useRef(false);
+  const nameOpt = projectName ? { projectName } : {};
   // an internal file: straight download, its own busy label, the result as a toast
   const direct = async (key, action) => {
     if (pending.current) return;
     pending.current = true; setBusy(key); setError("");
-    try { const out = await action(); if (out?.name) toast.success(tx("Downloaded {{name}}.", { name: out.name }), { key: "outputs" }); }
+    try {
+      const out = await action();
+      if (out?.cancelled) return;
+      if (out?.name) toast.success(tx("Saved {{name}}.", { name: out.name }), { key: "outputs" });
+    }
     catch (e) { setError(e.message); }
     finally { pending.current = false; setBusy(""); }
   };
@@ -70,12 +75,12 @@ export function useOutputActions(projectId, exportWithReadiness) {
     if (exportWithReadiness) { exportWithReadiness(document, run, extra); return; }
     direct(key, () => run({ internal: false }));
   };
-  const proposal = (format) => client(`proposal-${format}`, "proposal", ({ internal, open }) => api.exportProposal(projectId, format, { draft: internal, open }),
-    format === "pdf" ? { htmlFallback: ({ internal, open } = {}) => api.exportProposalHtml(projectId, { draft: internal, open }) } : undefined);
-  const estimate = (format) => client(`estimate-${format}`, "estimate", ({ internal }) => api.exportTakeoff(projectId, format, "bid", { view: "estimate", ...draftOpts(internal) }));
-  const boq = (audit = false) => direct(audit ? "boq-audit" : "boq", () => api.exportBoq(projectId, { audit }));
-  const bidSheet = () => client("bidsheet", "bid_sheet", ({ internal }) => api.exportBidSheet(projectId, draftOpts(internal)));
-  const markedSet = () => direct("marked", () => api.downloadMarkedSet(projectId));
+  const proposal = (format) => client(`proposal-${format}`, "proposal", ({ internal, open }) => api.exportProposal(projectId, format, { draft: internal, open, ...nameOpt }),
+    format === "pdf" ? { htmlFallback: ({ internal, open } = {}) => api.exportProposalHtml(projectId, { draft: internal, open, ...nameOpt }) } : undefined);
+  const estimate = (format) => client(`estimate-${format}`, "estimate", ({ internal }) => api.exportTakeoff(projectId, format, "bid", { view: "estimate", ...draftOpts(internal), ...nameOpt }));
+  const boq = (audit = false) => direct(audit ? "boq-audit" : "boq", () => api.exportBoq(projectId, { audit, ...nameOpt }));
+  const bidSheet = () => client("bidsheet", "bid_sheet", ({ internal }) => api.exportBidSheet(projectId, { ...draftOpts(internal), ...nameOpt }));
+  const markedSet = () => direct("marked", () => api.downloadMarkedSet(projectId, nameOpt));
   return { busy, error, setError, direct, client, proposal, estimate, boq, bidSheet, markedSet };
 }
 
@@ -83,8 +88,8 @@ export function useOutputActions(projectId, exportWithReadiness) {
  * Export ▾ — the main files in one button on the Estimate and the Proposal:
  * Proposal PDF / Word, BOQ XLSX, Estimate XLSX / CSV, Bid sheet, Marked set, and "Every format…" to the Files box.
  */
-export function ExportMenu({ projectId, exportWithReadiness, onMore }) {
-  const out = useOutputActions(projectId, exportWithReadiness);
+export function ExportMenu({ projectId, projectName = "", exportWithReadiness, onMore }) {
+  const out = useOutputActions(projectId, exportWithReadiness, projectName);
   useEffect(() => { if (out.error) toast.error(out.error, { key: "outputs" }); }, [out.error]);
   const items = [
     { label: tx("Proposal · PDF"), icon: "document", run: () => out.proposal("pdf") },
@@ -105,8 +110,8 @@ export function ExportMenu({ projectId, exportWithReadiness, onMore }) {
     title: tx("Download the proposal, BOQ, estimate, bid sheet or marked set") }} />;
 }
 
-export function OutputsPanel({ projectId, isManager = false, exportWithReadiness, bare = false, extra = null }) {
-  const { busy, error, setError, direct, client, proposal, boq } = useOutputActions(projectId, exportWithReadiness);
+export function OutputsPanel({ projectId, projectName = "", isManager = false, exportWithReadiness, bare = false, extra = null }) {
+  const { busy, error, setError, direct, client, proposal, boq } = useOutputActions(projectId, exportWithReadiness, projectName);
   const [prices, setPrices] = useState("none"), [profile, setProfile] = useState("generic"), [preset, setPreset] = useState(null);
   const [accounts, setAccounts] = useState(""), [types, setTypes] = useState("");
   const [savedPreset, setSavedPreset] = useState(null);
