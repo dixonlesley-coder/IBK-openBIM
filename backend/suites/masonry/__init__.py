@@ -37,11 +37,21 @@ GUIDANCE = """\
 # MASONRY CARD (Masonry package)
 
 masonry_card {condition, unit} turns a masonry wall condition already drawn (surface runs at the wall height, or faces
-traced on an elevation; openings as deducts on it or under M-OPEN) into net wall SF, units per SF, the unit count before
-and with waste (5% suite allowance unless waste_pct), mortar (mortar_cf_per_100_units), joint reinforcement
-(joint_reinf_spacing_in), vertical bars (vertical_bar_spacing_in), grout (grout_spacing_in + grout_cell_area_in2), lintel
-lengths (lintel_bearing_in), and M-BB / M-CJ LF as traced. unit is the face as the plans print it ("16x8" nominal, joint
-included; or the actual size with joint_in). Nothing is figured from a missing input: it comes back as needs_you.
+traced on an elevation; openings as deducts on it or under M-OPEN) into net wall SF (or m² on metric projects), units per
+area, the unit count before and with waste (5% suite allowance unless waste_pct), mortar (mortar_cf_per_100_units), joint
+reinforcement (joint_reinf_spacing_in), vertical bars (vertical_bar_spacing_in), grout (grout_spacing_in +
+grout_cell_area_in2), lintel lengths (lintel_bearing_in), and M-BB / M-CJ LF as traced. unit is the face as the plans
+print it ("16x8" nominal, joint included; or metric "600x200mm" / "400x200mm" with metric=true).
+
+Estimating rules:
+- Use clear below-beam wall height (story height minus beam drop), NOT full slab-to-slab height for interior/infill walls,
+  and NOT ceiling height. Parapets on roof/dak beton (~1.1 m) stay separate — never double-count concrete parapets as AAC.
+- Deduct BOTH door/window openings (including CAD vector exterior glazing bands when schedules/BIM miss bays) AND
+  structural column intersections (1D interval overlap per wall; never double-deduct split walls and NEVER emit lintels
+  for columns).
+- Exclude cantilevered concrete balcony/planter curbs, decorative facade fins, and interior catwalk/void guardrails from
+  AAC masonry totals. Separate net block/mortar/plaster quantities from waste allowances.
+- Nothing is figured from a missing input: it comes back as needs_you.
 """
 
 _NUM = r"(\d+(?:\.\d+)?(?:[\s-]+\d+/\d+)?|\d+/\d+)"
@@ -217,18 +227,52 @@ def metric(q: dict) -> dict:
     return out
 
 
-def rows(q: dict, unit_label: str = "") -> list[dict]:
+def rows(q: dict, unit_label: str = "", metric: bool = False) -> list[dict]:
     """The rows masonry_card proposes (tradeSuites.js masonryRows): the same row ids and items."""
     face = f" {unit_label}" if unit_label else ""
-    out = [("units", f"Masonry units{face} (order count, waste included)", "finish", "ea", q["unit_count_order"],
-            f"{q['net_sf']:g} SF net x {q['units_per_sf']:g} per SF = {q['unit_count']} units x (1 + {q['waste_pct']:g}% waste)")]
-    if q.get("mortar_cf"):
-        out.append(("mortar", "Mortar", "material", "cf", q["mortar_cf"], f"{q['unit_count']} units / 100 x {q['mortar_cf_per_100_units']:g} CF"))
-    if q.get("joint_reinforcement_lf"):
-        out.append(("joint_reinforcement", "Joint reinforcement", "material", "lf", q["joint_reinforcement_lf"],
-                    f"every {q['joint_reinforcement_spacing_in']:g} in up the wall, below the top course"))
-    if q.get("vertical_bar_lf"):
-        out.append(("vertical_bars", "Vertical bars", "material", "lf", q["vertical_bar_lf"], f"{q['vertical_bar_spacing_in']:g} in on center, gross face"))
-    if q.get("grout_cf"):
-        out.append(("grout", "Grout", "material", "cf", q["grout_cf"], f"cells {q['grout_spacing_in']:g} in on center, gross face"))
+    lintels = q.get("lintels") or {}
+    if metric:
+        net_m2 = r2(q["net_sf"] * M2_PER_SF)
+        per_m2 = r2(q["units_per_sf"] / M2_PER_SF)
+        out = [("units", f"Masonry units{face} (order count, waste included)", "finish", "ea", q["unit_count_order"],
+                f"{net_m2:g} m2 net x {per_m2:g} per m2 = {q['unit_count']} units x (1 + {q['waste_pct']:g}% waste)")]
+        if q.get("mortar_cf"):
+            mortar_m3 = r2(q["mortar_cf"] * M3_PER_CF)
+            out.append(("mortar", "Mortar", "material", "m3", mortar_m3,
+                        f"{q['unit_count']} units / 100 x {q['mortar_cf_per_100_units']:g} CF ({mortar_m3:g} m3)"))
+        if q.get("joint_reinforcement_lf"):
+            jr_m = r2(q["joint_reinforcement_lf"] * M_PER_FT)
+            sp_mm = r2(q["joint_reinforcement_spacing_in"] * MM_PER_IN)
+            out.append(("joint_reinforcement", "Joint reinforcement", "material", "m", jr_m,
+                        f"every {sp_mm:g} mm up the wall, below the top course"))
+        if q.get("vertical_bar_lf"):
+            vb_m = r2(q["vertical_bar_lf"] * M_PER_FT)
+            sp_mm = r2(q["vertical_bar_spacing_in"] * MM_PER_IN)
+            out.append(("vertical_bars", "Vertical bars", "material", "m", vb_m,
+                        f"{sp_mm:g} mm on center, gross face"))
+        if q.get("grout_cf"):
+            grout_m3 = r2(q["grout_cf"] * M3_PER_CF)
+            sp_mm = r2(q["grout_spacing_in"] * MM_PER_IN)
+            out.append(("grout", "Grout", "material", "m3", grout_m3,
+                        f"cells {sp_mm:g} mm on center, gross face"))
+        if (lintels.get("count") or 0) > 0:
+            total_m = r2(float(lintels.get("total_lf") or 0.0) * M_PER_FT)
+            bearing_mm = r2(float(lintels.get("bearing_in") or 0.0) * MM_PER_IN)
+            out.append(("lintels", "Lintels", "material", "m", total_m,
+                        f"{lintels['count']} lintels, {bearing_mm:g} mm bearing each side"))
+    else:
+        out = [("units", f"Masonry units{face} (order count, waste included)", "finish", "ea", q["unit_count_order"],
+                f"{q['net_sf']:g} SF net x {q['units_per_sf']:g} per SF = {q['unit_count']} units x (1 + {q['waste_pct']:g}% waste)")]
+        if q.get("mortar_cf"):
+            out.append(("mortar", "Mortar", "material", "cf", q["mortar_cf"], f"{q['unit_count']} units / 100 x {q['mortar_cf_per_100_units']:g} CF"))
+        if q.get("joint_reinforcement_lf"):
+            out.append(("joint_reinforcement", "Joint reinforcement", "material", "lf", q["joint_reinforcement_lf"],
+                        f"every {q['joint_reinforcement_spacing_in']:g} in up the wall, below the top course"))
+        if q.get("vertical_bar_lf"):
+            out.append(("vertical_bars", "Vertical bars", "material", "lf", q["vertical_bar_lf"], f"{q['vertical_bar_spacing_in']:g} in on center, gross face"))
+        if q.get("grout_cf"):
+            out.append(("grout", "Grout", "material", "cf", q["grout_cf"], f"cells {q['grout_spacing_in']:g} in on center, gross face"))
+        if (lintels.get("count") or 0) > 0:
+            out.append(("lintels", "Lintels", "material", "lf", float(lintels.get("total_lf") or 0.0),
+                        f"{lintels['count']} lintels, {lintels.get('bearing_in', 0):g} in bearing each side"))
     return [dict(zip(("row", "item", "role", "unit", "qty", "how"), r)) for r in out if r[4] and r[4] > 0]

@@ -241,6 +241,14 @@ def marks(run) -> list[dict]:
         if not c.get("rows") and not c.get("legends"):
             continue
         out.append({"mark": c["label"], "description": (c.get("description") or "")[:160]})
+    if len(out) > MAX_MARKS:
+        notes = getattr(run, "measure_notes", None)
+        if isinstance(notes, list):
+            notes.append(f"{len(out)} scheduled marks found; capped at {MAX_MARKS} ({len(out) - MAX_MARKS} dropped)")
+    elif len(out) == MAX_MARKS:
+        notes = getattr(run, "measure_notes", None)
+        if isinstance(notes, list):
+            notes.append(f"scheduled marks hit limit of {MAX_MARKS}; additional marks may be omitted")
     return out[:MAX_MARKS]
 
 
@@ -312,11 +320,20 @@ _LOST_FRACTION = {"12": '1/2"', "34": '3/4"', "38": '3/8"', "14": '1/4"', "114":
                   "212": '2-1/2"', "312": '3-1/2"'}
 
 
-def pipe_size(size) -> str:
-    """'pipe:2' -> '2"', 'pipe:0.75' -> '3/4"', 'pipe:12' (a lost fraction bar) -> '1/2"', '' when unsized."""
+def pipe_size(size, metric: bool = False) -> str:
+    """'pipe:2' -> '2"', 'pipe:0.75' -> '3/4"', 'pipe:12' (a lost fraction bar) -> '1/2"', '112mm' -> '112mm', '' when unsized."""
     v = str(size or "").strip().lower().replace("pipe:", "").rstrip('"')
     if not v or v == "unsized":
         return ""
+    if v.endswith("mm"):
+        num = v[:-2].strip()
+        return f"{num}mm" if num else ""
+    if metric:
+        try:
+            x = float(v)
+        except ValueError:
+            return v.upper()
+        return f"{int(x)}mm" if x.is_integer() else f"{x}mm"
     if v in _LOST_FRACTION:
         return _LOST_FRACTION[v]
     try:
@@ -361,8 +378,11 @@ def m_systems(run, args):
         listed = _call(run, "list_systems", {"sheet_id": sheet, "limit": 200, "min_ft": 1.0})
         if not listed:
             continue
+        networks = listed.get("networks") or []
+        if len(networks) >= 200:
+            run.measure_notes.append(f"{sheet}: list_systems returned {len(networks)} networks (limit 200); additional runs may exist")
         picks, unknown, own_ids = [], [], {}
-        for net in listed.get("networks") or []:
+        for net in networks:
             if net.get("not_trade"):
                 continue            # the grey plan under the piping, the title block, a tag's box: never a run
             sys_ = canonical(_network_system(net))
@@ -383,6 +403,8 @@ def m_systems(run, args):
                 own_ids[int(net["id"])] = own
             elif float(net.get("length_ft") or 0) >= float(run.spec.params.get("min_unknown_ft", 20.0)):
                 unknown.append(net)
+        if len(unknown) > 10:
+            run.measure_notes.append(f"{sheet}: {len(unknown)} unassigned networks found; only first 10 recorded ({len(unknown) - 10} dropped)")
         for net in unknown[:10]:
             run.unassigned_networks.append({"sheet_id": sheet, "network": net.get("id"), "length_ft": net.get("length_ft"),
                                             "hint": _network_system(net), "bbox": net.get("bbox_norm")})
@@ -390,7 +412,7 @@ def m_systems(run, args):
             continue
         # measure_systems takes 60 picks a call: the rest in further calls, never dropped
         got_runs, cands = [], {}
-        for at in range(0, min(len(picks), 180), 60):
+        for at in range(0, len(picks), 60):
             measured = _call(run, "measure_systems", {"sheet_id": sheet, "picks": picks[at:at + 60]})
             cands.update({str(c.get("network")): c.get("candidate_id") for c in (measured or {}).get("candidates") or []})
             got_runs += (measured or {}).get("runs") or []

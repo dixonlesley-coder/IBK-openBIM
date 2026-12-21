@@ -34,6 +34,9 @@ wall, C-WALL: face area x thickness, or a run x height_ft x thickness; forms on 
 depth comes from the section or schedule (or the condition's depth); rebar needs bar_size and spacing each way (or a
 footing's bars); waste and lap are the person's or the spec's. Nothing is figured from a missing input: it comes back as
 needs_you. propose:true writes pending rows on the condition; a row the condition already has (its ready-mix) is held.
+Structural BOQ checks: apply RC beam-column joint deductions (no double-counting), separate net theoretical quantities from
+rebar laps/hooks/waste allowances, sanity-check pilecap/footing volumes against `LxWxD` (`footprint x depth`) to catch
+8x-10x decimal typos, and flag any steel section spec mismatch (e.g. `CNP 200x3.2` vs `C-150x2.3`).
 """
 
 

@@ -35,6 +35,16 @@ def _make_school_bim() -> dict:
         {"index": 6, "name": "MEP Floor", "elevation_m": 13.21, "height_m": 3.15},
         {"index": 7, "name": "Roof", "elevation_m": 16.36, "height_m": 3.15},
     ]
+    rooms = [
+        # Mezzanine (fl 5): court void + 2 stairwells
+        {"name": "Void Court", "tag": "VOID", "floor_index": 5, "polygon_m": [[12.5, -13.0], [35.5, -13.0], [35.5, -2.0], [12.5, -2.0]]},
+        # MEP (fl 6): court void + west atrium + 2 stairwells
+        {"name": "Void Court", "tag": "VOID", "floor_index": 6, "polygon_m": [[12.5, -13.0], [35.5, -13.0], [35.5, -2.0], [12.5, -2.0]]},
+        {"name": "West Atrium", "tag": "ATRIUM", "floor_index": 6, "polygon_m": [[1.0, -13.0], [7.5, -13.0], [7.5, -2.0], [1.0, -2.0]]},
+    ]
+    for fl in (1, 3, 4, 5, 6):
+        rooms.append({"name": "West Stair", "tag": "ST-1", "floor_index": fl, "polygon_m": [[8.2, -14.2], [11.8, -14.2], [11.8, -10.2], [8.2, -10.2]]})
+        rooms.append({"name": "East Stair", "tag": "ST-2", "floor_index": fl, "polygon_m": [[36.2, -14.2], [39.8, -14.2], [39.8, -10.2], [36.2, -10.2]]})
     return {
         "schema": bim_model.SCHEMA_VERSION,
         "project_id": "test-school",
@@ -42,9 +52,16 @@ def _make_school_bim() -> dict:
         "levels": levels,
         "ground_index": 2,
         "grids": grids,
-        "sheet_alignments": {},
+        "sheet_alignments": {
+            "A2-001": {"sheet_no": "A2-001", "sheet_title": "DENAH LANTAI", "floor_index": 6, "scale_m_per_px": 0.05},
+            "A8-006": {"sheet_no": "A8-006", "sheet_title": "DENAH PINTU & JENDELA MEP", "floor_index": 6, "scale_m_per_px": 0.05},
+            "A12-001": {"sheet_no": "A12-001", "sheet_title": "DENAH KANTIN", "floor_index": 2},
+            "A13-001": {"sheet_no": "A13-001", "sheet_title": "DENAH POS JAGA", "floor_index": 2},
+            "A13-002": {"sheet_no": "A13-002", "sheet_title": "RUANG UTILITAS", "floor_index": 2},
+            "A14-001": {"sheet_no": "A14-001", "sheet_title": "DETAIL PAGAR", "floor_index": 2},
+        },
         "elements": [],
-        "rooms": [],
+        "rooms": rooms,
     }
 
 
@@ -168,6 +185,7 @@ class BimBuilderCompletenessTests(unittest.TestCase):
                 "polygon_m": [[0, -15], [44, -15], [44, 0], [0, 0]],
                 "thickness_m": 0.15,
             }),
+            *stairs,
         ]
         roof_extra = bim_builder._build_roof_parapet_and_framing(bim, els_with_roof)
         parapets = [e for e in roof_extra if e["kind"] == "wall" and e["tag"] == "WP"]

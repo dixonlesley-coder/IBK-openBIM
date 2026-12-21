@@ -26,6 +26,8 @@ Pipe: plumbing_rollup {pipes: [{condition, hanger_every_ft, fittings_per_100_lf,
 schedule_qty}]} figures hangers, a fittings allowance and insulation from each run's measured LF and checks fixture counts
 against the schedule QTY (every difference named); propose:true adds them as pending rows. Spacing and allowances are the
 spec's: not given, not figured.
+Metric & SHX Checks: preserve metric pipe sizes (`mm`) on metric drawings, watch for SHX/OCR missing text on system codes
+(`PW/DCW/DHW/SP`), separate drawing scale from drainage slope ratios, and flag routed riser lengths clearly as estimates.
 """
 
 

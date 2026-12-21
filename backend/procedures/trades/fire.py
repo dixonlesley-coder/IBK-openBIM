@@ -10,14 +10,18 @@ FIRE_ALARM = TradeSpec(
     assign=("symbol", "single_code"), quantity=("per_room",),
     reconcile=("rows_without_quantity", "quantity_without_row"))
 
+FIRE_PIPE_SYSTEMS = ("FP", "SP", "SPK", "SPRINKLER", "HYDRANT")
+
 FIRE_SPRINKLER = TradeSpec(
     name="fire_sprinkler", label="fire sprinkler heads and pipe", condition_trade="fire_sprinkler",
     package_trade="fire_sprinkler", aliases=("sprinkler", "sprinklers", "fire_protection", "fire"),
     families=("fire",), schedule_kinds=("fire",), legend_kinds=("symbol", "linetype"),
-    legend_title=r"SPRINKLER|FIRE\s+PROTECTION|SYMBOL|LINE\s*TYPE", code_words=r"SPRINKLER|\bHEAD\b|PENDENT|UPRIGHT|SIDEWALL|\bFP\b|\bFS\b",
+    legend_title=r"SPRINKLER|FIRE\s+PROTECTION|SYMBOL|LINE\s*TYPE",
+    code_words=r"SPRINKLER|\bHEAD\b|PENDENT|UPRIGHT|SIDEWALL|\bFP\b|\bFS\b|\bSP\b|\bSPK\b|HYDRANT",
     code_not=r"FIRE\s*ALARM|\bSMOKE\b|\bHORN\b|STROBE", disciplines=("fire_protection",), title_any=r"\bPLAN\b",
     title_not=r"\bSITE\b|RISER|DETAIL|SCHEDULE",
     measure="composite", measure_args={"parts": [["legend_symbols", {}], ["systems", {}]]}, measure_kind="count",
+    params={"pipe_systems": True, "pipe_system_aliases": FIRE_PIPE_SYSTEMS},
     assign=("symbol", "mark", "linetype", "single_code"), quantity=("per_room", "waste"),
     reconcile=("rows_without_quantity", "quantity_without_row"))
 

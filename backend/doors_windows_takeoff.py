@@ -24,7 +24,7 @@ import wall_openings as wo
 SHEETS_MAX = 10                # plan sheets read for tags, the ones adding the most marks first
 SHEETS_MIN = 6                 # read at least these many when they tag marks at all (a mark's best sheet may be a later one)
 MIN_MARKS_ON_SHEET = 2         # a sheet that tags fewer distinct schedule marks is a detail or a note, not a plan
-_PLAN_LETTER = re.compile(r"^(A|AE|AD|AS|I|ID|G)", re.I)     # architectural / interiors; other disciplines skip
+_PLAN_LETTER = re.compile(r"^(A[A-Z]?|I|ID|G)", re.I)     # architectural (incl. AR, AE, AD, AS) / interiors; other disciplines skip
 _TYPE_HEADS = ("DOOR TYPE", "TYPE", "TYPE DOOR", "DR TYPE", "PANEL 1 TYPE", "PANEL TYPE", "TIPE", "KODE", "JENIS")
 _FRAME_HEADS = ("FRAME TYPE", "FRAME", "FRAME TYPE/MATERIAL", "MAT'L FRAME", "FRAME MATERIAL", "FRAME MAT", "KUSEN")
 _HW_HEADS = ("HARDWARE SET", "HDW SET", "HW SET", "HARDWARE", "HDW", "HW", "HARDWARE GROUP", "HDW GROUP", "HW GROUP", "SET",
@@ -103,17 +103,47 @@ def door_group_key(row: dict) -> tuple:
     return (_cell({**row, "cells": cells}, _TYPE_HEADS) or "-", _size_label(row))
 
 
+_EXCLUDED_OPENING_RE = re.compile(
+    r"\b(?:EXISTING|EXG\.?|DEMO(?:LITION)?|N\.?I\.?C\.?|BY\s+OTHERS|TO\s+REMAIN|REMAIN)\b",
+    re.I,
+)
+
+
+def is_excluded_opening(row: dict) -> tuple[bool, str]:
+    """Return ``(True, reason)`` for existing/demolition/NIC/by-others/remain openings excluded from new takeoff totals."""
+    if row.get("existing"):
+        return True, "existing"
+    parts = [
+        str(row.get("status") or ""),
+        str(row.get("remarks") or ""),
+        str(row.get("description") or ""),
+        str(row.get("note") or ""),
+    ]
+    cells = row.get("cells") or {}
+    if isinstance(cells, dict):
+        for v in cells.values():
+            if v:
+                parts.append(str(v))
+    blob = " ".join(parts)
+    m = _EXCLUDED_OPENING_RE.search(blob)
+    if m:
+        return True, m.group(0).strip().lower()
+    return False, ""
+
+
 def group_doors(rows: list[dict]) -> dict:
-    """Door rows (not existing-to-remain) grouped by (type, size); frames and hardware sets alongside.
+    """Door rows (not existing/demo/NIC/by-others) grouped by (type, size); frames and hardware sets alongside.
 
     -> {"groups": [{type, size, count, marks, frames, hardware_sets, rating, material, refs}], "frames": {type: n},
-        "hardware_sets": {set: n}, "existing": [mark], "duplicate_marks": [mark]}"""
+        "hardware_sets": {set: n}, "existing": [mark], "excluded": [{mark, reason}], "duplicate_marks": [mark]}"""
     groups: dict = {}
     frames, sets = Counter(), Counter()
-    existing, dups = [], []
+    existing, excluded_rows, dups = [], [], []
     for r in rows:
-        if r.get("existing"):
+        is_excl, excl_reason = is_excluded_opening(r)
+        if is_excl:
             existing.append(r["mark"])
+            excluded_rows.append({"mark": r["mark"], "reason": excl_reason})
             continue
         if r.get("duplicate_mark") and r["mark"] not in dups:
             dups.append(r["mark"])
@@ -141,7 +171,8 @@ def group_doors(rows: list[dict]) -> dict:
     for g in sorted(groups.values(), key=lambda g: (g["type"], g["size"])):
         out.append({**g, "frames": dict(g["frames"]), "hardware_sets": dict(g["hardware_sets"]),
                     "ratings": dict(g["ratings"]), "materials": dict(g["materials"])})
-    return {"groups": out, "frames": dict(frames), "hardware_sets": dict(sets), "existing": existing, "duplicate_marks": dups}
+    return {"groups": out, "frames": dict(frames), "hardware_sets": dict(sets),
+            "existing": existing, "excluded": excluded_rows, "duplicate_marks": dups}
 
 
 def group_windows(rows: list[dict]) -> list[dict]:
@@ -149,11 +180,13 @@ def group_windows(rows: list[dict]) -> list[dict]:
     types: dict = {}
     for r in rows:
         t = types.get(r["mark"])
+        is_excl, excl_reason = is_excluded_opening(r)
         if t is None:
             qty = _cell(r, _QTY_HEADS)
             types[r["mark"]] = {"mark": r["mark"], "size": _size_label(r), "w_ft": r.get("w_ft"), "h_ft": r.get("h_ft"),
                                 "description": _cell(r, _DESC_HEADS)[:160], "qty": int(qty) if qty.isdigit() else None,
-                                "ref": r["ref"], "sheet": r.get("sheet"), "repeats": 0, "existing": bool(r.get("existing"))}
+                                "ref": r["ref"], "sheet": r.get("sheet"), "repeats": 0, "existing": is_excl,
+                                **({"excluded_reason": excl_reason} if is_excl else {})}
         else:
             t["repeats"] += 1
     return list(types.values())
@@ -544,10 +577,10 @@ def _sheet_priority(number: str) -> int:
     return 1
 
 
-_ARCH_DOOR_PLAN_NO = re.compile(r"^(?:A2|A8)[-.\s]?\d", re.I)
-_ARCH_DOOR_PLAN_TITLE = re.compile(r"\bDENAH\s+(?:LANTAI|R\.\s*MEP)\b|\bPENEMPATAN\s+KUSEN\b", re.I)
+_ARCH_DOOR_PLAN_NO = re.compile(r"^(?:A[-.\s]?1\d{2}|A[128][-.\s]?\d+|AR[-.\s]?\d+)", re.I)
+_ARCH_DOOR_PLAN_TITLE = re.compile(r"\bDENAH\b|\bPENEMPATAN\s+KUSEN\b", re.I)
 _NON_DOOR_PLAN_TITLE = re.compile(r"\b(FURNITURE|ATAP|ROOF|DETAIL\s+KUSEN|POTONGAN|TAMPAK)\b", re.I)
-_FLOOR_SUFFIX_SERIES = re.compile(r"^A[2568][-.\s]?(00[1-6])\b", re.I)
+_FLOOR_SUFFIX_SERIES = re.compile(r"^(?:A[12568]|AR)[-.\s]?(00[1-6])\b", re.I)
 _FLOOR_TITLE_PATTERNS = (
     ("B1", re.compile(r"\b(?:LOWER\s+GROUND|LT\.?\s*-?\s*LG|\bLG\b|BASEMENT\s*1|B1)\b", re.I)),
     ("MEZZ", re.compile(r"\b(?:MEZZANIN\w*|MEZZ)\b", re.I)),
@@ -988,7 +1021,16 @@ def analyze(project_dir, numbers: dict | None = None, sheet: str = "", *, lines_
         if t["repeats"]:
             needs.append({"kind": "window_row_repeated", "mark": t["mark"], "ref": t["ref"],
                           "why": f"the window schedule lists {t['mark']} {t['repeats'] + 1} times: read as one type (counts come from tags)"})
-    out["windows"] = {"types": types, "scheduled_types": len(types), "total": sum(t["count"] for t in types),
+    excluded_windows = [t for t in types if t.get("existing")]
+    for t in excluded_windows:
+        t["count"] = 0
+        t["counted_from"] = "excluded"
+        needs.append({"kind": "excluded_window", "mark": t["mark"], "ref": t["ref"],
+                      "why": f"excluded from new takeoff ({t.get('excluded_reason') or 'existing'}): not counted"})
+    active_types = [t for t in types if not t.get("existing")]
+    out["windows"] = {"types": types, "scheduled_types": len(active_types),
+                      "total": sum(t["count"] for t in active_types),
+                      "excluded": [{"mark": t["mark"], "reason": t.get("excluded_reason") or "existing"} for t in excluded_windows],
                       "sheets": wins["sheets"]}
     out["_located"] = {"doors": doors["located"], "windows": wins["located"], "openings": doors.get("openings") or {}}
     return out
@@ -1614,7 +1656,11 @@ def _from_plans(project_dir, graph, wrows, numbers, prefer, out, *, lines_for=No
                      counted_from="schedule QTY" if t["qty"] else "nothing found")
     else:
         types = _windows_without_schedule(project_dir, pd["sheets"] or prefer, needs, lines_for=lines_for, glass_for=glass_for)
-    out["windows"] = {"types": types, "scheduled_types": len(types), "total": sum(t["count"] for t in types),
+    excluded_windows = [t for t in types if t.get("existing")]
+    active_types = [t for t in types if not t.get("existing")]
+    out["windows"] = {"types": types, "scheduled_types": len(active_types),
+                      "total": sum(t["count"] for t in active_types),
+                      "excluded": [{"mark": t["mark"], "reason": t.get("excluded_reason") or "existing"} for t in excluded_windows],
                       "sheets": pd["sheets"]}
     out["_located"] = {"doors": located,
                        "windows": {t["mark"]: (t["tag_sheet"], t["located_at"]) for t in types if t.get("located_at")},

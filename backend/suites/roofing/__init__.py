@@ -32,6 +32,11 @@ ice & water SF. Edge LF come from RF-EAVE / RF-RAKE / RF-RIDGE / RF-HIP / RF-VAL
 LF roof_takeoff reported in `edges`. The pitch is the documents' slope callout or the person's word: none stated, raise
 an RFI, never guess one. propose:true puts the quantities on the field condition as pending rows (Accept lands them in
 the estimate); a re-run updates its own rows. Report waste_source and every not_figured item.
+Separate metric drawing scales (`1:50`, `1:100`) from roof/drainage slope ratios, verify exact roof steel purlin/rafter
+profiles (`WF`, `CNP`, `Hollow`, `Trekstang`) against framing schedules, and apply roof waterproofing (`0.20 m` upturn)
+ONLY to flat concrete roof decks (`DAK BETON` / `ATAP BETON`) and balconies — NEVER to pitched/metal roofing (`Spandek`,
+`Zyncalume`, `Galvalume`). Keep `Gravel / Drainage Cell` (`Batu Split + Drainage Cell`) and `Floor Hardener` under their
+own separate finish conditions instead of lumping them into waterproofing.
 """
 
 

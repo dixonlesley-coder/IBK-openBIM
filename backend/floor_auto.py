@@ -89,7 +89,7 @@ _TYPE_WORDS = (("base", r"\b(COVE\s+BASE|RUBBER\s+BASE|VINYL\s+BASE|WALL\s+BASE|
                ("porcelain", r"\b(PORCELAIN|HOMOGENOUS\s+TILE|HOMOGENEOUS\s+TILE|GRANIT\s+TILE)\b"),
                ("ceramic", r"\b(CERAMIC|CERAMICS|QUARRY)\s+(FLOOR\s+)?TILE\b|\bKERAMIK\b"),
                ("hardwood", r"\b(WOOD|HARDWOOD)\s+FLOOR|\b(?:PARKET|PARQUET)\b"),
-               ("stone", r"\b(PAVING\s+BLOCK|BATU\s+KORAL|BATU\s+SPLIT|RUMPUT\s+SINTETIS|ANDESIT)\b"))
+               ("stone", r"\b(PAVING\s+BLOCK|BATU\s+KORAL|BATU\s+SPLIT|GRAVEL|DRAINAGE\s+CELL|PEBBLE|RUMPUT\s+SINTETIS|ANDESIT)\b"))
 # A carpet row that sells by the tile ('Carpet ... 12" x 36" Tile', a hospital interiors set TCPT-1..4) is carpet tile, not roll goods.
 _CARPET_AS_TILE = re.compile(r"\bTILES?\b", re.I)
 _SOLD_BY_ROLL = re.compile(r"\b(BROADLOOM|ROLLS?|SHEET)\b", re.I)
@@ -646,6 +646,50 @@ def _legend_type(code: str, text: str, title: str) -> str:
     return flooring_type(code, title) or flooring_type(code)
 
 
+_ACCENT_STONE_RE = re.compile(
+    r"\b(?:ANDESIT|BATU\s+ALAM|NATURAL\s+STONE|STONE\s+CLAD(?:DING)?|FEATURE\s+WALL|"
+    r"ACCENT\s+WALL|GRANIT(?:E)?\s+CLAD|TRAVERTINE|MARBLE\s+CLAD)\b",
+    re.I,
+)
+_WET_WALL_TILE_RE = re.compile(
+    r"\b(?:WALL\s+TILE|KERAMIK\s+DINDING|DINDING\s+CERAMICS?|CERAMICS?\s+TILE|"
+    r"PORCELAIN\s+WALL|MOSAIC\s+TILE|SUBWAY\s+TILE|WET\s+AREA\s+TILE|"
+    r"30\s*[x×]\s*60|20\s*[x×]\s*40)\b",
+    re.I,
+)
+_EXTERIOR_PAINT_RE = re.compile(
+    r"\b(?:WEATHER\s*SHIELD|WEATHER\s*COAT|WEATHERPROOF|EXTERIOR\s+PAINT|"
+    r"CAT\s+LUAR|EKSTERIOR|DECORSHIELD|KAMPROT|ACRYLIC\s+EXTERIOR|FACADE\s+PAINT)\b",
+    re.I,
+)
+_INTERIOR_PAINT_RE = re.compile(
+    r"\b(?:INTERIOR\s+PAINT|CAT\s+DALAM|EMULSION|LATEX|LOW\s+SHEEN|EGGSHELL|"
+    r"SEMI-?GLOSS|SATIN(?:\s+FINISH)?|MATTE\s+PAINT|FLAT\s+PAINT|DECORLOTUS|"
+    r"DECOR\s+DAE|PAINT|COATING|CAT\s+DINDING|CAT|PENGECATAN|PLESTER|ACIAN|"
+    r"PROPAN|MOWILEX|DULUX|JOTUN|NIPPON)\b",
+    re.I,
+)
+
+
+def wall_finish_subtype(text: str, title: str = "") -> str:
+    """Classify a wall finish description into a generalized subtype without hardcoded sheet codes.
+
+    Returns one of: ``'accent_stone'``, ``'wet_wall_tile'``, ``'exterior_paint'``, ``'interior_paint'``, or ``''``.
+    """
+    words = f"{title} {text}".strip()
+    if not words:
+        return ""
+    if _ACCENT_STONE_RE.search(words):
+        return "accent_stone"
+    if _WET_WALL_TILE_RE.search(words):
+        return "wet_wall_tile"
+    if _EXTERIOR_PAINT_RE.search(words):
+        return "exterior_paint"
+    if _INTERIOR_PAINT_RE.search(words):
+        return "interior_paint"
+    return ""
+
+
 def legend_role(code: str, ft: str, text: str, title: str) -> str:
     """What a finish code covers: floor, base, wall_tile, paint, transition or '' (anything else: millwork, lighting)."""
     if title and _NOT_A_FINISH_TABLE.search(title) and ft != "transition":
@@ -653,26 +697,23 @@ def legend_role(code: str, ft: str, text: str, title: str) -> str:
     if ft in ("base", "transition"):
         return ft
     words = f"{title} {text}"
-    is_wall_code = bool(_WALL_TILE_FAMILY.match(_family_key(code)) or re.match(r"^W\.\d+", str(code or "").strip(), re.I))
-    is_wall_table = bool(re.search(r"\b(DINDING|WALL\s+FINISH|WALL\s+TILE)\b", title or "", re.I))
-    if (is_wall_code or is_wall_table) and re.search(
-        r"\b(WALL\s+TILE|KERAMIK|CERAMICS?|ANDESIT|BATU\s+ALAM|STONE\s+CLAD|CLADDING|30\s*[x×]\s*60)\b", words, re.I
-    ):
-        return "wall_tile"
+    subtype = wall_finish_subtype(text, title)
+    if subtype in ("accent_stone", "wet_wall_tile"):
+        if not ft or _WALL_TILE_FAMILY.match(_family_key(code)) or re.search(
+            r"\b(DINDING|WALL\s+FINISH|WALL\s+TILE)\b", title or "", re.I
+        ):
+            return "wall_tile"
     if ft:
         return "floor"
     if _WALL_TILE_FAMILY.match(_family_key(code)) or re.search(
-        r"\b(WALL\s+TILE|KERAMIK\s+DINDING|DINDING\s+CERAMICS?|ANDESIT|30\s*[x×]\s*60)\b", words, re.I
+        r"\b(WALL\s+TILE|KERAMIK\s+DINDING|DINDING\s+CERAMICS?|ANDESIT|BATU\s+ALAM|30\s*[x×]\s*60)\b", words, re.I
     ):
         return "wall_tile"
     if re.search(r"\bHABITAT\b", text, re.I) and re.search(r"\b(DINDING|WALL)\b", f"{title} {code}", re.I):
         return "wall_tile"
-    if re.search(r"\b(PAINT|COATING|PENGECATAN|CAT\s+DINDING|NOTASI\s+FINISHING\s+DINDING)\b", title, re.I) \
-            or re.search(
-                r"\b(?:PAINT|COATING|CAT|KAMPROT|DECORSHIELD|DECORLOTUS|WEATHERCOAT|DECOR\s+DAE|"
-                r"PROPAN|MOWILEX|DULUX|JOTUN|NIPPON|EGGSHELL|SEMI-?GLOSS|SATIN\s+FINISH|"
-                r"PENGECATAN|PLESTER|ACIAN)\b", text, re.I
-            ):
+    if subtype in ("exterior_paint", "interior_paint") or re.search(
+        r"\b(PAINT|COATING|PENGECATAN|CAT\s+DINDING|NOTASI\s+FINISHING\s+DINDING)\b", title, re.I
+    ):
         return "paint"
     return ""
 

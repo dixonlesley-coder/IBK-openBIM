@@ -3119,8 +3119,8 @@ def _build_structural_elements(
                     fl_idx = int(lv.get("index") or 0)
                     fl_h = max(0.5, _num(lv.get("height_m"), 3.5))
                     col_h_m = _num(m.get("height_m"), 0.0) or fl_h
-                if fl_idx > ground_idx and fl_h >= 1.5 and col_h_m > fl_h:
-                    col_h_m = fl_h
+                    if fl_idx > ground_idx and fl_h >= 1.5 and col_h_m > fl_h:
+                        col_h_m = fl_h
                     for ix, gx in enumerate(xs_grid):
                         for iy, gy in enumerate(ys_grid):
                             if _is_point_occupied(occupied_col_pts, fl_idx, gx, gy):
@@ -4999,47 +4999,125 @@ def _rect_poly(x0: float, y0: float, x1: float, y1: float) -> list[list[float]]:
     ]
 
 
+_VOID_ROOM_RE = re.compile(
+    r"\b(void|atrium|double[\s_-]?height|basketball|sports?\s*court|court\s*void|lapangan\s*basket|open\s*to\s*below|skylight\s*opening|shaft)\b",
+    re.IGNORECASE,
+)
+_STAIR_ROOM_RE = re.compile(
+    r"\b(stair|stairwell|staircase|tangga|fire\s*stair|emergency\s*stair|main\s*stair)\b",
+    re.IGNORECASE,
+)
+_OPENING_SHEET_TITLE_RE = re.compile(
+    r"\b(kusen|pintu|jendela|door|window|opening|schedule)\b",
+    re.IGNORECASE,
+)
+_SITE_CANTEEN_RE = re.compile(r"\b(kantin|canteen|cafeteria)\b", re.IGNORECASE)
+_SITE_GUARDHOUSE_RE = re.compile(r"\b(pos\s*jaga|guard\s*house|guardhouse|security\s*post)\b", re.IGNORECASE)
+_SITE_UTILITY_RE = re.compile(r"\b(utilitas|utility|pump\s*house|genset|substation)\b", re.IGNORECASE)
+_SITE_FENCE_RE = re.compile(r"\b(pagar|fence|portal|gate\s*house)\b", re.IGNORECASE)
+
+
+def _sheet_match_entries(
+    bim: Mapping[str, Any],
+    target_sheets: Sequence[Mapping[str, Any]],
+) -> list[dict[str, str]]:
+    """Collect deduplicated `{sheet_no, sheet_title}` metadata from target sheets and alignments."""
+    seen: set[tuple[str, str]] = set()
+    entries: list[dict[str, str]] = []
+    for src in (target_sheets or [], (bim.get("sheet_alignments") or {}).values() if isinstance(bim.get("sheet_alignments"), Mapping) else []):
+        for item in src:
+            if not isinstance(item, Mapping):
+                continue
+            sno = str(item.get("sheet_no") or "").strip().upper()
+            stitle = str(item.get("sheet_title") or "").strip()
+            key = (sno, stitle.lower())
+            if (sno or stitle) and key not in seen:
+                seen.add(key)
+                entries.append({"sheet_no": sno, "sheet_title": stitle})
+    return entries
+
+
 def _apply_slab_void_cutouts(bim: Mapping[str, Any], elements: list[dict[str, Any]]) -> int:
-    """Punch double-height basketball court, atrium, and stairwell voids (`holes_m`) into upper slabs."""
-    xs_grid, ys_grid = _grid_coords(bim)
-    if len(xs_grid) < 6 or len(ys_grid) < 3:
+    """Punch detected void/atrium/stairwell cutouts (`holes_m`) into upper slabs.
+
+    Cutouts are driven strictly by explicit `bim["slab_voids"]`, detected rooms
+    whose name/tag indicates a void, atrium, court, or stairwell, and (only when
+    corroborated by a void/atrium/court room tag) genuine column-absence bays
+    between consecutive floors. Never punches hardcoded bays on arbitrary buildings.
+    """
+    holes_by_floor: dict[int, list[list[list[float]]]] = {}
+
+    def _add_candidate(fl_idx: int, poly: Sequence[Sequence[float]]) -> None:
+        if len(poly) < 3:
+            return
+        pts = [[round(float(p[0]), 4), round(float(p[1]), 4)] for p in poly if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if len(pts) < 3:
+            return
+        area, _ = _polygon_area_and_perimeter(pts)
+        if area < 0.5:
+            return
+        holes_by_floor.setdefault(int(fl_idx), []).append(pts)
+
+    # 1. Explicit slab_voids declarations
+    for sv in bim.get("slab_voids") or []:
+        if not isinstance(sv, Mapping):
+            continue
+        poly = sv.get("polygon_m") or []
+        if len(poly) >= 3:
+            _add_candidate(int(_num(sv.get("floor_index"), 0)), poly)
+
+    # 2. Detected void / atrium / court / stairwell rooms
+    void_floors: set[int] = set()
+    for room in bim.get("rooms") or []:
+        if not isinstance(room, Mapping):
+            continue
+        label = " ".join(
+            str(room.get(k) or "")
+            for k in ("name", "tag", "room", "type", "category")
+        ).strip()
+        is_void = bool(_VOID_ROOM_RE.search(label))
+        is_stair = bool(_STAIR_ROOM_RE.search(label))
+        if not is_void and not is_stair:
+            continue
+        r_fl = int(_num(room.get("floor_index"), 0))
+        if is_void:
+            void_floors.add(r_fl)
+        poly = room.get("polygon_m") or []
+        if len(poly) >= 3:
+            _add_candidate(r_fl, poly)
+
+    # 3. Column-absence bay detection only when corroborated by a detected void/atrium/court room
+    if void_floors:
+        cols_by_fl: dict[int, set[tuple[float, float]]] = {}
+        for el in elements:
+            if el.get("kind") == "column" and not el.get("site_structure"):
+                fl = int(_num(el.get("floor_index"), 0))
+                cols_by_fl.setdefault(fl, set()).add(
+                    (round(float(el.get("x_m") or 0.0), 1), round(float(el.get("y_m") or 0.0), 1))
+                )
+        sorted_col_floors = sorted(cols_by_fl)
+        for idx in range(len(sorted_col_floors) - 1):
+            fl_below = sorted_col_floors[idx]
+            fl_above = sorted_col_floors[idx + 1]
+            if fl_above not in void_floors:
+                continue
+            missing_cols = cols_by_fl[fl_below] - cols_by_fl[fl_above]
+            if len(missing_cols) >= 2:
+                mxs = [pt[0] for pt in missing_cols]
+                mys = [pt[1] for pt in missing_cols]
+                if (max(mxs) - min(mxs)) >= 2.0 and (max(mys) - min(mys)) >= 2.0:
+                    _add_candidate(
+                        fl_above,
+                        _rect_poly(min(mxs) + 0.35, min(mys) + 0.35, max(mxs) - 0.35, max(mys) - 0.35),
+                    )
+
+    if not holes_by_floor:
         return 0
-    bx0, bx1 = xs_grid[0], xs_grid[-1]
-    by0, by1 = ys_grid[0], ys_grid[-1]
-    if (bx1 - bx0) < 25.0 or (by1 - by0) < 10.0:
-        return 0
-
-    # Identify key structural grid lines (A..H, 4..1)
-    gx_a, gx_b, gx_c = xs_grid[0], xs_grid[1], xs_grid[2]
-    gx_g, gx_h = xs_grid[-2], xs_grid[-1]
-    gy_4, gy_3, gy_1 = ys_grid[0], ys_grid[1], ys_grid[-1]
-
-    # Detect basketball court void bay from upper floor column absence if available
-    fl5_cols = {(round(float(e["x_m"]), 1), round(float(e["y_m"]), 1)) for e in elements if e.get("kind") == "column" and int(_num(e.get("floor_index"), 0)) == 5}
-    fl6_cols = {(round(float(e["x_m"]), 1), round(float(e["y_m"]), 1)) for e in elements if e.get("kind") == "column" and int(_num(e.get("floor_index"), 0)) == 6}
-    missing_fl6 = fl5_cols - fl6_cols
-
-    stair_bc_hole = _rect_poly(gx_b + 0.18, gy_4 + 0.35, gx_c - 0.18, gy_3 - 0.35)
-    stair_gh_hole = _rect_poly(gx_g + 0.18, gy_4 + 0.35, gx_h - 0.18, gy_3 - 0.35)
-
-    # Double-height basketball court void between grids C..G and 4..1
-    if missing_fl6:
-        court_x0, court_x1 = gx_c + 0.35, gx_g - 0.35
-        court_y0_fl5, court_y1_fl5 = gy_4 + 1.6, gy_1 - 1.6
-        court_y0_fl6, court_y1_fl6 = gy_4 + 0.65, gy_1 - 0.65
-    else:
-        court_x0, court_x1 = gx_c + 0.35, gx_g - 0.35
-        court_y0_fl5, court_y1_fl5 = gy_4 + 1.6, gy_1 - 1.6
-        court_y0_fl6, court_y1_fl6 = gy_4 + 0.65, gy_1 - 0.65
-
-    mezz_court_hole = _rect_poly(court_x0, court_y0_fl5, court_x1, court_y1_fl5)
-    mep_court_hole = _rect_poly(court_x0, court_y0_fl6, court_x1, court_y1_fl6)
-    west_atrium_hole = _rect_poly(gx_a + 0.65, gy_3 + 0.45, gx_b - 0.45, gy_1 - 0.65)
 
     def _hole_fits_inside(hole: list[list[float]], slab_poly: Sequence[Sequence[float]]) -> bool:
         sx0, sy0, sx1, sy1 = _poly_bbox(slab_poly)
         hx0, hy0, hx1, hy1 = _poly_bbox(hole)
-        return (hx0 > sx0 + 0.1) and (hx1 < sx1 - 0.1) and (hy0 > sy0 + 0.1) and (hy1 < sy1 - 0.1)
+        return (hx0 > sx0 + 0.05) and (hx1 < sx1 - 0.05) and (hy0 > sy0 + 0.05) and (hy1 < sy1 - 0.05)
 
     holes_added = 0
     for el in elements:
@@ -5049,13 +5127,7 @@ def _apply_slab_void_cutouts(bim: Mapping[str, Any], elements: list[dict[str, An
         if len(poly) < 3:
             continue
         fl = int(_num(el.get("floor_index"), 0))
-        cand_holes: list[list[list[float]]] = []
-        if fl in (3, 4):
-            cand_holes.extend([stair_bc_hole, stair_gh_hole])
-        elif fl == 5:
-            cand_holes.extend([mezz_court_hole, stair_bc_hole, stair_gh_hole])
-        elif fl == 6:
-            cand_holes.extend([mep_court_hole, west_atrium_hole, stair_bc_hole, stair_gh_hole])
+        cand_holes = holes_by_floor.get(fl) or []
         if not cand_holes:
             continue
         existing_holes = list(el.get("holes_m") or [])
@@ -5092,62 +5164,61 @@ def _snap_annotations_and_a8_openings(
     target_sheets: Sequence[Mapping[str, Any]],
     walls: list[dict[str, Any]],
 ) -> int:
-    """Attach door/window openings from `A8-*` kusen plans & `annotations.json` onto ALL floor walls."""
+    """Attach door/window openings from aligned plan/kusen sheets & `annotations.json` onto walls."""
     walls = [w for w in walls if not w.get("manual_edit")]
     if not walls:
         return 0
-    # Build floor -> primary A2 alignment map so unaligned A8-* sheets inherit exact 1:150 grid alignment
+    # Build aligned A2 reference maps dynamically (by floor_index and by numeric suffix, e.g. 001 -> A2-001)
     aligns = bim.get("sheet_alignments") if isinstance(bim.get("sheet_alignments"), Mapping) else {}
     a2_align_by_fl: dict[int, Mapping[str, Any]] = {}
-    for sid, al in aligns.items():
+    a2_align_by_seq: dict[str, tuple[Mapping[str, Any], int]] = {}
+    opening_floors: set[int] = set()
+    for _sid, al in aligns.items():
         if not isinstance(al, Mapping):
             continue
         sno = str(al.get("sheet_no") or "").strip().upper()
+        stitle = str(al.get("sheet_title") or "").strip()
+        fl = int(_num(al.get("floor_index"), 0))
         if sno.startswith("A2-") and str(al.get("method") or "").lower() != "sheet_origin":
-            fl = int(_num(al.get("floor_index"), 0))
             a2_align_by_fl[fl] = al
-
-    a8_floor_map = {
-        "A8-001": 1,
-        "A8-002": 3,
-        "A8-003": 4,
-        "A8-004": 5,
-        "A8-005": 6,
-    }
-    a5_floor_map = {
-        "A5-001": 1,
-        "A5-002": 3,
-        "A5-003": 4,
-        "A5-004": 5,
-        "A5-005": 6,
-    }
-    a2_floor_map = {
-        "A2-001": 1,
-        "A2-002": 3,
-        "A2-003": 4,
-        "A2-004": 5,
-        "A2-005": 6,
-    }
+            m_seq = re.search(r"-(\d+)$", sno)
+            if m_seq:
+                a2_align_by_seq[m_seq.group(1)] = (al, fl)
+        if sno.startswith("A8-") or _OPENING_SHEET_TITLE_RE.search(stitle):
+            opening_floors.add(fl)
 
     sheet_no_by_key: dict[tuple[str, int], str] = {}
     for sh in target_sheets:
         sid = str(sh.get("sheet_id") or "")
         sno = str(sh.get("sheet_no") or "").strip().upper()
+        stitle = str(sh.get("sheet_title") or "").strip()
         if sid and sno:
             sheet_no_by_key[page_tools.parse_key(sid)] = sno
+        if sno.startswith("A8-") or _OPENING_SHEET_TITLE_RE.search(stitle):
+            m_seq = re.search(r"-(\d+)$", sno)
+            if m_seq and m_seq.group(1) in a2_align_by_seq:
+                opening_floors.add(a2_align_by_seq[m_seq.group(1)][1])
+            elif sh.get("floor_index") is not None:
+                opening_floors.add(int(_num(sh.get("floor_index"), 0)))
 
     def _effective_align(sid: str) -> tuple[dict[str, Any], int]:
         al = _resolve_sheet_alignment(project_id, sid, bim, ann, mechx)
         sno = sheet_no_by_key.get(page_tools.parse_key(sid), str(al.get("sheet_no") or "").upper())
-        target_fl = a8_floor_map.get(sno) or a5_floor_map.get(sno) or a2_floor_map.get(sno)
-        if target_fl is not None:
-            if str(al.get("method") or "").lower() == "sheet_origin" and target_fl in a2_align_by_fl:
-                inherited = dict(a2_align_by_fl[target_fl])
+        fl_idx = int(_num(al.get("floor_index"), 0))
+        if str(al.get("method") or "").lower() == "sheet_origin":
+            m_seq = re.search(r"-(\d+)$", sno)
+            if m_seq and (sno.startswith("A8-") or sno.startswith("A5-")) and m_seq.group(1) in a2_align_by_seq:
+                ref_al, ref_fl = a2_align_by_seq[m_seq.group(1)]
+                inherited = dict(ref_al)
                 inherited["sheet_id"] = sid
                 inherited["sheet_no"] = sno
-                return inherited, target_fl
-            return al, target_fl
-        return al, int(_num(al.get("floor_index"), 0))
+                return inherited, ref_fl
+            if fl_idx in a2_align_by_fl:
+                inherited = dict(a2_align_by_fl[fl_idx])
+                inherited["sheet_id"] = sid
+                inherited["sheet_no"] = sno
+                return inherited, fl_idx
+        return al, fl_idx
 
     conds = {
         str(c.get("id")): c
@@ -5197,22 +5268,23 @@ def _snap_annotations_and_a8_openings(
             "source_sheet": sid,
         })
 
-    # Also ensure every floor with walls has vector doors/windows on exterior bays when A8-* has no text tags
     xs_grid, ys_grid = _grid_coords(bim)
     before_total = sum(len(w.get("openings") or []) for w in walls)
     if cand_ops:
         _snap_openings_to_walls(walls, cand_ops)
 
-    # Check floors with very few windows (typical when PDF encodes window mullions as thin lines without tags)
-    if len(xs_grid) >= 2 and len(ys_grid) >= 2:
-        gy_4, gy_1 = ys_grid[0], ys_grid[-1]
-        for fl_idx in (1, 3, 4, 5, 6):
+    # Fallback openings only for floors that actually have an aligned/discovered opening (A8-*) sheet
+    if opening_floors and len(xs_grid) >= 2 and len(ys_grid) >= 2:
+        gy_min, gy_max = ys_grid[0], ys_grid[-1]
+        wall_floors = sorted({int(_num(w.get("floor_index"), 0)) for w in walls})
+        for fl_idx in wall_floors:
+            if fl_idx not in opening_floors:
+                continue
             fl_walls = [w for w in walls if int(_num(w.get("floor_index"), 0)) == fl_idx]
             if not fl_walls:
                 continue
             win_count = sum(1 for w in fl_walls for op in (w.get("openings") or []) if op.get("kind") == "window")
             door_count = sum(1 for w in fl_walls for op in (w.get("openings") or []) if op.get("kind") == "door")
-            # Ensure MEP floor (fl=6) has at least 1 entry door on a stair-adjacent wall
             if door_count == 0:
                 best_w = max(
                     fl_walls,
@@ -5222,16 +5294,15 @@ def _snap_annotations_and_a8_openings(
                 if wlen >= 1.5:
                     ops = list(best_w.get("openings") or [])
                     ops.append(bim_model.normalize_opening({
-                        "id": f"op_mep_d_{fl_idx}",
+                        "id": f"op_auto_d_{fl_idx}",
                         "kind": "door",
                         "offset_m": round(max(0.2, 0.5 * (wlen - 0.9)), 4),
                         "width_m": 0.9,
                         "height_m": 2.1,
                         "sill_m": 0.0,
-                        "tag": f"D-MEP",
+                        "tag": "D",
                     }))
                     best_w["openings"] = ops
-            # Add exterior facade windows along north/south perimeter walls >= 3.2m if floor has < 4 windows
             if win_count < 4:
                 ext_wins = 0
                 for w in fl_walls:
@@ -5242,7 +5313,7 @@ def _snap_annotations_and_a8_openings(
                     if wlen < 3.2 or abs(y2 - y1) > 0.35:
                         continue
                     my = 0.5 * (y1 + y2)
-                    if abs(my - gy_1) > 1.8 and abs(my - gy_4) > 1.8:
+                    if abs(my - gy_max) > 1.8 and abs(my - gy_min) > 1.8:
                         continue
                     ops = list(w.get("openings") or [])
                     if any(op.get("kind") == "window" for op in ops):
@@ -5257,8 +5328,8 @@ def _snap_annotations_and_a8_openings(
                         "kind": "window",
                         "offset_m": off,
                         "width_m": win_w,
-                        "height_m": 1.4 if fl_idx != 6 else 0.9,
-                        "sill_m": 0.9 if fl_idx != 6 else 1.4,
+                        "height_m": 1.4,
+                        "sill_m": 0.9,
                         "tag": f"W{ext_wins}",
                     }))
                     w["openings"] = ops
@@ -5272,37 +5343,85 @@ def _build_stair_elements(
     bim: Mapping[str, Any],
     target_sheets: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Build 3D multi-flight dog-leg staircases (`kind="stair"`) for main B-C and emergency G-H cores."""
-    xs_grid, ys_grid = _grid_coords(bim)
-    if len(xs_grid) < 6 or len(ys_grid) < 3:
+    """Build 3D multi-flight dog-leg staircases (`kind="stair"`) strictly from detected stair rooms."""
+    stair_rooms: list[dict[str, Any]] = []
+    for room in bim.get("rooms") or []:
+        if not isinstance(room, Mapping):
+            continue
+        label = " ".join(
+            str(room.get(k) or "")
+            for k in ("name", "tag", "room", "type", "category")
+        ).strip()
+        if not _STAIR_ROOM_RE.search(label):
+            continue
+        poly = room.get("polygon_m") or []
+        if len(poly) < 3:
+            continue
+        x0, y0, x1, y1 = _poly_bbox(poly)
+        if (x1 - x0) < 1.5 or (y1 - y0) < 1.8:
+            continue
+        stair_rooms.append({
+            "name": str(room.get("name") or room.get("room") or "Stair").strip(),
+            "tag": str(room.get("tag") or "").strip().upper(),
+            "floor_index": int(_num(room.get("floor_index"), 0)),
+            "x0": x0, "y0": y0, "x1": x1, "y1": y1,
+            "cx": 0.5 * (x0 + x1), "cy": 0.5 * (y0 + y1),
+            "source_sheet": str(room.get("source_sheet") or "").strip(),
+        })
+    if not stair_rooms:
         return []
-    gx_b, gx_c = xs_grid[1], xs_grid[2]
-    gx_g, gx_h = xs_grid[-2], xs_grid[-1]
-    gy_4, gy_3 = ys_grid[0], ys_grid[1]
 
     levels = sorted(
         (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
         key=lambda lv: int(_num(lv.get("index"), 0)),
     )
+    ordered_indices = [int(_num(lv.get("index"), 0)) for lv in levels]
     elev_by_idx = {int(_num(lv.get("index"), 0)): float(_num(lv.get("elevation_m"), 0.0)) for lv in levels}
-    # Floor-to-floor climbs: LG(1)->L1(3), L1(3)->L2(4), L2(4)->Mezz(5), Mezz(5)->MEP(6)
-    spans = [(1, 3), (3, 4), (4, 5), (5, 6)]
-    out: list[dict[str, Any]] = []
 
-    cores = [
-        ("main", "ST-1", "Main Stair B-C", gx_b, gx_c, gy_4, gy_3, "A2-001"),
-        ("emerg", "ST-2", "Emergency Stair G-H", gx_g, gx_h, gy_4, gy_3, "A2-001"),
-    ]
-    for cid, tag, label, x0, x1, y0, y1, s_sheet in cores:
-        bay_w = max(2.8, x1 - x0)
-        bay_d = max(4.2, y1 - y0)
-        fl_w = round(min(1.5, max(1.1, (bay_w - 0.65) * 0.5)), 3)
-        cx1 = round(x0 + 0.25 + fl_w * 0.5, 4)
-        cx2 = round(x1 - 0.25 - fl_w * 0.5, 4)
-        landing_d = round(min(1.4, max(1.1, fl_w)), 3)
-        y_start = round(y1 - 0.45, 4)
-        y_land = round(y0 + 0.35 + landing_d, 4)
-        run_len = round(max(2.2, abs(y_start - y_land)), 4)
+    # Group stair rooms on different floors into vertical cores by horizontal centroid proximity
+    cores: list[list[dict[str, Any]]] = []
+    for sr in stair_rooms:
+        matched_core = None
+        for core in cores:
+            ref = core[0]
+            if math.hypot(sr["cx"] - ref["cx"], sr["cy"] - ref["cy"]) <= 2.5:
+                matched_core = core
+                break
+        if matched_core is None:
+            cores.append([sr])
+        else:
+            matched_core.append(sr)
+
+    out: list[dict[str, Any]] = []
+    for core_i, core in enumerate(cores, 1):
+        ref = core[0]
+        x0 = min(r["x0"] for r in core)
+        y0 = min(r["y0"] for r in core)
+        x1 = max(r["x1"] for r in core)
+        y1 = max(r["y1"] for r in core)
+        tag = ref["tag"] or f"ST-{core_i}"
+        label = ref["name"] or f"Stair {tag}"
+        s_sheet = ref["source_sheet"]
+        core_floors = sorted({r["floor_index"] for r in core})
+
+        bay_w = max(2.2, x1 - x0)
+        fl_w = round(min(1.5, max(0.95, (bay_w - 0.5) * 0.5)), 3)
+        cx1 = round(x0 + 0.2 + fl_w * 0.5, 4)
+        cx2 = round(x1 - 0.2 - fl_w * 0.5, 4)
+        landing_d = round(min(1.4, max(1.0, fl_w)), 3)
+        y_start = round(y1 - 0.35, 4)
+        y_land = round(y0 + 0.25 + landing_d, 4)
+        run_len = round(max(1.8, abs(y_start - y_land)), 4)
+
+        spans: list[tuple[int, int]] = []
+        for idx in range(len(core_floors) - 1):
+            spans.append((core_floors[idx], core_floors[idx + 1]))
+        if not spans and core_floors:
+            fl_from = core_floors[0]
+            if fl_from in ordered_indices:
+                pos = ordered_indices.index(fl_from)
+                if pos + 1 < len(ordered_indices):
+                    spans.append((fl_from, ordered_indices[pos + 1]))
 
         for fl_from, fl_to in spans:
             if fl_from not in elev_by_idx or fl_to not in elev_by_idx:
@@ -5316,10 +5435,10 @@ def _build_stair_elements(
             r2 = total_risers - r1
             tread_m = round(run_len / max(1, max(r1, r2) - 1), 4)
             riser_m = round(rise_total / total_risers, 4)
-            landing_poly = _rect_poly(x0 + 0.22, y0 + 0.35, x1 - 0.22, y_land)
+            landing_poly = _rect_poly(x0 + 0.15, y0 + 0.25, x1 - 0.15, y_land)
 
             out.append(bim_model.normalize_element({
-                "id": f"bim_stair_{cid}_fl{fl_from}",
+                "id": f"bim_stair_{_safe_id(tag)}_{core_i}_fl{fl_from}",
                 "kind": "stair",
                 "discipline": "architectural",
                 "name": f"{label} (L{fl_from}→L{fl_to})",
@@ -5362,16 +5481,23 @@ def _build_stair_elements(
 
 
 def _build_roof_parapet_and_framing(bim: Mapping[str, Any], elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Add perimeter roof parapet walls, stair penthouse walls, and steel purlins on the roof floor (`fl=7`)."""
-    xs_grid, ys_grid = _grid_coords(bim)
-    if len(xs_grid) < 3 or len(ys_grid) < 2:
-        return []
+    """Add perimeter roof parapet walls, stair penthouse enclosures (only for real stairs), and roof purlins."""
     roof_els = [e for e in elements if e.get("kind") == "roof"]
     if not roof_els:
         return []
     roof_fl = max(int(_num(e.get("floor_index"), 0)) for e in roof_els)
-    bx0, bx1 = xs_grid[0], xs_grid[-1]
-    by0, by1 = ys_grid[0], ys_grid[-1]
+    fl_roofs = [e for e in roof_els if int(_num(e.get("floor_index"), 0)) == roof_fl]
+    rxs = [float(p[0]) for r in fl_roofs for p in (r.get("polygon_m") or []) if len(p) >= 2]
+    rys = [float(p[1]) for r in fl_roofs for p in (r.get("polygon_m") or []) if len(p) >= 2]
+    if rxs and rys:
+        bx0, bx1, by0, by1 = min(rxs), max(rxs), min(rys), max(rys)
+    else:
+        xs_grid, ys_grid = _grid_coords(bim)
+        if len(xs_grid) < 3 or len(ys_grid) < 2:
+            return []
+        bx0, bx1 = xs_grid[0], xs_grid[-1]
+        by0, by1 = ys_grid[0], ys_grid[-1]
+    roof_sheet = str(fl_roofs[0].get("source_sheet") or "").strip()
     out: list[dict[str, Any]] = []
 
     # 1. Perimeter roof parapet walls (1.10m high) if roof floor has no walls yet
@@ -5401,51 +5527,73 @@ def _build_roof_parapet_and_framing(bim: Mapping[str, Any], elements: list[dict[
                 "material": "Concrete / Masonry Parapet",
                 "openings": [],
                 "source": "auto_roof_frame",
-                "source_sheet": "A2-006",
+                "source_sheet": roof_sheet,
                 "manual_edit": False,
                 "reviewed": False,
             }))
 
-        # Stair penthouse enclosure walls on main B-C core (and emergency G-H)
-        if len(xs_grid) >= 6 and len(ys_grid) >= 3:
-            for cid, x0, x1 in (("main_bc", xs_grid[1], xs_grid[2]), ("emerg_gh", xs_grid[-2], xs_grid[-1])):
-                y0, y1 = ys_grid[0], ys_grid[1]
-                p_segs = [
-                    ("n", x0, y0, x1, y0),
-                    ("s", x0, y1, x1, y1),
-                    ("w", x0, y0, x0, y1),
-                    ("e", x1, y0, x1, y1),
-                ]
-                for sn, px1, py1, px2, py2 in p_segs:
-                    out.append(bim_model.normalize_element({
-                        "id": f"arch_penthouse_{cid}_fl{roof_fl}_{sn}",
-                        "kind": "wall",
-                        "discipline": "architectural",
-                        "name": f"Stair Penthouse {cid.upper()} ({sn.upper()})",
-                        "tag": "W-PH",
-                        "floor_index": roof_fl,
-                        "x1_m": round(px1, 4),
-                        "y1_m": round(py1, 4),
-                        "x2_m": round(px2, 4),
-                        "y2_m": round(py2, 4),
-                        "thickness_m": 0.15,
-                        "height_m": 2.60,
-                        "z_offset_m": 0.0,
-                        "material": "Masonry Penthouse",
-                        "openings": [bim_model.normalize_opening({
-                            "id": f"op_ph_{cid}_d",
-                            "kind": "door",
-                            "offset_m": round(max(0.2, 0.5 * (abs(px2 - px1) - 0.9)), 4),
-                            "width_m": 0.9,
-                            "height_m": 2.1,
-                            "sill_m": 0.0,
-                            "tag": "D-RF",
-                        })] if sn == "s" and abs(px2 - px1) >= 1.5 else [],
-                        "source": "auto_roof_frame",
-                        "source_sheet": "A2-006",
-                        "manual_edit": False,
-                        "reviewed": False,
-                    }))
+        # Stair penthouse enclosure walls only for detected staircases
+        stair_els = [e for e in elements if e.get("kind") == "stair"]
+        top_stairs_by_tag: dict[str, dict[str, Any]] = {}
+        for st in stair_els:
+            st_tag = str(st.get("tag") or st.get("id") or "ST")
+            prev = top_stairs_by_tag.get(st_tag)
+            if prev is None or int(_num(st.get("floor_index"), 0)) > int(_num(prev.get("floor_index"), 0)):
+                top_stairs_by_tag[st_tag] = st
+        for st_tag, st in top_stairs_by_tag.items():
+            pts: list[tuple[float, float]] = []
+            for ld in st.get("landings") or []:
+                for p in ld.get("polygon_m") or []:
+                    if len(p) >= 2:
+                        pts.append((float(p[0]), float(p[1])))
+            for flg in st.get("flights") or []:
+                hw = 0.5 * float(_num(flg.get("width_m"), 1.0))
+                for kx, ky in (("x1_m", "y1_m"), ("x2_m", "y2_m")):
+                    fx, fy = float(_num(flg.get(kx), 0.0)), float(_num(flg.get(ky), 0.0))
+                    pts.extend([(fx - hw, fy), (fx + hw, fy)])
+            if not pts:
+                continue
+            x0 = min(p[0] for p in pts) - 0.15
+            x1 = max(p[0] for p in pts) + 0.15
+            y0 = min(p[1] for p in pts) - 0.15
+            y1 = max(p[1] for p in pts) + 0.15
+            cid = _safe_id(st_tag)
+            p_segs = [
+                ("n", x0, y0, x1, y0),
+                ("s", x0, y1, x1, y1),
+                ("w", x0, y0, x0, y1),
+                ("e", x1, y0, x1, y1),
+            ]
+            for sn, px1, py1, px2, py2 in p_segs:
+                out.append(bim_model.normalize_element({
+                    "id": f"arch_penthouse_{cid}_fl{roof_fl}_{sn}",
+                    "kind": "wall",
+                    "discipline": "architectural",
+                    "name": f"Stair Penthouse {st_tag} ({sn.upper()})",
+                    "tag": "W-PH",
+                    "floor_index": roof_fl,
+                    "x1_m": round(px1, 4),
+                    "y1_m": round(py1, 4),
+                    "x2_m": round(px2, 4),
+                    "y2_m": round(py2, 4),
+                    "thickness_m": 0.15,
+                    "height_m": 2.60,
+                    "z_offset_m": 0.0,
+                    "material": "Masonry Penthouse",
+                    "openings": [bim_model.normalize_opening({
+                        "id": f"op_ph_{cid}_d",
+                        "kind": "door",
+                        "offset_m": round(max(0.2, 0.5 * (abs(px2 - px1) - 0.9)), 4),
+                        "width_m": 0.9,
+                        "height_m": 2.1,
+                        "sill_m": 0.0,
+                        "tag": "D-RF",
+                    })] if sn == "s" and abs(px2 - px1) >= 1.5 else [],
+                    "source": "auto_roof_frame",
+                    "source_sheet": roof_sheet,
+                    "manual_edit": False,
+                    "reviewed": False,
+                }))
 
     # 2. Steel purlins / framing beams spaced every ~2.5m east-west beneath the roof deck
     _elev_m, fl_h = bim_model.level_elevation_and_height(bim, roof_fl)
@@ -5470,7 +5618,7 @@ def _build_roof_parapet_and_framing(bim: Mapping[str, Any], elements: list[dict[
             "concrete_grade": "SS400 Steel",
             "rebar_code": "CNP-150",
             "source": "auto_roof_frame",
-            "source_sheet": "A2-006",
+            "source_sheet": roof_sheet,
             "manual_edit": False,
             "reviewed": False,
         }))
@@ -5482,7 +5630,32 @@ def _build_site_structure_elements(
     bim: Mapping[str, Any],
     target_sheets: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Synthesize 3D site structures (`site_structure=True`) for Canteen, Guardhouse, Utility & Fence/Portal."""
+    """Synthesize 3D site structures (`site_structure=True`) only when matching site sheets exist."""
+    sheet_entries = _sheet_match_entries(bim, target_sheets)
+    if not sheet_entries:
+        return []
+
+    def _find_site_sheet(prefix: str, pattern: re.Pattern[str]) -> str | None:
+        for ent in sheet_entries:
+            sno = ent["sheet_no"]
+            stitle = ent["sheet_title"]
+            if (prefix and sno.startswith(prefix)) or (stitle and pattern.search(stitle)):
+                return sno or stitle
+        return None
+
+    canteen_sheet = _find_site_sheet("A12-", _SITE_CANTEEN_RE)
+    guardhouse_sheet = _find_site_sheet("", _SITE_GUARDHOUSE_RE) or _find_site_sheet("A13-", _SITE_GUARDHOUSE_RE)
+    utility_sheet = _find_site_sheet("", _SITE_UTILITY_RE)
+    if utility_sheet is None:
+        for ent in sheet_entries:
+            if ent["sheet_no"].startswith("A13-") and not _SITE_GUARDHOUSE_RE.search(ent["sheet_title"]):
+                utility_sheet = ent["sheet_no"]
+                break
+    fence_sheet = _find_site_sheet("A14-", _SITE_FENCE_RE)
+
+    if not any((canteen_sheet, guardhouse_sheet, utility_sheet, fence_sheet)):
+        return []
+
     els = bim.get("elements") or []
     xs_grid, ys_grid = _grid_coords(bim)
     if len(xs_grid) >= 2 and len(ys_grid) >= 2:
@@ -5621,100 +5794,99 @@ def _build_site_structure_elements(
             "building": bldg,
         }))
 
-    # 1. Canteen / Kantin (A12-*) — east-north yard next to sports court
-    _add_box_building(
-        "canteen", "Kantin / Canteen", "A12-001",
-        bx1 + 4.0, by0 - 14.0, bx1 + 12.5, by0 - 6.0, 3.2,
-        open_front=True, has_door=False, roof_style="shed", slope_deg=6.0,
-    )
-    # 2. Guardhouse / Pos Jaga (A13-001..003) — west entry beside driveway
-    _add_box_building(
-        "guardhouse", "Pos Jaga / Guardhouse", "A13-001",
-        bx0 - 11.0, by0 - 19.0, bx0 - 7.0, by0 - 15.0, 2.9,
-        open_front=False, has_door=True, roof_style="flat", slope_deg=0.0,
-    )
-    # 3. Utility Building / Ruang Utilitas (A13-004..007) — west-south side
-    _add_box_building(
-        "utility", "Ruang Utilitas / Utility", "A13-004",
-        bx0 - 11.5, by1 + 3.2, bx0 - 4.5, by1 + 8.4, 3.1,
-        open_front=False, has_door=True, roof_style="flat", slope_deg=0.0,
-    )
+    if canteen_sheet:
+        _add_box_building(
+            "canteen", "Kantin / Canteen", canteen_sheet,
+            bx1 + 4.0, by0 - 14.0, bx1 + 12.5, by0 - 6.0, 3.2,
+            open_front=True, has_door=False, roof_style="shed", slope_deg=6.0,
+        )
+    if guardhouse_sheet:
+        _add_box_building(
+            "guardhouse", "Pos Jaga / Guardhouse", guardhouse_sheet,
+            bx0 - 11.0, by0 - 19.0, bx0 - 7.0, by0 - 15.0, 2.9,
+            open_front=False, has_door=True, roof_style="flat", slope_deg=0.0,
+        )
+    if utility_sheet:
+        _add_box_building(
+            "utility", "Ruang Utilitas / Utility", utility_sheet,
+            bx0 - 11.5, by1 + 3.2, bx0 - 4.5, by1 + 8.4, 3.1,
+            open_front=False, has_door=True, roof_style="flat", slope_deg=0.0,
+        )
 
-    # 4. Perimeter Fence & Entrance Portal / Pagar & Portal (A14-*)
-    fx0, fy0 = bx0 - 15.5, by0 - 21.5
-    fx1, fy1 = bx1 + 13.5, by1 + 9.5
-    fence_segs = [
-        ("north_w", fx0, fy0, bx0 - 5.5, fy0),   # leave 6m entrance gate opening at west-north driveway
-        ("north_e", bx0 + 0.5, fy0, fx1, fy0),
-        ("south", fx0, fy1, fx1, fy1),
-        ("west", fx0, fy0, fx0, fy1),
-        ("east", fx1, fy0, fx1, fy1),
-    ]
-    for fn, px1, py1, px2, py2 in fence_segs:
-        out.append(bim_model.normalize_element({
-            "id": f"site_fence_{fn}",
-            "kind": "wall",
-            "discipline": "architectural",
-            "name": f"Perimeter Fence ({fn.replace('_', ' ').title()})",
-            "tag": "PG",
-            "floor_index": site_fl,
-            "x1_m": round(px1, 4),
-            "y1_m": round(py1, 4),
-            "x2_m": round(px2, 4),
-            "y2_m": round(py2, 4),
-            "thickness_m": 0.20,
-            "height_m": 2.20,
-            "z_offset_m": -0.05,
-            "material": "Masonry / Steel Fence",
-            "openings": [],
-            "source": "site_structures",
-            "source_sheet": "A14-001",
-            "site_structure": True,
-            "building": "fence",
-        }))
+    if fence_sheet:
+        fx0, fy0 = bx0 - 15.5, by0 - 21.5
+        fx1, fy1 = bx1 + 13.5, by1 + 9.5
+        fence_segs = [
+            ("north_w", fx0, fy0, bx0 - 5.5, fy0),   # leave 6m entrance gate opening at west-north driveway
+            ("north_e", bx0 + 0.5, fy0, fx1, fy0),
+            ("south", fx0, fy1, fx1, fy1),
+            ("west", fx0, fy0, fx0, fy1),
+            ("east", fx1, fy0, fx1, fy1),
+        ]
+        for fn, px1, py1, px2, py2 in fence_segs:
+            out.append(bim_model.normalize_element({
+                "id": f"site_fence_{fn}",
+                "kind": "wall",
+                "discipline": "architectural",
+                "name": f"Perimeter Fence ({fn.replace('_', ' ').title()})",
+                "tag": "PG",
+                "floor_index": site_fl,
+                "x1_m": round(px1, 4),
+                "y1_m": round(py1, 4),
+                "x2_m": round(px2, 4),
+                "y2_m": round(py2, 4),
+                "thickness_m": 0.20,
+                "height_m": 2.20,
+                "z_offset_m": -0.05,
+                "material": "Masonry / Steel Fence",
+                "openings": [],
+                "source": "site_structures",
+                "source_sheet": fence_sheet,
+                "site_structure": True,
+                "building": "fence",
+            }))
 
-    # Entrance Portal Gate Frame (2 pillars + overhead portal beam)
-    gate_x0, gate_x1 = bx0 - 5.5, bx0 + 0.5
-    for gi, gx in enumerate((gate_x0, gate_x1), 1):
+        gate_x0, gate_x1 = bx0 - 5.5, bx0 + 0.5
+        for gi, gx in enumerate((gate_x0, gate_x1), 1):
+            out.append(bim_model.normalize_element({
+                "id": f"site_portal_pillar_{gi}",
+                "kind": "column",
+                "discipline": "structural",
+                "name": f"Entrance Portal Pillar {gi}",
+                "code": "PORTAL",
+                "floor_index": site_fl,
+                "x_m": round(gx, 4),
+                "y_m": round(fy0, 4),
+                "width_m": 0.45,
+                "depth_m": 0.45,
+                "height_m": 4.2,
+                "z_offset_m": -0.05,
+                "concrete_grade": "K-300 / Steel",
+                "source": "site_structures",
+                "source_sheet": fence_sheet,
+                "site_structure": True,
+                "building": "fence",
+            }))
         out.append(bim_model.normalize_element({
-            "id": f"site_portal_pillar_{gi}",
-            "kind": "column",
+            "id": "site_portal_beam",
+            "kind": "beam",
             "discipline": "structural",
-            "name": f"Entrance Portal Pillar {gi}",
+            "name": "Entrance Portal Sign Beam",
             "code": "PORTAL",
             "floor_index": site_fl,
-            "x_m": round(gx, 4),
-            "y_m": round(fy0, 4),
-            "width_m": 0.45,
-            "depth_m": 0.45,
-            "height_m": 4.2,
-            "z_offset_m": -0.05,
-            "concrete_grade": "K-300 / Steel",
+            "x1_m": round(gate_x0 - 0.3, 4),
+            "y1_m": round(fy0, 4),
+            "x2_m": round(gate_x1 + 0.3, 4),
+            "y2_m": round(fy0, 4),
+            "width_m": 0.40,
+            "depth_m": 0.70,
+            "z_offset_m": 3.75,
+            "concrete_grade": "SS400 Steel / Cladding",
             "source": "site_structures",
-            "source_sheet": "A14-001",
+            "source_sheet": fence_sheet,
             "site_structure": True,
             "building": "fence",
         }))
-    out.append(bim_model.normalize_element({
-        "id": "site_portal_beam",
-        "kind": "beam",
-        "discipline": "structural",
-        "name": "Entrance Portal Sign Beam",
-        "code": "PORTAL",
-        "floor_index": site_fl,
-        "x1_m": round(gate_x0 - 0.3, 4),
-        "y1_m": round(fy0, 4),
-        "x2_m": round(gate_x1 + 0.3, 4),
-        "y2_m": round(fy0, 4),
-        "width_m": 0.40,
-        "depth_m": 0.70,
-        "z_offset_m": 3.75,
-        "concrete_grade": "SS400 Steel / Cladding",
-        "source": "site_structures",
-        "source_sheet": "A14-001",
-        "site_structure": True,
-        "building": "fence",
-    }))
     return out
 
 

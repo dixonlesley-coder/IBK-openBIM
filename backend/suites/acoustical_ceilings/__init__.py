@@ -21,6 +21,7 @@ condition. The module comes from the RCP legend or finish schedule WITH its unit
 status needs_module), the hanger spacing from the suspension section: not
 given, raise an RFI, never guess. Gypsum soffits, bulkheads and open-to-structure areas are not ACT. Wall angle follows
 every traced edge: an edge that meets another ceiling, not a wall, is not wall angle; say so in the report.
+Exclude VOID / OPEN TO BELOW, stairwells, and shafts from ceiling areas.
 """
 
 

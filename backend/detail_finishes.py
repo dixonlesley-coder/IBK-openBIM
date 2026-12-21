@@ -863,8 +863,11 @@ Return ONLY a valid JSON object with this exact schema:
 }
 
 Rules:
+- Detect wet rooms from BOTH room names (Bathroom, Toilet, WC, Shower, Kamar Mandi, KM/WC) AND wet-area anti-slip ceramic floor finish tags (e.g., `30x30`, `K-30`, anti-slip/matte ceramic). Include interior toilet cubicle/partition walls (both faces) for wet-area wall tile when shown.
 - Read vertical height bands carefully from sections/elevations (e.g. ceramic dado 0.0..2.4 m + upper paint 2.4..2.6 m or 3.0 m).
-- Read feature/accent walls cleanly into `faces`: use ["N"], ["S"], ["E"], ["W"], ["FEATURE"], or ["ALL"].
+- Read feature/accent walls and stone cladding accurately into `faces`: use `["ACCENT"]`, `["FEATURE"]`, or the specific face (`["N"]`, `["S"]`, `["E"]`, `["W"]`) when only one feature wall is clad — never blindly emit `["ALL"]`.
+- Exclude `VOID` / `OPEN TO BELOW` / stairwells / shafts from ceiling assignments.
+- Always capture waterproofing + upturn height (`0.30 m` for wet rooms, `0.20 m` for roof/balcony) when shown or implied by wet-area or flat concrete roof deck (`DAK BETON` / `ATAP BETON`) details. NEVER apply roof waterproofing to pitched/metal roofing (`Spandek`, `Zyncalume`, `Galvalume`), and keep `Gravel / Drainage Cell` (`Batu Split + Drainage Cell`) and `Floor Hardener` as separate finish conditions — never conflate them with waterproofing.
 - Convert cm/m dimensions consistently (thickness in mm, heights and risers in meters) and preserve exact printed units, thicknesses, and material dimensions in `spec_notes` (e.g. "600x600", "t=10mm").
 - Distinguish architectural finish tags/callouts (e.g. `HT-1`, `K-30`, `WT-3060`, `PT-WR`, `CLG-1`, `PL-1`, `WP-1`) from structural rebar tags (`D16`, `Ø10-150`, `M8-150`), structural grid bubbles (`A`, `B`, `1`, `2`), and elevation markers (`±0.00`, `FFL +3.50`); DO NOT extract structural tags as finish materials.
 - Ignore title block metadata, project stamps, revision tables, approval signatures, and general drafting boilerplate.

@@ -14223,22 +14223,43 @@ def _detect_pdf_exterior_windows(
     mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
     if core_bounds:
         xmin, xmax, ymin, ymax = core_bounds
-        is_ext = (
-            (abs(y2 - y1) < 0.35 and (abs(my - ymin) <= 0.45 or abs(my - ymax) <= 0.45))
-            or (abs(x2 - x1) < 0.35 and (abs(mx - xmin) <= 0.45 or abs(mx - xmax) <= 0.45))
-        )
+        is_horiz = abs(y2 - y1) < 0.35
+        is_vert = abs(x2 - x1) < 0.35
+        if is_horiz or is_vert:
+            is_ext = (
+                (is_horiz and (abs(my - ymin) <= 0.45 or abs(my - ymax) <= 0.45))
+                or (is_vert and (abs(mx - xmin) <= 0.45 or abs(mx - xmax) <= 0.45))
+            )
+        else:
+            # Angled / non-orthogonal exterior wall (e.g. chamfered corner or skewed facade):
+            # accept when endpoints/midpoint lie on or outside the core boundary envelope.
+            def _on_or_near_edge(px: float, py: float) -> bool:
+                return (
+                    abs(px - xmin) <= 0.45
+                    or abs(px - xmax) <= 0.45
+                    or abs(py - ymin) <= 0.45
+                    or abs(py - ymax) <= 0.45
+                )
+            inside_env = (xmin - 0.45 <= mx <= xmax + 0.45) and (ymin - 0.45 <= my <= ymax + 0.45)
+            is_ext = inside_env and (
+                _on_or_near_edge(mx, my)
+                or (_on_or_near_edge(x1, y1) and _on_or_near_edge(x2, y2))
+            )
         if not is_ext:
             return []
     ux, uy = (x2 - x1) / wlen, (y2 - y1) / wlen
+    nx, ny = -uy, ux
     t_m = float(wall.get("thickness_m") or 0.15)
     perp_tol = max(0.18, t_m * 0.8 + 0.08)
     ivals: list[tuple[float, float]] = []
     for px1, py1, px2, py2, pL in cached_panes:
+        if pL <= 1e-6:
+            continue
         pux, puy = (px2 - px1) / pL, (py2 - py1) / pL
-        if abs(ux * pux + uy * puy) < 0.98:
+        if abs(ux * pux + uy * puy) < 0.96:
             continue
         pmx, pmy = (px1 + px2) * 0.5, (py1 + py2) * 0.5
-        if abs((pmx - x1) * (-uy) + (pmy - y1) * ux) > perp_tol:
+        if abs((pmx - x1) * nx + (pmy - y1) * ny) > perp_tol:
             continue
         a = (px1 - x1) * ux + (py1 - y1) * uy
         b = (px2 - x1) * ux + (py2 - y1) * uy
@@ -14250,7 +14271,8 @@ def _detect_pdf_exterior_windows(
     ivals.sort()
     clusters: list[list] = [[ivals[0][0], ivals[0][1], 1]]
     for lo, hi in ivals[1:]:
-        if lo <= clusters[-1][1] + 0.35:
+        # Merge adjacent curtain-wall bays separated by mullions without losing bay count
+        if lo <= clusters[-1][1] + 0.45:
             clusters[-1][1] = max(clusters[-1][1], hi)
             clusters[-1][2] += 1
         else:
@@ -15446,8 +15468,14 @@ def _pick_wall_legend_defaults(legend: dict, *, is_roof: bool = False) -> dict:
     ext_main = _find("paint", r"KAMPROT\s+CAT\s+PUTIH|WHITE\s+9101" if is_roof else r"CAT\s+PUTIH|WHITE\s+9101", exclude=r"ES\s*9101|KAMPROT" if not is_roof else None)
     if not ext_main:
         ext_main = _find("paint", r"KAMPROT|WEATHERCOAT|EXTERIOR")
+    _accent_ex = r"ACCENT|FEATURE|STONE|ANDESIT|BATU\s+ALAM|CLAD|KAMPROT|EXTERIOR|WEATHERCOAT|TEXTURE|METALLIC|DECORATIVE"
     if not int_std:
-        int_std = _find("paint", r"WHITE|PUTIH|INTERIOR", exclude=r"KAMPROT|EXTERIOR") or _find("paint", r".")
+        int_std = (
+            _find("paint", r"WHITE|PUTIH|INTERIOR|DALAM|NEUTRAL|NETRAL|OFF[-\s]?WHITE|IVORY|CREAM|EMULSION|STANDARD|STD", exclude=_accent_ex)
+            or _find("paint", r"WHITE|PUTIH|INTERIOR|DALAM|NEUTRAL|NETRAL", exclude=r"KAMPROT|EXTERIOR")
+            or _find("paint", r".", exclude=_accent_ex)
+            or _find("paint", r".")
+        )
     return {
         "tile": tile,
         "stone": stone,
@@ -15458,8 +15486,32 @@ def _pick_wall_legend_defaults(legend: dict, *, is_roof: bool = False) -> dict:
     }
 
 
+_ACCENT_WALL_RE = re.compile(
+    r"\b(?:ACCENT|FEATURE|STONE(?:\s+CLAD(?:DING)?)?|ANDESIT|BATU\s+ALAM|CLAD(?:DING)?|DECORATIVE|MURALS?)\b",
+    re.I,
+)
+
+
+def _is_accent_wall_finish(code: str, legend: dict | None = None) -> bool:
+    """True when ``code`` is a feature/accent/stone wall finish rather than a full-perimeter base finish."""
+    import floor_auto
+    c = str(code or "").strip()
+    if not c:
+        return False
+    entry = (legend or {}).get(floor_auto._norm(c)) or {}
+    desc = str(entry.get("text") or "").strip()
+    title = str(entry.get("table") or "").strip()
+    if desc and floor_auto.wall_finish_subtype(desc, title) == "accent_stone":
+        return True
+    if desc and _ACCENT_WALL_RE.search(desc):
+        return True
+    if not desc and re.fullmatch(r"W\.?0?1", c, re.I):
+        return True
+    return False
+
+
 def _is_wet_room(resolved_name: str, floor_shape: dict, cond_tag_map: dict, legend: dict) -> bool:
-    """True when a room is a wet area by its name OR by its floor condition finish tag (e.g. F.09 Alpha Bianco 30x30)."""
+    """True when a room is a wet area by its name OR by its floor condition finish tag (e.g. 30x30 anti-slip ceramic)."""
     import floor_auto
     if re.search(r"\b(?:TOILET|WC|KM|WUDHU|PANTRY|JANITOR|SHOWER|LAV|RESTROOM|BATH)\b", str(resolved_name or "").upper()):
         return True
@@ -15588,6 +15640,38 @@ def _wet_room_interior_wall_runs(
 _DOOR_WIDTH_MM_RE = re.compile(r"\bDR\s*(PR)?\s*(\d{3,4})\s*MM\b", re.I)
 
 
+def _opening_norm_tolerances(
+    w_pt: float,
+    h_pt: float,
+    *,
+    units_per_px: float | None = None,
+    unit: str = "m",
+    meters_per_px: float | None = None,
+    dedup_m: float = 0.85,
+    wall_dist_m: float = 0.70,
+    fallback_dedup: float = 0.018,
+    fallback_wall_dist: float = 0.015,
+) -> tuple[float, float]:
+    """Convert meter-based opening dedup/wall-match tolerances to normalized page coordinates."""
+    import math
+    w_px, h_px = float(w_pt or 0.0) * 2.0, float(h_pt or 0.0) * 2.0
+    if w_px <= 0 or h_px <= 0:
+        return fallback_dedup, fallback_wall_dist
+    mpp = float(meters_per_px) if meters_per_px and float(meters_per_px) > 0 else 0.0
+    if mpp <= 0 and units_per_px and float(units_per_px) > 0:
+        u = str(unit or "m").strip().lower()
+        factor = 1.0 if u.startswith("m") else 0.3048
+        mpp = float(units_per_px) * factor
+    if mpp <= 0:
+        return fallback_dedup, fallback_wall_dist
+    avg_span_m = 0.5 * (w_px + h_px) * mpp
+    if avg_span_m <= 1e-4 or not math.isfinite(avg_span_m):
+        return fallback_dedup, fallback_wall_dist
+    dedup_tol = min(0.06, max(0.004, dedup_m / avg_span_m))
+    wall_tol = min(0.05, max(0.003, wall_dist_m / avg_span_m))
+    return round(dedup_tol, 5), round(wall_tol, 5)
+
+
 def _bim_and_canvas_openings(
     project_id: str,
     ann: dict,
@@ -15615,6 +15699,7 @@ def _bim_and_canvas_openings(
     # Source 1: bim_model.json wall openings projected via room_source_sheet's grid_vision alignment
     bim_path = pdir / "bim_model.json"
     al = None
+    W_pt = H_pt = 0.0
     W_px = H_px = 0.0
     if bim_path.is_file():
         try:
@@ -15654,7 +15739,9 @@ def _bim_and_canvas_openings(
                             hm = float(op.get("height_m") or 2.1)
                             if wm <= 0 or hm <= 0:
                                 continue
-                            ox_m, oy_m = x1 + ux * off, y1 + uy * off
+                            # Match _extract_bim_masonry_runs: opening offset_m is left-edge relative to wall start.
+                            center_off = off + 0.5 * wm if off <= max(0.0, L - wm) + 0.25 else off
+                            ox_m, oy_m = x1 + ux * center_off, y1 + uy * center_off
                             px, py = bim_levels.world_m_to_sheet_px(al, ox_m, oy_m)
                             u, v = px / W_px, py / H_px
                             if not (-0.05 <= u <= 1.05 and -0.05 <= v <= 1.05):
@@ -15676,6 +15763,27 @@ def _bim_and_canvas_openings(
                             bim_count += 1
         except Exception:   # noqa: BLE001 - fall back to canvas markers
             pass
+
+    # Compute scale-aware normalized tolerances from sheet_page_pt + units_per_px / meters_per_px when available
+    scale_entry = (ann.get("scales") or {}).get(room_source_sheet) or (ann.get("scales") or {}).get(sheet)
+    upp = None
+    upp_unit = "m"
+    if isinstance(scale_entry, dict):
+        upp = scale_entry.get("units_per_px")
+        upp_unit = str(scale_entry.get("unit") or "m")
+    elif isinstance(scale_entry, (int, float)):
+        upp = float(scale_entry)
+    if (W_pt <= 0 or H_pt <= 0) and (room_source_sheet or sheet):
+        try:
+            W_pt, H_pt, _ = sheet_image.sheet_page_pt(pdir / "source", room_source_sheet or sheet)
+        except Exception:   # noqa: BLE001 - safe fallback to default norm tolerances
+            pass
+    dedup_tol, wall_dist_tol = _opening_norm_tolerances(
+        W_pt, H_pt,
+        units_per_px=upp,
+        unit=upp_unit,
+        meters_per_px=(al or {}).get("meters_per_px"),
+    )
 
     # Source 2: same-floor canvas door/window count markers (deduplicated against BIM openings)
     conds = {c.get("id"): c for c in (ann.get("conditions") or []) if isinstance(c, dict)}
@@ -15699,7 +15807,7 @@ def _bim_and_canvas_openings(
         u = sum(float(p[0]) for p in pts) / len(pts)
         v = sum(float(p[1]) for p in pts) / len(pts)
         # Skip if close to an already collected BIM opening
-        if any(math.hypot(u - ex["at"][0], v - ex["at"][1]) <= 0.018 for ex in candidates):
+        if any(math.hypot(u - ex["at"][0], v - ex["at"][1]) <= dedup_tol for ex in candidates):
             continue
         if is_door:
             m = _DOOR_WIDTH_MM_RE.search(tag_up)
@@ -15740,7 +15848,7 @@ def _bim_and_canvas_openings(
         ext = poly.exterior
         for idx, op in enumerate(candidates):
             pt = Point(op["at"][0], op["at"][1])
-            if ext.distance(pt) <= 0.015:
+            if ext.distance(pt) <= wall_dist_tol:
                 by_shape.setdefault(fid, []).append({
                     "mark": op["mark"],
                     "kind": op["kind"],
@@ -15851,6 +15959,7 @@ async def agent_wall_finish_takeoff(project_id: str, body: WallFinishTakeoffBody
                 " ".join(str(x) for x in (s.get("label"), el.get("view"), el.get("citation")) if x).upper())
     conds: dict = {}
     plan, needs, totals = [], [], {}
+    accent_warnings: list[dict] = []
     starts_at: dict = {}     # (code, floor shape id) -> ft above the floor a band starts (paint above wall tile)
     wet_floors: list[tuple[dict, str]] = []
     infos = []          # every room on the sheet, for codes[] (wall finishes the schedule does not list)
@@ -16007,6 +16116,28 @@ async def agent_wall_finish_takeoff(project_id: str, body: WallFinishTakeoffBody
                                                    f"wall to the {h:g} ft ceiling"})
                 # the paint band starts at the tile top, not the floor (3D drew it over the tile, live Office Building A161A)
                 starts_at[(code, f.get("id"))] = tile_h
+            # Accent / feature / stone wall perimeter guard: warn when applied across 100% of perimeter without elevation faces
+            has_elev_face = bool(
+                room_elev and (
+                    (room_elev.get("tile") or {}).get(code)
+                    and len(((room_elev["tile"][code].get("walls") or set()) - {""})) < 3
+                )
+            )
+            if _is_accent_wall_finish(code, legend) and not has_elev_face:
+                warn = {
+                    "room": name,
+                    "code": code,
+                    "accent_wall_ratio_warning": True,
+                    "applied_perimeter_pct": 100,
+                    "typical_accent_pct": 35,
+                    "why": (
+                        f"accent_wall_ratio_warning: {code} (feature/accent/stone wall finish) is applied across "
+                        f"100% of {name}'s perimeter without explicit elevation face assignment; verify on "
+                        "interior elevations (typical accent face <= 35% of perimeter)."
+                    ),
+                }
+                accent_warnings.append(warn)
+                needs.append(warn)
             plan.append((code, f, name, paint_h, perim))
     # Interior wet-room partition/cubicle walls tiled on both faces (e.g. W.16 inside F.09 toilets)
     if has_wall_legend and wall_defaults.get("tile") and wet_floors and not is_roof_wall_sheet:
@@ -16290,6 +16421,7 @@ async def agent_wall_finish_takeoff(project_id: str, body: WallFinishTakeoffBody
             "wall_sf_by_finish": totals, "wall_sf_gross_by_finish": gross_totals, "conditions_created": created,
             **({"from_codes": {c: {"citation": t} for c, t in cited.items()}} if cited else {}),
             "openings": wall_openings.summary(opened), "needs_you": needs,
+            **({"accent_wall_warnings": accent_warnings} if accent_warnings else {}),
             "next": (f"wall_finish_takeoff placed {len(shape_ids)} wall-surface run(s) as pencil awaiting Accept (room perimeter "
                      "x ceiling height per schedule WALL code, less the door/window openings into each room). Report net "
                      "and gross wall SF per finish, the openings placed against the schedule rows, every unplaced row and "
@@ -16318,6 +16450,18 @@ def _room_ceiling_rows(project_id: str) -> dict:
             code = re.split(r"[/,&+]", code)[0].strip().upper() if code else ""
             out[key] = {"code": code if code and _WALL_CODE.match(code) else "", "height_ft": height}
     return out
+
+
+_CEILING_VOID_RE = re.compile(
+    r"\b(?:OPEN\s+TO\s+BELOW|LOBBY\s+VOID|STAIRWELL|TANGGA|ATRIUM|SHAFT|VOID)\b",
+    re.I,
+)
+
+
+def _match_ceiling_void(name: str) -> str:
+    """Return the matched void keyword when a room should be excluded from ceiling area takeoff, else ''."""
+    m = _CEILING_VOID_RE.search(str(name or ""))
+    return m.group(0).upper() if m else ""
 
 
 RCP_PAGES_MAX = 12     # RCP-titled pages aligned against the plan per call (each reads a page's drawings)
@@ -16456,7 +16600,15 @@ async def agent_ceiling_takeoff(project_id: str, body: CeilingTakeoffBody, reque
     typical_h = Counter(heights).most_common(1)[0][0] if heights else None
     rcp_h = None if heights else await run_in_threadpool(_rcp_ceiling_height, project_id)
     needs, totals, plan = [], {}, []
+    excluded_void_rooms: list[dict] = []
     for r in per_room:
+        void_hit = _match_ceiling_void(r["room"])
+        if void_hit:
+            void_area = _shape_area_sf(project_id, ann, r["shape"])
+            rec = {"room": r["room"], "sf": round(void_area, 1), "reason": void_hit}
+            excluded_void_rooms.append(rec)
+            needs.append({"room": r["room"], "why": f"excluded from ceiling takeoff ({void_hit}, {void_area:.1f} SF)"})
+            continue
         code, why = ceilings.choose({}, (r["sched"] or {}).get("code") or None, r["rcp"], typical_code)
         h = (r["sched"] or {}).get("height_ft") or r["rcp"]["height_ft"] or typical_h
         if h is None and rcp_h:
@@ -16525,12 +16677,208 @@ async def agent_ceiling_takeoff(project_id: str, body: CeilingTakeoffBody, reque
                                              + ": ceiling SF per type reported from the floor plan's rooms, nothing drawn")})
     return _receipt({"status": "done", "sheet_id": sheet, "rcp_sheet": on_rcp, "rcp_alignment": round(share, 2),
             "ceilings_by_type": by_type, "total_sf": round(sum(v["sf"] for v in totals.values()), 1),
+            "excluded_void_rooms": excluded_void_rooms,
             "proposed_count": len(shape_ids), "shape_ids": shape_ids, "conditions_created": created, "needs_you": needs,
-            "next": (f"ceiling_takeoff: {round(sum(v['sf'] for v in totals.values()), 1)} SF of ceiling over {len(per_room)} "
-                     f"room(s) in {len(by_type)} type(s)" + (f", drawn as pencil on {on_rcp}" if on_rcp else "")
+            "next": (f"ceiling_takeoff: {round(sum(v['sf'] for v in totals.values()), 1)} SF of ceiling over {len(plan)} "
+                     f"room(s) in {len(by_type)} type(s)"
+                     + (f" ({len(excluded_void_rooms)} void room(s) excluded)" if excluded_void_rooms else "")
+                     + (f", drawn as pencil on {on_rcp}" if on_rcp else "")
                      + ". Report SF and rooms per ceiling type with heights and where each type was read, and every "
                      "needs_you row (carried types are option A Decisions). Do not stop at a missing RCP scale.")},
                     refused, errors, "ceiling", read_only=not on_rcp)
+
+
+_EXPOSED_SLAB_RE = re.compile(
+    r"\b(?:DAK\s+BETON|ATAP\s+BETON|ROOF\s+(?:SLAB|DECK|TERRACE|WATERPROOF\w*)|"
+    r"FLAT\s+ROOF|WATERPROOF\w*|BALCONY|BALKON|TERRACE|TERAS\s+TERBUKA|EXPOSED\s+SLAB|DECK)\b",
+    re.I,
+)
+_NON_WATERPROOF_ROOF_RE = re.compile(
+    r"\b(?:SPANDEK|ZYNCALUME|GALVALUME|METAL\s+ROOF|PANEL\s+ROOF|ROOF\s+FIELD|"
+    r"LOW[-\s]?SLOPE\s+FIELD|SHINGLE|STANDING\s+SEAM|GENTENG)\b",
+    re.I,
+)
+_GRAVEL_DRAINAGE_RE = re.compile(
+    r"\b(?:GRAVEL|DRAINAGE\s+CELL|BATU\s+SPLIT|BATU\s+KORAL|PEBBLE|BALLAST)\b",
+    re.I,
+)
+_SQFT_TO_M2 = 0.09290304
+_FT_TO_M = 0.3048
+
+
+class WaterproofingTakeoffBody(BaseModel):
+    sheet_id: str = ""
+    wet_upturn_m: float = 0.30
+    roof_upturn_m: float = 0.20
+
+
+def _extract_waterproofing_runs(
+    shapes: list[dict],
+    *,
+    cond_tag_map: dict | None = None,
+    cond_trade_map: dict | None = None,
+    legend: dict | None = None,
+    wet_upturn_m: float = 0.30,
+    roof_upturn_m: float = 0.20,
+    area_sf_fn=None,
+    perim_lf_fn=None,
+) -> dict:
+    """Extract wet-room and exposed roof/dak beton/balcony waterproofing runs with perimeter upturn."""
+    import floor_auto
+    ctm = cond_tag_map or {}
+    trade_map = cond_trade_map or {}
+    leg = legend or {}
+    runs: list[dict] = []
+    gravel_drainage_runs: list[dict] = []
+    excluded_metal_roofs: list[dict] = []
+    floor_total_m2 = 0.0
+    upturn_total_m2 = 0.0
+    gravel_total_m2 = 0.0
+    for s in shapes or []:
+        if s.get("measure_role") != "floor_area" or len(s.get("verts_norm") or []) < 3:
+            continue
+        if (s.get("origin") or {}).get("rejected"):
+            continue
+        name = str(s.get("label") or s.get("room") or "").strip()
+        cond_tag = str(ctm.get(s.get("condition_id")) or "").strip()
+        trade = str(trade_map.get(s.get("condition_id")) or "").strip().lower()
+        leg_text = str((leg.get(floor_auto._norm(cond_tag)) or {}).get("text") or "").strip()
+        if trade == "roofing" or _NON_WATERPROOF_ROOF_RE.search(f"{name} {cond_tag}"):
+            excluded_metal_roofs.append({
+                "shape_id": s.get("id") or "",
+                "sheet_id": s.get("sheet_id") or "",
+                "label": name,
+                "trade": trade,
+                "why": "pitched/metal roofing (not concrete slab waterproofing)",
+            })
+            continue
+        comp = s.get("computed") or {}
+        if _GRAVEL_DRAINAGE_RE.search(f"{name} {cond_tag} {leg_text}"):
+            area_sf = float(comp.get("area_sf") or 0.0)
+            if area_sf <= 0.0 and area_sf_fn is not None:
+                area_sf = float(area_sf_fn(s) or 0.0)
+            perim_lf = float(comp.get("perimeter_lf") or 0.0)
+            if perim_lf <= 0.0 and perim_lf_fn is not None:
+                perim_lf = float(perim_lf_fn(s) or 0.0)
+            floor_m2 = round(area_sf * _SQFT_TO_M2, 3)
+            perim_m = round(perim_lf * _FT_TO_M, 3)
+            gravel_total_m2 += floor_m2
+            gravel_drainage_runs.append({
+                "shape_id": s.get("id") or "",
+                "sheet_id": s.get("sheet_id") or "",
+                "room": name or "untagged",
+                "category": "gravel_drainage_cell",
+                "finish_tag": cond_tag,
+                "floor_area_m2": floor_m2,
+                "perimeter_m": perim_m,
+            })
+            continue
+        is_wet = _is_wet_room(name, s, ctm, leg)
+        is_exposed = bool(_EXPOSED_SLAB_RE.search(name))
+        if not (is_wet or is_exposed):
+            continue
+        category = "wet_room" if is_wet else "exposed_slab"
+        upturn_m = float(wet_upturn_m if is_wet else roof_upturn_m)
+        area_sf = float(comp.get("area_sf") or 0.0)
+        if area_sf <= 0.0 and area_sf_fn is not None:
+            area_sf = float(area_sf_fn(s) or 0.0)
+        perim_lf = float(comp.get("perimeter_lf") or 0.0)
+        if perim_lf <= 0.0 and perim_lf_fn is not None:
+            perim_lf = float(perim_lf_fn(s) or 0.0)
+        floor_m2 = round(area_sf * _SQFT_TO_M2, 3)
+        perim_m = round(perim_lf * _FT_TO_M, 3)
+        upturn_m2 = round(perim_m * upturn_m, 3)
+        total_m2 = round(floor_m2 + upturn_m2, 3)
+        floor_total_m2 += floor_m2
+        upturn_total_m2 += upturn_m2
+        runs.append({
+            "shape_id": s.get("id") or "",
+            "sheet_id": s.get("sheet_id") or "",
+            "room": name or "untagged",
+            "category": category,
+            "finish_tag": cond_tag,
+            "floor_area_m2": floor_m2,
+            "perimeter_m": perim_m,
+            "upturn_height_m": upturn_m,
+            "upturn_area_m2": upturn_m2,
+            "total_area_m2": total_m2,
+        })
+    return {
+        "floor_area_m2": round(floor_total_m2, 3),
+        "upturn_area_m2": round(upturn_total_m2, 3),
+        "total_area_m2": round(floor_total_m2 + upturn_total_m2, 3),
+        "runs": runs,
+        "gravel_drainage_runs": gravel_drainage_runs,
+        "gravel_drainage_area_m2": round(gravel_total_m2, 3),
+        "excluded_metal_roofs": excluded_metal_roofs,
+        "assumptions": {
+            "wet_upturn_m": float(wet_upturn_m),
+            "roof_upturn_m": float(roof_upturn_m),
+            "wet_room_detection": "room name keywords or wet-area floor finish tag (e.g. 30x30 anti-slip ceramic)",
+            "exposed_slab_detection": "dak beton / concrete roof deck / balcony / terrace / waterproofing labels (excluding pitched/metal roofing and gravel/drainage cell)",
+        },
+    }
+
+
+@app.post("/api/projects/{project_id}/canvas/waterproofing-takeoff")
+@_outlives_turn
+async def agent_waterproofing_takeoff(project_id: str, body: WaterproofingTakeoffBody, request: Request) -> dict:
+    """Deterministic waterproofing takeoff for wet rooms and exposed roof/balcony slabs with perimeter upturn."""
+    import floor_auto
+    _require_agent(request)
+    if not store.is_safe_id(project_id) or store.get_project(project_id) is None:
+        raise HTTPException(404, "project not found")
+    with project_write_lock(project_id), _ANN_LOCK:
+        ann = _read_annotations(project_id)
+    graph = await run_in_threadpool(_plan_graph, store.PROJECTS_DIR / project_id)
+    legend = floor_auto.finish_legend(graph) if graph else {}
+    cond_tag = {
+        c.get("id"): _code_key(c.get("finish_tag") or c.get("tag") or c.get("label") or c.get("name") or "")
+        for c in ann.get("conditions") or []
+    }
+    cond_trade = {
+        c.get("id"): str(c.get("trade") or "").strip().lower()
+        for c in ann.get("conditions") or []
+    }
+    shapes = ann.get("shapes") or []
+    sheet = body.sheet_id.strip()
+    if sheet:
+        shapes = [s for s in shapes if _same_sheet(s.get("sheet_id") or "", sheet)]
+    res = _extract_waterproofing_runs(
+        shapes,
+        cond_tag_map=cond_tag,
+        cond_trade_map=cond_trade,
+        legend=legend,
+        wet_upturn_m=body.wet_upturn_m,
+        roof_upturn_m=body.roof_upturn_m,
+        area_sf_fn=lambda s: _shape_area_sf(project_id, ann, s),
+        perim_lf_fn=lambda s: _shape_perimeter_lf(project_id, ann, s),
+    )
+    needs = []
+    if not res["runs"]:
+        needs.append({"room": "all", "why": "no wet rooms or exposed roof/balcony slabs found on the selected sheet(s)"})
+    gravel_note = (
+        f"; {res['gravel_drainage_area_m2']:.2f} m2 gravel/drainage cell separated"
+        if res["gravel_drainage_runs"]
+        else ""
+    )
+    return _receipt(
+        {
+            "status": "done" if res["runs"] else "nothing_to_place",
+            "sheet_id": sheet,
+            **res,
+            "needs_you": needs,
+            "next": (
+                f"waterproofing_takeoff: {res['total_area_m2']:.2f} m2 total "
+                f"({res['floor_area_m2']:.2f} m2 floor + {res['upturn_area_m2']:.2f} m2 upturn) "
+                f"across {len(res['runs'])} run(s){gravel_note}."
+            ),
+        },
+        [],
+        [],
+        "waterproofing",
+        read_only=True,
+    )
 
 
 def _index_lines(project_id: str, key: str) -> list:

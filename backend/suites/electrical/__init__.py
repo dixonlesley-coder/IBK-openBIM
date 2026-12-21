@@ -24,6 +24,8 @@ whip_ft}], coupling_every_ft, strap_every_ft} turns measured conduit LF (drops a
 (conduit x conductors x sets x slack), couplings per stick, straps per support spacing, a box and a plate per device and
 fixture whip LF; propose:true puts them on each condition as pending rows. Stick length, support spacing and whip length
 come from the spec or the person: not given, ask.
+Metric & SHX awareness: preserve metric conduit/wire sizes (`mm` / `mm²`) on metric sheets, watch for SHX/OCR missing text on
+panel names and circuit tags, deduplicate circuits spatially across sheets/views, and flag any routed riser/home-run lengths clearly as estimates.
 """
 
 

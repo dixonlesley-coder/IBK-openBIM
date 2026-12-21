@@ -19,7 +19,8 @@ WHAT THE ESTIMATOR MEASURES. A floor takeoff is the FINISH area, wall face to wa
 - Finish plans divide rooms into a field and a border (CPT-3 field inside a CPT-6 border) or
   into pattern zones and bands. Each is its own area; a whole-room ring is wrong there.
 - Floor runs UNDER casework, counters, appliances, toilets and fixtures. They are never holes
-  and never their own areas. Cut out only real voids: shafts, chases, columns, elevator pits.
+  and never their own areas. Cut out only real voids: VOID / OPEN TO BELOW, stairwells, shafts, chases, columns, elevator pits.
+- Detect wet rooms by BOTH room name AND wet-area floor finish tags (e.g., 30x30 anti-slip ceramic); never assume imperial defaults on metric drawings (preserve exact printed units).
 - Closets with a door are their own area. Every real room inside the building is traced, tagged
   or not: an untagged alcove, vestibule or closet carries the finish of the room it opens into
   (say so); a room with no finish anywhere (server, electrical, unfinished storage) is traced

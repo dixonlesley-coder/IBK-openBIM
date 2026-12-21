@@ -9,13 +9,23 @@ PLUMBING_FIXTURES = TradeSpec(
     measure_kind="count", assign=("mark", "tool"), quantity=("per_room",),
     reconcile=("rows_without_quantity", "quantity_without_row", "schedule_qty"))
 
+PLUMBING_PIPE_SYSTEMS = (
+    "PW", "DCW", "DHW", "RW", "VENT",
+    "AIR BERSIH", "AIR KOTOR", "AIR BEKAS",
+    "CW", "HW", "HWR", "HWC", "SAN", "SS", "W", "WASTE", "V", "GAS", "G", "STORM", "SD", "ST",
+)
+
 PLUMBING_PIPING = TradeSpec(
     name="plumbing_piping", label="plumbing piping", condition_trade="plumbing_piping", package_trade="plumbing",
     aliases=("piping", "domestic_water", "sanitary", "waste_and_vent", "gas_piping"),
     legend_kinds=("linetype",), legend_title=r"PLUMBING|PIPING|LINE\s*TYPE",
-    code_words=r"\bCW\b|\bHW\b|\bHWR\b|\bSAN\b|\bSS\b|\bVENT\b|\bV\b|\bGAS\b|\bG\b|STORM|WASTE|DOMESTIC|WATER",
+    code_words=(
+        r"\bPW\b|\bDCW\b|\bDHW\b|\bRW\b|\bCW\b|\bHW\b|\bHWR\b|\bSAN\b|\bSS\b|\bVENT\b|\bV\b|"
+        r"\bGAS\b|\bG\b|STORM|WASTE|DOMESTIC|WATER|AIR\s*BERSIH|AIR\s*KOTOR|AIR\s*BEKAS"
+    ),
     disciplines=("plumbing",), title_any=r"\bPLAN\b", title_not=r"\bSITE\b|DETAIL|SCHEDULE",
-    measure="systems", measure_kind="linear", params={"pipe_systems": True, "min_unknown_ft": 1e9},
+    measure="systems", measure_kind="linear",
+    params={"pipe_systems": True, "min_unknown_ft": 20.0, "pipe_system_aliases": PLUMBING_PIPE_SYSTEMS},
     assign=("linetype", "single_code"), quantity=("waste",),
     reconcile=("rows_without_quantity", "quantity_without_row"))
 

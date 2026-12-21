@@ -49,6 +49,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "column_splice_per_story": True,
     "beam_anchorage_d": 40.0,
     "beam_default_span_m": 5.0,
+    "deduct_joints": False,
 }
 
 # ASTM A615 / Imperial bar #3..#11 nominal metric diameters (mm)
@@ -130,17 +131,42 @@ def normalize_member_type(raw: Any, code: str = "", title: str = "") -> str:
     return "column"
 
 
-def parse_bar_spec(text: Any) -> list[dict[str, Any]]:
+class BarSpecResult(list):
+    """List of parsed bar specs that also exposes unrecognized tokens via ``.unparsed`` and ``['unparsed']``."""
+
+    def __init__(self, specs: list[dict[str, Any]] | None = None, unparsed: list[str] | None = None):
+        super().__init__(specs or [])
+        self.unparsed: list[str] = list(unparsed or [])
+
+    def __getitem__(self, key: Any) -> Any:
+        if key == "unparsed":
+            return self.unparsed
+        if key == "specs":
+            return list(self)
+        return super().__getitem__(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key == "unparsed":
+            return self.unparsed
+        if key == "specs":
+            return list(self)
+        return default
+
+
+def parse_bar_spec(text: Any) -> BarSpecResult:
     """Parse structural rebar/stirrup notations into structured dictionaries.
 
     Supports:
       - Longitudinal: ``12D16``, ``4D19+2D16``, ``2x4D16``, ``6#5``, ``8T20``, ``8Ø16``
       - Stirrups / Spacing: ``Ø10-100/150``, ``P10-100``, ``D13-150``, ``D10-150 T&B``, ``#4 @ 8"``
       - Wiremesh: ``M8-150``, ``M10-150 (2 lapis)``, ``BCR-M8``
+
+    Unrecognized tokens are preserved in ``result.unparsed`` / ``result["unparsed"]``
+    instead of being silently dropped.
     """
     raw = str(text or "").strip()
     if not raw or raw in ("-", "—", "none", "None"):
-        return []
+        return BarSpecResult()
     up = raw.upper().replace("∅", "Ø").replace("PHI", "Ø").replace("×", "x").replace("X", "x")
     up = re.sub(r"\s+", " ", up)
     is_tb = bool(re.search(r"\bT\s*[&/+]\s*B\b|\b2\s*LAPIS\b|\bDOUBLE\b|\bTOP\s*(?:AND|&)\s*BOT", up))
@@ -148,6 +174,7 @@ def parse_bar_spec(text: Any) -> list[dict[str, Any]]:
     # Strip non-spec tail annotations like "T&B" for parsing
     clean = re.sub(r"\b(?:T\s*[&/+]\s*B|2\s*LAPIS|DOUBLE\s*LAYER|TOP\s*&\s*BOT(?:TOM)?)\b", "", up).strip()
     out: list[dict[str, Any]] = []
+    unparsed: list[str] = []
 
     for part in re.split(r"[+;]", clean):
         p = part.strip()
@@ -237,7 +264,9 @@ def parse_bar_spec(text: Any) -> list[dict[str, Any]]:
             })
             continue
 
-    return out
+        unparsed.append(p)
+
+    return BarSpecResult(out, unparsed)
 
 
 def _add_bar_weight(
@@ -303,6 +332,8 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
     by_dia: dict[str, dict[str, Any]] = {}
     concrete_m3 = 0.0
     formwork_m2 = 0.0
+    net_concrete_m3 = 0.0
+    net_formwork_m2 = 0.0
     basis_unit = "m"
     extra: dict[str, Any] = {}
 
@@ -317,6 +348,12 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         min_col_h = 0.6 if is_ped else 1.8
         col_height_m = raw_h if raw_h >= min_col_h else (1.5 if is_ped else 3.5)
         eff_splice_len_m = min(stock_m, max(1.2 if is_ped else 2.4, col_height_m)) if col_splice_per_story else stock_m
+
+        beam_depth_m = max(0.0, _num(member.get("beam_depth_mm") or member.get("intersecting_beam_depth_mm"), 0.0)) / 1000.0
+        clear_h_m = max(0.0, col_height_m - beam_depth_m)
+        clear_ratio = (clear_h_m / col_height_m) if col_height_m > 0 else 1.0
+        net_concrete_m3 = concrete_m3 * clear_ratio
+        net_formwork_m2 = formwork_m2 * clear_ratio
 
         for spec in parse_bar_spec(member.get("main_bars") or ""):
             if spec["kind"] == "count":
@@ -334,12 +371,8 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
             sp_end_pars = parse_bar_spec(stir_text)
             sp_mid_pars = []
 
-        if sp_end_pars:
-            sp_item = sp_end_pars[0]
-            s_end = max(25.0, _num(sp_item.get("end_spacing_mm"), 150.0))
-            s_mid = max(25.0, _num((sp_mid_pars[0].get("spacing_mm") if sp_mid_pars else sp_item.get("mid_spacing_mm")), s_end))
+        if sp_end_pars or sp_mid_pars:
             r_conf = st["column_confine_ratio"]
-            bars_per_m = (r_conf * 1000.0 / s_end) + ((1.0 - r_conf) * 1000.0 / s_mid)
             core_b = max(40.0, b_mm - 2.0 * cov)
             core_h = max(40.0, h_mm - 2.0 * cov)
             legs_x = max(2, int(_num(member.get("legs_x"), 2)))
@@ -347,18 +380,26 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
             extra_legs_mm = max(0, legs_x - 2) * core_h + max(0, legs_y - 2) * core_b
             crossties_count = (max(0, legs_x - 2) + max(0, legs_y - 2))
             closed_loops = 1 + crossties_count
-            hook_each_mm = 2.0 * max(hook_d * sp_item["dia_mm"], 75.0)
             net_len_m = (2.0 * (core_b + core_h) + extra_legs_mm) / 1000.0
-            hook_len_m = (closed_loops * hook_each_mm) / 1000.0
-            w = bar_unit_weight_kg_per_m(sp_item["dia_mm"])
-            _add_bar_weight(
-                by_dia,
-                sp_item["dia_mm"],
-                sp_item["grade"],
-                bars_per_m * net_len_m * w,
-                lap_splice_kg=0.0,
-                hook_anchorage_kg=bars_per_m * hook_len_m * w,
-            )
+            n_sets = max(len(sp_end_pars), len(sp_mid_pars))
+            for idx_sp in range(n_sets):
+                sp_item = sp_end_pars[idx_sp] if idx_sp < len(sp_end_pars) else sp_mid_pars[idx_sp]
+                mid_item = sp_mid_pars[idx_sp] if idx_sp < len(sp_mid_pars) else None
+                qty_sp = max(1, int(_num(sp_item.get("count"), 1)))
+                s_end = max(25.0, _num(sp_item.get("end_spacing_mm"), 150.0))
+                s_mid = max(25.0, _num((mid_item.get("spacing_mm") if mid_item else sp_item.get("mid_spacing_mm")), s_end))
+                bars_per_m = qty_sp * ((r_conf * 1000.0 / s_end) + ((1.0 - r_conf) * 1000.0 / s_mid))
+                hook_each_mm = 2.0 * max(hook_d * sp_item["dia_mm"], 75.0)
+                hook_len_m = (closed_loops * hook_each_mm) / 1000.0
+                w = bar_unit_weight_kg_per_m(sp_item["dia_mm"])
+                _add_bar_weight(
+                    by_dia,
+                    sp_item["dia_mm"],
+                    sp_item["grade"],
+                    bars_per_m * net_len_m * w,
+                    lap_splice_kg=0.0,
+                    hook_anchorage_kg=bars_per_m * hook_len_m * w,
+                )
 
     elif mtype in ("beam", "tie_beam"):
         basis_unit = "m"
@@ -370,6 +411,15 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         span_m = _num(member.get("measured_avg_span_m"), 0.0)
         if span_m < 0.8:
             span_m = beam_default_span_m
+
+        col_width_m = max(0.0, _num(member.get("column_width_mm") or member.get("support_width_mm"), 0.0)) / 1000.0
+        slab_thick_m = max(0.0, _num(member.get("slab_thickness_mm"), 0.0)) / 1000.0
+        clear_span_m = max(0.0, span_m - col_width_m)
+        clear_span_ratio = (clear_span_m / span_m) if span_m > 0 else 1.0
+        net_concrete_m3 = concrete_m3 * clear_span_ratio
+        eff_side_d_m = max(0.0, bd_m - slab_thick_m)
+        net_fw_per_clear_m = (2.0 * eff_side_d_m) if sides_only else (bw_m + 2.0 * eff_side_d_m)
+        net_formwork_m2 = net_fw_per_clear_m * clear_span_ratio
 
         r_sup = st["beam_support_ratio"]
         r_mid = 1.0 - r_sup
@@ -431,28 +481,32 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         stir_mid = str(member.get("stirrups_mid") or "").strip()
         sp_end_pars = parse_bar_spec(stir_text)
         sp_mid_pars = parse_bar_spec(stir_mid) if (stir_text and stir_mid and "/" not in stir_text) else []
-        if sp_end_pars:
-            sp_item = sp_end_pars[0]
-            s_end = max(25.0, _num(sp_item.get("end_spacing_mm"), 150.0))
-            s_mid = max(25.0, _num((sp_mid_pars[0].get("spacing_mm") if sp_mid_pars else sp_item.get("mid_spacing_mm")), s_end))
-            bars_per_m = (r_sup * 1000.0 / s_end) + (r_mid * 1000.0 / s_mid)
+        if sp_end_pars or sp_mid_pars:
             core_b = max(40.0, b_mm - 2.0 * cov)
             core_h = max(40.0, h_mm - 2.0 * cov)
             legs_x = max(2, int(_num(member.get("legs_x"), 2)))
             extra_legs_mm = max(0, legs_x - 2) * core_h
             closed_loops = 1 + max(0, legs_x - 2)
-            hook_each_mm = 2.0 * max(hook_d * sp_item["dia_mm"], 75.0)
             net_len_m = (2.0 * (core_b + core_h) + extra_legs_mm) / 1000.0
-            hook_len_m = (closed_loops * hook_each_mm) / 1000.0
-            w = bar_unit_weight_kg_per_m(sp_item["dia_mm"])
-            _add_bar_weight(
-                by_dia,
-                sp_item["dia_mm"],
-                sp_item["grade"],
-                bars_per_m * net_len_m * w,
-                lap_splice_kg=0.0,
-                hook_anchorage_kg=bars_per_m * hook_len_m * w,
-            )
+            n_sets = max(len(sp_end_pars), len(sp_mid_pars))
+            for idx_sp in range(n_sets):
+                sp_item = sp_end_pars[idx_sp] if idx_sp < len(sp_end_pars) else sp_mid_pars[idx_sp]
+                mid_item = sp_mid_pars[idx_sp] if idx_sp < len(sp_mid_pars) else None
+                qty_sp = max(1, int(_num(sp_item.get("count"), 1)))
+                s_end = max(25.0, _num(sp_item.get("end_spacing_mm"), 150.0))
+                s_mid = max(25.0, _num((mid_item.get("spacing_mm") if mid_item else sp_item.get("mid_spacing_mm")), s_end))
+                bars_per_m = qty_sp * ((r_sup * 1000.0 / s_end) + (r_mid * 1000.0 / s_mid))
+                hook_each_mm = 2.0 * max(hook_d * sp_item["dia_mm"], 75.0)
+                hook_len_m = (closed_loops * hook_each_mm) / 1000.0
+                w = bar_unit_weight_kg_per_m(sp_item["dia_mm"])
+                _add_bar_weight(
+                    by_dia,
+                    sp_item["dia_mm"],
+                    sp_item["grade"],
+                    bars_per_m * net_len_m * w,
+                    lap_splice_kg=0.0,
+                    hook_anchorage_kg=bars_per_m * hook_len_m * w,
+                )
 
     elif mtype == "footing":
         basis_unit = "ea"
@@ -460,6 +514,8 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         b_m, l_m, h_m = b_mm / 1000.0, max(100.0, len_mm or b_mm) / 1000.0, h_mm / 1000.0
         concrete_m3 = b_m * l_m * h_m
         formwork_m2 = 2.0 * (b_m + l_m) * h_m
+        net_concrete_m3 = concrete_m3
+        net_formwork_m2 = formwork_m2
         eff_b_mm = max(100.0, b_mm - 2.0 * cov)
         eff_l_mm = max(100.0, (len_mm or b_mm) - 2.0 * cov)
         max_vert_mm = max(150.0, h_mm - 2.0 * cov)
@@ -530,6 +586,16 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         t_m = thick_mm / 1000.0
         concrete_m3 = t_m
         formwork_m2 = 1.0
+        slab_overlap_m2 = max(0.0, _num(member.get("overlap_area_m2"), 0.0))
+        if slab_overlap_m2 <= 0:
+            slab_overlap_m2 = max(0.0, _num(member.get("beam_overlap_area_m2"), 0.0)) + max(0.0, _num(member.get("column_overlap_area_m2"), 0.0))
+        slab_area_ref = max(0.0, _num(member.get("measured_area_m2") or member.get("quantity_override"), 0.0))
+        if slab_overlap_m2 > 0 and slab_area_ref > 0:
+            slab_net_ratio = max(0.0, slab_area_ref - slab_overlap_m2) / slab_area_ref
+        else:
+            slab_net_ratio = 1.0
+        net_concrete_m3 = concrete_m3 * slab_net_ratio
+        net_formwork_m2 = formwork_m2 * slab_net_ratio
 
         bot_x_s = str(member.get("bot_x") or member.get("main_bars") or "").strip()
         bot_y_s = str(member.get("bot_y") or "").strip() or bot_x_s
@@ -589,6 +655,10 @@ def compute_member_metrics(member: Mapping[str, Any], settings_raw: Mapping[str,
         "basis_unit": basis_unit,
         "concrete_unit_m3": round(concrete_m3, 4),
         "formwork_unit_m2": round(formwork_m2, 4),
+        "net_concrete_unit_m3": round(net_concrete_m3, 4),
+        "net_formwork_unit_m2": round(net_formwork_m2, 4),
+        "net_concrete_m3": round(net_concrete_m3, 4),
+        "net_formwork_m2": round(net_formwork_m2, 4),
         "net_kg_per_unit": net_kg,
         "lap_splice_kg_per_unit": lap_splice_kg,
         "hook_anchorage_kg_per_unit": hook_anchorage_kg,
@@ -700,6 +770,8 @@ def normalize_member(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any]:
         "floor_breakdown": clean_fb,
         "manual_edit": bool(raw.get("manual_edit")),
         "notes": str(raw.get("notes") or "").strip(),
+        "assumed_defaults": [str(x) for x in (raw.get("assumed_defaults") or []) if str(x).strip()],
+        "low_confidence": bool(raw.get("low_confidence") or raw.get("assumed_defaults")),
     }
     return out
 
@@ -908,10 +980,46 @@ def resolve_project_rebar(
         })
 
     settings = raw["settings"]
+    deduct_joints = bool(settings.get("deduct_joints", False))
+
+    # Infer project-level default joint dimensions from peer members when individual members omit them
+    beam_depths_mm = [_num(m.get("depth_mm"), 0.0) for m in raw["members"] if m.get("type") == "beam" and _num(m.get("depth_mm"), 0.0) > 0]
+    col_widths_mm = [_num(m.get("width_mm"), 0.0) for m in raw["members"] if m.get("type") == "column" and _num(m.get("width_mm"), 0.0) > 0]
+    slab_thicks_mm = [_num(m.get("thickness_mm"), 0.0) for m in raw["members"] if m.get("type") == "slab" and _num(m.get("thickness_mm"), 0.0) > 0]
+    default_beam_depth_mm = (sum(beam_depths_mm) / len(beam_depths_mm)) if beam_depths_mm else 0.0
+    default_col_width_mm = (sum(col_widths_mm) / len(col_widths_mm)) if col_widths_mm else 0.0
+    default_slab_thick_mm = (sum(slab_thicks_mm) / len(slab_thicks_mm)) if slab_thicks_mm else 0.0
+
+    # Pre-compute project-level slab beam/column overlap area when slabs don't carry explicit overlap_area_m2
+    project_col_plan_area_m2 = 0.0
+    project_beam_plan_area_m2 = 0.0
+    project_slab_gross_area_m2 = 0.0
+    for _m in raw["members"]:
+        _mt = _m.get("type")
+        _q = float(_m.get("quantity_override") or 0.0)
+        if _mt == "column":
+            _cnt = int(_m.get("measured_count") or 0)
+            if _cnt <= 0 and _q > 0:
+                _cnt = max(1, int(round(_q / max(0.5, _num(_m.get("height_m"), 3.5)))))
+            project_col_plan_area_m2 += _cnt * (_num(_m.get("width_mm"), 0.0) / 1000.0) * (_num(_m.get("depth_mm"), 0.0) / 1000.0)
+        elif _mt == "beam":
+            _blen = float(_m.get("measured_length_m") or _q or 0.0)
+            _sp = max(0.8, _num(_m.get("measured_avg_span_m"), settings.get("beam_default_span_m", 5.0)))
+            _cw_m = (_num(_m.get("column_width_mm"), default_col_width_mm)) / 1000.0
+            _clear_ratio = max(0.0, _sp - _cw_m) / _sp if _sp > 0 else 1.0
+            project_beam_plan_area_m2 += _blen * _clear_ratio * (_num(_m.get("width_mm"), 0.0) / 1000.0)
+        elif _mt == "slab":
+            project_slab_gross_area_m2 += float(_m.get("measured_area_m2") or _q or 0.0)
+    project_slab_overlap_m2 = project_col_plan_area_m2 + project_beam_plan_area_m2
+
     resolved_members: list[dict[str, Any]] = []
     covered_condition_ids: set[str] = set()
     covered_tags: set[str] = set()
     totals_by_dia: dict[str, dict[str, Any]] = {}
+    total_gross_concrete = 0.0
+    total_gross_formwork = 0.0
+    total_net_concrete = 0.0
+    total_net_formwork = 0.0
     total_concrete = 0.0
     total_formwork = 0.0
     total_rebar = 0.0
@@ -922,7 +1030,21 @@ def resolve_project_rebar(
     total_waste = 0.0
 
     for idx, mem in enumerate(raw["members"]):
-        metrics = compute_member_metrics(mem, settings)
+        metrics_mem = dict(mem)
+        if mem["type"] == "column" and not metrics_mem.get("beam_depth_mm") and default_beam_depth_mm > 0:
+            metrics_mem["beam_depth_mm"] = default_beam_depth_mm
+        elif mem["type"] in ("beam", "tie_beam"):
+            if not metrics_mem.get("column_width_mm") and default_col_width_mm > 0:
+                metrics_mem["column_width_mm"] = default_col_width_mm
+            if mem["type"] == "beam" and not metrics_mem.get("slab_thickness_mm") and default_slab_thick_mm > 0:
+                metrics_mem["slab_thickness_mm"] = default_slab_thick_mm
+        elif mem["type"] == "slab" and not metrics_mem.get("overlap_area_m2") and project_slab_overlap_m2 > 0 and project_slab_gross_area_m2 > 0:
+            _sa = float(mem.get("measured_area_m2") or mem.get("quantity_override") or 0.0)
+            if _sa > 0:
+                metrics_mem["measured_area_m2"] = _sa
+                metrics_mem["overlap_area_m2"] = project_slab_overlap_m2 * (_sa / project_slab_gross_area_m2)
+
+        metrics = compute_member_metrics(metrics_mem, settings)
         linked_cid = mem.get("linked_condition_id") or ""
         if not linked_cid or linked_cid not in conds:
             linked_cid = cond_by_tag.get(mem["code"], "")
@@ -1085,7 +1207,7 @@ def resolve_project_rebar(
             sh_floor = str(sb.get("floor_name") or "").strip()
             if use_per_sheet_col_metrics and sh_h > 0:
                 sh_mem = {
-                    **mem,
+                    **metrics_mem,
                     "height_m": sh_h,
                     "floor_tag": "PEDESTAL" if sh_floor.lower() == "pedestal" else (mem.get("floor_tag") or ""),
                 }
@@ -1103,6 +1225,8 @@ def resolve_project_rebar(
                 "qty": round(sq, 4),
                 "concrete_m3": round(sq * sh_met["concrete_unit_m3"], 3),
                 "formwork_m2": round(sq * sh_met["formwork_unit_m2"], 3),
+                "net_concrete_m3": round(sq * sh_met["net_concrete_unit_m3"], 3),
+                "net_formwork_m2": round(sq * sh_met["net_formwork_unit_m2"], 3),
                 "net_rebar_kg": round(sq * sh_met["net_kg_per_unit"], 2),
                 "lap_splice_kg": round(sq * sh_met["lap_splice_kg_per_unit"], 2),
                 "hook_anchorage_kg": round(sq * sh_met["hook_anchorage_kg_per_unit"], 2),
@@ -1112,8 +1236,10 @@ def resolve_project_rebar(
             }
 
         if use_per_sheet_col_metrics and sheet_metrics_list:
-            mem_conc = round(sum(sb["concrete_m3"] for sb in sheet_breakdown.values()), 3)
-            mem_form = round(sum(sb["formwork_m2"] for sb in sheet_breakdown.values()), 3)
+            mem_gross_conc = round(sum(sb["concrete_m3"] for sb in sheet_breakdown.values()), 3)
+            mem_gross_form = round(sum(sb["formwork_m2"] for sb in sheet_breakdown.values()), 3)
+            mem_net_conc = round(sum(sb["net_concrete_m3"] for sb in sheet_breakdown.values()), 3)
+            mem_net_form = round(sum(sb["net_formwork_m2"] for sb in sheet_breakdown.values()), 3)
             mem_rebar = round(sum(sb["rebar_kg"] for sb in sheet_breakdown.values()), 2)
             mem_net = round(sum(sb["net_rebar_kg"] for sb in sheet_breakdown.values()), 2)
             mem_lap = round(sum(sb["lap_splice_kg"] for sb in sheet_breakdown.values()), 2)
@@ -1136,8 +1262,10 @@ def resolve_project_rebar(
                     agg["net_kg"] = round(agg["net_kg"] + sq * bd["net_kg_per_unit"], 2)
                     agg["overlap_kg"] = round(agg["overlap_kg"] + sq * bd["lap_hook_kg_per_unit"], 2)
         else:
-            mem_conc = round(measured_qty * metrics["concrete_unit_m3"], 3)
-            mem_form = round(measured_qty * metrics["formwork_unit_m2"], 3)
+            mem_gross_conc = round(measured_qty * metrics["concrete_unit_m3"], 3)
+            mem_gross_form = round(measured_qty * metrics["formwork_unit_m2"], 3)
+            mem_net_conc = round(measured_qty * metrics["net_concrete_unit_m3"], 3)
+            mem_net_form = round(measured_qty * metrics["net_formwork_unit_m2"], 3)
             mem_rebar = round(measured_qty * metrics["rebar_unit_kg"], 2)
             mem_net = round(measured_qty * metrics["net_kg_per_unit"], 2)
             mem_lap = round(measured_qty * metrics["lap_splice_kg_per_unit"], 2)
@@ -1159,6 +1287,12 @@ def resolve_project_rebar(
                 agg["net_kg"] = round(agg["net_kg"] + measured_qty * bd["net_kg_per_unit"], 2)
                 agg["overlap_kg"] = round(agg["overlap_kg"] + measured_qty * bd["lap_hook_kg_per_unit"], 2)
 
+        mem_conc = mem_net_conc if deduct_joints else mem_gross_conc
+        mem_form = mem_net_form if deduct_joints else mem_gross_form
+        total_gross_concrete += mem_gross_conc
+        total_gross_formwork += mem_gross_form
+        total_net_concrete += mem_net_conc
+        total_net_formwork += mem_net_form
         total_concrete += mem_conc
         total_formwork += mem_form
         total_rebar += mem_rebar
@@ -1179,6 +1313,10 @@ def resolve_project_rebar(
             "sheet_breakdown": sheet_breakdown,
             "total_concrete_m3": mem_conc,
             "total_formwork_m2": mem_form,
+            "gross_concrete_m3": mem_gross_conc,
+            "gross_formwork_m2": mem_gross_form,
+            "net_concrete_m3": mem_net_conc,
+            "net_formwork_m2": mem_net_form,
             "total_net_rebar_kg": mem_net,
             "total_lap_splice_kg": mem_lap,
             "total_hook_anchorage_kg": mem_hook,
@@ -1285,6 +1423,12 @@ def resolve_project_rebar(
             "sheet_count": len(sheets_summary),
             "concrete_m3": round(total_concrete, 2),
             "formwork_m2": round(total_formwork, 2),
+            "gross_concrete_m3": round(total_gross_concrete, 2),
+            "gross_formwork_m2": round(total_gross_formwork, 2),
+            "net_concrete_m3": round(total_net_concrete, 2),
+            "net_formwork_m2": round(total_net_formwork, 2),
+            "joint_deduction_concrete_m3": round(total_gross_concrete - total_net_concrete, 2),
+            "joint_deduction_formwork_m2": round(total_gross_formwork - total_net_formwork, 2),
             "net_rebar_kg": round(total_net_rebar, 2),
             "lap_splice_kg": round(total_lap_splice, 2),
             "hook_anchorage_kg": round(total_hook_anchorage, 2),
@@ -1349,8 +1493,13 @@ Rules:
   * If only a single main bar row is given, put it in `main_bars`.
 - For columns:
   * Put main vertical bars in `main_bars` (e.g. "12D16") and hoop/tie spacing in `stirrups_end` / `stirrups_mid` (and count `legs_x` / `legs_y` from internal crossties drawn in the section).
+  * Capture compound stirrup/tie sets completely (closed outer hoop + inner diamond/crossties separated with `+` or spaces) so leg counts and steel weights are never dropped.
   * Capture floor-scoped column codes verbatim (e.g. `K1-LG`, `K1-1`, `K1-2`, `K1-M`) and note the applicable storey/floor range in `notes`.
   * Clearly mark practical/stiffener columns (e.g. `KP`, `Kolom Praktis`) in `notes`.
+- Joint & dimension accuracy:
+  * Double-check member section dimensions (`width_mm`, `depth_mm`, `length_mm`, `thickness_mm`) against the printed units (`cm` vs `mm` vs `m`) to avoid 10x decimal typos (e.g. pile cap depth `700 mm`, not `7000 mm`).
+  * Record the exact printed bar spacing and diameter (e.g. `D13-150`, `Ø10-100/150`) and never collapse separate `TUMPUAN` and `LAPANGAN` zones into one averaged spacing.
+  * Note whether structural framing dimensions represent center-to-center gross spans (so joint deductions at beam-column and slab-beam intersections can be audited explicitly).
 - For footings / pile caps: `width_mm` (B), `length_mm` (L), `depth_mm` (H), and mat bars in `bot_x`, `bot_y`, `top_x`, `top_y`.
 - For slabs: `thickness_mm` and mesh/bars in `bot_x`, `bot_y`, `top_x`, `top_y` (e.g. "M8-150" or "Ø10-150").
 - Preserve exact member codes (K1, K1-1, K2, KP, B1, TB1, PC1, S1, etc.).
@@ -1778,15 +1927,22 @@ def _parse_graphical_detail_sheet_text(
 
         if m_slab:
             # Extract slab thickness (e.g. t=120mm, t=12cm, 120, 130, 150)
+            assumed_defaults: list[str] = []
             thick_mm = 120.0
             m_t = re.search(r"\b(?:T|H|TEBAL)\s*[:=]?\s*(\d{2,3})\s*(MM|CM)?\b", v_up)
             if m_t:
                 tv = float(m_t.group(1))
                 unit = (m_t.group(2) or "").upper()
                 thick_mm = tv * 10.0 if (unit == "CM" or tv <= 40) else tv
+            else:
+                assumed_defaults.append("thickness_mm=120")
             # Extract rebar or wiremesh callout inside view
             bar_matches = re.findall(r"(?:M\s*\d{1,2}(?:\s*[-@]\s*\d{2,3})?|[DØP]\s*\d{1,2}\s*[-@]\s*\d{2,3})", v_up)
-            bot_spec = _clean_bar_cell(bar_matches[0]) if bar_matches else "D10-150"
+            if bar_matches:
+                bot_spec = _clean_bar_cell(bar_matches[0])
+            else:
+                bot_spec = "D10-150"
+                assumed_defaults.append("bot_x/bot_y=D10-150")
             is_double = bool(re.search(r"\b(?:2\s*LAPIS|DOUBLE|T\s*[&/+]\s*B|TOP|ATAS)\b", v_up)) or len(bar_matches) >= 2
             top_spec = _clean_bar_cell(bar_matches[1]) if len(bar_matches) >= 2 else (bot_spec if is_double else "")
             seen_local.add(code)
@@ -1802,9 +1958,12 @@ def _parse_graphical_detail_sheet_text(
                 "source_sheet": sheet_id,
                 "source_bbox": bbox,
                 "notes": "Extracted from graphical detail view text",
+                "assumed_defaults": assumed_defaults,
+                "low_confidence": bool(assumed_defaults),
             }, len(out)))
         elif m_ftg:
             # Extract pile cap / footing dimensions & mat bars
+            assumed_defaults = []
             dims_3 = re.search(r"(\d{3,4})\s*[xX×]\s*(\d{3,4})\s*[xX×]\s*(\d{3,4})", v_up)
             dims_2 = _parse_dims_mm(v_up)
             if dims_3:
@@ -1812,6 +1971,7 @@ def _parse_graphical_detail_sheet_text(
             elif dims_2:
                 b_mm, l_mm = dims_2
                 h_mm = 700.0
+                assumed_defaults.append("depth_mm=700")
             else:
                 # Look for standalone mm dimensions (e.g. 1200, 2400, 800) inside the view
                 nums = sorted({int(n) for n in re.findall(r"\b(\d{3,4})\b", v_up) if 400 <= int(n) <= 5000})
@@ -1821,8 +1981,13 @@ def _parse_graphical_detail_sheet_text(
                     h_mm, b_mm, l_mm = float(nums[0]), float(nums[1]), float(nums[1])
                 else:
                     b_mm, l_mm, h_mm = 1500.0, 1500.0, 700.0
+                    assumed_defaults.extend(["width_mm=1500", "length_mm=1500", "depth_mm=700"])
             bar_matches = re.findall(r"[DØP]\s*\d{1,2}\s*[-@]\s*\d{2,3}", v_up)
-            bot_spec = _clean_bar_cell(bar_matches[0]) if bar_matches else "D16-150"
+            if bar_matches:
+                bot_spec = _clean_bar_cell(bar_matches[0])
+            else:
+                bot_spec = "D16-150"
+                assumed_defaults.append("bot_x/bot_y=D16-150")
             top_spec = _clean_bar_cell(bar_matches[1]) if len(bar_matches) >= 2 else bot_spec
             seen_local.add(code)
             out.append(normalize_member({
@@ -1839,6 +2004,8 @@ def _parse_graphical_detail_sheet_text(
                 "source_sheet": sheet_id,
                 "source_bbox": bbox,
                 "notes": "Extracted from graphical detail view text",
+                "assumed_defaults": assumed_defaults,
+                "low_confidence": bool(assumed_defaults),
             }, len(out)))
     return out
 

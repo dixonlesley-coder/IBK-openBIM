@@ -63,6 +63,7 @@ MAX_SOLUTIONS = 2             # the pitched solve stops at the second valid assi
 Z_TOL = 3.0                   # plane heights (pt of run) agree within drafting drift (a ridge 1 pt off level = 2 pt)
 
 _SCALE = re.compile(r"(\d+(?:\s*-?\s*\d+/\d+)?|\d+/\d+)\s*(?:\"|”|'')\s*=\s*1\s*['’]\s*-?\s*0\s*(?:\"|”)?", re.I)
+_SCALE_METRIC = re.compile(r"(\b(?:SCALE|SKALA)\s*[:\-]?\s*)?\b1\s*:\s*(\d{1,4})\b", re.I)
 _PITCH = re.compile(r"\b(\d{1,2}(?:\.\d+)?)\s*(?:/|:|\bIN\b)\s*12\b")
 _PITCH_DEG = re.compile(r"(?:KEMIRINGAN|SLOPE|PITCH|ATAP)?[^0-9\n]{0,20}(\d{1,2}(?:\.\d+)?)\s*(?:°|DEG(?:REES?)?\b|DERAJAT\b)", re.I)
 _ID_PITCHED_CUE = re.compile(r"\b(?:SPANDEK|GALVALUME|ATAP\s+GELOMBANG|GENTENG|BUBUNGAN|NOK\s+ATAP)\b", re.I)
@@ -91,13 +92,24 @@ def read_scale(page) -> dict:
     lines = _lines(page)
     found = []
     for (x0, y0, x1, y1), t in lines:
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         for m in _SCALE.finditer(t):
             inch = _inches(m.group(1))
             if inch:
-                found.append(((x0 + x1) / 2, (y0 + y1) / 2, inch * 72.0, t.strip()))
+                found.append((cx, cy, inch * 72.0, t.strip()))
+        for m in _SCALE_METRIC.finditer(t):
+            has_prefix = bool(m.group(1))
+            denom = int(m.group(2))
+            if (has_prefix and 5 <= denom <= 5000) or (not has_prefix and 20 <= denom <= 5000):
+                # 1 ft = 12 in = 864 pt; at 1:denom, 1 real ft = 864.0 / denom pt on paper
+                found.append((cx, cy, 864.0 / float(denom), t.strip()))
     if not found:
-        return {"pt_per_ft": None, "why": "no printed scale (\"x\" = 1'-0\"\") in the sheet's text"}
-    titles = [((x0 + x1) / 2, (y0 + y1) / 2) for (x0, y0, x1, y1), t in lines if re.search(r"\bROOF\s+PLAN\b", t, re.I)]
+        return {"pt_per_ft": None, "why": "no printed scale (\"x\" = 1'-0\"\" or 1:N) in the sheet's text"}
+    titles = [
+        ((x0 + x1) / 2, (y0 + y1) / 2)
+        for (x0, y0, x1, y1), t in lines
+        if re.search(r"\b(?:ROOF\s+PLAN|(?:RENCANA|DENAH)\s+ATAP)\b", t, re.I)
+    ]
     if titles:
         best = min(found, key=lambda f: min(math.dist(f[:2], c) for c in titles))
         return {"pt_per_ft": best[2], "text": best[3], "how": "printed scale nearest the ROOF PLAN title"}

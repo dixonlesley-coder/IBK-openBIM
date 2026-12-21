@@ -36,7 +36,13 @@ _DEBUG = False
 TAG_SHEETS_MAX = 4                 # other plan sheets read for door tags when the floor sheet has none
 
 _DOOR_TITLE = re.compile(r"\bDOOR\b.*\bSCHEDULE\b|\bDOOR\s*(?:&|AND)\s*FRAME\b|\bOPENING\s+SCHEDULE\b", re.I)
-_WINDOW_TITLE = re.compile(r"\b(WINDOW|STOREFRONT|GLAZ(?:ING|ED)\s+(?:OPENING|TYPE))S?\b.*\b(SCHEDULE|TYPES?)\b", re.I)
+_WINDOW_TITLE = re.compile(
+    r"\b(WINDOW|STOREFRONT|GLAZ(?:ING|ED)\s+(?:OPENING|TYPE))S?\b.*\b(SCHEDULE|TYPES?)\b"
+    r"|\b(?:DAFTAR\s+)?KUSEN\b"
+    r"|\bPINTU\s*(?:&|DAN|/)\s*JENDELA\b"
+    r"|\bJENDELA\b",
+    re.I,
+)
 _MARK_HEADS = ("MARK", "DOOR NO.", "DOOR NO", "DOOR NUMBER", "DOOR #", "NO.", "NUMBER", "TAG", "WINDOW", "WINDOW NO.", "TYPE")
 _PAINTED = re.compile(r"\bP(?:AIN)?T(?:ED|\.)?\b|\bP-?\d|\bPAINT|\bPRIME[DR]?\b|FIELD\s+P", re.I)
 _NOT_PAINTED = re.compile(r"PRE-?\s?FIN|FACTORY|ANODI[ZS]|STAIN|VARNISH|PLASTIC\s+LAM|\bP\.?\s?LAM|\bHPL\b|VENEER|"
@@ -80,9 +86,33 @@ def existing_parts(cells: dict) -> tuple[bool, list[str]]:
     return not (new_hw or new_frame), parts
 
 
-def feet(text) -> float | None:
-    """3' - 1 1/8" / 7'-0" / 6' -> feet; a bare number of inches ("36\"") too."""
-    t = str(text or "").replace("’", "'").replace("”", '"')
+_FT_PER_M = 1.0 / 0.3048
+
+
+def _metric_to_feet(val: float, unit: str) -> float | None:
+    if val <= 0:
+        return None
+    u = unit.lower().strip()
+    if u == "mm":
+        meters = val / 1000.0
+    elif u == "cm":
+        meters = val / 100.0
+    elif u == "m":
+        meters = val
+    else:
+        return None
+    return round(meters * _FT_PER_M, 3)
+
+
+def feet(text, metric: bool = False) -> float | None:
+    """3' - 1 1/8" / 7'-0" / 6' -> feet; inches ("36\""); metric ("900mm", "90cm", "0.90 m").
+
+    When ``metric=True``, bare numbers are converted as metric (values >= 100 as mm,
+    values >= 20 as cm, smaller values as m).
+    """
+    t = str(text or "").replace("’", "'").replace("”", '"').strip()
+    if not t:
+        return None
     m = re.search(r"(\d+(?:\.\d+)?)\s*'\s*-?\s*(?:(\d+)(?:\s+(\d+)/(\d+))?\s*(?:(\d+)/(\d+))?)?\s*\"?", t)
     if m:
         inch = float(m.group(2) or 0)
@@ -91,16 +121,52 @@ def feet(text) -> float | None:
         elif m.group(5):
             inch += float(m.group(5)) / float(m.group(6))
         return round(float(m.group(1)) + inch / 12, 3)
-    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*\"\s*", t)
-    return round(float(m.group(1)) / 12, 3) if m else None
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*\"", t)
+    if m:
+        return round(float(m.group(1)) / 12, 3)
+    m = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(mm|cm|m)", t, re.I)
+    if m:
+        return _metric_to_feet(float(m.group(1).replace(",", ".")), m.group(2))
+    if metric:
+        m = re.fullmatch(r"(\d+(?:[.,]\d+)?)", t)
+        if m:
+            val = float(m.group(1).replace(",", "."))
+            if val <= 0:
+                return None
+            if "." in m.group(1) or "," in m.group(1):
+                unit = "m" if val < 20 else ("cm" if val < 200 else "mm")
+            elif val >= 100:
+                unit = "mm"
+            elif val >= 20:
+                unit = "cm"
+            else:
+                unit = "m"
+            return _metric_to_feet(val, unit)
+    return None
 
 
-def size_pair(text) -> tuple[float, float] | None:
-    """3'-0" x 7'-0" x 1-3/4" -> (3.0, 7.0)."""
-    parts = re.split(r"\s*[xX×]\s*", str(text or ""))
+def size_pair(text, metric: bool = False) -> tuple[float, float] | None:
+    """3'-0" x 7'-0" x 1-3/4" -> (3.0, 7.0); metric: "900x2100", "1200mm x 1500mm", "0.90 x 2.10 m", "90x210 cm"."""
+    raw = str(text or "").strip()
+    parts = re.split(r"\s*[xX×]\s*", raw)
     if len(parts) < 2:
         return None
-    w, h = feet(parts[0]), feet(parts[1])
+    p0, p1 = parts[0].strip(), parts[1].strip()
+    # Propagate trailing metric unit on the pair (e.g. "0.90 x 2.10 m", "90x210 cm") to the first part.
+    um = re.search(r"(mm|cm|m)\s*$", p1, re.I)
+    has_u0 = bool(re.search(r"(?:'|\"|mm|cm|m)\s*$", p0, re.I))
+    if um and not has_u0 and re.fullmatch(r"\d+(?:[.,]\d+)?", p0):
+        p0 = f"{p0} {um.group(1)}"
+    use_metric = metric
+    if not use_metric and not has_u0 and not um and not re.search(r"['\"]", raw):
+        m0 = re.fullmatch(r"\d+(?:[.,]\d+)?", p0)
+        m1 = re.fullmatch(r"\d+(?:[.,]\d+)?", p1)
+        if m0 and m1:
+            v0 = float(m0.group(0).replace(",", "."))
+            v1 = float(m1.group(0).replace(",", "."))
+            if v0 >= 200 and v1 >= 200:
+                use_metric = True
+    w, h = feet(p0, metric=use_metric), feet(p1, metric=use_metric)
     return (w, h) if w and h else None
 
 
@@ -152,7 +218,11 @@ def _is_window_table(t) -> bool:
     if _WINDOW_TITLE.search(_title(t)):
         return True
     heads = " | ".join(str(k).upper() for r in t.get("rows") or [] for k in (r.get("cells") or {}))
-    return "WINDOW" in heads and ("WIDTH" in heads or "SIZE" in heads)
+    if "WINDOW" in heads and ("WIDTH" in heads or "SIZE" in heads):
+        return True
+    if ("JENDELA" in heads or "KUSEN" in heads) and any(k in heads for k in ("LEBAR", "UKURAN", "WIDTH", "SIZE", "DIMENSI")):
+        return True
+    return False
 
 
 def _mark(row, cells) -> str:

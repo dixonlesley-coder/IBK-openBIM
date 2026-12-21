@@ -44,6 +44,8 @@ to the project's deterministic iSystem MEP solver (`/api/projects/{id}/mep/solve
 - Estimating Bridge: call `push-estimate` (`propose: false` to preview, `propose: true` to stage pending rows) so solved
   ducts, fittings, air terminals, dampers, equipment and duct-sealant cartridges land on CSI `23 31 00` Conditions with
   `origin.reviewed = false` for estimator acceptance.
+- Metric & SHX Checks: preserve metric duct `WxH` (`mm`) for SMACNA sheet-metal area, watch for SHX/OCR missing text on
+  duct sizes and diffuser tags, deduplicate branches spatially, and flag routed riser/run lengths clearly as estimates.
 """
 
 HVAC_GUIDANCE = GUIDANCE

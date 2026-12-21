@@ -45,6 +45,8 @@ protection sizing and hydraulic verification to the iSystem MEP solver (`/api/pr
 - Estimating Bridge: call `push-estimate` (`propose: false` to preview, `propose: true` to stage pending rows) so solved
   black-steel pipes (with PN class), fittings, heads, hydrant boxes, valves and PTFE thread-tape rolls land on CSI
   `21 13 00` Conditions with `origin.reviewed = false` for estimator review.
+- Metric & SHX Checks: preserve metric pipe sizes (`mm`), watch for SHX/OCR missing text on `FP`/hydrant tags and bore
+  labels, deduplicate runs spatially across sheets, and flag routed riser lengths clearly as estimates.
 """
 
 FIRE_PROTECTION_GUIDANCE = GUIDANCE

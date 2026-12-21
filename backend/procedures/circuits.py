@@ -65,8 +65,44 @@ def wiring_callouts(lines) -> list[dict]:
     return out
 
 
-def sheet_lines(project_id: str, sheet_id: str) -> list[tuple]:
-    """Every text line of the sheet with its box in page fractions (visual frame). Never raises: [] on any failure."""
+def _normalize_fallback_lines(raw_lines) -> list[tuple]:
+    """Normalize OCR/vision fallback entries to ``[(text, [x0, y0, x1, y1])]``."""
+    out: list[tuple] = []
+    for entry in raw_lines or []:
+        if isinstance(entry, dict):
+            text = str(entry.get("text") or "").strip()
+            box = entry.get("bbox_norm") or entry.get("bbox") or entry.get("box")
+        elif isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            text = str(entry[0] or "").strip()
+            box = entry[1]
+        else:
+            continue
+        if not text or not box or len(box) < 4:
+            continue
+        out.append((text, [float(box[0]), float(box[1]), float(box[2]), float(box[3])]))
+    return out
+
+
+def _ocr_fallback_lines(project_id: str, sheet_id: str) -> list[tuple]:
+    """Optional OCR/vision line fallback for SHX / stroked-text sheets with an empty PDF text layer."""
+    try:
+        import ocr  # type: ignore[import-not-found]
+        fn = getattr(ocr, "sheet_lines", None) or getattr(ocr, "line_texts", None)
+        if callable(fn):
+            return _normalize_fallback_lines(fn(project_id, sheet_id))
+    except Exception:   # noqa: BLE001 - optional dependency
+        pass
+    return []
+
+
+def sheet_lines(project_id: str, sheet_id: str, ocr_fallback=None) -> list[tuple]:
+    """Every text line of the sheet with its box in page fractions (visual frame).
+
+    When the PDF text layer is empty (SHX / vector-stroked text), falls back to
+    ``ocr_fallback(project_id, sheet_id)`` when provided or to the optional OCR
+    module fallback. Never raises: returns ``[]`` on any failure.
+    """
+    out: list[tuple] = []
     try:
         import pdfdoc
         import systems_api
@@ -77,17 +113,24 @@ def sheet_lines(project_id: str, sheet_id: str) -> list[tuple]:
             m = pg.rotation_matrix
             r = pdfdoc.page_rect(pg)
             W, H = float(r.width), float(r.height)
-            out = []
             for ln, t in pdfdoc.line_texts(pg):
                 b = pdfdoc.Rect(ln["bbox"]) * m
                 out.append((t, [min(b.x0, b.x1) / W, min(b.y0, b.y1) / H, max(b.x0, b.x1) / W, max(b.y0, b.y1) / H]))
-            return out
         finally:
             try:
                 doc.close()
             except Exception:   # noqa: BLE001
                 pass
     except Exception:   # noqa: BLE001 - a sheet we cannot read keeps the generic wiring condition
+        out = []
+
+    if out:
+        return out
+    try:
+        if callable(ocr_fallback):
+            return _normalize_fallback_lines(ocr_fallback(project_id, sheet_id))
+        return _ocr_fallback_lines(project_id, sheet_id)
+    except Exception:   # noqa: BLE001
         return []
 
 
@@ -154,21 +197,33 @@ def wiring_networks(nets: list[dict], is_record_mark=None, min_ft: float = 3.0) 
     return tagged, untagged
 
 
-def homeruns(lines, is_record_mark=None, callouts=None) -> list[dict]:
-    """One home run per circuit printed on the plan: [{circuit, at, spec}]. Many power plans draw no branch runs at all,
-    only the curved home-run arrow with its circuit tag (an electrical plan: every drawn network a circuit tag sat beside was
-    casework or a wall, overlay 2026-12-04), so the circuit tags ARE the wiring takeoff: one home run each, located at
-    its tag. A tag repeated with "(TIE)" is tied into that circuit, not another home run. Schedule columns are skipped."""
+def homeruns(
+    lines,
+    is_record_mark=None,
+    callouts=None,
+    spatial_dedup_tol: float = 0.02,
+) -> list[dict]:
+    """One home run per circuit tag cluster printed on the plan: [{circuit, at, spec}].
+
+    Identical circuit tags within ``spatial_dedup_tol`` (normalized page distance,
+    default ``0.02``) are deduplicated as a single callout; identical tags in
+    distant zones (> ``spatial_dedup_tol`` apart) are preserved as separate runs.
+    Schedule columns are skipped.
+    """
     callouts = callouts or []
-    seen, out = set(), []
+    seen_at: dict[str, list[list[float]]] = {}
+    out: list[dict] = []
+    tol = max(0.0, float(spatial_dedup_tol))
     for text, box in lines:
         c = circuit_of(text, is_record_mark)
-        if not c or c in seen or not box:
+        if not c or not box:
             continue
-        cy = (box[1] + box[3]) / 2
+        at = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2]
+        cy = at[1]
         if any(o.get("at") and abs(o["at"][1] - cy) < 0.006 and _in_column(o, callouts) for o in callouts):
             continue         # a schedule row's circuit column (B-8 beside '2#12, 1#12G; 3/4"C'), not a home run
-        seen.add(c)
-        at = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2]
+        if any(math.hypot(at[0] - prev[0], at[1] - prev[1]) <= tol for prev in seen_at.get(c, ())):
+            continue
+        seen_at.setdefault(c, []).append(at)
         out.append({"circuit": c, "at": at, "spec": spec_for({"bbox_norm": box}, callouts)})
     return out

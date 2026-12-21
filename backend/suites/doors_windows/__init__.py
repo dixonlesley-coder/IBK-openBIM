@@ -20,6 +20,8 @@ is counted from the schedule and named, not dropped. A tag with no schedule row,
 that differs from the schedule's QTY are the person's to settle: say so, never guess a size or type.
 status no_schedule: find the schedule (find_schedule / query_table) and say it is missing. Hardware pricing, glazing specs and
 installation labor are not part of this tool. Painted leaves and frames are painter_trim_takeoff.
+Exclude existing/demo/NIC doors and windows from new-work totals (list them separately), and inspect CAD vector exterior
+glazing bands when schedules or BIM miss bays.
 """
 
 

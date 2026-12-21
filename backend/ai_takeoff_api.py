@@ -53,9 +53,9 @@ _STEP_STATE = {"done": "done", "partial": "done", "differences": "done", "empty"
 # Trades shown first in the picker (the rest follow by label).
 ORDER = ("floors", "walls", "ceilings", "paint", "framing", "doors_windows", "electrical", "plumbing_fixtures",
          "fire_alarm", "roofing")
-MEASURE_TOOLS = {"floor_takeoff", "wall_finish_takeoff", "ceiling_takeoff", "framing_takeoff", "masonry_takeoff", "count_takeoff",
-                 "trade_takeoff", "roof_takeoff", "electrical_takeoff", "painter_trim_takeoff", "symbol_sweep",
-                 "propose_symbol_count", "measure_systems", "list_systems"}
+MEASURE_TOOLS = {"floor_takeoff", "wall_finish_takeoff", "ceiling_takeoff", "framing_takeoff", "masonry_takeoff",
+                 "waterproofing_takeoff", "count_takeoff", "trade_takeoff", "roof_takeoff", "electrical_takeoff",
+                 "painter_trim_takeoff", "symbol_sweep", "propose_symbol_count", "measure_systems", "list_systems"}
 
 _LIVE: dict = {}         # run_id -> {"stop": Event, "project_id"}
 _GUARD = threading.Lock()
@@ -228,11 +228,13 @@ def preview(project_id: str, request: Request, trade: str = Query(..., max_lengt
     run = engine.Run(project_id, spec, _ScopePlatform(project_id), {"propose": False}, keys)
     run.record = rec
     run.sheets = [s["key"] for s in (rec.sheet(k) for k in keys) if s]
+    scope_error = None
     try:
         engine.build_scope(run)
-    except Exception:   # noqa: BLE001 - a preview never fails the launcher; it says what it could not read
+    except Exception as error:   # noqa: BLE001 - a preview never fails the launcher; it says what it could not read
         log.warning("ai takeoff preview: scope for %s on %s failed", trade, project_id, exc_info=True)
         run.scope = {}
+        scope_error = str(error)[:300]
     codes = sorted(({"code": i["label"], "description": (i.get("description") or "")[:80], "used_here": bool(i.get("used_here")),
                      "has_condition": bool(i.get("condition_id"))} for i in run.scope.values()),
                    key=lambda c: (not c["used_here"], c["code"]))
@@ -243,9 +245,12 @@ def preview(project_id: str, request: Request, trade: str = Query(..., max_lengt
             import floor_auto
             row["scale"] = "missing" if floor_auto.scale_missing(project_id, k) else "set"
         by_sheet.append(row)
-    return {"trade": spec.name, "label": spec.label[0].upper() + spec.label[1:], "job_wide": bool(spec.job_wide),
-            "needs_scale": bool(spec.needs_scale), "codes": codes[:40], "code_count": len(codes), "sheets": by_sheet,
-            "unknown_sheets": [k for k in keys if rec.sheet(k) is None]}
+    out = {"trade": spec.name, "label": spec.label[0].upper() + spec.label[1:], "job_wide": bool(spec.job_wide),
+           "needs_scale": bool(spec.needs_scale), "codes": codes[:40], "code_count": len(codes), "sheets": by_sheet,
+           "unknown_sheets": [k for k in keys if rec.sheet(k) is None]}
+    if scope_error is not None:
+        out["error"] = scope_error
+    return out
 
 
 # ── a run ───────────────────────────────────────────────────────────────────
@@ -529,21 +534,29 @@ _ROLE_UNIT = {"count": ("EA", "count"), "linear": ("LF", "length_lf"), "length":
               "base": ("LF", "length_lf"), "transition": ("LF", "length_lf"), "perimeter": ("LF", "length_lf")}
 
 
+def _first_present(d: dict, *keys: str):
+    for k in keys:
+        if d.get(k) is not None:
+            return d.get(k)
+    return 0
+
+
 def _shape_qty(s: dict) -> tuple[str, float]:
     c = s.get("computed") or {}
     role = str(s.get("measure_role") or "")
     if role == "count" or len(s.get("verts_norm") or []) == 1:
-        return "EA", float(c.get("count") or 1)
+        count = c.get("count")
+        return "EA", float(count if count is not None else 1)
     unit, key = _ROLE_UNIT.get(role, ("SF", "area_sf"))
     if unit == "LF":
         # the canvas stores a run's length as perimeter_lf (what planLf / runLf and the estimate read): without it every
         # kept run tallied 0 LF (real-set check 2026-11-21: edge forms 195 LF read "kept 0 LF")
-        v = c.get("length_lf") or c.get("lf") or c.get("net_lf") or c.get("perimeter_lf") or 0
+        v = _first_present(c, "length_lf", "lf", "net_lf", "perimeter_lf")
     else:
-        v = c.get("area_sf") or c.get("sf") or 0
+        v = _first_present(c, "area_sf", "sf")
         if role == "deduct":
-            v = -float(v or 0)    # a cutout takes its area off the condition, as the canvas totals do
-    return unit, float(v or 0)
+            v = -float(v)    # a cutout takes its area off the condition, as the canvas totals do
+    return unit, float(v)
 
 
 def tally(ann: dict, sheets: list[str]) -> list[dict]:

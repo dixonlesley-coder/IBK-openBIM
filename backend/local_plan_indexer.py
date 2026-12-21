@@ -2634,14 +2634,14 @@ Return ONLY a valid JSON object with this exact shape:
 }
 
 Rules:
-- Read BOTH the title block (SCALE / SKALA) AND view titles under plans, elevations, sections, or details.
+- Read BOTH the title block (SCALE / SKALA) AND view titles under plans, elevations, sections, or details. Read single-stroke SHX / outlined-vector text carefully and verify Indonesian/English schedule headers verbatim.
 - For "sheet_kind": classify as one of "plan", "section", "elevation", "detail", "schedule", or "cover" (use "section" for POTONGAN / SECTION, "elevation" for TAMPAK / ELEVATION, "plan" for DENAH / FLOOR PLAN / FRAMING / ROOF / MEP plans).
 - For "floor_name", "elevation_m", and "ceiling_height_m": extract the sheet's floor name, primary floor elevation in METERS (e.g. 0.0, 3.8, -3.2; convert millimeter elevations like EL. +3500 to 3.5 and feet/inches to meters), and clear/ceiling height in meters if printed; use null if not stated.
 - For "level_markers": extract ONLY primary building storey levels (Basement, LG, UG, Ground/Lantai Dasar, L1/L2/..., Mezzanine, MEP/Technical, Roof/Atap) with their elevations in meters (float), converting EL. +3500 to 3.5 and ft-in to meters.
   * DO NOT extract stair landings (`bordes`), toilet/wet-area drop slabs, beam soffits, pile cutoffs, parapet copings, or duplicate SFL/TOC when FFL is already printed for that storey.
   * DO NOT emit main-building storeys from auxiliary/outbuilding sections (`Ruang Utilitas`, `Pos Satpam`, `Pagar`, guardhouse, fence, pump house).
 - For "grid_bubbles": on plan sheets, extract ONLY circled structural column grid axis bubbles along the plan perimeter with "axis": "v" for vertical grid lines (constant X, e.g. A, B, C) or "h" for horizontal grid lines (constant Y, e.g. 1, 2, 3), and "pos_norm" in [0.0, 1.0] (X fraction for "v", Y fraction for "h"). Ignore room tags, door/window marks, section pointers, and detail callouts.
-- For "scale": return the primary plan scale cleanly (e.g. "1:100", "1:50", "1:200", '1/4" = 1\\'-0"', '1/8" = 1\\'-0"', '1" = 20\\''). If the title block says AS NOTED / SESUAI GAMBAR and there is one main plan view scale, return that main plan scale. If multiple views on the sheet have DIFFERENT scales, list EVERY scaled view in "scale_views" with its normalized [x0, y0, x1, y1] bounding box and set "scale" to null (unless one clear main plan scale applies).
+- For "scale": return the primary plan scale cleanly (e.g. "1:50", "1:100", "1:150", "1:200", '1/4" = 1\\'-0"', '1/8" = 1\\'-0"', '1" = 20\\''). Distinguish metric drawing scales (`1:50`, `1:100`, `1:200`) from pipe/roof slope ratios (`1:100` drainage fall, `1:12` ramp/roof slope) and detail mini-scales. If the title block says AS NOTED / SESUAI GAMBAR and there is one main plan view scale, return that main plan scale. If multiple views on the sheet have DIFFERENT scales, list EVERY scaled view in "scale_views" with its normalized [x0, y0, x1, y1] bounding box and set "scale" to null (unless one clear main plan scale applies).
 - Set "is_not_to_scale": true and "scale": "NTS" when the sheet says NTS / NOT TO SCALE / TANPA SKALA or is a cover/schedule/notes-only sheet with no scaled drawing view.
 - bbox coordinates MUST be normalized page fractions in [0.0, 1.0] with top-left origin [x0, y0, x1, y1].
 - Extract EVERY row of every schedule/table completely; never omit or abbreviate rows with "...".
@@ -2660,7 +2660,43 @@ def _vision_index_prompt_for_sheet(sheet_hint: str = "") -> str:
     hint = re.sub(r"[_\-./#]+", " ", raw)
 
     focus = ""
-    if re.search(r"\b(?:section|sections|potongan|elevation|elevations|tampak|facade|fasad)\b", hint):
+    if re.search(
+        r"\b(?:finish\w*|material|interior|detail|details|dado|wainscot|keramik|waterproof\w*|skirting|plint|toilet|kamar\s*mandi)\b",
+        hint,
+    ) and not re.search(
+        r"\b(?:rebar|reinforc\w*|tulangan|pembesian|penulangan|bar\s*bending|bbs|"
+        r"column|beam|slab|footing|pile\s*cap|kolom|balok|pelat|plat|pondasi|sloof)\b",
+        hint,
+    ):
+        focus = (
+            "\nSheet-kind focus (FINISH / ELEVATION / DETAIL):\n"
+            "- Capture wet-room floor and wall tags (including anti-slip `30x30` / `K-30`), tile height bands (`z_from..z_to`), and waterproofing upturn heights (`0.30 m` wet rooms, `0.20 m` roof/balcony).\n"
+            "- Note exact accent/feature wall face scope (single feature face vs all walls) and preserve printed metric units.\n"
+            "- Read SHX/outlined-vector callouts carefully and verify bilingual Indonesian/English schedule headers.\n"
+        )
+    elif re.search(
+        r"\b(?:roof|atap|steel|baja|truss|kuda\s*kuda|purlin|gording|rafter|dak\s*beton)\b",
+        hint,
+    ):
+        focus = (
+            "\nSheet-kind focus (ROOF / STEEL FRAMING):\n"
+            "- Capture exact steel member profiles verbatim (`WF`, `H-Beam`, `CNP`, `Hollow`, `Trekstang`, plate thicknesses).\n"
+            "- Read pitch/slope ratios separately from the plan drawing scale (`1:100`, `1:50`), and capture roof slab/waterproofing/upturn notes.\n"
+            "- Distinguish pitched metal roofing (`Spandek`/`Zyncalume`), flat concrete roof decks (`DAK BETON` waterproofing), `Gravel / Drainage Cell` (`Batu Split + Drainage Cell`), and `Floor Hardener` (`F.11`) so their boundaries and finish codes are never merged.\n"
+            "- Extract any roof framing schedule/material legend without confusing section tags with room tags.\n"
+        )
+    elif re.search(
+        r"\b(?:mep|hvac|mechanical|mekanikal|electrical|elektrikal|plumbing|sanitasi|sanitary|"
+        r"fire|sprinkler|hydrant|riser|duct\w*|panel|lighting|single\s*line|piping|isometr\w*)\b",
+        hint,
+    ):
+        focus = (
+            "\nSheet-kind focus (MEP PLAN / RISER):\n"
+            "- Capture system codes (`PW/DCW/DHW/SP/FP/HVAC`), pipe diameters (`mm`), duct `WxH` sizes, panel names, and circuit tags.\n"
+            "- Warn/double-check SHX or outlined-vector text carefully so missing OCR glyphs do not drop sizes, tags, or circuit labels.\n"
+            "- Separate drawing scale (`1:50`, `1:100`) from pipe slope ratios (`1:100` drainage fall, `2%`).\n"
+        )
+    elif re.search(r"\b(?:section|sections|potongan|elevation|elevations|tampak|facade|fasad)\b", hint):
         focus = (
             "\nSheet-kind focus (SECTION / ELEVATION):\n"
             "- Prioritize primary building storey datum lines and elevations in `level_markers` (convert mm/ft-in to meters).\n"

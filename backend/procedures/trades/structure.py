@@ -27,10 +27,16 @@ MASONRY = TradeSpec(
 
 STEEL = TradeSpec(
     name="steel", label="structural and miscellaneous steel", condition_trade="steel", package_trade="steel",
-    aliases=("structural_steel", "misc_steel", "joists", "lintels"),
-    code_words=r"\bCOLUMN|\bBEAM\b|JOIST|LINTEL|\bW\d+X\d+|\bHSS|\bANGLE|\bL\d|BRACE|EMBED|\bC-?\d+\b|\bB-?\d+\b|\bJ-?\d+\b",
-    disciplines=("structural",), title_any=r"FRAMING|\bPLAN\b|\bDENAH\b|\bKOLOM\b|\bBALOK\b", title_not=r"DETAIL|SECTION|POTONGAN", needs_scale=False,
-    measure="count_marks", measure_kind="count", assign=("mark", "tool", "single_code"), quantity=(),
+    aliases=("structural_steel", "misc_steel", "joists", "lintels", "baja"),
+    code_words=(
+        r"\bCOLUMN|\bBEAM\b|JOIST|LINTEL|\bW\d+X\d+|\bHSS|\bANGLE|\bL\d|BRACE|EMBED|"
+        r"\bC-?\d+\b|\bB-?\d+\b|\bJ-?\d+\b|"
+        r"\bWF\b|\bCNP\b|GORDING|RAFTER|KUDA[- ]KUDA|RANGKA\s+ATAP|IKATAN\s+ANGIN|TREKSTANG|HOLLOW|\bBAJA\b"
+    ),
+    disciplines=("structural",),
+    title_any=r"FRAMING|\bPLAN\b|\bDENAH\b|\bKOLOM\b|\bBALOK\b|RANGKA\s+ATAP|KUDA[- ]KUDA|\bBAJA\b",
+    title_not=r"DETAIL|SECTION|POTONGAN", needs_scale=False,
+    measure="count_marks", measure_kind="count", assign=("mark", "tool", "single_code"), quantity=("waste",),
     reconcile=("rows_without_quantity", "quantity_without_row", "schedule_qty"))
 
 SPECS = (CONCRETE, MASONRY, STEEL)

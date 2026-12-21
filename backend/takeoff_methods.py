@@ -13,7 +13,7 @@ No prices, waste or scope rules of any one company.
 """
 from __future__ import annotations
 
-KINDS = ("floor", "wall_tile", "base", "doors_windows", "general")
+KINDS = ("floor", "wall_tile", "base", "doors_windows", "masonry_walls", "structural_boq", "general")
 
 _FLOOR = """\
 # FLOOR AREAS: trace from the drawing's own wall linework
@@ -66,8 +66,8 @@ to the inner face of the stair wall; elevator lobbies; mech and electrical rooms
 BALCONY. A room the documents give no finish for is still traced, under an UNASSIGNED FINISH condition, and reported; \
 never guess its finish.
 LEAVE OUT wall thickness, chases, shafts, walled boxes with no door, elevator shafts and pits, trash chutes, courtyards \
-open to the sky, the void of an area marked open to below on an upper floor, porches, breezeways and canopies outside \
-the exterior walls, and everything outside the building. A double-height room is floor on its own level.
+open to the sky, the void of an area marked VOID / OPEN TO BELOW or stairwell on an upper floor, porches, breezeways and canopies outside \
+the exterior walls, and everything outside the building. A double-height room is floor on its own level. On metric drawings, preserve printed metric units (never assume imperial defaults).
 SPLIT only where something is drawn: a door, a wall end, a finish line or a hatch edge. Kitchen and living split at a \
 drawn finish line, else they stay one open area. A corridor split at a junction with nothing drawn runs on the \
 extension of the adjoining wall face: say so. A room cut by the drawing's crop line stops at that line, labelled "cut at \
@@ -108,11 +108,12 @@ every sheet; a demolition plan or an existing door says so in the schedule); a p
 tag again on a tight crop: 101A vs 1O1A); window counts that differ from the schedule QTY (count the tags on the \
 elevations too). Only what the documents cannot answer stays open, with both citations.
 5. NO SCHEDULE: count doors from the swings drawn on the plans by leaf width and type (single, pair, sliding, \
-overhead, by others), windows from their tags or the glass drawn in the walls; check each region on an overlay.
+overhead, by others), windows from their tags or the glass drawn in the walls; check CAD vector exterior glazing bands \
+when schedules or BIM miss bays, and check each region on an overlay. Exclude existing/demo/NIC doors and windows from new-work totals (list them separately).
 6. RECONCILE: the count per type against the schedule (or the plan count when there is none); frames per frame type; \
 hardware sets with their items as printed (a set the drawings do not print is in the specification: say so).
 REPORT counts per door type and size and per window type with the schedule citation, frames, hardware sets, install \
-items, what you added or removed and why, and what stays open. Never call it complete while a scheduled opening is \
+items, what you added or removed (existing/demo/NIC excluded), and what stays open. Never call it complete while a scheduled opening is \
 unlocated or a plan tag unmatched."""
 
 _GENERAL = """\
@@ -134,9 +135,9 @@ its line, every area on its faces; nothing missed in the region. Fix before the 
 count or run, revise_proposal a shape off its lines, withdraw_proposal a wrong one with the reason, then propose the \
 fix; never stack a fix on a bad shape).
 RECONCILE: totals per type against the schedule QTY or the legend count where the documents give one; the same type \
-counted once (no duplicates across sheets or overlapping views).
-REPORT the quantity per type with its source (schedule row, legend, spec section), what you left out and why (by \
-others, NIC, existing), every judgment call, and what the documents leave open (raise_decision with both citations). \
+counted once (no duplicates across sheets or overlapping views). Exclude VOID / OPEN TO BELOW / stairwells / shafts from ceilings & floors; distinguish clear below-beam height (`story_h - beam_drop`) for masonry vs ceiling height for paint vs parapet height (`~1.1 m`) on roof/dak beton. Waterproofing applies only to wet rooms, balconies, and flat concrete roof decks (`DAK BETON`) — never pitched/metal roofing (`Spandek`/`Galvalume`); keep `Gravel / Drainage Cell` (`Batu Split + Drainage Cell`) and `Floor Hardener` under their own separate conditions. Separate net theoretical quantities from allowances (waste, laps/hooks, connection plates).
+REPORT the quantity per type with its source (schedule row, legend, spec section), deductions (openings, columns), what you left out and why (by \
+others, NIC, existing/demo, cantilevered curbs/fins), every judgment call, and what the documents leave open (raise_decision with both citations). \
 Never call it complete while part of a sheet is unmeasured."""
 
 _WALL_TILE = """\
@@ -150,12 +151,26 @@ get_sheet_vectors). Report each view's SF, never one view as the finish. A face 
 (replaces + reason), never re-drawn on a later turn. That is height x run at the ELEVATION's own scale (its view title's): if the sheet has no scale, offer \
 that scale to the person first. Never measure an elevation at the plan's scale or draw wall area on the floor plan.
 - WHEN THE ELEVATION'S FACES DO NOT CLOSE (open edges, faces stopping short of the dimensioned tile line, no field found) but the views dimension the tile line (4'-0\" on every wall): never stop there. In the same turn take that code off the floor plan's rooms with wall_finish_takeoff (sheet_id: the plan sheet, only_codes: [the code]): it reads each room's interior elevations itself and runs the tile round the room at the height that room's views dimension (the most common one where they differ, said). Say which way it was measured and cite the dimension.
-- "Wall tile" means EVERY wall tile code the documents give those rooms (a field tile and the accent behind the lavatory mirror): take each, never just the first. A code on ONE wall only (tile behind a mirror) is measured on its elevation, never as a plan run at a guessed width; wall_finish_takeoff names that wall and its side on the plan (from the plan's elevation callouts, never by assuming north is up). Paint above the tile only when asked.
+- "Wall tile" means EVERY wall tile code the documents give those rooms (a field tile and the accent behind the lavatory mirror): take each, never just the first. Detect wet rooms by BOTH room name AND wet-area floor finish tags (e.g., 30x30 anti-slip ceramic), and include interior toilet cubicle partitions (both faces) for wet-area wall tile. A code on ONE wall only (tile behind a mirror) or accent/feature stone is measured on its elevation, never wrapped around 100% of a room perimeter without flagging an elevation confirmation; wall_finish_takeoff names that wall and its side on the plan (from the plan's elevation callouts, never by assuming north is up). Deduct both door/window openings and structural column intersections (1D interval overlap per wall; never double-deduct split walls). Paint above the tile only when asked.
 - Wall tile runs down to the floor behind cabinets and vanities (casework is never a deduction): read the elevations.
 - A height the documents give for whole rooms ("WT5 to 6'-8\\" ALL 4 WALLS", a schedule column): wall_finish_takeoff \
 codes[] with height_ft, rooms and citation, on the floor plan whose rooms are drawn.
 - {top_trim}
 - One condition per finish code; the person's own statement of a quantity goes in with propose_quantity_edit."""
+
+_MASONRY_WALLS = """\
+# MASONRY & AAC WALLS: clear below-beam heights, column/opening deductions, core envelope
+- HEIGHTS: use clear below-beam height (`story_h - beam_drop`) for masonry infill walls — distinct from ceiling height for paint and parapet height (`~1.1 m`) on roof / dak beton.
+- DEDUCTIONS: deduct BOTH door/window openings (including CAD vector exterior glazing bands when schedules or BIM miss bays) AND structural column intersections via 1D interval overlap per wall. Never double-deduct split walls; never generate lintels for columns.
+- ENVELOPE & EXCLUSIONS: measure core grid envelope walls only; exclude cantilevered concrete balcony/planter curbs, facade fins, interior catwalk guardrails, and existing/demo/NIC partitions from AAC masonry.
+- OUTPUT ROWS: report AAC block / mortar / plaster / skim-coat / lintel rows clearly, separating net theoretical area/volume from waste allowances and noting any unverified beam drops or opening heights."""
+
+_STRUCTURAL_BOQ = """\
+# STRUCTURAL BOQ: RC joint deductions, stirrup legs, sanity checks, steel specs
+- RC JOINTS & STIRRUPS: apply RC beam-column joint deductions so concrete volume is never double-counted; account for compound stirrup legs (inner/outer ties and hooks) separately from main longitudinal bars.
+- NET VS ALLOWANCES: separate net theoretical rebar/concrete/steel quantities from allowances (laps, hooks, waste, steel connection plates) for apples-to-apples BOQ reconciliation.
+- SANITY CHECKS: verify pilecap and footing volumes against `footprint x depth` to catch 8x-10x decimal typos immediately.
+- STEEL SECTIONS: verify exact steel section specs against schedules/drawings (e.g. flag `CNP 200x3.2` vs `C-150x2.3` mismatches) and report every discrepancy explicitly."""
 
 _BASE = """\
 # BASE AND TRANSITIONS
@@ -196,7 +211,10 @@ def method(kind: str, company: dict | None = None, suite: str | None = None) -> 
             "doors_and_windows": "doors_windows", "frames": "doors_windows", "hardware": "doors_windows",
             "count": "general", "counts": "general", "other": "general", "any": "general", "linear": "general",
             "area": "general", "ceilings": "general", "ceiling": "general", "plumbing": "general",
-            "electrical": "general", "mechanical": "general", "framing": "general", "paint": "general"}.get(kind, kind)
+            "electrical": "general", "mechanical": "general", "framing": "general", "paint": "general",
+            "masonry": "masonry_walls", "aac": "masonry_walls", "block": "masonry_walls", "brick": "masonry_walls",
+            "structural": "structural_boq", "structure": "structural_boq", "rebar": "structural_boq",
+            "concrete": "structural_boq", "steel": "structural_boq", "boq": "structural_boq"}.get(kind, kind)
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}")
     trim = str(company.get("wall_tile_top_trim") or "when_specified")
@@ -210,6 +228,10 @@ def method(kind: str, company: dict | None = None, suite: str | None = None) -> 
         text = _FLOOR + "\n\n" + _FLOORING_SUITE
     elif kind == "doors_windows":
         text = _DOORS_WINDOWS
+    elif kind == "masonry_walls":
+        text = _MASONRY_WALLS
+    elif kind == "structural_boq":
+        text = _STRUCTURAL_BOQ
     elif kind == "general":
         text = _GENERAL
     elif kind == "wall_tile":

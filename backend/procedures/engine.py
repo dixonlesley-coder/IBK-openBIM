@@ -845,6 +845,7 @@ def do_propose(run, q) -> None:
             new_shapes.append((it, shape))
     landed_by_tool = sum(1 for it in run.items if it.get("new") and it.get("shape_id"))
     lines_proposed = sum(int(r.get("proposed") or 0) for r in q.get("lines") or [])
+    write_failed = False
     if write:
         for i in range(0, len(new_shapes), PROPOSE_BATCH):
             batch = new_shapes[i:i + PROPOSE_BATCH]
@@ -860,7 +861,10 @@ def do_propose(run, q) -> None:
                 for row in res.get("refused") or []:
                     run.refused.append(row if isinstance(row, dict) else {"why": str(row)})
             except Exception as error:   # noqa: BLE001
-                run.refused.append({"step": "propose", "count": len(batch), "why": str(error)[:300]})
+                msg = str(error)[:300]
+                run.refused.append({"step": "propose", "count": len(batch), "why": msg})
+                run.errors.append({"step": "propose_takeoff", "count": len(batch), "why": msg})
+                write_failed = True
         for cid, ids in cand_groups.items():
             try:
                 res = run.platform.tool("propose_candidates", {"candidate_ids": ids[:200], "condition_id": cid}) or {}
@@ -873,7 +877,10 @@ def do_propose(run, q) -> None:
                         if it.get("candidate_id") in ids and (it.get("assignment") or {}).get("condition_id") == cid:
                             it["new"] = False
                     continue
-                run.refused.append({"step": "propose_candidates", "count": len(ids), "why": str(error)[:300]})
+                msg = str(error)[:300]
+                run.refused.append({"step": "propose_candidates", "count": len(ids), "why": msg})
+                run.errors.append({"step": "propose_candidates", "count": len(ids), "why": msg})
+                write_failed = True
         for i in range(0, len(revisions), REVISE_BATCH):
             batch = revisions[i:i + REVISE_BATCH]
             try:
@@ -882,7 +889,10 @@ def do_propose(run, q) -> None:
                 for row in res.get("refused") or []:
                     run.refused.append(row if isinstance(row, dict) else {"why": str(row)})
             except Exception as error:   # noqa: BLE001
-                run.refused.append({"step": "revise", "count": len(batch), "why": str(error)[:300]})
+                msg = str(error)[:300]
+                run.refused.append({"step": "revise", "count": len(batch), "why": msg})
+                run.errors.append({"step": "revise_proposal", "count": len(batch), "why": msg})
+                write_failed = True
         _existing_wins(run, existing_info)
         _furdown_heights(run)
         drawn = {it["id"]: it["shape_id"] for it in run.items if it.get("held_as") and it.get("shape_id")}
@@ -895,8 +905,12 @@ def do_propose(run, q) -> None:
             _held_choices(run, held)
             _held_rows(run, q, drawn, held)
             _collapse_held(run)
+        max_decisions = int(run.options.get("max_decisions", MAX_DECISIONS))
+        if len(run.decisions) > max_decisions:
+            dropped = len(run.decisions) - max_decisions
+            run.measure_notes.append(f"decisions capped at {max_decisions}; {dropped} decision(s) not raised")
         raised = 0
-        for d in run.decisions[: int(run.options.get("max_decisions", MAX_DECISIONS))]:
+        for d in run.decisions[:max_decisions]:
             opts = [o for o in d["options"] if o.get("label")]
             while len(opts) < 2:
                 opts.append({"label": "Something else (set it on the canvas)"})
@@ -922,6 +936,7 @@ def do_propose(run, q) -> None:
                     d["question_id"] = qid
             except Exception as error:   # noqa: BLE001
                 run.errors.append({"step": "raise_decision", "item": d["item"], "why": str(error)[:200]})
+                write_failed = True
         run.proposed["decisions"] = raised
         try:
             run.platform.refresh()
@@ -929,7 +944,7 @@ def do_propose(run, q) -> None:
             log.warning("procedures: record refresh failed", exc_info=True)
     run.proposed["lines"] = lines_proposed
     run.proposed["by_tool"] = landed_by_tool
-    run.step(8, "propose", "done" if write else "dry_run",
+    run.step(8, "propose", ("partial" if write_failed else "done") if write else "dry_run",
              {"proposed": dict(run.proposed), "would_propose": len(new_shapes) if not write else 0,
               "revisions": len(revisions), "conditions_created": created,
               "decisions_raised": run.proposed["decisions"], "refused": run.refused},

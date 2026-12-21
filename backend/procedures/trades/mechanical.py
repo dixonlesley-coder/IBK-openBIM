@@ -16,7 +16,14 @@ HVAC_DUCT_PIPE = TradeSpec(
     legend_kinds=("linetype",), legend_title=r"MECHANICAL|HVAC|DUCT|PIPING|LINE\s*TYPE",
     code_words=r"\bSA\b|\bRA\b|\bEA\b|\bOA\b|SUPPLY|RETURN|EXHAUST|DUCT|\bCHW\b|\bHHW\b|\bCD\b|CONDENSATE|REFRIG",
     disciplines=("mechanical",), title_any=r"\bPLAN\b", title_not=r"\bSITE\b|DETAIL|SCHEDULE",
-    measure="systems", measure_kind="linear", assign=("linetype", "single_code"), quantity=("waste",),
+    measure="systems", measure_kind="linear",
+    params={
+        "duct_sheet_metal": True,
+        "sheet_metal_area": True,
+        "sheet_metal_weight": True,
+        "smacna_gauge": True,
+    },
+    assign=("linetype", "single_code"), quantity=("waste",),
     reconcile=("rows_without_quantity", "quantity_without_row"))
 
 SPECS = (MECHANICAL, HVAC_DUCT_PIPE)

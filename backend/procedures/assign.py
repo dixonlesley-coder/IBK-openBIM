@@ -238,12 +238,19 @@ def r_hatch(run, item):
                    f"(p ≥ {score_bar}, margin ≥ {margin_bar}) to book it without asking")
 
 
+def _symbol_confidence(item: dict, default: float) -> float:
+    raw = item.get("score")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return max(0.0, min(1.0, float(raw)))
+    return default
+
+
 def r_symbol(run, item):
     lg = run.record.get(item.get("legend_id") or "")
     if lg is not None:
         code = run.code_of_legend(lg)
         if code is not None:
-            return booked(code, "symbol", 0.95, f"counted from legend entry {code['label']}")
+            return booked(code, "symbol", _symbol_confidence(item, 0.95), f"counted from legend entry {code['label']}")
     tag = canonical(item.get("condition_tag") or item.get("label"))
     if tag:
         for lg in run.scope_legends(("symbol",)):
@@ -251,7 +258,7 @@ def r_symbol(run, item):
             if desc and (desc == tag or (len(tag) >= 8 and (tag.startswith(desc) or desc.startswith(tag)))):
                 code = run.code_of_legend(lg)
                 if code is not None:
-                    return booked(code, "symbol", 0.9, f"the condition names legend entry {code['label']}")
+                    return booked(code, "symbol", _symbol_confidence(item, 0.9), f"the condition names legend entry {code['label']}")
     return None
 
 
