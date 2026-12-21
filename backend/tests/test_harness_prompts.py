@@ -137,6 +137,31 @@ class HarnessPromptTests(unittest.TestCase):
         self.assertIn("Gravel / Drainage Cell", gen)
         self.assertIn("Floor Hardener", gen)
 
+    def test_practical_columns_and_lintel_prompt_guardrails(self):
+        import rebar_details
+        from suites import masonry
+
+        mw = takeoff_methods.method("masonry_walls")["method"]
+        self.assertIn("Kolom Praktis", mw)
+        self.assertIn("Balok Lintel", mw)
+        self.assertIn("Area ÷ 12 × H", mw)
+        self.assertIn("collinear", mw)
+        self.assertIn("unbraced spans", mw)
+        self.assertIn("NOT assumed by default", mw)
+
+        mg = masonry.GUIDANCE
+        self.assertIn("Kolom Praktis", mg)
+        self.assertIn("Balok Lintel", mg)
+        self.assertIn("Area ÷ 12 × H", mg)
+        self.assertIn("collinear", mg)
+        self.assertIn("unbraced spans", mg)
+        self.assertIn("NOT assumed by default", mg)
+
+        rp = rebar_details._REBAR_EXTRACT_PROMPT
+        self.assertIn("Kolom Praktis", rp)
+        self.assertIn("Balok Praktis", rp)
+        self.assertIn("never double-counted", rp)
+
     def test_suite_guidances(self):
         self.assertIn("beam-column joint", concrete.GUIDANCE)
         self.assertIn("LxWxD", concrete.GUIDANCE)

@@ -14384,6 +14384,8 @@ def _extract_bim_masonry_runs(
 
         bim_doors: list[tuple[dict, float, float]] = []
         bim_wins: list[tuple[dict, float, float, str]] = []
+        bim_door_details: list[dict] = []
+        bim_win_details: list[tuple[dict, float, float, str]] = []
         for op in w.get("openings") or []:
             ow = float(op.get("width_m") or 0.0)
             oh = float(op.get("height_m") or 0.0)
@@ -14394,6 +14396,7 @@ def _extract_bim_masonry_runs(
             omark = str(op.get("tag") or oid or okind)
             off = float(op.get("offset_m") if op.get("offset_m") is not None else len_m * 0.5)
             center = off + 0.5 * ow if off <= max(0.0, len_m - ow) + 0.25 else off
+            sill_m = float(op.get("sill_m") if op.get("sill_m") is not None else (0.9 if okind == "window" else 0.0))
             rec = {
                 "mark": omark,
                 "kind": okind,
@@ -14405,21 +14408,33 @@ def _extract_bim_masonry_runs(
                     "sheet": w.get("source_sheet") or sheet_id,
                 },
             }
+            detail = {
+                "mark": omark,
+                "kind": okind,
+                "offset_m": round(center - 0.5 * ow, 3),
+                "width_m": round(ow, 3),
+                "height_m": round(oh, 3),
+                "sill_m": round(sill_m, 3),
+            }
             if okind == "window":
                 bim_wins.append((rec, center, ow, oid))
+                bim_win_details.append((detail, center, ow, oid))
             else:
                 bim_doors.append((rec, center, ow))
+                bim_door_details.append(detail)
 
         pdf_wins = _detect_pdf_exterior_windows(w, core_bounds, glazing_panes) if (detect_pdf_windows and not is_parapet) else []
         ops: list[dict] = [r for r, _, _ in bim_doors]
+        openings_detail: list[dict] = list(bim_door_details)
         if pdf_wins:
             # Drop synthetic BIM placeholder windows & any BIM window overlapping a detected CAD window
-            for rec, bc, bw, oid in bim_wins:
+            for (rec, bc, bw, oid), (det, _, _, _) in zip(bim_wins, bim_win_details):
                 if oid.startswith("op_win_"):
                     continue
                 if any(abs(pc - bc) <= 0.5 * (pw + bw) + 0.40 for pc, pw, _ in pdf_wins):
                     continue
                 ops.append(rec)
+                openings_detail.append(det)
             for idx_w, (pc, pw, npanes) in enumerate(pdf_wins, 1):
                 if any(abs(pc - dc) <= 0.5 * (pw + dw) + 0.20 for _, dc, dw in bim_doors):
                     continue
@@ -14435,9 +14450,19 @@ def _extract_bim_masonry_runs(
                         "sheet": sheet_id,
                     },
                 })
+                openings_detail.append({
+                    "mark": f"W-VEC{idx_w}",
+                    "kind": "window",
+                    "offset_m": round(max(0.0, pc - 0.5 * pw), 3),
+                    "width_m": round(pw, 3),
+                    "height_m": round(float(window_height_m), 3),
+                    "sill_m": 0.9,
+                })
         else:
             ops.extend(r for r, _, _, _ in bim_wins)
+            openings_detail.extend(det for det, _, _, _ in bim_win_details)
         col_ops = _wall_column_deductions(w, h_m, floor_columns, sheet_id) if (deduct_columns and not is_parapet) else []
+        col_deduct_len_m = round(sum(float(co.get("w_ft") or 0.0) * 0.3048 for co in col_ops), 3)
         door_win_count = len(ops)
         col_count = len(col_ops)
         all_ops = ops + col_ops
@@ -14463,6 +14488,11 @@ def _extract_bim_masonry_runs(
         ]
         runs.append({
             "bim_wall_id": str(w.get("id") or ""),
+            "floor_index": fl_idx,
+            "x1_m": round(x1, 4),
+            "y1_m": round(y1, 4),
+            "x2_m": round(x2, 4),
+            "y2_m": round(y2, 4),
             "name": str(w.get("name") or ("Parapet" if is_parapet else "Masonry Wall")),
             "room": room,
             "is_parapet": is_parapet,
@@ -14470,15 +14500,24 @@ def _extract_bim_masonry_runs(
             "length_m": round(len_m, 3),
             "height_m": round(h_m, 3),
             "height_ft": h_ft,
+            "net_m2": round(float(q.get("wall_sf_net") or 0.0) * 0.09290304, 3),
             "verts_norm": verts,
             "computed": q,
             "openings_count": door_win_count,
+            "openings_detail": openings_detail,
             "column_count": col_count,
+            "column_deduct_len_m": col_deduct_len_m,
             "door_win_sf": door_win_sf,
             "column_deduct_sf": col_deduct_sf,
         })
     return runs, {
         "floor_index": fl_idx,
+        "floor_columns_xy": [
+            (round(float(c.get("x_m") or 0.0), 4), round(float(c.get("y_m") or 0.0), 4))
+            if isinstance(c, dict)
+            else (round(float(c[0]), 4), round(float(c[1]), 4))
+            for c in floor_columns
+        ],
         "skipped_thick": skipped_thick,
         "skipped_source": skipped_source,
         "skipped_short": skipped_short,
@@ -14644,6 +14683,19 @@ async def agent_masonry_takeoff(project_id: str, body: MasonryTakeoffBody, reque
 
     net_m2 = net_sf * SF_TO_M2
     parapet_m2 = parapet_sf * SF_TO_M2
+    from suites import masonry as _masonry_suite
+    cols_by_floor: dict[int, list[tuple[float, float]]] = {}
+    for _sh, _meta in meta_by_sheet.items():
+        _fl = int(_meta.get("floor_index") or 0)
+        if _meta.get("floor_columns_xy"):
+            cols_by_floor[_fl] = list(_meta["floor_columns_xy"])
+    practical = _masonry_suite.compute_practical_members(
+        [r for _, r in all_runs],
+        structural_columns=cols_by_floor,
+    )
+    kp_m = float((practical.get("kolom_praktis") or {}).get("total_m") or 0.0)
+    bl_m = float((practical.get("balok_lintel") or {}).get("total_m") or 0.0)
+    bp_m = float((practical.get("balok_praktis") or {}).get("total_m") or 0.0)
     status = "done" if shape_ids else ("already_placed" if skipped_existing else "none_proposed")
     return _receipt({
         "status": status,
@@ -14663,16 +14715,23 @@ async def agent_masonry_takeoff(project_id: str, body: MasonryTakeoffBody, reque
         "openings_count": door_win_count + column_deduct_count,
         "door_win_count": door_win_count,
         "column_deduct_count": column_deduct_count,
+        "practical_members": practical,
         "derived": {
             "plaster_two_faces_m2": round(net_m2 * 2.0, 2),
-            "practical_column_m": round(net_m2 / 12.0, 2),
+            "practical_column_m": round(kp_m, 2),
+            "practical_beam_m": round(bp_m, 2),
+            "lintel_m": round(bl_m, 2),
+            "sni_panel_count": (practical.get("sni_reference") or {}).get("panel_count", round(net_m2 / 12.0, 2)),
+            "sni_kp_m_with_height": (practical.get("sni_reference") or {}).get("kp_m_with_height", 0.0),
         },
         "meta": meta_by_sheet,
         "next": (
             f"masonry_takeoff placed {len(shape_ids)} masonry wall run(s) "
             f"({net_m2:.2f} m² net AAC masonry, {door_win_sf * SF_TO_M2:.2f} m² door/win openings & "
             f"{column_deduct_sf * SF_TO_M2:.2f} m² structural columns deducted, "
-            f"{parapet_m2:.2f} m² parapet)."
+            f"{parapet_m2:.2f} m² parapet; KP {kp_m:.2f} m', BL {bl_m:.2f} m'"
+            + (f", BP {bp_m:.2f} m'" if bp_m > 0 else "")
+            + ")."
         ),
     }, refused, errors, "masonry wall")
 

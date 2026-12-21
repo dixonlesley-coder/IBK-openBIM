@@ -1204,6 +1204,24 @@ async def masonry_card(project_id: str, body: MasonryCardBody, request: Request)
     out["quantities"] = q
     if body.metric:
         out["metric"] = masonry.metric(q)
+        if runs:
+            pm_walls = [
+                {
+                    "length_m": float(r["length_lf"]) * n * masonry.M_PER_FT,
+                    "height_m": float(r["height_ft"]) * masonry.M_PER_FT,
+                    "floor_index": 0,
+                }
+                for r in runs
+            ]
+            if pm_walls and widths:
+                pm_walls[0]["openings_detail"] = [
+                    {"width_m": float(w) * masonry.M_PER_FT, "height_m": 1.2, "sill_m": 0.9, "kind": "window"}
+                    for w in (widths * n)
+                ]
+            pm = masonry.compute_practical_members(pm_walls)
+            out["practical_members"] = pm
+            q["practical_columns"] = pm["kolom_praktis"]
+            q["practical_beams"] = pm["balok_praktis"]
     out["next"] = ("Report net SF, units per SF, the unit count before and with waste (and its source), mortar, reinforcing, grout, "
                    "lintels, and every needs_you item." + ("" if body.propose else " propose:true writes them as pending rows."))
     writes = None

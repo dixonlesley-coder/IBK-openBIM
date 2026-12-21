@@ -163,7 +163,11 @@ _MASONRY_WALLS = """\
 - HEIGHTS: use clear below-beam height (`story_h - beam_drop`) for masonry infill walls — distinct from ceiling height for paint and parapet height (`~1.1 m`) on roof / dak beton.
 - DEDUCTIONS: deduct BOTH door/window openings (including CAD vector exterior glazing bands when schedules or BIM miss bays) AND structural column intersections via 1D interval overlap per wall. Never double-deduct split walls; never generate lintels for columns.
 - ENVELOPE & EXCLUSIONS: measure core grid envelope walls only; exclude cantilevered concrete balcony/planter curbs, facade fins, interior catwalk guardrails, and existing/demo/NIC partitions from AAC masonry.
-- OUTPUT ROWS: report AAC block / mortar / plaster / skim-coat / lintel rows clearly, separating net theoretical area/volume from waste allowances and noting any unverified beam drops or opening heights."""
+- OUTPUT ROWS: report AAC block / mortar / plaster / skim-coat / lintel / Kolom Praktis (KP) / Balok Praktis (BP) rows clearly, separating net theoretical area/volume from waste allowances and noting any unverified beam drops or opening heights.
+- PRACTICAL CONFINEMENT (SNI / Indonesian masonry):
+  * Kolom Praktis (KP): merge collinear split wall segments first, then place at wall corners, T-junctions, free ends, wide opening jambs (>= 2.0 m when unbraced), and subdivide only unbraced spans between structural columns / corners / T-junctions at spacing <= 3.5 m (panel <= 12 m² / H), skipping any point within 0.55 m of a structural column (K1/K2). Dimensional check: `Area ÷ 12` is panel COUNT, NOT linear meters — vertical KP in m' MUST multiply by wall height H (`Area ÷ 12 × H`); flag BOQs where KP (m') ≈ `Area ÷ 12`.
+  * Balok Lintel (BL): `opening width + 2 × 0.20 m` bearing on non-full-height doors/windows (skip full-height openings & columns).
+  * Balok Praktis / Ring Balok (BP): NOT assumed by default (neither tall-wall horizontal tie beams nor parapet coping beams); only compute if explicitly required by drawings/BOQ. Standard masonry confinement carries KP + BL."""
 
 _STRUCTURAL_BOQ = """\
 # STRUCTURAL BOQ: RC joint deductions, stirrup legs, sanity checks, steel specs

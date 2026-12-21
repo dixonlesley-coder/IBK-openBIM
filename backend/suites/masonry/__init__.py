@@ -49,6 +49,16 @@ Estimating rules:
 - Deduct BOTH door/window openings (including CAD vector exterior glazing bands when schedules/BIM miss bays) AND
   structural column intersections (1D interval overlap per wall; never double-deduct split walls and NEVER emit lintels
   for columns).
+- Practical confinement members (Indonesian / SNI masonry):
+  * Kolom Praktis (KP): merge collinear split wall segments first, then place at wall corners, T-junctions, free ends,
+    wide opening jambs (>= 2.0 m when unbraced), and subdivide only unbraced spans between structural columns / corners /
+    T-junctions at spacing <= 3.5 m (panel <= 12 m² / H), skipping any point within 0.55 m of a structural column (K1/K2)
+    so split CAD stubs never inflate KP counts. Dimensional check: `Area ÷ 12` is panel COUNT, NOT linear meters — vertical
+    KP in m' MUST multiply by wall height H (`Area ÷ 12 × H`). Flag BOQs where KP (m') ≈ `Area ÷ 12` (missing height multiplier).
+  * Balok Lintel (BL): `opening width + 2 × 0.20 m` bearing over non-full-height doors/windows (skip full-height openings
+    and structural columns).
+  * Balok Praktis / Ring Balok (BP): NOT assumed by default (neither tall-wall horizontal tie beams nor parapet coping
+    beams); only compute if explicitly required by drawings/BOQ. Standard masonry confinement carries KP + BL.
 - Exclude cantilevered concrete balcony/planter curbs, decorative facade fins, and interior catwalk/void guardrails from
   AAC masonry totals. Separate net block/mortar/plaster quantities from waste allowances.
 - Nothing is figured from a missing input: it comes back as needs_you.
@@ -227,6 +237,488 @@ def metric(q: dict) -> dict:
     return out
 
 
+# Standard SNI practical confinement rebar weights (kg/m, approximate allowance)
+# 4D10 (4 * 0.617 kg/m = 2.468) + Ø6-150 closed stirrup (~0.222 * 0.44m / 0.15m ≈ 0.651 kg/m) ≈ 3.12 kg/m (KP 11x11)
+# 4D10 (2.468) + Ø6-150 closed stirrup (~0.222 * 0.52m / 0.15m ≈ 0.770 kg/m) ≈ 3.24 kg/m (BL/BP 11x15)
+_KP_REBAR_KG_PER_M = 3.12
+_BL_REBAR_KG_PER_M = 3.24
+
+
+def _merge_collinear_walls(
+    walls_2d: list[dict],
+    *,
+    angle_tol_deg: float = 3.0,
+    perp_tol_m: float = 0.25,
+    merge_gap_m: float = 0.60,
+) -> list[dict]:
+    """Merge collinear split 2D wall segments on the same (floor_index, is_parapet) into continuous runs."""
+    cos_tol = math.cos(math.radians(angle_tol_deg))
+    groups: list[dict] = []
+
+    for w in walls_2d:
+        x1, y1, x2, y2 = float(w["x1_m"]), float(w["y1_m"]), float(w["x2_m"]), float(w["y2_m"])
+        dx, dy = x2 - x1, y2 - y1
+        seg_len = math.hypot(dx, dy)
+        if seg_len <= 0.05:
+            continue
+        ux, uy = dx / seg_len, dy / seg_len
+        # Canonical direction: ux > 0, or ux == 0 and uy > 0
+        if ux < -1e-9 or (abs(ux) <= 1e-9 and uy < 0):
+            ux, uy = -ux, -uy
+        nx, ny = -uy, ux
+        d_perp = nx * x1 + ny * y1
+        fl = int(w.get("floor_index") or 0)
+        is_p = bool(w.get("is_parapet"))
+        h_m = float(w.get("height_m") or 0.0)
+
+        matched = None
+        for g in groups:
+            if g["floor_index"] != fl or g["is_parapet"] != is_p:
+                continue
+            dot = abs(ux * g["ux"] + uy * g["uy"])
+            if dot < cos_tol:
+                continue
+            # Perpendicular distance of this segment's midpoint to group's line
+            mx, my = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+            gd = g["nx"] * mx + g["ny"] * my
+            if abs(gd - g["d_perp"]) <= perp_tol_m:
+                matched = g
+                break
+
+        if matched is None:
+            matched = {
+                "floor_index": fl,
+                "is_parapet": is_p,
+                "ux": ux,
+                "uy": uy,
+                "nx": nx,
+                "ny": ny,
+                "d_perp": d_perp,
+                "items": [],
+            }
+            groups.append(matched)
+
+        gux, guy = matched["ux"], matched["uy"]
+        t_a = x1 * gux + y1 * guy
+        t_b = x2 * gux + y2 * guy
+        t0, t1 = (t_a, t_b) if t_a <= t_b else (t_b, t_a)
+        flipped = t_a > t_b
+        proj_ops: list[tuple[float, float]] = []
+        for op in w.get("openings") or []:
+            if not isinstance(op, dict) or str(op.get("kind") or "").lower() == "column":
+                continue
+            ow = max(0.0, float(op.get("width_m") or 0.0))
+            if ow <= 0.05:
+                continue
+            off = float(op.get("offset_m") if op.get("offset_m") is not None else seg_len * 0.5)
+            center = off + 0.5 * ow if off <= max(0.0, seg_len - ow) + 0.25 else off
+            c_proj = (t1 - center) if flipped else (t0 + center)
+            proj_ops.append((c_proj - 0.5 * ow, c_proj + 0.5 * ow))
+        matched["items"].append((t0, t1, h_m, proj_ops))
+
+    merged: list[dict] = []
+    for g in groups:
+        gux, guy = g["ux"], g["uy"]
+        gnx, gny = g["nx"], g["ny"]
+        d_perp = g["d_perp"]
+        items = sorted(g["items"], key=lambda it: it[0])
+        cur_t0, cur_t1, cur_h, cur_ops = items[0][0], items[0][1], items[0][2], list(items[0][3])
+        runs_out: list[tuple[float, float, float, list[tuple[float, float]]]] = []
+        for t0, t1, hm, ops in items[1:]:
+            if t0 - cur_t1 <= merge_gap_m:
+                cur_t1 = max(cur_t1, t1)
+                cur_h = max(cur_h, hm)
+                cur_ops.extend(ops)
+            else:
+                runs_out.append((cur_t0, cur_t1, cur_h, cur_ops))
+                cur_t0, cur_t1, cur_h, cur_ops = t0, t1, hm, list(ops)
+        runs_out.append((cur_t0, cur_t1, cur_h, cur_ops))
+
+        for t0, t1, hm, ops in runs_out:
+            x1 = gux * t0 + gnx * d_perp
+            y1 = guy * t0 + gny * d_perp
+            x2 = gux * t1 + gnx * d_perp
+            y2 = guy * t1 + gny * d_perp
+            merged.append({
+                "floor_index": g["floor_index"],
+                "is_parapet": g["is_parapet"],
+                "x1_m": x1,
+                "y1_m": y1,
+                "x2_m": x2,
+                "y2_m": y2,
+                "ux": gux,
+                "uy": guy,
+                "t0": t0,
+                "t1": t1,
+                "length_m": max(0.0, t1 - t0),
+                "height_m": hm,
+                "openings_projected": ops,
+            })
+    return merged
+
+
+def compute_practical_members(
+    walls: list[dict],
+    structural_columns: dict[int, list[tuple[float, float]]] | list[tuple[float, float]] | None = None,
+    *,
+    max_panel_m2: float = 12.0,
+    max_spacing_m: float = 3.5,
+    min_spacing_m: float = 2.0,
+    col_skip_tol_m: float = 0.55,
+    corner_tol_m: float = 0.45,
+    wide_opening_jamb_m: float = 2.0,
+    lintel_bearing_m: float = 0.20,
+    practical_beam_min_height_m: float = 3.0,
+    include_practical_beams: bool = False,
+    kp_section_mm: tuple[int, int] = (110, 110),
+    bl_section_mm: tuple[int, int] = (110, 150),
+    merge_gap_m: float = 0.60,
+) -> dict:
+    """Compute geometry-based Kolom Praktis (KP), Balok Lintel (BL), and Balok Praktis / Ring Balok (BP).
+
+    Merges collinear split 2D wall segments before placing KP anchors so split CAD wall stubs never
+    inflate column counts, and subdivides only clear unbraced spans between structural columns,
+    corners, and T-junctions.
+    """
+    kp_sec_m2 = (kp_section_mm[0] / 1000.0) * (kp_section_mm[1] / 1000.0)
+    bl_sec_m2 = (bl_section_mm[0] / 1000.0) * (bl_section_mm[1] / 1000.0)
+
+    def _cols_for_floor(fl: int) -> list[tuple[float, float]]:
+        if structural_columns is None:
+            return []
+        if isinstance(structural_columns, dict):
+            return [(float(c[0]), float(c[1])) for c in (structural_columns.get(fl) or [])]
+        return [(float(c[0]), float(c[1])) for c in structural_columns]
+
+    has_2d = any(
+        all(w.get(k) is not None for k in ("x1_m", "y1_m", "x2_m", "y2_m"))
+        for w in (walls or [])
+    )
+    mode = "geometry_2d" if has_2d else "length_only_estimate"
+
+    walls_2d_for_kp: list[dict] = []
+    fallback_kp_by_fl: dict[int, list[float]] = {}
+    bl_by_fl: dict[int, list[float]] = {}
+    bp_tall_by_fl: dict[int, float] = {}
+    bp_parapet_by_fl: dict[int, float] = {}
+    net_m2_by_fl: dict[int, float] = {}
+    sni_kp_m_by_fl: dict[int, float] = {}
+    skipped_at_cols_by_fl: dict[int, int] = {}
+
+    for w in walls or []:
+        fl = int(w.get("floor_index") or 0)
+        is_parapet = bool(w.get("is_parapet"))
+        h_m = max(0.0, float(w.get("height_m") or 0.0))
+        coords_ok = all(w.get(k) is not None for k in ("x1_m", "y1_m", "x2_m", "y2_m"))
+        if coords_ok:
+            x1, y1, x2, y2 = float(w["x1_m"]), float(w["y1_m"]), float(w["x2_m"]), float(w["y2_m"])
+            len_m = float(w.get("length_m") or math.hypot(x2 - x1, y2 - y1))
+        else:
+            x1 = y1 = x2 = y2 = 0.0
+            len_m = max(0.0, float(w.get("length_m") or 0.0))
+        if len_m <= 0.05 or h_m <= 0.05:
+            continue
+
+        col_len_ded = max(0.0, float(w.get("column_deduct_len_m") or 0.0))
+        openings = w.get("openings_detail") if w.get("openings_detail") is not None else (w.get("openings") or [])
+        s_max = min(max_spacing_m, max(min_spacing_m, max_panel_m2 / max(h_m, 1.0)))
+
+        # Wall net area estimate for SNI panel reference
+        op_area_est = 0.0
+        for op in openings:
+            if not isinstance(op, dict) or str(op.get("kind") or "").lower() == "column":
+                continue
+            ow = max(0.0, float(op.get("width_m") or 0.0))
+            oh = max(0.0, float(op.get("height_m") or 0.0))
+            op_area_est += ow * oh
+        w_net_m2 = float(w["net_m2"]) if w.get("net_m2") is not None else max(0.0, (len_m - col_len_ded) * h_m - op_area_est)
+        net_m2_by_fl[fl] = net_m2_by_fl.get(fl, 0.0) + w_net_m2
+        sni_kp_m_by_fl[fl] = sni_kp_m_by_fl.get(fl, 0.0) + (w_net_m2 / max_panel_m2) * h_m
+
+        if coords_ok:
+            walls_2d_for_kp.append({
+                "floor_index": fl,
+                "is_parapet": is_parapet,
+                "x1_m": x1,
+                "y1_m": y1,
+                "x2_m": x2,
+                "y2_m": y2,
+                "height_m": h_m,
+                "openings": openings,
+            })
+        else:
+            n_kp = max(0, math.ceil(len_m / s_max) - 1) + 1
+            fallback_kp_by_fl.setdefault(fl, []).extend([h_m] * n_kp)
+
+        # BL lintels (non-full-height, non-column openings)
+        if not is_parapet:
+            for op in openings:
+                if not isinstance(op, dict) or str(op.get("kind") or "").lower() == "column":
+                    continue
+                ow = max(0.0, float(op.get("width_m") or 0.0))
+                oh = max(0.0, float(op.get("height_m") or 0.0))
+                if ow <= 0.05:
+                    continue
+                sill = float(op.get("sill_m") if op.get("sill_m") is not None else (0.9 if str(op.get("kind") or "").lower() == "window" else 0.0))
+                if oh > 0 and (sill + oh) >= (h_m - 0.05):
+                    continue  # full-height opening: no lintel needed
+                bl_len = min(len_m, ow + 2.0 * lintel_bearing_m)
+                bl_by_fl.setdefault(fl, []).append(bl_len)
+
+        # BP / Ring Balok (opt-in only; not assumed by default on walls or parapets)
+        if include_practical_beams:
+            net_run_m = max(0.0, len_m - col_len_ded)
+            if is_parapet:
+                bp_parapet_by_fl[fl] = bp_parapet_by_fl.get(fl, 0.0) + net_run_m
+            elif h_m > practical_beam_min_height_m:
+                bp_tall_by_fl[fl] = bp_tall_by_fl.get(fl, 0.0) + net_run_m
+
+    # Merge collinear 2D walls per (floor, is_parapet) and subdivide only unbraced spans
+    raw_wall_count = len(walls_2d_for_kp) if has_2d else len(walls or [])
+    merged_walls = _merge_collinear_walls(walls_2d_for_kp, merge_gap_m=merge_gap_m) if walls_2d_for_kp else []
+    merged_wall_count = len(merged_walls) if has_2d else raw_wall_count
+
+    merged_by_fl: dict[int, list[dict]] = {}
+    for mw in merged_walls:
+        merged_by_fl.setdefault(int(mw["floor_index"]), []).append(mw)
+
+    candidates_by_fl: dict[int, list[tuple[float, float, float]]] = {}
+    for fl, mwalls in merged_by_fl.items():
+        fl_cols = _cols_for_floor(fl)
+        fl_cands = candidates_by_fl.setdefault(fl, [])
+        # Collect all merged wall endpoints for T-junction detection
+        all_endpts = [
+            (idx, mw["x1_m"], mw["y1_m"], mw["x2_m"], mw["y2_m"])
+            for idx, mw in enumerate(mwalls)
+        ]
+        for idx, mw in enumerate(mwalls):
+            L = mw["length_m"]
+            h_m = mw["height_m"]
+            if L <= 0.05 or h_m <= 0.05:
+                continue
+            x1, y1, ux, uy = mw["x1_m"], mw["y1_m"], mw["ux"], mw["uy"]
+            nx, ny = -uy, ux
+            s_max = min(max_spacing_m, max(min_spacing_m, max_panel_m2 / max(h_m, 1.0)))
+
+            # 1. Structural column anchors along this continuous wall
+            raw_anchors: list[tuple[float, bool]] = []  # (local_s in [0, L], is_struct)
+            for cx, cy in fl_cols:
+                dx, dy = cx - x1, cy - y1
+                s_proj = dx * ux + dy * uy
+                p_dist = abs(dx * nx + dy * ny)
+                if p_dist <= col_skip_tol_m and -col_skip_tol_m <= s_proj <= L + col_skip_tol_m:
+                    raw_anchors.append((max(0.0, min(L, s_proj)), True))
+
+            # 2. Geometric anchors: endpoints + true T-junctions from other merged walls
+            geom_ts: list[float] = [0.0, L]
+            for oidx, ox1, oy1, ox2, oy2 in all_endpts:
+                if oidx == idx:
+                    continue
+                for ex, ey in ((ox1, oy1), (ox2, oy2)):
+                    dx, dy = ex - x1, ey - y1
+                    s_proj = dx * ux + dy * uy
+                    p_dist = abs(dx * nx + dy * ny)
+                    if p_dist <= corner_tol_m and 0.45 < s_proj < L - 0.45:
+                        geom_ts.append(s_proj)
+            for gt in geom_ts:
+                if any(abs(gt - st) <= col_skip_tol_m for st, is_s in raw_anchors if is_s):
+                    skipped_at_cols_by_fl[fl] = skipped_at_cols_by_fl.get(fl, 0) + 1
+                else:
+                    raw_anchors.append((gt, False))
+
+            # Deduplicate anchors along wall within corner_tol_m (prefer is_struct=True)
+            raw_anchors.sort(key=lambda a: (a[0], not a[1]))
+            anchors: list[tuple[float, bool]] = []
+            for st, is_s in raw_anchors:
+                if anchors and abs(st - anchors[-1][0]) <= corner_tol_m:
+                    if is_s and not anchors[-1][1]:
+                        anchors[-1] = (st, True)
+                        skipped_at_cols_by_fl[fl] = skipped_at_cols_by_fl.get(fl, 0) + 1
+                else:
+                    anchors.append((st, is_s))
+
+            # 3. Subdivide ONLY unbraced spans between consecutive anchors where span > s_max
+            kp_local_ts: list[float] = [st for st, is_s in anchors if not is_s]
+            all_anchor_ts = [st for st, _ in anchors]
+            for a_i in range(len(anchors) - 1):
+                s_a, s_b = anchors[a_i][0], anchors[a_i + 1][0]
+                span = s_b - s_a
+                if span > s_max + 0.05:
+                    n_bays = math.ceil(span / s_max)
+                    for k in range(1, n_bays):
+                        s_mid = s_a + span * (k / n_bays)
+                        kp_local_ts.append(s_mid)
+                        all_anchor_ts.append(s_mid)
+
+            # 4. Wide opening jamb KPs only if no anchor/column already within 1.0m
+            if not mw["is_parapet"]:
+                t0_wall = mw["t0"]
+                for op_t0, op_t1 in mw.get("openings_projected") or []:
+                    if (op_t1 - op_t0) < wide_opening_jamb_m:
+                        continue
+                    for jt_abs in (op_t0, op_t1):
+                        jt = max(0.0, min(L, jt_abs - t0_wall))
+                        if not any(abs(jt - at) <= 1.0 for at in all_anchor_ts):
+                            kp_local_ts.append(jt)
+                            all_anchor_ts.append(jt)
+
+            for st in kp_local_ts:
+                px, py = x1 + ux * st, y1 + uy * st
+                if fl_cols and any(math.hypot(px - cx, py - cy) <= col_skip_tol_m for cx, cy in fl_cols):
+                    skipped_at_cols_by_fl[fl] = skipped_at_cols_by_fl.get(fl, 0) + 1
+                    continue
+                fl_cands.append((px, py, h_m))
+
+    # Deduplicate 2D KP candidates per floor (keep max height at shared junctions)
+    kp_heights_by_fl: dict[int, list[float]] = {}
+    for fl, pts in candidates_by_fl.items():
+        clusters: list[list[float]] = []  # [x, y, max_h]
+        for px, py, hm in pts:
+            matched = None
+            for cl in clusters:
+                if math.hypot(px - cl[0], py - cl[1]) <= corner_tol_m:
+                    matched = cl
+                    break
+            if matched is None:
+                clusters.append([px, py, hm])
+            else:
+                if hm > matched[2]:
+                    matched[2] = hm
+        kp_heights_by_fl[fl] = [cl[2] for cl in clusters]
+    for fl, hs in fallback_kp_by_fl.items():
+        kp_heights_by_fl.setdefault(fl, []).extend(hs)
+
+    all_floors = sorted(
+        set(kp_heights_by_fl) | set(bl_by_fl) | set(bp_tall_by_fl) | set(bp_parapet_by_fl) | set(net_m2_by_fl)
+    )
+    by_floor: dict[int, dict] = {}
+    tot_kp_count = 0
+    tot_kp_m = 0.0
+    tot_skipped_cols = 0
+    tot_bl_count = 0
+    tot_bl_m = 0.0
+    tot_bp_tall = 0.0
+    tot_bp_parapet = 0.0
+    tot_net_m2 = 0.0
+    tot_sni_kp_m = 0.0
+
+    for fl in all_floors:
+        kp_hs = kp_heights_by_fl.get(fl) or []
+        bl_ls = bl_by_fl.get(fl) or []
+        bpt = bp_tall_by_fl.get(fl, 0.0)
+        bpp = bp_parapet_by_fl.get(fl, 0.0)
+        nm2 = net_m2_by_fl.get(fl, 0.0)
+        skp = sni_kp_m_by_fl.get(fl, 0.0)
+        skc = skipped_at_cols_by_fl.get(fl, 0)
+        by_floor[fl] = {
+            "kp_count": len(kp_hs),
+            "kp_m": r2(sum(kp_hs)),
+            "skipped_at_structural_columns": skc,
+            "bl_count": len(bl_ls),
+            "bl_m": r2(sum(bl_ls)),
+            "bp_tall_wall_m": r2(bpt),
+            "bp_parapet_m": r2(bpp),
+            "net_m2": r2(nm2),
+            "sni_panel_count": r2(nm2 / max_panel_m2),
+            "sni_kp_m_with_height": r2(skp),
+        }
+        tot_kp_count += len(kp_hs)
+        tot_kp_m += sum(kp_hs)
+        tot_skipped_cols += skc
+        tot_bl_count += len(bl_ls)
+        tot_bl_m += sum(bl_ls)
+        tot_bp_tall += bpt
+        tot_bp_parapet += bpp
+        tot_net_m2 += nm2
+        tot_sni_kp_m += skp
+
+    tot_bp_m = tot_bp_tall + tot_bp_parapet
+    return {
+        "mode": mode,
+        "kolom_praktis": {
+            "count": tot_kp_count,
+            "total_m": r2(tot_kp_m),
+            "raw_wall_count": raw_wall_count,
+            "merged_wall_count": merged_wall_count,
+            "section_mm": list(kp_section_mm),
+            "concrete_m3": r3(tot_kp_m * kp_sec_m2),
+            "rebar_kg": r2(tot_kp_m * _KP_REBAR_KG_PER_M),
+            "rebar_spec": "4D10 + Ø6-150 (standard estimate)",
+            "rebar_is_standard_estimate": True,
+            "skipped_at_structural_columns": tot_skipped_cols,
+        },
+        "balok_lintel": {
+            "count": tot_bl_count,
+            "total_m": r2(tot_bl_m),
+            "bearing_m": lintel_bearing_m,
+            "section_mm": list(bl_section_mm),
+            "concrete_m3": r3(tot_bl_m * bl_sec_m2),
+            "rebar_kg": r2(tot_bl_m * _BL_REBAR_KG_PER_M),
+            "rebar_spec": "4D10 + Ø6-150 (standard estimate)",
+            "rebar_is_standard_estimate": True,
+        },
+        "balok_praktis": {
+            "included": bool(include_practical_beams),
+            "tall_wall_m": r2(tot_bp_tall),
+            "parapet_m": r2(tot_bp_parapet),
+            "total_m": r2(tot_bp_m),
+            "min_wall_height_m": practical_beam_min_height_m,
+            "section_mm": list(bl_section_mm),
+            "concrete_m3": r3(tot_bp_m * bl_sec_m2),
+            "rebar_kg": r2(tot_bp_m * _BL_REBAR_KG_PER_M),
+            "rebar_spec": "4D10 + Ø6-150 (standard estimate)",
+            "rebar_is_standard_estimate": True,
+        },
+        "sni_reference": {
+            "max_panel_m2": max_panel_m2,
+            "net_m2": r2(tot_net_m2),
+            "panel_count": r2(tot_net_m2 / max_panel_m2),
+            "kp_m_with_height": r2(tot_sni_kp_m),
+            "note": "Area ÷ 12 gives panel/column COUNT, NOT linear meters. Multiply by wall height H for KP (m').",
+        },
+        "by_floor": by_floor,
+    }
+
+
+def audit_boq_practical_qty(
+    net_area_m2: float,
+    avg_height_m: float,
+    boq_kp_m: float,
+    geom_kp_m: float | None = None,
+    *,
+    max_panel_m2: float = 12.0,
+) -> dict:
+    """Detect BOQ Kolom Praktis entries that mistakenly used Area ÷ 12 as m' without multiplying by height H."""
+    sni_panel_count = max(0.0, float(net_area_m2)) / max_panel_m2
+    sni_kp_m = sni_panel_count * max(0.0, float(avg_height_m))
+    boq_val = max(0.0, float(boq_kp_m))
+    missing_h = (
+        avg_height_m >= 2.0
+        and sni_panel_count > 0.0
+        and abs(boq_val - sni_panel_count) / sni_panel_count <= 0.15
+    )
+    target_kp_m = float(geom_kp_m) if geom_kp_m is not None else sni_kp_m
+    shortfall_m = round(target_kp_m - boq_val, 2)
+    warning = ""
+    if missing_h:
+        warning = (
+            f"BOQ Kolom Praktis ({boq_val:.2f} m') matches Area ÷ {max_panel_m2:g} "
+            f"({sni_panel_count:.2f} panels) without multiplying by wall height H ({avg_height_m:.2f} m). "
+            f"Dimensionally valid SNI KP = {sni_kp_m:.2f} m' (shortfall ≈ {shortfall_m:.2f} m')."
+        )
+    return {
+        "net_area_m2": r2(net_area_m2),
+        "avg_height_m": r2(avg_height_m),
+        "boq_kp_m": r2(boq_val),
+        "sni_panel_count": r2(sni_panel_count),
+        "sni_kp_m_with_height": r2(sni_kp_m),
+        "geom_kp_m": r2(geom_kp_m) if geom_kp_m is not None else None,
+        "shortfall_m": shortfall_m,
+        "missing_height_multiplier_suspected": missing_h,
+        "warning": warning,
+    }
+
+
 def rows(q: dict, unit_label: str = "", metric: bool = False) -> list[dict]:
     """The rows masonry_card proposes (tradeSuites.js masonryRows): the same row ids and items."""
     face = f" {unit_label}" if unit_label else ""
@@ -260,6 +752,14 @@ def rows(q: dict, unit_label: str = "", metric: bool = False) -> list[dict]:
             bearing_mm = r2(float(lintels.get("bearing_in") or 0.0) * MM_PER_IN)
             out.append(("lintels", "Lintels", "material", "m", total_m,
                         f"{lintels['count']} lintels, {bearing_mm:g} mm bearing each side"))
+        kp = q.get("practical_columns") or {}
+        if float(kp.get("total_m") or 0.0) > 0:
+            out.append(("kolom_praktis", "Kolom praktis (practical columns)", "material", "m", r2(float(kp["total_m"])),
+                        f"{kp.get('count', 0)} columns (skipped {kp.get('skipped_at_structural_columns', 0)} at structural columns)"))
+        bp = q.get("practical_beams") or {}
+        if float(bp.get("total_m") or 0.0) > 0:
+            out.append(("balok_praktis", "Balok praktis / ring balok", "material", "m", r2(float(bp["total_m"])),
+                        f"tall walls {r2(float(bp.get('tall_wall_m') or 0.0)):g} m + parapets {r2(float(bp.get('parapet_m') or 0.0)):g} m"))
     else:
         out = [("units", f"Masonry units{face} (order count, waste included)", "finish", "ea", q["unit_count_order"],
                 f"{q['net_sf']:g} SF net x {q['units_per_sf']:g} per SF = {q['unit_count']} units x (1 + {q['waste_pct']:g}% waste)")]
@@ -275,4 +775,12 @@ def rows(q: dict, unit_label: str = "", metric: bool = False) -> list[dict]:
         if (lintels.get("count") or 0) > 0:
             out.append(("lintels", "Lintels", "material", "lf", float(lintels.get("total_lf") or 0.0),
                         f"{lintels['count']} lintels, {lintels.get('bearing_in', 0):g} in bearing each side"))
+        kp = q.get("practical_columns") or {}
+        if float(kp.get("total_m") or 0.0) > 0:
+            out.append(("kolom_praktis", "Kolom praktis (practical columns)", "material", "lf", r2(float(kp["total_m"]) / M_PER_FT),
+                        f"{kp.get('count', 0)} columns (skipped {kp.get('skipped_at_structural_columns', 0)} at structural columns)"))
+        bp = q.get("practical_beams") or {}
+        if float(bp.get("total_m") or 0.0) > 0:
+            out.append(("balok_praktis", "Balok praktis / ring balok", "material", "lf", r2(float(bp["total_m"]) / M_PER_FT),
+                        f"tall walls {r2(float(bp.get('tall_wall_m') or 0.0)):g} m + parapets {r2(float(bp.get('parapet_m') or 0.0)):g} m"))
     return [dict(zip(("row", "item", "role", "unit", "qty", "how"), r)) for r in out if r[4] and r[4] > 0]

@@ -1495,7 +1495,7 @@ Rules:
   * Put main vertical bars in `main_bars` (e.g. "12D16") and hoop/tie spacing in `stirrups_end` / `stirrups_mid` (and count `legs_x` / `legs_y` from internal crossties drawn in the section).
   * Capture compound stirrup/tie sets completely (closed outer hoop + inner diamond/crossties separated with `+` or spaces) so leg counts and steel weights are never dropped.
   * Capture floor-scoped column codes verbatim (e.g. `K1-LG`, `K1-1`, `K1-2`, `K1-M`) and note the applicable storey/floor range in `notes`.
-  * Clearly mark practical/stiffener columns (e.g. `KP`, `Kolom Praktis`) in `notes`.
+  * Clearly mark practical/stiffener columns (e.g. `KP`, `Kolom Praktis`) and masonry lintel beams (`BL`, `Balok Lintel`, plus `BP` / `Ring Balok Praktis` only when explicitly drawn; typically `11x11`/`11x15 cm`, `4D10 + Ø6-150`, measured in `m'`) in `notes` so they stay separated from primary structural columns (`K1`/`K2`) and beams (`B1`/`B2`) and are never double-counted.
 - Joint & dimension accuracy:
   * Double-check member section dimensions (`width_mm`, `depth_mm`, `length_mm`, `thickness_mm`) against the printed units (`cm` vs `mm` vs `m`) to avoid 10x decimal typos (e.g. pile cap depth `700 mm`, not `7000 mm`).
   * Record the exact printed bar spacing and diameter (e.g. `D13-150`, `Ø10-100/150`) and never collapse separate `TUMPUAN` and `LAPANGAN` zones into one averaged spacing.
