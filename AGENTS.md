@@ -20,6 +20,17 @@ This repository is the locally run IBK-openBIM app (AGPL-3.0-only). All AI, plan
 - The MCP server serves every tool of the open-source server with its own arguments (`mcp/app/oscompat.js`, pinned list `mcp/app/os_tools.json`); `docs/MCP_PARITY.md` is the comparison (`npm run parity --prefix mcp -- --os <checkout>`) and `mcp/test/os_parity.e2e.test.mjs` fails when one is missing.
 - Never add API keys, service tokens or private hostnames to the app.
 
+## Harness Prompts & Domain Lessons
+
+Whenever a takeoff, BIM, vision-indexing, scale, or BOQ reconciliation bug is fixed — or a new estimating edge case is learned — **always encode the distilled lesson into the relevant IBK-openBIM harness prompt(s) and suite guidance in the same change** (never leave fixes in code alone):
+
+- Core chat/agent doctrine: `backend/agent_core/loop.py` (`SYSTEM`)
+- On-demand measuring methods: `backend/takeoff_methods.py` (`KINDS`, `_FLOOR`, `_WALL_TILE`, `_DOORS_WINDOWS`, `_MASONRY_WALLS`, `_STRUCTURAL_BOQ`, `_GENERAL`)
+- Vision / indexing / scale / finish / rebar prompts: `backend/local_plan_indexer.py`, `backend/auto_scale.py`, `backend/detail_finishes.py`, `backend/rebar_details.py`
+- Trade suite guidance: `backend/suites/*/__init__.py` and `backend/suites/flooring/takeoff_guidance.py`
+
+Keep prompt additions concise, general (no project-specific hardcodes), and covered by regression assertions in `backend/tests/test_harness_prompts.py`.
+
 ## Docs and pictures
 
 - `docs/README.md` is the index; keep it current when you add or remove a doc.
