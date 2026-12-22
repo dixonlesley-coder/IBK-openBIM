@@ -1,14 +1,20 @@
 """Unit tests for WorksheetModel multi-trade coercion (fixing canvas Bring-in 409) and overlap_guard accuracy."""
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from fastapi import HTTPException
+
+import main as backend_main
 import overlap_guard
 from modules.estimator_guide.model import FlooringType, ScopeItem, WorksheetModel
 
@@ -102,6 +108,108 @@ class OverlapGuardAccuracyTests(unittest.TestCase):
         self.assertEqual(pairs[0]["unit"], "m²")
         # 200 SF * 0.09290304 = 18.58 m² (NOT 200 m²!)
         self.assertAlmostEqual(pairs[0]["quantity"], 18.58, delta=0.5)
+
+
+class CanvasMeasureRoleNormalizationTests(unittest.TestCase):
+    def test_normalize_shape_measure_roles_coerces_aliases_and_preserves_canonical(self):
+        shapes = [
+            {"id": "s1", "measure_role": "area"},
+            {"id": "s2", "measure_role": "wall"},
+            {"id": "s3", "measure_role": "length"},
+            {"id": "s4", "measure_role": "ea"},
+            {"id": "s5", "measure_role": "deduction"},
+            {"id": "s6", "measure_role": "  Floor_Area "},
+            {"id": "s7", "measure_role": "floor_area"},
+            {"id": "s8", "measure_role": "surface_area"},
+            {"id": "s9", "measure_role": "linear"},
+            {"id": "s10", "measure_role": "count"},
+            {"id": "s11", "measure_role": "deduct"},
+            {"id": "s12", "measure_role": "bogus_role"},
+        ]
+        fixed = backend_main._normalize_shape_measure_roles(shapes)
+        self.assertEqual(fixed, 6)
+        self.assertEqual(shapes[0]["measure_role"], "floor_area")
+        self.assertEqual(shapes[1]["measure_role"], "surface_area")
+        self.assertEqual(shapes[2]["measure_role"], "linear")
+        self.assertEqual(shapes[3]["measure_role"], "count")
+        self.assertEqual(shapes[4]["measure_role"], "deduct")
+        self.assertEqual(shapes[5]["measure_role"], "floor_area")
+        # Canonical roles untouched
+        self.assertEqual(shapes[6]["measure_role"], "floor_area")
+        self.assertEqual(shapes[7]["measure_role"], "surface_area")
+        self.assertEqual(shapes[8]["measure_role"], "linear")
+        self.assertEqual(shapes[9]["measure_role"], "count")
+        self.assertEqual(shapes[10]["measure_role"], "deduct")
+        # Unknown roles untouched (so validation can reject with 400)
+        self.assertEqual(shapes[11]["measure_role"], "bogus_role")
+
+    def test_put_annotations_normalizes_area_alias_and_rejects_bogus_role(self):
+        class _FakeRequest:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            async def body(self) -> bytes:
+                return self._raw
+
+        captured_bodies = []
+
+        def _fake_save(project_id, body, base_rev, user):
+            captured_bodies.append(body)
+            return body, 2, 0, 0
+
+        async def _fake_bank_capture(project_id, body, request):
+            return 0
+
+        with (
+            mock.patch.object(backend_main.store, "is_safe_id", return_value=True),
+            mock.patch.object(backend_main.store, "get_project", return_value={"id": "p1"}),
+            mock.patch.object(backend_main, "_save_annotations", side_effect=_fake_save),
+            mock.patch.object(backend_main, "_bank_capture", side_effect=_fake_bank_capture),
+            mock.patch.object(backend_main, "current_user", return_value={"role": "human", "name": "test"}),
+        ):
+            # Legacy alias "area" is normalized to "floor_area" and accepted
+            req_ok = _FakeRequest({
+                "base_rev": 1,
+                "shapes": [{"id": "sh-1", "measure_role": "area"}],
+            })
+            res = asyncio.run(backend_main.put_annotations("p1", req_ok))
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(captured_bodies), 1)
+            self.assertEqual(captured_bodies[0]["shapes"][0]["measure_role"], "floor_area")
+
+            # Genuinely unknown role still fails with HTTP 400
+            req_bad = _FakeRequest({
+                "base_rev": 1,
+                "shapes": [{"id": "sh-2", "measure_role": "bogus_role"}],
+            })
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(backend_main.put_annotations("p1", req_bad))
+            self.assertEqual(ctx.exception.status_code, 400)
+            self.assertIn("bogus_role", str(ctx.exception.detail))
+
+    def test_save_annotations_normalizes_alias_before_write(self):
+        written = {}
+
+        def _fake_write(project_id, body):
+            written["body"] = body
+            return 2
+
+        cur_doc = {"schema": "test", "project_id": "p1", "sheets": [], "conditions": [], "shapes": [], "rev": 1}
+        body = {"sheets": [], "conditions": [], "shapes": [{"id": "sh-1", "measure_role": "area"}]}
+
+        with (
+            mock.patch.object(backend_main, "_read_annotations", return_value=cur_doc),
+            mock.patch.object(backend_main, "_write_annotations", side_effect=_fake_write),
+            mock.patch.object(backend_main.store, "get_project", return_value={"id": "p1"}),
+            mock.patch("assisted_walls.document_edit"),
+            mock.patch("project_scope.assign_condition_packages"),
+            mock.patch("condition_defaults.reconcile"),
+            mock.patch("canvas_metrics.recompute"),
+        ):
+            saved_body, rev, _, _ = backend_main._save_annotations("p1", body, 1, {"role": "human"})
+            self.assertEqual(rev, 2)
+            self.assertEqual(saved_body["shapes"][0]["measure_role"], "floor_area")
+            self.assertEqual(written["body"]["shapes"][0]["measure_role"], "floor_area")
 
 
 if __name__ == "__main__":

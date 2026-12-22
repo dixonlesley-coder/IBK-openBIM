@@ -318,6 +318,53 @@ def cad_scene_words_and_lines(scene: dict) -> tuple[list[tuple], list[dict], lis
     lines_out: list[dict] = []
     blocks_out: list[tuple] = []
     blk_counter = 0
+    default_h = fh * 0.012
+    _identity_mat = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    compose_affine = cad_scene.compose_affine
+
+    # Precompute once per reachable block:
+    # - blk_attdefs[name]: tag.upper() -> ATTDEF entity
+    # - blk_text_items[name]: cycle-safe list of ONLY TEXT/MTEXT/DIMENSION and INSERTs
+    #   that either carry attribs or reference a block with text in its subtree.
+    blk_attdefs: dict[str, dict[str, dict]] = {}
+    blk_text_items: dict[str, list[dict]] = {}
+    _visiting: set[str] = set()
+
+    def _analyze_block(bname: str) -> list[dict]:
+        cached = blk_text_items.get(bname)
+        if cached is not None:
+            return cached
+        if bname in _visiting:
+            return []
+        blk = blocks.get(bname)
+        if not isinstance(blk, dict):
+            blk_attdefs[bname] = {}
+            blk_text_items[bname] = []
+            return []
+        _visiting.add(bname)
+        attdefs: dict[str, dict] = {}
+        items: list[dict] = []
+        for ce in blk.get("entities") or []:
+            if not isinstance(ce, dict):
+                continue
+            cet = ce.get("type")
+            if cet == "ATTDEF":
+                tk = str(ce.get("tag") or ce.get("prompt") or "").strip().upper()
+                if tk and tk not in attdefs:
+                    attdefs[tk] = ce
+            elif cet in ("TEXT", "MTEXT", "DIMENSION"):
+                items.append(ce)
+            elif cet == "INSERT":
+                if ce.get("attribs"):
+                    items.append(ce)
+                else:
+                    child_bname = str(ce.get("block") or "")
+                    if child_bname and _analyze_block(child_bname):
+                        items.append(ce)
+        _visiting.remove(bname)
+        blk_attdefs[bname] = attdefs
+        blk_text_items[bname] = items
+        return items
 
     def _emit_text(txt_raw: Any, wx: float, wy: float, h_world: float, layer_name: str) -> None:
         nonlocal blk_counter
@@ -327,7 +374,7 @@ def cad_scene_words_and_lines(scene: dict) -> tuple[list[tuple], list[dict], lis
             return
         nx = (float(wx) - fx0) / fw
         ny = 1.0 - (float(wy) - fy0) / fh
-        th_pt = max(4.0, min(72.0, (float(h_world or (fh * 0.012)) / fh) * H))
+        th_pt = max(4.0, min(72.0, (float(h_world or default_h) / fh) * H))
         blk_idx = blk_counter
         blk_counter += 1
         bx0_all, by0_all, bx1_all, by1_all = W, H, 0.0, 0.0
@@ -357,29 +404,58 @@ def cad_scene_words_and_lines(scene: dict) -> tuple[list[tuple], list[dict], lis
             })
         blocks_out.append((bx0_all, by0_all, bx1_all, by1_all, "\n".join(split_lines) + "\n", blk_idx, 0))
 
-    def _walk(ent: dict, *, depth: int = 0, parent_layer: str | None = None) -> None:
+    def _walk(
+        ent: dict,
+        mat: tuple[float, float, float, float, float, float],
+        scale_s: float,
+        *,
+        depth: int = 0,
+        parent_layer: str | None = None,
+    ) -> None:
+        et = ent.get("type")
+        if et not in ("TEXT", "MTEXT", "DIMENSION", "INSERT"):
+            return
         lay_name = str(ent.get("layer") or "0")
         if lay_name == "0" and parent_layer:
             lay_name = parent_layer
         lay = layer_map.get(lay_name)
         if lay is not None and (not lay.get("on", True) or lay.get("frozen", False)):
             return
-        et = ent.get("type")
+        a, b, c, d, tx, ty = mat
         if et in ("TEXT", "MTEXT"):
-            _emit_text(ent.get("text"), float(ent.get("x") or 0.0), float(ent.get("y") or 0.0), float(ent.get("height") or fh * 0.012), lay_name)
+            lx = float(ent.get("x") or 0.0)
+            ly = float(ent.get("y") or 0.0)
+            raw_h = ent.get("height")
+            h_w = max(1e-6, float(raw_h) * scale_s) if raw_h else default_h
+            _emit_text(ent.get("text"), a * lx + c * ly + tx, b * lx + d * ly + ty, h_w, lay_name)
         elif et == "DIMENSION":
             tpos = ent.get("textPos")
-            if not (isinstance(tpos, (list, tuple)) and len(tpos) >= 2):
+            if isinstance(tpos, (list, tuple)) and len(tpos) >= 2:
+                lx, ly = float(tpos[0]), float(tpos[1])
+            else:
                 p1, p2 = ent.get("p1") or [0.0, 0.0], ent.get("p2") or [0.0, 0.0]
-                tpos = [0.5 * (float(p1[0]) + float(p2[0])), 0.5 * (float(p1[1]) + float(p2[1]))]
+                lx = 0.5 * (float(p1[0]) + float(p2[0]))
+                ly = 0.5 * (float(p1[1]) + float(p2[1]))
             ov = str(ent.get("textOverride") or "").strip()
-            lbl = ov if ov else f"{round(float(ent.get('measured') or 0.0), 3):g}"
-            _emit_text(lbl, float(tpos[0]), float(tpos[1]), fh * 0.012, lay_name)
+            if ov:
+                lbl = ov
+            else:
+                meas = float(ent.get("measured") or 0.0)
+                if ent.get("dimType") != "angular":
+                    meas *= scale_s
+                lbl = f"{round(meas, 3):g}"
+            _emit_text(lbl, a * lx + c * ly + tx, b * lx + d * ly + ty, default_h, lay_name)
         elif et == "INSERT":
             attribs = ent.get("attribs")
-            blk = blocks.get(str(ent.get("block") or ""))
-            mat = None
-            attdefs: dict[str, dict] = {}
+            bname = str(ent.get("block") or "")
+            blk = blocks.get(bname)
+            text_items = _analyze_block(bname) if isinstance(blk, dict) else []
+            if not attribs and not text_items:
+                return
+            ix = float(ent.get("x") or 0.0)
+            iy = float(ent.get("y") or 0.0)
+            child_mat = None
+            child_scale_s = scale_s
             if isinstance(blk, dict):
                 base = blk.get("base") or [0.0, 0.0]
                 ox, oy = float(base[0]), float(base[1])
@@ -388,29 +464,30 @@ def cad_scene_words_and_lines(scene: dict) -> tuple[list[tuple], list[dict], lis
                 ca, sa = math.cos(rot), math.sin(rot)
                 m_a, m_b = ca * sx, sa * sx
                 m_c, m_d = -sa * sy, ca * sy
-                m_tx = float(ent.get("x") or 0.0) - (m_a * ox + m_c * oy)
-                m_ty = float(ent.get("y") or 0.0) - (m_b * ox + m_d * oy)
-                mat = (m_a, m_b, m_c, m_d, m_tx, m_ty)
-                for ce in blk.get("entities") or []:
-                    if isinstance(ce, dict) and ce.get("type") == "ATTDEF":
-                        tk = str(ce.get("tag") or ce.get("prompt") or "").strip().upper()
-                        if tk and tk not in attdefs:
-                            attdefs[tk] = ce
+                m_tx = ix - (m_a * ox + m_c * oy)
+                m_ty = iy - (m_b * ox + m_d * oy)
+                local_mat = (m_a, m_b, m_c, m_d, m_tx, m_ty)
+                child_mat = local_mat if depth == 0 else compose_affine(mat, local_mat)
+                child_scale_s = (math.hypot(child_mat[0], child_mat[1]) + math.hypot(child_mat[2], child_mat[3])) * 0.5
 
             if isinstance(attribs, dict):
-                ix, iy = float(ent.get("x") or 0.0), float(ent.get("y") or 0.0)
+                ins_wx = a * ix + c * iy + tx
+                ins_wy = b * ix + d * iy + ty
+                attdefs = blk_attdefs.get(bname) or {}
                 for ak, av in attribs.items():
                     s_av = str(av or "").strip()
                     if not s_av:
                         continue
-                    ax, ay, ah, alay = ix, iy, fh * 0.012, lay_name
+                    ax, ay, ah, alay = ins_wx, ins_wy, default_h, lay_name
                     ad = attdefs.get(str(ak).strip().upper())
-                    if ad is not None and mat is not None:
+                    if ad is not None and child_mat is not None:
                         lx = float(ad.get("x") or 0.0)
                         ly = float(ad.get("y") or 0.0)
-                        ax = mat[0] * lx + mat[2] * ly + mat[4]
-                        ay = mat[1] * lx + mat[3] * ly + mat[5]
-                        ah = float(ad.get("height") or ah)
+                        ax = child_mat[0] * lx + child_mat[2] * ly + child_mat[4]
+                        ay = child_mat[1] * lx + child_mat[3] * ly + child_mat[5]
+                        ad_h = ad.get("height")
+                        if ad_h:
+                            ah = max(1e-6, float(ad_h) * child_scale_s)
                         ad_lay = str(ad.get("layer") or "0")
                         if ad_lay and ad_lay != "0":
                             alay = ad_lay
@@ -418,14 +495,18 @@ def cad_scene_words_and_lines(scene: dict) -> tuple[list[tuple], list[dict], lis
             elif isinstance(attribs, list):
                 for att in attribs:
                     if isinstance(att, dict) and str(att.get("text") or "").strip():
-                        _emit_text(str(att["text"]), float(att.get("x") or ent.get("x") or 0.0), float(att.get("y") or ent.get("y") or 0.0), float(att.get("height") or fh * 0.012), lay_name)
-            if depth < 5 and isinstance(blk, dict) and mat is not None:
-                for ce in blk.get("entities") or []:
-                    _walk(cad_scene._transform_entity(ce, mat), depth=depth + 1, parent_layer=lay_name)
+                        alx = float(att.get("x") or ix)
+                        aly = float(att.get("y") or iy)
+                        raw_ah = att.get("height")
+                        ah = max(1e-6, float(raw_ah) * scale_s) if raw_ah else default_h
+                        _emit_text(str(att["text"]), a * alx + c * aly + tx, b * alx + d * aly + ty, ah, lay_name)
+            if depth < 5 and text_items and child_mat is not None:
+                for ce in text_items:
+                    _walk(ce, child_mat, child_scale_s, depth=depth + 1, parent_layer=lay_name)
 
     for ent in scene.get("entities") or []:
         if isinstance(ent, dict):
-            _walk(ent)
+            _walk(ent, _identity_mat, 1.0)
     return words, lines_out, blocks_out, W, H
 
 
@@ -956,6 +1037,8 @@ def _cad_page_vectors(source_dir: Path, sheet_key: str, *, include_luminance: bo
                 m_ty = float(ent.get("y") or 0.0) - (m_b * ox + m_d * oy)
                 mat = (m_a, m_b, m_c, m_d, m_tx, m_ty)
                 for ce in blk.get("entities") or []:
+                    if not isinstance(ce, dict) or ce.get("type") in ("TEXT", "MTEXT", "DIMENSION", "ATTDEF"):
+                        continue
                     _walk(cad_scene._transform_entity(ce, mat), depth=depth + 1, parent_layer=lay_name)
 
     for ent in scene.get("entities") or []:

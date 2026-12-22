@@ -174,6 +174,66 @@ t("the plan set by discipline, in drawing-set order", () => {
   assert.deepEqual(g[1].sheets.map((s) => s.sheet_no), ["A101", "A102"]);
 });
 
+t("disciplineOf: multi-letter MEP/Indonesian prefixes and US NCS regressions", () => {
+  // Mechanical (LIFT / HVAC / AC)
+  assert.equal(disciplineOf("LIFT-000", "Daftar Gambar Lift"), "Mechanical");
+  assert.equal(disciplineOf("LIFT-01-A", "Hotel Passenger Lift 800 Kg"), "Mechanical");
+  assert.equal(disciplineOf("LIFT-01-B"), "Mechanical");
+  assert.equal(disciplineOf("AC-01"), "Mechanical");
+  assert.equal(disciplineOf("HVAC-01"), "Mechanical");
+  // Telecommunications
+  assert.equal(disciplineOf("IP-01"), "Telecommunications");
+  assert.equal(disciplineOf("CCTV-01"), "Telecommunications");
+  assert.equal(disciplineOf("MATV-01"), "Telecommunications");
+  assert.equal(disciplineOf("TV-101"), "Telecommunications");
+  assert.equal(disciplineOf("PA-01"), "Telecommunications");
+  // Plumbing
+  assert.equal(disciplineOf("IR-01"), "Plumbing");
+  assert.equal(disciplineOf("CWS-01"), "Plumbing");
+  assert.equal(disciplineOf("HWS-01"), "Plumbing");
+  assert.equal(disciplineOf("SWP-01"), "Plumbing");
+  assert.equal(disciplineOf("WWP-01"), "Plumbing");
+  assert.equal(disciplineOf("RWP-101"), "Plumbing");
+  assert.equal(disciplineOf("LPG-01"), "Plumbing");
+  // Electrical
+  assert.equal(disciplineOf("SLD-01"), "Electrical");
+  assert.equal(disciplineOf("LP-01", "LIGHTNING PROTECTION"), "Electrical");
+  // Fire protection / Fire alarm
+  assert.equal(disciplineOf("FF-01"), "Fire protection");
+  assert.equal(disciplineOf("FH-101"), "Fire protection");
+  assert.equal(disciplineOf("FA-01"), "Fire alarm");
+  // Title-aware disambiguation and month+year date guard
+  assert.equal(disciplineOf("SS-101", "Instalasi Tata Suara"), "Telecommunications");
+  assert.equal(disciplineOf("SS-101"), "Structural");
+  assert.equal(disciplineOf("D-001", "Wifi & Lan"), "Telecommunications");
+  assert.equal(disciplineOf("D-101"), "Process");
+  assert.equal(disciplineOf("CC-101", "Instalasi Ip Cctv"), "Telecommunications");
+  assert.equal(disciplineOf("OKT 2026", "Instalasi Ip Cctv"), "Telecommunications");
+  // Title keyword fallback on non-standard prefixes
+  assert.equal(disciplineOf("01", "FIRE FIGHTING PLAN"), "Fire protection");
+  assert.equal(disciplineOf("ME-01", "SINGLE LINE DIAGRAM"), "Electrical");
+  assert.equal(disciplineOf("ME-02", "KOLAM RENANG PIPING"), "Plumbing");
+  // US NCS single-letter regressions
+  assert.equal(disciplineOf("L-101"), "Landscape");
+  assert.equal(disciplineOf("I-101"), "Interiors");
+  assert.equal(disciplineOf("ID-101"), "Interiors");
+  assert.equal(disciplineOf("A-101"), "Architectural");
+  assert.equal(disciplineOf("S-101"), "Structural");
+  assert.equal(disciplineOf("C-101"), "Civil");
+  assert.equal(disciplineOf("ESC-1"), "Civil");
+  assert.equal(disciplineOf("R1", "Roof Plan"), "Architectural");
+  assert.equal(disciplineOf("E-101", "Lift Power Supply"), "Electrical");
+});
+
+t("disciplineOf: blank sheetNo falls back to title keywords before Unnumbered", () => {
+  assert.equal(disciplineOf("", "Instalasi Ac & Tata Udara"), "Mechanical");
+  assert.equal(disciplineOf("", "Instalasi Alarm Kebakaran"), "Fire alarm");
+  assert.equal(disciplineOf("", "Ip Telephone"), "Telecommunications");
+  assert.equal(disciplineOf("", "Instalasi Ip Tv"), "Telecommunications");
+  assert.equal(disciplineOf("", "Wifi & Lan"), "Telecommunications");
+  assert.equal(disciplineOf("", ""), "Unnumbered");
+});
+
 t("lifecycle: the project list's own status word until it goes out, then Submitted / Won / Lost", () => {
   assert.equal(lifecycle({ status: "intake" }).word, "New", "the same word the project lists show (e2e: \"Bidding\" here, \"New\" there)");
   assert.equal(lifecycle({ status: "in_review" }).word, "In review");

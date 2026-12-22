@@ -45,11 +45,12 @@ def _memo_put(k, v):
 
 
 def _write(path: Path, data: bytes) -> None:
+    import durable
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
         tmp.write_bytes(data)
-        os.replace(tmp, path)
+        durable.replace_with_retry(tmp, path)
     except OSError:
         pass                          # a read-only workspace just reads afresh next time
 
@@ -59,6 +60,10 @@ def _write(path: Path, data: bytes) -> None:
 def _read_ink(source_dir: Path, sheet_key: str) -> dict:
     """The page's linework in canvas px (electrical_symbols' frame), uncached: the fast PDFium reader below, else
     the shared page walk (sheet_image._page_vectors) when the engine is not PDFium or the fast read fails."""
+    import sheet_image
+    fname, _ = sheet_image._parse_key(sheet_key)
+    if fname.lower().endswith(".cad"):
+        return _walk_ink(source_dir, sheet_key)
     try:
         return _fast_ink(source_dir, sheet_key)
     except Exception:  # noqa: BLE001 — the shared walk is always right, only slower

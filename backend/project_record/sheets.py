@@ -17,16 +17,20 @@ DISCIPLINES = {
 }
 # Level-2 designators whose first letter alone would mislead (FA is fire alarm, not "fire_protection"+A).
 TWO_LETTER = {
-    "FP": "fire_protection", "FA": "fire_protection", "FS": "fire_protection",
+    "FP": "fire_protection", "FA": "fire_protection", "FS": "fire_protection", "FF": "fire_protection",
+    "FH": "fire_protection",
     "AD": "architectural", "AE": "architectural", "AF": "architectural", "AG": "architectural", "AS": "architectural",
     "AI": "architectural", "AJ": "architectural", "LS": "life_safety", "ID": "interiors", "IN": "interiors",
     "EP": "electrical", "EL": "electrical", "ES": "electrical", "ET": "electrical", "EF": "electrical",
-    "ED": "electrical", "EG": "electrical",
+    "ED": "electrical", "EG": "electrical", "FD": "electrical", "PW": "electrical", "LT": "electrical",
     "MH": "mechanical", "MP": "mechanical", "MD": "mechanical", "MI": "mechanical",
-    "PL": "plumbing", "PP": "plumbing", "PS": "plumbing", "PD": "plumbing",
+    "AC": "mechanical", "TU": "mechanical", "VT": "mechanical",
+    "PL": "plumbing", "PP": "plumbing", "PS": "plumbing", "PD": "plumbing", "IR": "plumbing",
     "SD": "structural", "SF": "structural", "SS": "structural", "SB": "structural",
-    "CD": "civil", "CG": "civil", "CU": "civil", "CP": "civil",
+    "CD": "civil", "CG": "civil", "CU": "civil", "CP": "civil", "EC": "civil",
     "TN": "telecommunications", "TA": "telecommunications", "TY": "telecommunications", "TC": "telecommunications",
+    "IP": "telecommunications", "IT": "telecommunications", "PA": "telecommunications", "TS": "telecommunications",
+    "TV": "telecommunications",
     "QH": "equipment", "QF": "equipment",
 }
 # Three-letter designators read before the two-letter ones: ESC is civil erosion & sediment control, not ES
@@ -37,33 +41,103 @@ THREE_LETTER = {
     "ARS": "architectural",
     "ARC": "architectural",
     "MEP": "mechanical",
-    "ELV": "electrical",
+    "VAC": "mechanical",
+    "CWS": "plumbing",
+    "HWS": "plumbing",
+    "SWP": "plumbing",
+    "RWP": "plumbing",
+    "WWP": "plumbing",
+    "STP": "plumbing",
+    "SWD": "plumbing",
+    "LPG": "plumbing",
+    "GAS": "plumbing",
     "PLB": "plumbing",
+    "IRG": "plumbing",
+    "FAS": "fire_protection",
+    "HYD": "fire_protection",
+    "SPR": "fire_protection",
+    "LAN": "telecommunications",
+    "TEL": "telecommunications",
+    "BAS": "telecommunications",
+    "BMS": "telecommunications",
+    "ACS": "telecommunications",
+    "SEC": "telecommunications",
+    "COM": "telecommunications",
+    "ELV": "telecommunications",
+    "SLD": "electrical",
+    "FDR": "electrical",
+    "GRD": "electrical",
+    "GND": "electrical",
 }
-TWO_LETTER["EC"] = "civil"
+# Four-letter designators read before three/two/one-letter codes so MEP/Indonesian prefixes (LIFT, HVAC, CCTV, TRAY)
+# are never misclassified as Landscape (L), Hazardous Materials (H), Civil (C), or Telecommunications (T).
+FOUR_LETTER = {
+    "LIFT": "mechanical",
+    "HVAC": "mechanical",
+    "MVAC": "mechanical",
+    "POOL": "plumbing",
+    "CCTV": "telecommunications",
+    "IPTV": "telecommunications",
+    "MATV": "telecommunications",
+    "WIFI": "telecommunications",
+    "TELP": "telecommunications",
+    "DATA": "telecommunications",
+    "TRAY": "electrical",
+}
 SHEET_TYPES = {"0": "general", "1": "plans", "2": "elevations", "3": "sections", "4": "large_scale_views",
                "5": "details", "6": "schedules_and_diagrams", "7": "user_defined", "8": "user_defined",
                "9": "3d_representations"}
 
-_NUMBER = re.compile(r"^\s*(?:\d{1,4}[-. ])?([A-Z]{1,3})[-. ]?(\d)(\d{0,3})(?:[.\-]\d+)*[A-Z]{0,2}\s*$")
+_NUMBER = re.compile(r"^\s*(?:\d{1,4}[-. ])?([A-Z]{1,4})[-. ]?(\d)(\d{0,3})(?:[.\-]\d+)*(?:[-.]?[A-Z]{1,2})?\s*$")
 _ELEV_CALLOUT_RE = re.compile(
     r"^(?:ELV|EL|ELEV|FFL|SFL|SSL|TOC|TOS|PEIL)(?:[-+±]\d+\.\d{2,3}|[-+±]0\.\d+|[+±]\d+(?:\.\d+)?)$",
     re.I,
 )
+_THREE_DEC_ELEV_RE = re.compile(r"\d\.\d{3,}")
+_MONTH_YEAR_RE = re.compile(
+    r"^(?:JAN|FEB|MAR|APR|MAY|MEI|JUN|JUL|AUG|AGU|AGT|SEP|SEPT|OCT|OKT|NOV|DEC|DES|"
+    r"JANUARI|FEBRUARI|MARET|APRIL|JUNI|JULI|AGUSTUS|SEPTEMBER|OKTOBER|NOVEMBER|DESEMBER|"
+    r"JANUARY|FEBRUARY|MARCH|JUNE|JULY|AUGUST|OCTOBER|DECEMBER)[-.\s/]*(?:19|20)\d{2}$",
+    re.I,
+)
+_LIGHTNING_TITLE_RE = re.compile(r"\b(?:LIGHTNING|PETIR|GROUNDING)\b", re.I)
+_ROOF_TITLE_RE = re.compile(r"\bROOF\b", re.I)
+_SOUND_TITLE_RE = re.compile(r"\b(?:TATA\s+SUARA|SOUND|PUBLIC\s+ADDRESS|SPEAKER)\b", re.I)
+_DATA_TITLE_RE = re.compile(r"\b(?:WIFI|WI-FI|LAN|DATA|NETWORK|INTERNET)\b", re.I)
+_CCTV_TITLE_RE = re.compile(r"\b(?:CCTV|CAMERA|SECURITY)\b", re.I)
 
 
-def parse_number(sheet_no: str) -> dict:
+def parse_number(sheet_no: str, title: str = "") -> dict:
     """{designator, discipline, sheet_type_digit, sheet_type} from a printed sheet number; {} when it is not one."""
     text = str(sheet_no or "").upper().strip()
-    if not text or _ELEV_CALLOUT_RE.match(text):
+    if not text or _ELEV_CALLOUT_RE.match(text) or _THREE_DEC_ELEV_RE.search(text) or _MONTH_YEAR_RE.match(text):
         return {}
     m = _NUMBER.match(text)
     if not m:
         return {}
     letters, digit = m.group(1), m.group(2)
-    if letters[:3] in THREE_LETTER:
+    title_text = str(title or "").strip()
+    if letters == "LP" and title_text and _LIGHTNING_TITLE_RE.search(title_text):
+        designator, discipline = "LP", "electrical"
+    elif letters == "R" and title_text and _ROOF_TITLE_RE.search(title_text):
+        designator, discipline = "R", "architectural"
+    elif letters == "SS" and title_text and _SOUND_TITLE_RE.search(title_text):
+        designator, discipline = "SS", "telecommunications"
+    elif letters == "D" and title_text and _DATA_TITLE_RE.search(title_text):
+        designator, discipline = "D", "telecommunications"
+    elif letters == "CC" and title_text and _CCTV_TITLE_RE.search(title_text):
+        designator, discipline = "CC", "telecommunications"
+    elif letters in FOUR_LETTER:
+        designator, discipline = letters, FOUR_LETTER[letters]
+    elif letters in THREE_LETTER:
+        designator, discipline = letters, THREE_LETTER[letters]
+    elif letters in TWO_LETTER:
+        designator, discipline = letters, TWO_LETTER[letters]
+    elif letters in DISCIPLINES:
+        designator, discipline = letters, DISCIPLINES[letters]
+    elif len(letters) > 3 and letters[:3] in THREE_LETTER:
         designator, discipline = letters[:3], THREE_LETTER[letters[:3]]
-    elif letters[:2] in TWO_LETTER:
+    elif len(letters) > 2 and letters[:2] in TWO_LETTER:
         designator, discipline = letters[:2], TWO_LETTER[letters[:2]]
     elif letters[0] in DISCIPLINES:
         designator, discipline = letters[0], DISCIPLINES[letters[0]]

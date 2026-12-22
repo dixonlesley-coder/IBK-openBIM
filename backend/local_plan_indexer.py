@@ -22,6 +22,7 @@ import threading
 import time
 from typing import Any
 
+import durable
 import local_spec_indexer
 import pdfdoc
 
@@ -3114,7 +3115,7 @@ def _vision_index_sheet(
         cache_dir.mkdir(parents=True, exist_ok=True)
         tmp = cache_file.with_name(f".{cache_file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, cache_file)
+        durable.replace_with_retry(tmp, cache_file)
     except OSError:
         log.debug("vision index cache write skipped for %s", skey, exc_info=True)
     return cleaned

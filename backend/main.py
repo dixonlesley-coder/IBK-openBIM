@@ -2401,6 +2401,8 @@ _CAD_TIMEOUT_S = _env_int("OTP_CAD_TIMEOUT_S", 600)
 # nested blocks can expand ~10x per level, so the file size, the child's address space and the
 # number of paths it may emit are all capped: a hostile drawing costs one refusal, not the server.
 _CAD_MAX_BYTES = _env_int("OTP_CAD_MAX_MB", 100) * 1024 * 1024
+# Binary DWG files expand ~5-10x when converted to ASCII DXF; cap the expanded DXF separately.
+_CAD_DXF_MAX_BYTES = _env_int("OTP_CAD_DXF_MAX_MB", 300) * 1024 * 1024
 _CAD_MEM_BYTES = _env_int("OTP_CAD_MEM_MB", 2048) * 1024 * 1024
 _CAD_MAX_PATHS = _env_int("OTP_CAD_MAX_PATHS", 2_000_000)
 
@@ -2706,9 +2708,9 @@ def _cad_to_pdf(
     import sys
     import tempfile
 
-    if _CAD_MAX_BYTES > 0 and len(data) > _CAD_MAX_BYTES:
+    if _CAD_DXF_MAX_BYTES > 0 and len(data) > _CAD_DXF_MAX_BYTES:
         raise ValueError(f"the drawing is too large ({len(data) // (1024 * 1024)} MB; the limit is "
-                         f"{_CAD_MAX_BYTES // (1024 * 1024)} MB) — export it as PDF or purge unused blocks")
+                         f"{_CAD_DXF_MAX_BYTES // (1024 * 1024)} MB) — export it as PDF or purge unused blocks")
     with tempfile.TemporaryDirectory(prefix="otp-cad-") as td:
         src, dst, meta_p = Path(td) / "in.dxf", Path(td) / "out.pdf", Path(td) / "meta.json"
         cmd = [
@@ -2784,10 +2786,10 @@ def _cad_to_scene(
     import sys
     import tempfile
 
-    if _CAD_MAX_BYTES > 0 and len(data) > _CAD_MAX_BYTES:
+    if _CAD_DXF_MAX_BYTES > 0 and len(data) > _CAD_DXF_MAX_BYTES:
         raise ValueError(
             f"the drawing is too large ({len(data) // (1024 * 1024)} MB; the limit is "
-            f"{_CAD_MAX_BYTES // (1024 * 1024)} MB) — export it as PDF or purge unused blocks"
+            f"{_CAD_DXF_MAX_BYTES // (1024 * 1024)} MB) — export it as PDF or purge unused blocks"
         )
     bundle_dir = Path(bundle_dir)
     bundle_dir.mkdir(parents=True, exist_ok=True)
@@ -5752,6 +5754,7 @@ def _read_annotations(project_id: str) -> dict:
         raise HTTPException(503, "annotations document is invalid; restore it before attempting further work")
     if not isinstance(doc.get(_ANN_REV_KEY), int):
         doc[_ANN_REV_KEY] = 0   # docs written before #93 start at 0
+    _normalize_shape_measure_roles(doc.get("shapes"))
     return doc
 
 
@@ -6006,6 +6009,7 @@ async def put_annotations(project_id: str, request: Request,
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="annotations must be an object")
     base_rev = body.pop("base_rev", None)
+    _normalize_shape_measure_roles(body.get("shapes"))
     # a role the canvas has never drawn (an API client's "area") counted as nothing and read as a silent zero: refuse it
     for i, sh in enumerate(body.get("shapes") or []):
         role = sh.get("measure_role") if isinstance(sh, dict) else None
@@ -6027,6 +6031,7 @@ async def put_annotations(project_id: str, request: Request,
 
 def _save_annotations(project_id: str, body: dict, base_rev, user: dict, prior_doc: dict | None = None):
     """Shared annotations validation/backstops for document and operation saves."""
+    _normalize_shape_measure_roles(body.get("shapes"))
     dropped_withdrawn = 0
     dropped_removed_rows = 0
     with _annotation_mutation(project_id):
@@ -7918,6 +7923,46 @@ async def agent_combine_candidates(project_id: str, body: CombineCandidatesBody,
 # human pre-review delete uses (reject_mode "withdrawn_by_agent" keeps agent
 # self-correction distinguishable from human rejection in the corpus).
 _AGENT_SHAPE_ROLES = {"floor_area", "deduct", "linear", "surface_area", "count"}
+_MEASURE_ROLE_ALIASES: dict[str, str] = {
+    "area": "floor_area",
+    "areas": "floor_area",
+    "floor": "floor_area",
+    "room": "floor_area",
+    "polygon": "floor_area",
+    "length": "linear",
+    "line": "linear",
+    "run": "linear",
+    "wall": "surface_area",
+    "wall_area": "surface_area",
+    "vertical": "surface_area",
+    "ea": "count",
+    "each": "count",
+    "point": "count",
+    "deduction": "deduct",
+    "opening": "deduct",
+    "hole": "deduct",
+}
+
+
+def _normalize_shape_measure_roles(shapes) -> int:
+    """Coerce legacy/alias measure_role values (e.g. 'area' -> 'floor_area') in-place."""
+    if not isinstance(shapes, list):
+        return 0
+    fixed = 0
+    for sh in shapes:
+        if not isinstance(sh, dict):
+            continue
+        role = sh.get("measure_role")
+        if isinstance(role, str):
+            key = role.strip().lower()
+            mapped = _MEASURE_ROLE_ALIASES.get(key)
+            if mapped:
+                sh["measure_role"] = mapped
+                fixed += 1
+            elif key in _AGENT_SHAPE_ROLES and key != role:
+                sh["measure_role"] = key
+                fixed += 1
+    return fixed
 # The complete key vocabulary a proposal shape may carry — anything else 422s
 # (silent-ignore turned a `role:` typo into a floor_area default).
 # The server-authoritative trio (id/gid/origin) stays tolerated-and-IGNORED, the

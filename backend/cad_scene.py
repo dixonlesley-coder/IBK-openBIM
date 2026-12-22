@@ -590,6 +590,23 @@ def _transform_point(x: float, y: float, mat: tuple[float, float, float, float, 
     return (a * x + c * y + tx, b * x + d * y + ty)
 
 
+def compose_affine(
+    parent_mat: tuple[float, float, float, float, float, float],
+    local_mat: tuple[float, float, float, float, float, float],
+) -> tuple[float, float, float, float, float, float]:
+    """Compose two 2D affine transforms ``parent_mat * local_mat`` without copying entities."""
+    pa, pb, pc, pd, ptx, pty = parent_mat
+    la, lb, lc, ld, ltx, lty = local_mat
+    return (
+        pa * la + pc * lb,
+        pb * la + pd * lb,
+        pa * lc + pc * ld,
+        pb * lc + pd * ld,
+        pa * ltx + pc * lty + ptx,
+        pb * ltx + pd * lty + pty,
+    )
+
+
 def _transform_entity(ent: dict[str, Any], mat: tuple[float, float, float, float, float, float]) -> dict[str, Any]:
     """Return a copy of ``ent`` transformed by 2D affine ``(a, b, c, d, tx, ty)``."""
     a, b, c, d, tx, ty = mat
@@ -601,16 +618,21 @@ def _transform_entity(ent: dict[str, Any], mat: tuple[float, float, float, float
     det = a * d - b * c
     mirrored = det < 0.0
 
-    out = copy.deepcopy(ent)
+    out = ent.copy()
     et = out.get("type")
     if et == "LINE":
-        x1, y1 = _transform_point(out["x1"], out["y1"], mat)
-        x2, y2 = _transform_point(out["x2"], out["y2"], mat)
-        out["x1"], out["y1"], out["x2"], out["y2"] = x1, y1, x2, y2
+        x1, y1 = float(out["x1"]), float(out["y1"])
+        x2, y2 = float(out["x2"]), float(out["y2"])
+        out["x1"] = a * x1 + c * y1 + tx
+        out["y1"] = b * x1 + d * y1 + ty
+        out["x2"] = a * x2 + c * y2 + tx
+        out["y2"] = b * x2 + d * y2 + ty
     elif et == "LWPOLYLINE":
         new_pts = []
         for p in out.get("pts") or []:
-            nx, ny = _transform_point(float(p[0]), float(p[1]), mat)
+            px, py = float(p[0]), float(p[1])
+            nx = a * px + c * py + tx
+            ny = b * px + d * py + ty
             if len(p) >= 3 and abs(float(p[2])) > 1e-9:
                 bulge = -float(p[2]) if mirrored else float(p[2])
                 new_pts.append([nx, ny, bulge])
@@ -618,16 +640,22 @@ def _transform_entity(ent: dict[str, Any], mat: tuple[float, float, float, float
                 new_pts.append([nx, ny])
         out["pts"] = new_pts
     elif et == "CIRCLE":
-        cx, cy = _transform_point(out["cx"], out["cy"], mat)
-        out["cx"], out["cy"] = cx, cy
+        cx, cy = float(out["cx"]), float(out["cy"])
+        out["cx"] = a * cx + c * cy + tx
+        out["cy"] = b * cx + d * cy + ty
         out["r"] = abs(float(out["r"])) * scale_s
     elif et == "ARC":
-        cx, cy = _transform_point(out["cx"], out["cy"], mat)
-        r = abs(float(out["r"])) * scale_s
+        ocx, ocy = float(out["cx"]), float(out["cy"])
+        orad = float(out["r"])
+        cx = a * ocx + c * ocy + tx
+        cy = b * ocx + d * ocy + ty
+        r = abs(orad) * scale_s
         sa = float(out["startAngle"])
         ea = float(out["endAngle"])
-        p1x, p1y = _transform_point(out["cx"] + float(out["r"]) * math.cos(sa), out["cy"] + float(out["r"]) * math.sin(sa), mat)
-        p2x, p2y = _transform_point(out["cx"] + float(out["r"]) * math.cos(ea), out["cy"] + float(out["r"]) * math.sin(ea), mat)
+        sx1, sy1 = ocx + orad * math.cos(sa), ocy + orad * math.sin(sa)
+        sx2, sy2 = ocx + orad * math.cos(ea), ocy + orad * math.sin(ea)
+        p1x, p1y = a * sx1 + c * sy1 + tx, b * sx1 + d * sy1 + ty
+        p2x, p2y = a * sx2 + c * sy2 + tx, b * sx2 + d * sy2 + ty
         a1 = math.atan2(p1y - cy, p1x - cx) % (2.0 * math.pi)
         a2 = math.atan2(p2y - cy, p2x - cx) % (2.0 * math.pi)
         out["cx"], out["cy"], out["r"] = cx, cy, r
@@ -636,22 +664,34 @@ def _transform_entity(ent: dict[str, Any], mat: tuple[float, float, float, float
         else:
             out["startAngle"], out["endAngle"] = a1, a2
     elif et == "ELLIPSE":
-        cx, cy = _transform_point(out["cx"], out["cy"], mat)
-        mx = a * float(out["mx"]) + c * float(out["my"])
-        my = b * float(out["mx"]) + d * float(out["my"])
-        out["cx"], out["cy"], out["mx"], out["my"] = cx, cy, mx, my
+        ocx, ocy = float(out["cx"]), float(out["cy"])
+        omx, omy = float(out["mx"]), float(out["my"])
+        out["cx"] = a * ocx + c * ocy + tx
+        out["cy"] = b * ocx + d * ocy + ty
+        out["mx"] = a * omx + c * omy
+        out["my"] = b * omx + d * omy
         if mirrored:
             sp, ep = float(out["startParam"]), float(out["endParam"])
             out["startParam"], out["endParam"] = -ep, -sp
     elif et == "SPLINE":
-        out["controlPts"] = [list(_transform_point(float(p[0]), float(p[1]), mat)) for p in (out.get("controlPts") or [])]
-        out["sampled"] = [list(_transform_point(float(p[0]), float(p[1]), mat)) for p in (out.get("sampled") or [])]
+        new_ctrl = []
+        for p in out.get("controlPts") or []:
+            px, py = float(p[0]), float(p[1])
+            new_ctrl.append([a * px + c * py + tx, b * px + d * py + ty])
+        out["controlPts"] = new_ctrl
+        new_samp = []
+        for p in out.get("sampled") or []:
+            px, py = float(p[0]), float(p[1])
+            new_samp.append([a * px + c * py + tx, b * px + d * py + ty])
+        out["sampled"] = new_samp
     elif et == "HATCH":
         new_loops = []
         for loop in out.get("loops") or []:
             nl = []
             for p in loop:
-                nx, ny = _transform_point(float(p[0]), float(p[1]), mat)
+                px, py = float(p[0]), float(p[1])
+                nx = a * px + c * py + tx
+                ny = b * px + d * py + ty
                 if len(p) >= 3 and abs(float(p[2])) > 1e-9:
                     nl.append([nx, ny, -float(p[2]) if mirrored else float(p[2])])
                 else:
@@ -661,8 +701,9 @@ def _transform_entity(ent: dict[str, Any], mat: tuple[float, float, float, float
         out["scale"] = float(out.get("scale") or 1.0) * scale_s
         out["angle"] = (float(out.get("angle") or 0.0) + rot_deg) % 360.0
     elif et in ("TEXT", "MTEXT"):
-        x, y = _transform_point(out["x"], out["y"], mat)
-        out["x"], out["y"] = x, y
+        ox, oy = float(out["x"]), float(out["y"])
+        out["x"] = a * ox + c * oy + tx
+        out["y"] = b * ox + d * oy + ty
         out["height"] = max(1e-6, float(out.get("height") or 1.0) * scale_s)
         out["rotation"] = (float(out.get("rotation") or 0.0) + rot_deg) % 360.0
         if out.get("width"):
@@ -671,23 +712,35 @@ def _transform_entity(ent: dict[str, Any], mat: tuple[float, float, float, float
         for k in ("p1", "p2", "defPt", "textPos"):
             p = out.get(k)
             if isinstance(p, (list, tuple)) and len(p) >= 2:
-                out[k] = list(_transform_point(float(p[0]), float(p[1]), mat))
+                px, py = float(p[0]), float(p[1])
+                out[k] = [a * px + c * py + tx, b * px + d * py + ty]
         if out.get("dimType") != "angular":
             out["measured"] = float(out.get("measured") or 0.0) * scale_s
     elif et == "INSERT":
-        x, y = _transform_point(out["x"], out["y"], mat)
-        out["x"], out["y"] = x, y
+        ox, oy = float(out["x"]), float(out["y"])
+        out["x"] = a * ox + c * oy + tx
+        out["y"] = b * ox + d * oy + ty
         out["sx"] = float(out.get("sx") or 1.0) * scale_s
         out["sy"] = float(out.get("sy") or 1.0) * (-scale_s if mirrored else scale_s)
         out["rotation"] = (float(out.get("rotation") or 0.0) + rot_deg) % 360.0
     elif et == "WALL":
-        out["pts"] = [list(_transform_point(float(p[0]), float(p[1]), mat)) for p in (out.get("pts") or [])]
+        new_pts = []
+        for p in out.get("pts") or []:
+            px, py = float(p[0]), float(p[1])
+            new_pts.append([a * px + c * py + tx, b * px + d * py + ty])
+        out["pts"] = new_pts
         out["thickness"] = float(out.get("thickness") or 0.2) * scale_s
         out["height"] = float(out.get("height") or 3.0) * scale_s
-        for op in out.get("openings") or []:
-            for k in ("offset", "width", "height", "sill"):
-                if k in op and op[k] is not None:
-                    op[k] = float(op[k]) * scale_s
+        openings = out.get("openings")
+        if openings:
+            new_openings = []
+            for op in openings:
+                op_copy = {**op}
+                for k in ("offset", "width", "height", "sill"):
+                    if k in op_copy and op_copy[k] is not None:
+                        op_copy[k] = float(op_copy[k]) * scale_s
+                new_openings.append(op_copy)
+            out["openings"] = new_openings
     return out
 
 

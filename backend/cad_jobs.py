@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 
+import durable
 import metering
 import plan_index
 import platform_compat
@@ -62,7 +63,7 @@ def _write_status_file(job_dir: Path, status: dict) -> None:
         path = job_dir / "status.json"
         tmp = job_dir / ".status.json.tmp"
         tmp.write_text(json.dumps(status, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
+        durable.replace_with_retry(tmp, path)
     except OSError:
         pass
 
@@ -569,7 +570,7 @@ def _read_disk_status(path: Path) -> dict | None:
         try:
             tmp = path.parent / ".status.json.tmp"
             tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, path)
+            durable.replace_with_retry(tmp, path)
         except OSError:
             pass
     return data
@@ -578,13 +579,38 @@ def _read_disk_status(path: Path) -> dict | None:
 def list_jobs(project_id: str) -> list[dict]:
     if not store.is_safe_id(project_id):
         return []
+    root = _jobs_root(project_id)
+    _sweep_stale(root)
+    registered_names: set[str] = set()
+    try:
+        proj = store.get_project(project_id)
+    except Exception:  # noqa: BLE001
+        proj = None
+    if isinstance(proj, dict):
+        for entry in proj.get("source_files") or []:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "").strip()
+            if name:
+                registered_names.add(name.lower())
+                stem = Path(name).stem.lower()
+                if stem:
+                    registered_names.add(stem)
+            orig = entry.get("original")
+            if isinstance(orig, dict):
+                oname = str(orig.get("name") or "").strip()
+                if oname:
+                    registered_names.add(oname.lower())
+                    ostem = Path(oname).stem.lower()
+                    if ostem:
+                        registered_names.add(ostem)
+
     out: dict[str, dict] = {}
     with _LOCK:
         handles = list((_JOBS.get(project_id) or {}).values())
     for h in handles:
         st = _snapshot(h)
         out[st["job_id"]] = st
-    root = _jobs_root(project_id)
     if root.is_dir():
         for d in root.iterdir():
             if not d.is_dir() or d.name in out:
@@ -595,6 +621,30 @@ def list_jobs(project_id: str) -> list[dict]:
             data = _read_disk_status(sp)
             if data and data.get("job_id"):
                 out[data["job_id"]] = data
+
+    if registered_names:
+        stale_ids: list[str] = []
+        for jid, st in list(out.items()):
+            if st.get("state") != "failed":
+                continue
+            fname = str(st.get("filename") or "").strip()
+            if not fname:
+                continue
+            f_lower = fname.lower()
+            f_stem = Path(fname).stem.lower()
+            if f_lower in registered_names or (f_stem and f_stem in registered_names):
+                stale_ids.append(jid)
+                out.pop(jid, None)
+        if stale_ids:
+            with _LOCK:
+                proj_jobs = _JOBS.get(project_id)
+                if proj_jobs is not None:
+                    for jid in stale_ids:
+                        proj_jobs.pop(jid, None)
+            for jid in stale_ids:
+                if _JOB_ID_RE.fullmatch(jid or ""):
+                    shutil.rmtree(root / jid, ignore_errors=True)
+
     jobs = sorted(out.values(), key=lambda x: float(x.get("started_at") or 0), reverse=True)
     return jobs
 
@@ -637,7 +687,7 @@ def _render_job_preview_width(pdf_path: Path, out_path: Path, width: int) -> boo
                 img = pg.render(scale=scale).to_pil().convert("RGB")
                 tmp_path = out_path.parent / f".{out_path.name}.{os.getpid()}.tmp"
                 img.save(str(tmp_path), format="WEBP", lossless=True, method=0, quality=10)
-                os.replace(tmp_path, out_path)
+                durable.replace_with_retry(tmp_path, out_path)
                 return True
             finally:
                 pg.close()

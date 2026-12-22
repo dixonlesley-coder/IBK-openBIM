@@ -133,13 +133,14 @@ export const MIN_SHEET_NO_FRAC = 0.0075;
 // sheet 101), "T24-301" (Title 24 energy), "S3-201" (the City of Porterville's ADU set, 2026-12-02: none of its A, T or
 // S sheets was read). After the group the number has at least two digits ("A3-1" stays a sheet A3, part 1).
 const SHEET_NO_RE = /^(?:\d{1,4}[-.]?[A-Z]{1,3}(?:[-.][A-Z]|[-. ]?)\d{2,3}|[A-Z]{1,3}\d{1,2}[-.]\d{2,3}|[A-Z]{1,3}(?:[-.][A-Z]|[-. ]?)\d{1,3})(\.\d{1,2}){0,2}[A-Z]?(-\d{1,2})?$/;
+const MONTH_YEAR_RE = /^(?:JAN|FEB|MAR|APR|MAY|MEI|JUN|JUL|AUG|AGU|AGT|SEP|SEPT|OCT|OKT|NOV|DEC|DES)[-.\s/]?(?:19|20)\d{2}$/i;
 // a DRAWING NO printed after a long project code in one item ("<code>-D-ATCT- A100", Plan Indexer fix 13)
 const PREFIX_CODE_RE = /^(?=.{6,})(?=[A-Z0-9._-]*[-_])[A-Z0-9]+(?:[-_.][A-Z0-9]+)*[-_.]?$/;
 export function prefixedSheetNumber(text) {
   const words = String(text || "").trim().toUpperCase().split(/\s+/);
   if (words.length !== 2 || !PREFIX_CODE_RE.test(words[0])) return null;
   const last = words[1];
-  return last.length >= 2 && last.length <= 11 && SHEET_NO_RE.test(last) ? last : null;
+  return last.length >= 2 && last.length <= 11 && !/\.\d{3,}/.test(last) && !MONTH_YEAR_RE.test(last) && SHEET_NO_RE.test(last) ? last : null;
 }
 // A number the title block labels ("SHEET NO.", "DWG NO.", the VA's "CAD DETAIL NO.: SD230923-11.DWG") is the
 // sheet's number whatever its shape, read from the label's own row; a CAD file extension printed after it is not.
@@ -212,7 +213,8 @@ export function extractSheetNumber(textContent, viewport) {
   let fileNo = null, fileScore = 0;
   const consider = (raw, p, h, end = p.x + p.w) => {
     if (p.strip) return;
-    if (raw.length < 2 || raw.length > 11 || !SHEET_NO_RE.test(raw)) return;
+    // Reject 3-decimal survey/manhole elevation tokens (e.g. "MH 217.743") and month+year dates (e.g. "OKT2026")
+    if (raw.length < 2 || raw.length > 11 || /\.\d{3,}/.test(raw) || MONTH_YEAR_RE.test(raw) || !SHEET_NO_RE.test(raw)) return;
     // "Sheet 7 of 25" in the corner: its "of" + "25" (or "7 of 25") joined has the shape of a number (pn029, 078_US)
     // and is a page count
     if (/^\d*OF\d+$/.test(raw)) return;
@@ -238,7 +240,7 @@ export function extractSheetNumber(textContent, viewport) {
   };
   const considerLabelled = (raw, p, fromFile = false) => {
     const value = raw.replace(CAD_EXT_RE, "");
-    if (value.length < 2 || value.length > 16 || !LABELLED_NO_RE.test(value)) return;
+    if (value.length < 2 || value.length > 16 || /\.\d{3,}/.test(value) || MONTH_YEAR_RE.test(value) || !LABELLED_NO_RE.test(value)) return;
     const score = p.h + (p.x / p.fw) * 4 + (p.y / p.fh) * 4;
     if (fromFile) { if (score > fileScore) { fileScore = score; fileNo = value; } }
     else if (score > labelledScore) { labelledScore = score; labelled = value; }

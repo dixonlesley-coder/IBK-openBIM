@@ -14,6 +14,8 @@ import re
 import threading
 import uuid
 
+from durable import replace_with_retry
+
 
 def enabled():
     return os.getenv('OTP_MULTI_REPLICA', '0') == '1'
@@ -124,9 +126,12 @@ def atomic_write(path, data, *, mode=None, parents=True, before_replace=None):
             temp.chmod(mode)
         if before_replace is not None:
             before_replace(path)
-        temp.replace(path)
+        replace_with_retry(temp, path)
     finally:
-        temp.unlink(missing_ok=True)   # only still there when the write failed
+        try:
+            temp.unlink(missing_ok=True)   # only still there when the write failed
+        except OSError:
+            pass
     fsync_dir(path.parent)
     return len(data)
 

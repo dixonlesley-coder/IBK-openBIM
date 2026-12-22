@@ -120,6 +120,8 @@ _GENERAL = """\
 # ANY OTHER TAKEOFF (counts, lines, areas): the same bar as a traced floor takeoff
 SCOPE FROM THE DOCUMENTS: read what is to be measured before measuring: the schedule (query_table), the legend symbol, \
 the specification section, the keynotes. Name the unit (EA, LF, SF) and the condition per type from those rows.
+SHEET DISCIPLINE PREFIXES: match multi-letter MEP/Indonesian sheet prefixes (`LIFT`, `AC`/`HVAC`, `CWS`/`HWS`/`SWP`/`RWP`/`WWP`/`LPG`, `CCTV`/`IP`/`PA`/`TS`/`TV`, `SLD`/`FF`/`FA`/`FH`) before single-letter US NCS fallbacks so Lift/ELV/Plumbing/Fire sheets are never misclassified as Landscape/Interiors/Structural, and disambiguate `SS` (sound/Tata Suara), `D` (WiFi/LAN/data), and `CC` (CCTV/security) by sheet title.
+CAD SHEET SPLITTING & NUMBERS: bare AutoCAD default `Layout1`/`Layout2` stubs (paper canvas viewport + 1 bare model viewport with no Paper Space title block) must fall back to Model-Space `model_frames` splitting (dropping outer non-title-block grouping boxes that enclose multiple KOP frames); 3-decimal survey/manhole elevations (e.g. `MH 217.743`) and month+year date tokens (`OKT 2026`, `NOV 2026`) are never sheet numbers.
 THE ONE-CALL TOOL FIRST when the trade has one: trade_takeoff (plumbing, lighting, air devices: schedule marks on the \
 plans), count_takeoff (a schedule's marks on one sheet), symbol_sweep seeded on the legend symbol then \
 propose_symbol_count (untagged devices), ceiling_takeoff (ceilings per type and height, after the rooms), \
@@ -128,6 +130,7 @@ pipe, conduit, duct by system and size). Its withheld and needs_you rows are the
 MEASURE FROM THE DRAWING'S OWN LINES: counts sit on the symbol or tag; lines run on the drawn line (get_sheet_vectors, \
 trace_line); areas are traced from wall faces or the drawn boundary (propose_floor_from_walls, trace_open_area). \
 Never flood fill, never guess from a grid, never copy one unit onto another.
+CANONICAL ROLES & FINISH NAMES: always emit canonical `measure_role` values (`floor_area`, `deduct`, `linear`, `surface_area`, `count` — never `"area"`), and store finish material names in the condition `buildup` / `name`.
 THE WHOLE SET: every sheet that shows the scope (each level, each building); skip details, sections and enlarged views \
 that repeat a plan. Batches of a region at a time.
 LOOK AT EVERY BATCH: get_sheet_image overlay:true on a tight crop of the region. Every marker on its symbol, every run on \

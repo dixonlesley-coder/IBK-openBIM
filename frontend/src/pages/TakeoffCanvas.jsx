@@ -5,6 +5,7 @@ import NoteCallout from "../components/NoteCallout.jsx";
 import AgentActivityChip from "../components/AgentActivityChip.jsx";
 import ConditionTagInput from "../components/ConditionTagInput.jsx";
 import { multiplierValue } from "../lib/conditionDefaults.js";
+import { conditionFinishName, conditionDisplayLabel, normalizeShapeMeasureRole } from "../lib/conditionLabel.js";
 import { CONSTRAINED } from "../lib/deviceBudget.js";
 import ToolbarMenu from "../components/ToolbarMenu.jsx";
 import AgentCorrectionPermission from "../components/AgentCorrectionPermission.jsx";
@@ -3863,7 +3864,12 @@ export default function TakeoffCanvas() {
           ...(fillAids[sheet_id]?.excludes?.length ? { fills_excludes: fillAids[sheet_id].excludes } : {}) })),
       conditions: conds,
       ...(shapeLabels.length ? { shape_labels: shapeLabels } : {}),
-      shapes: shapesForSave,
+      shapes: Array.isArray(shapesForSave) && shapesForSave.some((s) => normalizeShapeMeasureRole(s?.measure_role) !== s?.measure_role)
+        ? shapesForSave.map((s) => {
+            const normRole = normalizeShapeMeasureRole(s?.measure_role);
+            return normRole !== s?.measure_role ? { ...s, measure_role: normRole } : s;
+          })
+        : shapesForSave,
       markups,
       // diff-only (the sheet_levels convention): a project that has never been
       // sealed writes no key at all, so its payload round-trips byte-identical
@@ -4340,7 +4346,19 @@ export default function TakeoffCanvas() {
     } catch (e) {
       // "error", never "idle": a failed PUT is unsaved work — the status bar says so, the unload
       // guard/unmount flush cover it and the retry effect below tries again with backoff
-      if (e?.status !== 409) { setSaveWhy(DISK_CODES[e?.detail?.code] ? { short: DISK_CODES[e.detail.code], full: e.message } : null); return "error"; }   // a full or read-only disk says so
+      if (e?.status !== 409) {
+        if (DISK_CODES[e?.detail?.code]) {
+          setSaveWhy({ short: DISK_CODES[e.detail.code], full: e.message });
+        } else {
+          const rawReason = typeof e?.detail === "string"
+            ? e.detail
+            : (e?.detail?.detail || e?.message || (e?.status ? `HTTP ${e.status}` : ""));
+          const full = String(rawReason || "").trim();
+          const short = full.length > 48 ? `${full.slice(0, 47).trimEnd()}…` : full;
+          setSaveWhy(full ? { short, full } : null);
+        }
+        return "error";
+      }   // a full or read-only disk (or 4xx/5xx error) says so
       const server = await api.getAnnotations(id).catch(() => null);
       if (!server) return "error";
       const before = liveRef.current;
@@ -6103,7 +6121,7 @@ export default function TakeoffCanvas() {
     hideCrosshair();
   }
   function describeShape(s) {
-    const tag = condById[s.condition_id]?.finish_tag || "?";
+    const tag = conditionDisplayLabel(condById[s.condition_id]) || "?";
     const a = s.computed?.area_sf || 0, lf = s.computed?.perimeter_lf || 0;
     if (s.measure_role === "count") return `${tag} · ${num(s.computed?.count || 1, 0)} EA`;
     // closed shapes carry their ring length too (OT #283) — a footprint's LF is
@@ -16591,12 +16609,14 @@ export default function TakeoffCanvas() {
               // stopped following it. Pinned rows sit flat — a pin is a deliberate placement.
               const depth = pinned ? 0 : railDepth(c.id);
               const nLocal = localCount(c);
+              const finName = conditionFinishName(c);
+              const displayLabel = conditionDisplayLabel(c);
               return (
                 <div key={c.id} draggable
                   onDragStart={(e) => { e.dataTransfer.setData(CONDITION_DND_MIME, c.id); e.dataTransfer.effectAllowed = "copyMove"; }}
                   onDragOver={(e) => { if (e.dataTransfer.types.includes(CONDITION_DND_MIME) && pinned) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "move"; } }}
                   onDrop={(e) => { if (!e.dataTransfer.types.includes(CONDITION_DND_MIME)) return; e.preventDefault(); e.stopPropagation(); const dragId = e.dataTransfer.getData(CONDITION_DND_MIME); if (!dragId) return; if (palette.includes(dragId) && pinned) movePalette(dragId, palette.indexOf(c.id)); else pinToPalette(dragId); }}
-                  title={reassign ? tx("Reassign the selected takeoff to {{finish_tag}}", { finish_tag: c.finish_tag }) : tx("{{finish_tag}}{{v1}}{{v2}} · click activates, double-click opens the panel{{v3}}", { finish_tag: c.finish_tag, v1: hot ? " " + tx("— press {{v1}}", { v1: hIdx + 1 }) : "", v2: c.variant_of ? " " + tx("· a twin of {{v1}}{{v2}}", { v1: conditions.find((x) => x.id === c.variant_of)?.finish_tag || tx("another condition"), v2: nLocal ? " " + tx("· {{nLocal}} row{{v1}} of its own", { nLocal, v1: nLocal === 1 ? "" : "s" }) : " " + tx("· following the family") }) : "", v3: pinned ? tx(", drag to reorder the hotkeys") : "" })}
+                  title={reassign ? tx("Reassign the selected takeoff to {{finish_tag}}", { finish_tag: displayLabel || c.finish_tag }) : tx("{{finish_tag}}{{v1}}{{v2}} · click activates, double-click opens the panel{{v3}}", { finish_tag: displayLabel || c.finish_tag, v1: hot ? " " + tx("— press {{v1}}", { v1: hIdx + 1 }) : "", v2: c.variant_of ? " " + tx("· a twin of {{v1}}{{v2}}", { v1: conditions.find((x) => x.id === c.variant_of)?.finish_tag || tx("another condition"), v2: nLocal ? " " + tx("· {{nLocal}} row{{v1}} of its own", { nLocal, v1: nLocal === 1 ? "" : "s" }) : " " + tx("· following the family") }) : "", v3: pinned ? tx(", drag to reorder the hotkeys") : "" })}
                   className="cv-cond-row" data-active={on || undefined}
                   style={{ display: "flex", alignItems: "center", gap: 6, padding: railOpen ? `5px 6px 5px ${8 + depth * 11}px` : "5px 0",
                     justifyContent: railOpen ? "flex-start" : "center",
@@ -16614,7 +16634,10 @@ export default function TakeoffCanvas() {
                         <span className="cv-cond-num" data-hot={hot || undefined} data-pinned={(hot && pinnedPal) || undefined}
                           title={hot ? tx("Press {{v1}} to make it active", { v1: hIdx + 1 }) : tx("Pin it to give it a 1–9 key")}>{(pinnedPal && hIdx >= 0 ? hIdx : conditions.indexOf(c)) + 1}</span>
                         {depth > 0 && <span aria-hidden style={{ fontSize: "var(--fs-2xs)", color: "var(--text-faint)", flexShrink: 0, lineHeight: 1 }}>↳</span>}
-                        <span data-cond-tag="" title={c.finish_tag} style={{ flex: "1 1 auto", minWidth: "3.5em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12.5, fontWeight: on ? 700 : 500 }}>{c.finish_tag}</span>
+                        <span title={displayLabel || c.finish_tag} style={{ flex: "1 1 auto", minWidth: "3.5em", overflow: "hidden", display: "flex", flexDirection: "column", lineHeight: 1.2 }}>
+                          <span data-cond-tag="" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12.5, fontWeight: on ? 700 : 500 }}>{c.finish_tag}</span>
+                          {finName && <span data-cond-finish="" style={{ fontSize: 10.5, color: "var(--ink-muted)", fontWeight: 400, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{finName}</span>}
+                        </span>
                         {/* shown on the plan, kept out of the estimate (the walls takeoff's "Existing to remain") */}
                         {c.not_priced && (
                           <span data-cond-not-priced="" title={tx("Shown on the plan, never in the estimate")}
@@ -16738,7 +16761,7 @@ export default function TakeoffCanvas() {
           {railOpen && aCond && (
             <div className="cv-cond-edit" inert={readOnly || undefined} title={readOnly ? tx("Read-only seat — conditions can be read, not edited") : undefined} style={{ opacity: readOnly ? 0.6 : undefined, borderTop: "1px solid var(--ink-faint)", padding: "10px 10px", display: "flex", flexDirection: "column", gap: 8, fontSize: 11.5, maxHeight: "52%", overflowY: "auto", flexShrink: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span style={{ fontWeight: 600, fontSize: 12.5, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{aCond.finish_tag}</span>
+                <span title={conditionDisplayLabel(aCond)} style={{ fontWeight: 600, fontSize: 12.5, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{conditionDisplayLabel(aCond)}</span>
                 <span style={{ color: "var(--ink-muted)" }}>{tx("settings")}</span>
                 {aCond.scope_item_id && (
                   <span title={tx("Reconciled — this condition commits onto the scope item it's linked to, whatever it's labeled here. Send to Scope will never create a duplicate for it.", {  })}
@@ -18832,7 +18855,7 @@ export default function TakeoffCanvas() {
             (() => {
               const c = selShape.computed || {};
               const a = c.area_sf || 0, lf = c.perimeter_lf || 0;
-              const shTag = condById[selShape.condition_id]?.finish_tag || "—";
+              const shTag = conditionDisplayLabel(condById[selShape.condition_id]) || "—";
               const big = (txt, unit, col) => (
                 <div style={{ fontSize: 22, fontWeight: 700, color: col || "var(--ink)" }}>{txt} <span style={{ fontSize: 13, fontWeight: 600 }}>{unit}</span></div>
               );
@@ -18894,7 +18917,7 @@ export default function TakeoffCanvas() {
                 : IDLE_HINT[tool] || tx("Choose a tool to start")}</div>
           )}
           <div style={{ height: 1, background: "var(--divider-soft)", margin: "8px 0" }} />
-          <div style={{ fontSize: 11.5, fontWeight: 600, opacity: 0.6 }}>{aCond?.finish_tag || "—"}{" "}{tx("total (")}{condShapes.length}{condMult > 1 ? ` ×${condMult}` : ""})</div>
+          <div style={{ fontSize: 11.5, fontWeight: 600, opacity: 0.6 }} title={conditionDisplayLabel(aCond) || undefined}>{conditionDisplayLabel(aCond) || "—"}{" "}{tx("total (")}{condShapes.length}{condMult > 1 ? ` ×${condMult}` : ""})</div>
           {condTotal !== 0 && <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{num(areaVal(condTotal, units))} <span style={{ fontSize: 12, fontWeight: 600 }}>{areaUnit(units)}</span>{units === "metric" ? null : <span style={{ fontSize: 12, fontWeight: 500, color: "var(--ink-secondary)" }}> · {num(condTotal / 9)} SY</span>}</div>}
           {wallTotal > 0 && <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{num(areaVal(wallTotal, units))} <span style={{ fontSize: 12, fontWeight: 600 }}>{areaUnit(units)}{" "}{tx("wall")}</span></div>}
           {borderTotal > 0 && <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{num(areaVal(borderTotal, units))} <span style={{ fontSize: 12, fontWeight: 600 }}>{areaUnit(units)}{" "}{tx("border")}</span></div>}

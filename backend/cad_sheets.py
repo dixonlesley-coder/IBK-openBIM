@@ -57,14 +57,20 @@ _TITLE_ATTR_KEYS = (
 _SCALE_ATTR_KEYS = ("SCALE", "SKALA")
 
 _PAGE_PLACEHOLDER_RE = re.compile(r"^(?:(?i:p\.|pg\.?|page)\s*\d+|p\d+)$")
+_MONTH_YEAR_RE = re.compile(
+    r"^(?:JAN|FEB|MAR|APR|MAY|MEI|JUN|JUL|AUG|AGU|AGT|SEP|SEPT|OCT|OKT|NOV|DEC|DES|"
+    r"JANUARI|FEBRUARI|MARET|APRIL|JUNI|JULI|AGUSTUS|SEPTEMBER|OKTOBER|NOVEMBER|DESEMBER|"
+    r"JANUARY|FEBRUARY|MARCH|JUNE|JULY|AUGUST|OCTOBER|DECEMBER)[-.\s/]*(?:19|20)\d{2}$",
+    re.I,
+)
 _CAD_SHEET_NO_RE = re.compile(
-    r"^(?:\d{1,4}[-. ])?[A-Z]{1,3}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:[.\-]\d{1,3}){0,2}(?:[A-Z]{1,2}|[a-z])?$"
+    r"^(?:\d{1,4}[-. ])?[A-Z]{1,4}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:-\d{1,3}|\.\d{1,2}){0,2}(?:[A-Z]{1,2}|[a-z])?$"
 )
 _CAD_LABELED_NO_RE = re.compile(
     r"^(?:SHEET(?:\s+NO\.?|\s+NUMBER|\s*#)?|DWG\.?(?:\s+CODE|\s+NO\.?|\s*#)?|"
     r"DRAWING(?:\s+CODE|\s+NO\.?|\s+NUMBER)?|"
     r"NO\.?\s*GAMBAR|NOMOR\s+GAMBAR|KODE\s+GAMBAR)\s*[:.]?\s*"
-    r"((?:\d{1,4}[-. ])?[A-Z]{1,3}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:[.\-]\d{1,3}){0,2}(?:[A-Z]{1,2}|[a-z])?)\s*$",
+    r"((?:\d{1,4}[-. ])?[A-Z]{1,4}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:-\d{1,3}|\.\d{1,2}){0,2}(?:[A-Z]{1,2}|[a-z])?)\s*$",
     re.I,
 )
 _CAD_INDEX_HEAD_RE = re.compile(
@@ -119,14 +125,48 @@ _CAD_TITLE_HINT_RE = re.compile(
 )
 
 
+def _is_paper_canvas_viewport(vp, named_handle: str | None = None) -> bool:
+    """True when ``vp`` is the layout's own Paper-Space canvas viewport (not a Model-Space view)."""
+    try:
+        if named_handle and vp.dxf.handle == named_handle:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if int(vp.dxf.get("id", 0) or 0) == 1:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        c = vp.dxf.get("center")
+        v = vp.dxf.get("view_center_point")
+        h = float(vp.dxf.get("height") or 0.0)
+        vh = float(vp.dxf.get("view_height") or 0.0)
+        if c is not None and v is not None and h > 0.0 and vh > 0.0:
+            tol = 1e-6 * max(1.0, abs(h))
+            if abs(float(c.x) - float(v.x)) < tol and abs(float(c.y) - float(v.y)) < tol and abs(h - vh) < tol:
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def is_real_paper_layout(layout) -> bool:
     """True when a Paper-Space layout holds actual plotted content (not an empty default stub)."""
     if layout is None or getattr(layout, "name", "") == "Model":
         return False
     if len(layout) <= 1:
         return False
-    vps = [vp for vp in layout.query("VIEWPORT") if vp.dxf.get("status", 1) > 0]
-    if len(vps) >= 2:
+    named = None
+    try:
+        dxf_lay = getattr(layout, "dxf_layout", None)
+        if dxf_lay is not None:
+            named = dxf_lay.dxf.get("viewport_handle")
+    except Exception:  # noqa: BLE001
+        named = None
+    active_vps = [vp for vp in layout.query("VIEWPORT") if vp.dxf.get("status", 1) > 0]
+    model_vps = [vp for vp in active_vps if not _is_paper_canvas_viewport(vp, named)]
+    if len(model_vps) >= 2:
         return True
     non_vp = sum(1 for e in layout if e.dxftype() != "VIEWPORT")
     return non_vp >= 3
@@ -159,50 +199,160 @@ def content_bounds(lines: list, fills: list, texts: list[dict]) -> tuple[float, 
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _rect_valid(x0: float, y0: float, x1: float, y1: float, total_area: float) -> bool:
+def _rect_valid(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    total_area: float,
+    *,
+    min_area_ratio: float = 0.015,
+) -> bool:
     w, h = x1 - x0, y1 - y0
     if w <= 1e-6 or h <= 1e-6:
         return False
     area = w * h
-    if total_area > 0 and area < 0.015 * total_area:
+    if total_area > 0 and area < min_area_ratio * total_area:
         return False
     aspect = max(w, h) / max(1e-9, min(w, h))
     return 1.10 <= aspect <= 2.35
 
 
+def _filter_small_consistent_frames(
+    cands: list[tuple[float, float, float, float, str]],
+    total_area: float,
+) -> list[tuple[float, float, float, float, str]]:
+    """Keep standard-area frames (>= 1.5% of total_area) plus smaller frames that belong to a
+    consistent-size repeated sheet family (>= 2 frames within 3% W/H tolerance) or explicit
+    title-block-named frames (>= 0.05% of total_area)."""
+    if not cands:
+        return []
+    kept: list[tuple[float, float, float, float, str]] = []
+    small: list[tuple[float, float, float, float, str]] = []
+    for cand in cands:
+        x0, y0, x1, y1, src = cand
+        area = (x1 - x0) * (y1 - y0)
+        if total_area <= 0 or area >= 0.015 * total_area:
+            kept.append(cand)
+        else:
+            small.append(cand)
+    if not small:
+        return kept
+
+    # Group small candidates by consistent (w, h) within 3% relative tolerance
+    # (comparing distinct positions so inner/duplicate borders at the same spot don't self-confirm).
+    for idx, cand in enumerate(small):
+        x0, y0, x1, y1, src = cand
+        w, h = x1 - x0, y1 - y0
+        cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+        area = w * h
+        is_tb = src.endswith(":tb")
+        if is_tb and total_area > 0 and area >= 0.0005 * total_area:
+            kept.append(cand)
+            continue
+        peers = 0
+        for jdx, other in enumerate(small):
+            if idx == jdx:
+                continue
+            ox0, oy0, ox1, oy1, _osrc = other
+            ow, oh = ox1 - ox0, oy1 - oy0
+            if abs(w - ow) <= 0.03 * max(w, ow) and abs(h - oh) <= 0.03 * max(h, oh):
+                ocx, ocy = (ox0 + ox1) * 0.5, (oy0 + oy1) * 0.5
+                if abs(cx - ocx) > 0.25 * max(w, ow) or abs(cy - ocy) > 0.25 * max(h, oh):
+                    peers += 1
+                    break
+        if peers >= 1:
+            kept.append(cand)
+    return kept
+
+
 def _dedup_outer_frames(cands: list[tuple[float, float, float, float, str]]) -> list[tuple[float, float, float, float, str]]:
-    """Collapse inner double-borders onto their enclosing outer frame and drop sub-boxes strictly inside a frame."""
+    """Collapse inner double-borders onto their enclosing outer frame and drop sub-boxes strictly inside a frame.
+
+    Also drops multi-sheet container rectangles (non-title-block outer boxes that enclose >= 2
+    disjoint title-block/KOP frames) so a grouping boundary drawn around a grid of sheets does not
+    swallow all the individual sheets inside it.
+    """
     if not cands:
         return []
     # Largest area first
     ordered = sorted(cands, key=lambda b: -((b[2] - b[0]) * (b[3] - b[1])))
+
+    # Drop multi-sheet container boxes that enclose >= 2 disjoint :tb frames covering a meaningful share.
+    tb_cands = [c for c in ordered if c[4].endswith(":tb")]
+    if len(tb_cands) >= 2:
+        filtered: list[tuple[float, float, float, float, str]] = []
+        for cand in ordered:
+            kx0, ky0, kx1, ky1, ksrc = cand
+            kw, kh = kx1 - kx0, ky1 - ky0
+            karea = kw * kh
+            k_is_tb = ksrc.endswith(":tb")
+            tol_x = 0.04 * kw
+            tol_y = 0.04 * kh
+            enclosed_tb: list[tuple[float, float, float, float]] = []
+            for tx0, ty0, tx1, ty1, _tsrc in tb_cands:
+                tarea = (tx1 - tx0) * (ty1 - ty0)
+                if tarea >= 0.65 * karea:
+                    continue
+                if k_is_tb and tarea < 0.02 * karea:
+                    continue
+                if tx0 >= kx0 - tol_x and tx1 <= kx1 + tol_x and ty0 >= ky0 - tol_y and ty1 <= ky1 + tol_y:
+                    # Keep only disjoint enclosed :tb frames (collapse double-borders of the same inner sheet)
+                    is_dup = False
+                    for ex0, ey0, ex1, ey1 in enclosed_tb:
+                        ix0, iy0 = max(tx0, ex0), max(ty0, ey0)
+                        ix1, iy1 = min(tx1, ex1), min(ty1, ey1)
+                        if ix1 > ix0 and iy1 > iy0 and ((ix1 - ix0) * (iy1 - iy0)) / max(1e-9, tarea) > 0.35:
+                            is_dup = True
+                            break
+                    if not is_dup:
+                        enclosed_tb.append((tx0, ty0, tx1, ty1))
+            if len(enclosed_tb) >= 2:
+                covered = sum((ex1 - ex0) * (ey1 - ey0) for ex0, ey0, ex1, ey1 in enclosed_tb)
+                min_cover = 0.20 if k_is_tb else 0.08
+                if covered >= min_cover * karea:
+                    continue
+            filtered.append(cand)
+        ordered = filtered
+
     kept: list[tuple[float, float, float, float, str]] = []
     for x0, y0, x1, y1, src in ordered:
         w, h = x1 - x0, y1 - y0
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         area = w * h
+        is_tb = src.endswith(":tb")
         skip = False
-        for kx0, ky0, kx1, ky1, _ksrc in kept:
+        replace_idx: int | None = None
+        for ki, (kx0, ky0, kx1, ky1, ksrc) in enumerate(kept):
             kw, kh = kx1 - kx0, ky1 - ky0
             karea = kw * kh
+            k_is_tb = ksrc.endswith(":tb")
             # Strictly inside an already-kept larger outer frame
             tol_x = 0.04 * kw
             tol_y = 0.04 * kh
             if x0 >= kx0 - tol_x and x1 <= kx1 + tol_x and y0 >= ky0 - tol_y and y1 <= ky1 + tol_y:
+                if is_tb and not k_is_tb and karea < 1.8 * area:
+                    replace_idx = ki
                 skip = True
                 break
             # Substantial overlap (>= 35% of this smaller box) -> likely same sheet border
             ix0, iy0 = max(x0, kx0), max(y0, ky0)
             ix1, iy1 = min(x1, kx1), min(y1, ky1)
             if ix1 > ix0 and iy1 > iy0 and ((ix1 - ix0) * (iy1 - iy0)) / max(1e-9, area) > 0.35:
+                if is_tb and not k_is_tb and karea < 1.8 * area:
+                    replace_idx = ki
                 skip = True
                 break
             if abs(cx - (kx0 + kx1) / 2.0) < 0.1 * max(w, kw) and abs(cy - (ky0 + ky1) / 2.0) < 0.1 * max(h, kh) and area < 1.1 * karea:
+                if is_tb and not k_is_tb and karea < 1.8 * area:
+                    replace_idx = ki
                 skip = True
                 break
-        if not skip:
+        if replace_idx is not None:
+            kept[replace_idx] = (x0, y0, x1, y1, src)
+        elif not skip:
             kept.append((x0, y0, x1, y1, src))
-    return kept
+    return [(x0, y0, x1, y1, src[:-3] if src.endswith(":tb") else src) for x0, y0, x1, y1, src in kept]
 
 
 def _extract_rect_candidates(lines: list, bounds: tuple[float, float, float, float]) -> list[tuple[float, float, float, float, str]]:
@@ -211,10 +361,12 @@ def _extract_rect_candidates(lines: list, bounds: tuple[float, float, float, flo
     total_area = aw * ah
     cands: list[tuple[float, float, float, float, str]] = []
 
-    h_segs: list[tuple[float, float, float]] = []  # (y, x0, x1)
-    v_segs: list[tuple[float, float, float]] = []  # (x, y0, y1)
+    h_segs: list[tuple[float, float, float, bool]] = []  # (y, x0, x1, is_tb)
+    v_segs: list[tuple[float, float, float, bool]] = []  # (x, y0, y1, is_tb)
 
-    for _lw, pts, _layer in lines:
+    for _lw, pts, layer in lines:
+        is_tb_layer = bool(_TITLE_BLOCK_HINT_RE.search(str(layer or "")))
+        min_ratio = 0.0001 if is_tb_layer else 0.0005
         if len(pts) in (4, 5):
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]
@@ -227,41 +379,48 @@ def _extract_rect_candidates(lines: list, bounds: tuple[float, float, float, flo
                     if all(abs(p[0] - x0) <= tol or abs(p[0] - x1) <= tol for p in pts) and all(
                         abs(p[1] - y0) <= tol or abs(p[1] - y1) <= tol for p in pts
                     ):
-                        if _rect_valid(x0, y0, x1, y1, total_area):
-                            cands.append((x0, y0, x1, y1, "polyline_rect"))
+                        if _rect_valid(x0, y0, x1, y1, total_area, min_area_ratio=min_ratio):
+                            cands.append((x0, y0, x1, y1, "polyline_rect:tb" if is_tb_layer else "polyline_rect"))
         # Record significant horizontal & vertical segments for 4-LINE borders
         for i in range(len(pts) - 1):
             p0, p1 = pts[i], pts[i + 1]
             dx, dy = abs(p1[0] - p0[0]), abs(p1[1] - p0[1])
-            if dx >= 0.06 * aw and dy <= max(1e-4, 0.004 * dx):
-                h_segs.append(((p0[1] + p1[1]) / 2.0, min(p0[0], p1[0]), max(p0[0], p1[0])))
-            elif dy >= 0.06 * ah and dx <= max(1e-4, 0.004 * dy):
-                v_segs.append(((p0[0] + p1[0]) / 2.0, min(p0[1], p1[1]), max(p0[1], p1[1])))
+            if dx >= 0.015 * aw and dy <= max(1e-4, 0.004 * dx):
+                h_segs.append(((p0[1] + p1[1]) / 2.0, min(p0[0], p1[0]), max(p0[0], p1[0]), is_tb_layer))
+            elif dy >= 0.015 * ah and dx <= max(1e-4, 0.004 * dy):
+                v_segs.append(((p0[0] + p1[0]) / 2.0, min(p0[1], p1[1]), max(p0[1], p1[1]), is_tb_layer))
 
     # Reconstruct axis-aligned boxes from matching 4-LINE segments
-    if len(h_segs) >= 2 and len(v_segs) >= 2 and len(h_segs) <= 600 and len(v_segs) <= 600:
-        # Bucket by approximate X span to avoid O(N^2) blowup
+    if len(h_segs) > 600:
+        h_segs = sorted(h_segs, key=lambda s: -(s[2] - s[1]))[:600]
+    if len(v_segs) > 600:
+        v_segs = sorted(v_segs, key=lambda s: -(s[2] - s[1]))[:600]
+    if len(h_segs) >= 2 and len(v_segs) >= 2:
         for i in range(len(h_segs)):
-            y_a, x0_a, x1_a = h_segs[i]
+            y_a, x0_a, x1_a, tb_a = h_segs[i]
             w_a = x1_a - x0_a
             tol = 0.015 * w_a
             for j in range(i + 1, len(h_segs)):
-                y_b, x0_b, x1_b = h_segs[j]
+                y_b, x0_b, x1_b, tb_b = h_segs[j]
                 if abs(x0_a - x0_b) > tol or abs(x1_a - x1_b) > tol:
                     continue
                 y0, y1 = min(y_a, y_b), max(y_a, y_b)
                 h_box = y1 - y0
-                if not _rect_valid(min(x0_a, x0_b), y0, max(x1_a, x1_b), y1, total_area):
+                is_tb = tb_a and tb_b
+                if not _rect_valid(
+                    min(x0_a, x0_b), y0, max(x1_a, x1_b), y1, total_area,
+                    min_area_ratio=0.0001 if is_tb else 0.0005,
+                ):
                     continue
                 tol_v = 0.015 * max(w_a, h_box)
-                has_left = any(abs(vx - x0_a) <= tol_v and vy0 <= y0 + tol_v and vy1 >= y1 - tol_v for vx, vy0, vy1 in v_segs)
+                has_left = any(abs(vx - x0_a) <= tol_v and vy0 <= y0 + tol_v and vy1 >= y1 - tol_v for vx, vy0, vy1, _tb in v_segs)
                 if not has_left:
                     continue
-                has_right = any(abs(vx - x1_a) <= tol_v and vy0 <= y0 + tol_v and vy1 >= y1 - tol_v for vx, vy0, vy1 in v_segs)
+                has_right = any(abs(vx - x1_a) <= tol_v and vy0 <= y0 + tol_v and vy1 >= y1 - tol_v for vx, vy0, vy1, _tb in v_segs)
                 if has_right:
-                    cands.append((min(x0_a, x0_b), y0, max(x1_a, x1_b), y1, "four_lines"))
+                    cands.append((min(x0_a, x0_b), y0, max(x1_a, x1_b), y1, "four_lines:tb" if is_tb else "four_lines"))
 
-    return cands
+    return _filter_small_consistent_frames(cands, total_area)
 
 
 def _extract_block_frame_candidates(doc, bounds: tuple[float, float, float, float]) -> list[tuple[float, float, float, float, str]]:
@@ -278,7 +437,8 @@ def _extract_block_frame_candidates(doc, bounds: tuple[float, float, float, floa
     # Check repeated blocks OR title-block-named blocks
     cands: list[tuple[float, float, float, float, str]] = []
     for name, items in inserts_by_name.items():
-        if len(items) < 2 and not _TITLE_BLOCK_HINT_RE.search(name):
+        is_tb_name = bool(_TITLE_BLOCK_HINT_RE.search(name))
+        if len(items) < 2 and not is_tb_name:
             continue
         blk = doc.blocks.get(name)
         if blk is None:
@@ -301,6 +461,7 @@ def _extract_block_frame_candidates(doc, bounds: tuple[float, float, float, floa
             continue
         bx0, bx1 = min(bxs), max(bxs)
         by0, by1 = min(bys), max(bys)
+        min_ratio = 0.0001 if is_tb_name else 0.0005
         for ins in items:
             try:
                 ip = ins.dxf.insert
@@ -311,11 +472,11 @@ def _extract_block_frame_candidates(doc, bounds: tuple[float, float, float, floa
                     continue
                 px0, px1 = sorted((ip.x + bx0 * xs, ip.x + bx1 * xs))
                 py0, py1 = sorted((ip.y + by0 * ys, ip.y + by1 * ys))
-                if _rect_valid(px0, py0, px1, py1, total_area):
-                    cands.append((px0, py0, px1, py1, "block_frame"))
+                if _rect_valid(px0, py0, px1, py1, total_area, min_area_ratio=min_ratio):
+                    cands.append((px0, py0, px1, py1, "block_frame:tb" if is_tb_name else "block_frame"))
             except Exception:  # noqa: BLE001
                 continue
-    return cands
+    return _filter_small_consistent_frames(cands, total_area)
 
 
 def _extract_island_candidates(lines: list, texts: list[dict], bounds: tuple[float, float, float, float]) -> list[tuple[float, float, float, float, str]]:
@@ -394,14 +555,20 @@ def extract_title_from_cad_texts(
         if (
             not s
             or _PAGE_PLACEHOLDER_RE.match(s)
+            or _MONTH_YEAR_RE.match(s)
             or not _CAD_SHEET_NO_RE.match(s)
             or not any(c.isdigit() for c in s)
             or not any(c.isalpha() for c in s)
             or re.fullmatch(r"[A-Z]{1,2}\d+[msx]", s)
         ):
             return ""
-        if sheetmeta is not None and not sheetmeta.parse_number(s):
-            return ""
+        if sheetmeta is not None:
+            parsed = sheetmeta.parse_number(s)
+            if not parsed:
+                return ""
+            m_lead = re.match(r"^(?:\d{1,4}[-. ])?([A-Za-z]{1,4})", s)
+            if m_lead and len(m_lead.group(1)) == 4 and m_lead.group(1).upper() not in sheetmeta.FOUR_LETTER:
+                return ""
         return s.upper()
 
     def _valid_title(cand: str, sheet_no: str) -> str:
@@ -482,7 +649,7 @@ def extract_title_from_cad_texts(
         m = _CAD_LABELED_NO_RE.match(ld["text"].strip())
         if m:
             cand = m.group(1).upper()
-            if not _PAGE_PLACEHOLDER_RE.match(cand):
+            if not _PAGE_PLACEHOLDER_RE.match(cand) and not _MONTH_YEAR_RE.match(cand):
                 sheet_no = cand
                 break
 
@@ -649,14 +816,20 @@ def extract_drawing_index_from_cad_texts(
         if (
             not s
             or _PAGE_PLACEHOLDER_RE.match(s)
+            or _MONTH_YEAR_RE.match(s)
             or not _CAD_SHEET_NO_RE.match(s)
             or not any(c.isdigit() for c in s)
             or not any(c.isalpha() for c in s)
             or re.fullmatch(r"[A-Z]{1,2}\d+[msx]", s)
         ):
             return ""
-        if sheetmeta is not None and not sheetmeta.parse_number(s):
-            return ""
+        if sheetmeta is not None:
+            parsed = sheetmeta.parse_number(s)
+            if not parsed:
+                return ""
+            m_lead = re.match(r"^(?:\d{1,4}[-. ])?([A-Za-z]{1,4})", s)
+            if m_lead and len(m_lead.group(1)) == 4 and m_lead.group(1).upper() not in sheetmeta.FOUR_LETTER:
+                return ""
         return s.upper()
 
     placed: list[tuple[float, float, float, float, str]] = []
@@ -874,7 +1047,7 @@ def extract_layout_title(
                 val = str(att.dxf.get("text") or "").strip()
                 if not val:
                     continue
-                if tag in _SHEET_NO_ATTR_KEYS and not sheet_no and not _PAGE_PLACEHOLDER_RE.match(val):
+                if tag in _SHEET_NO_ATTR_KEYS and not sheet_no and not _PAGE_PLACEHOLDER_RE.match(val) and not _MONTH_YEAR_RE.match(val):
                     sheet_no = val
                 elif tag in _TITLE_ATTR_KEYS and not sheet_title and not _CAD_TITLE_ONLY_RE.match(val):
                     sheet_title = val
@@ -991,7 +1164,11 @@ def _trim_outlier_primitives(
             suffix_max[idx] = sx
 
         full_lo, full_hi = ordered[0][0], suffix_max[0]
-        best_range: tuple[float, float] | None = None
+        q05 = ordered[max(0, int(0.05 * (n - 1)))][0]
+        q95 = ordered[min(n - 1, int(0.95 * (n - 1)))][1]
+        robust_span = max(1e-6, q95 - q05)
+        lo_cut: float | None = None
+        hi_cut: float | None = None
         for idx in range(n - 1):
             left_hi = prefix_max[idx]
             right_lo = ordered[idx + 1][0]
@@ -1000,17 +1177,18 @@ def _trim_outlier_primitives(
             gap = right_lo - left_hi
             left_count = idx + 1
             right_count = n - left_count
-            if left_count >= 0.75 * n:
-                core_span = max(1e-6, left_hi - full_lo)
-                if gap > 5.0 * core_span:
-                    best_range = (full_lo, left_hi)
-                    break
             if right_count >= 0.75 * n:
-                core_span = max(1e-6, full_hi - right_lo)
+                core_span = min(max(1e-6, full_hi - right_lo), robust_span)
                 if gap > 5.0 * core_span:
-                    best_range = (right_lo, full_hi)
+                    lo_cut = right_lo
+            if left_count >= 0.75 * n:
+                core_span = min(max(1e-6, left_hi - full_lo), robust_span)
+                if gap > 5.0 * core_span:
+                    hi_cut = left_hi
                     break
-        return best_range
+        if lo_cut is None and hi_cut is None:
+            return None
+        return (lo_cut if lo_cut is not None else full_lo, hi_cut if hi_cut is not None else full_hi)
 
     xr = _axis_core_range([(bb[0], bb[2]) for bb in all_bbs])
     yr = _axis_core_range([(bb[1], bb[3]) for bb in all_bbs])
@@ -1036,7 +1214,12 @@ def _trim_outlier_primitives(
 
 def detect_model_frames(doc, rec, texts: list[dict]) -> list[dict[str, Any]]:
     """Detect >= 2 sheet frames inside Model Space and return them sorted in reading order, else []."""
-    c_lines, c_fills, c_texts = _trim_outlier_primitives(rec.lines, rec.fills, texts)
+    c_lines, c_fills, c_texts = rec.lines, rec.fills, texts
+    for _pass in range(3):
+        n_lines, n_fills, n_texts = _trim_outlier_primitives(c_lines, c_fills, c_texts)
+        if len(n_lines) == len(c_lines) and len(n_fills) == len(c_fills) and len(n_texts) == len(c_texts):
+            break
+        c_lines, c_fills, c_texts = n_lines, n_fills, n_texts
     bounds = content_bounds(c_lines, c_fills, c_texts)
     if bounds is None:
         return []

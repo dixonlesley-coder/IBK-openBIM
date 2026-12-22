@@ -2133,79 +2133,272 @@ def _detect_grids_from_cad_scene(scene: Mapping[str, Any] | None, w_px: float, h
     except (KeyError, TypeError, ValueError):
         return []
 
-    def to_px(wx: float, wy: float) -> tuple[float, float]:
-        return ((float(wx) - fx0) / fw * w_px, (1.0 - (float(wy) - fy0) / fh) * h_px)
+    inv_fw_w = w_px / fw
+    inv_fh_h = h_px / fh
+    min_line_span = 0.14 * min(fw, fh)
+    min_v_px = 0.15 * h_px
+    min_h_px = 0.15 * w_px
 
     layer_map = {str(l["name"]): l for l in (scene.get("layers") or []) if isinstance(l, dict) and l.get("name")}
+    hidden_layers: set[str] = set()
+    grid_layer_cache: dict[str, bool] = {}
+    for lname, lobj in layer_map.items():
+        if not lobj.get("on", True) or lobj.get("frozen", False):
+            hidden_layers.add(lname)
+        grid_layer_cache[lname] = bool(_GRID_LAYER_RE.search(lname))
+
+    def _is_grid_layer(lname: str) -> bool:
+        cached = grid_layer_cache.get(lname)
+        if cached is not None:
+            return cached
+        val = bool(_GRID_LAYER_RE.search(lname))
+        grid_layer_cache[lname] = val
+        return val
+
     blocks = scene.get("blocks") or {}
     v_lines: list[tuple[float, float, float]] = []  # (x_px, y0_px, y1_px)
     h_lines: list[tuple[float, float, float]] = []  # (y_px, x0_px, x1_px)
     bubbles: list[tuple[str, float, float, bool]] = []  # (label, x_px, y_px, on_grid_layer)
     circles: list[tuple[float, float, float]] = []
 
-    import cad_scene
+    def _extract_insert_attribs(ent: Mapping[str, Any], ix: float, iy: float) -> tuple[tuple[str, float, float], ...]:
+        attribs = ent.get("attribs")
+        if not attribs:
+            return ()
+        out_att: list[tuple[str, float, float]] = []
+        if isinstance(attribs, dict):
+            for av in attribs.values():
+                lbl = _norm_grid_label(av)
+                if lbl:
+                    out_att.append((lbl, ix, iy))
+        elif isinstance(attribs, list):
+            for att in attribs:
+                if isinstance(att, Mapping):
+                    lbl = _norm_grid_label(att.get("text"))
+                    if lbl:
+                        try:
+                            ax = float(att.get("x") or ix)
+                            ay = float(att.get("y") or iy)
+                        except (TypeError, ValueError):
+                            ax, ay = ix, iy
+                        out_att.append((lbl, ax, ay))
+        return tuple(out_att)
 
-    def _walk(ent: Mapping[str, Any], *, depth: int = 0, parent_layer: str | None = None) -> None:
+    def _insert_local_mat(
+        ent: Mapping[str, Any],
+        blk: Mapping[str, Any],
+    ) -> tuple[float, float, float, float, float, float]:
+        base = blk.get("base") or [0.0, 0.0]
+        ox, oy = float(base[0]), float(base[1])
+        sx, sy = float(ent.get("sx") or 1.0), float(ent.get("sy") or 1.0)
+        rot = math.radians(float(ent.get("rotation") or 0.0))
+        ca, sa = math.cos(rot), math.sin(rot)
+        m_a, m_b = ca * sx, sa * sx
+        m_c, m_d = -sa * sy, ca * sy
+        m_tx = float(ent.get("x") or 0.0) - (m_a * ox + m_c * oy)
+        m_ty = float(ent.get("y") or 0.0) - (m_b * ox + m_d * oy)
+        return (m_a, m_b, m_c, m_d, m_tx, m_ty)
+
+    # Precompute cycle-safe memoized grid-relevant items per block (no deepcopy / _transform_entity).
+    blk_grid_items: dict[str, list[tuple[Any, ...]]] = {}
+    _visiting_blks: set[str] = set()
+
+    def _get_blk_items(bname: str) -> list[tuple[Any, ...]]:
+        if not bname:
+            return []
+        cached = blk_grid_items.get(bname)
+        if cached is not None:
+            return cached
+        if bname in _visiting_blks:
+            return []
+        blk = blocks.get(bname)
+        if not isinstance(blk, Mapping):
+            blk_grid_items[bname] = []
+            return []
+        _visiting_blks.add(bname)
+        items: list[tuple[Any, ...]] = []
+        for ce in blk.get("entities") or []:
+            if not isinstance(ce, Mapping):
+                continue
+            raw_lay = str(ce.get("layer") or "0")
+            if raw_lay != "0" and raw_lay in hidden_layers:
+                continue
+            et = ce.get("type")
+            if et == "LINE":
+                try:
+                    x1, y1 = float(ce["x1"]), float(ce["y1"])
+                    x2, y2 = float(ce["x2"]), float(ce["y2"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                items.append(("LINE", raw_lay, x1, y1, x2, y2, math.hypot(x2 - x1, y2 - y1)))
+            elif et == "CIRCLE":
+                try:
+                    cx, cy = float(ce["cx"]), float(ce["cy"])
+                    abs_r = abs(float(ce.get("r") or 0.0))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                items.append(("CIRCLE", raw_lay, cx, cy, abs_r))
+            elif et in ("TEXT", "MTEXT"):
+                lbl = _norm_grid_label(ce.get("text"))
+                if lbl:
+                    try:
+                        tx, ty = float(ce["x"]), float(ce["y"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    items.append(("TEXT", raw_lay, tx, ty, lbl))
+            elif et == "INSERT":
+                try:
+                    ix, iy = float(ce.get("x") or 0.0), float(ce.get("y") or 0.0)
+                except (TypeError, ValueError):
+                    ix, iy = 0.0, 0.0
+                valid_attribs = _extract_insert_attribs(ce, ix, iy)
+                child_bname = str(ce.get("block") or "")
+                child_items = _get_blk_items(child_bname)
+                if valid_attribs or child_items:
+                    local_mat: tuple[float, float, float, float, float, float] | None = None
+                    if child_items:
+                        child_blk = blocks.get(child_bname)
+                        if isinstance(child_blk, Mapping):
+                            try:
+                                local_mat = _insert_local_mat(ce, child_blk)
+                            except (KeyError, TypeError, ValueError, IndexError):
+                                local_mat = None
+                    items.append(("INSERT", raw_lay, valid_attribs, child_bname, local_mat))
+        _visiting_blks.remove(bname)
+        blk_grid_items[bname] = items
+        return items
+
+    def _walk_block(
+        items: list[tuple[Any, ...]],
+        mat: tuple[float, float, float, float, float, float],
+        scale_s: float,
+        max_scale: float,
+        depth: int,
+        parent_layer: str | None,
+    ) -> None:
+        ma, mb, mc, md, mtx, mty = mat
+        for item in items:
+            raw_lay = item[1]
+            lay_name = parent_layer if (raw_lay == "0" and parent_layer) else raw_lay
+            if lay_name in hidden_layers:
+                continue
+            kind = item[0]
+            if kind == "LINE":
+                if item[6] * max_scale < min_line_span:
+                    continue
+                x1, y1, x2, y2 = item[2], item[3], item[4], item[5]
+                wx1 = ma * x1 + mc * y1 + mtx
+                wy1 = mb * x1 + md * y1 + mty
+                wx2 = ma * x2 + mc * y2 + mtx
+                wy2 = mb * x2 + md * y2 + mty
+                px1 = (wx1 - fx0) * inv_fw_w
+                py1 = h_px - (wy1 - fy0) * inv_fh_h
+                px2 = (wx2 - fx0) * inv_fw_w
+                py2 = h_px - (wy2 - fy0) * inv_fh_h
+                if abs(px2 - px1) <= 2.5 and abs(py2 - py1) >= min_v_px:
+                    v_lines.append((0.5 * (px1 + px2), py1 if py1 < py2 else py2, py2 if py2 > py1 else py1))
+                elif abs(py2 - py1) <= 2.5 and abs(px2 - px1) >= min_h_px:
+                    h_lines.append((0.5 * (py1 + py2), px1 if px1 < px2 else px2, px2 if px2 > px1 else px1))
+            elif kind == "CIRCLE":
+                r_px = item[4] * scale_s * inv_fw_w
+                if 3.0 <= r_px <= 60.0:
+                    cx, cy = item[2], item[3]
+                    wcx = ma * cx + mc * cy + mtx
+                    wcy = mb * cx + md * cy + mty
+                    circles.append(((wcx - fx0) * inv_fw_w, h_px - (wcy - fy0) * inv_fh_h, r_px))
+            elif kind == "TEXT":
+                tx, ty, lbl = item[2], item[3], item[4]
+                wtx = ma * tx + mc * ty + mtx
+                wty = mb * tx + md * ty + mty
+                bubbles.append((lbl, (wtx - fx0) * inv_fw_w, h_px - (wty - fy0) * inv_fh_h, _is_grid_layer(lay_name)))
+            elif kind == "INSERT":
+                valid_attribs, child_bname, local_mat = item[2], item[3], item[4]
+                if valid_attribs:
+                    on_grid_lay = _is_grid_layer(lay_name)
+                    for lbl, ax, ay in valid_attribs:
+                        wax = ma * ax + mc * ay + mtx
+                        way = mb * ax + md * ay + mty
+                        bubbles.append((lbl, (wax - fx0) * inv_fw_w, h_px - (way - fy0) * inv_fh_h, on_grid_lay))
+                if depth < 4 and local_mat is not None:
+                    child_items = blk_grid_items.get(child_bname)
+                    if child_items:
+                        la, lb, lc, ld, ltx, lty = local_mat
+                        na = ma * la + mc * lb
+                        nb = mb * la + md * lb
+                        nc = ma * lc + mc * ld
+                        nd = mb * lc + md * ld
+                        ntx = ma * ltx + mc * lty + mtx
+                        nty = mb * ltx + md * lty + mty
+                        sx_c = math.hypot(na, nb)
+                        sy_c = math.hypot(nc, nd)
+                        s_c = (sx_c + sy_c) * 0.5
+                        max_s_c = (sx_c if sx_c >= sy_c else sy_c) if abs(na * nc + nb * nd) <= 1e-9 else math.hypot(sx_c, sy_c)
+                        _walk_block(child_items, (na, nb, nc, nd, ntx, nty), s_c, max_s_c, depth + 1, lay_name)
+
+    for ent in scene.get("entities") or []:
+        if not isinstance(ent, Mapping):
+            continue
         lay_name = str(ent.get("layer") or "0")
-        if lay_name == "0" and parent_layer:
-            lay_name = parent_layer
-        lay = layer_map.get(lay_name)
-        if lay is not None and (not lay.get("on", True) or lay.get("frozen", False)):
-            return
-        on_grid_lay = bool(_GRID_LAYER_RE.search(lay_name))
+        if lay_name in hidden_layers:
+            continue
         et = ent.get("type")
         if et == "LINE":
-            x1, y1 = to_px(ent["x1"], ent["y1"])
-            x2, y2 = to_px(ent["x2"], ent["y2"])
-            if abs(x2 - x1) <= 2.5 and abs(y2 - y1) >= 0.15 * h_px:
-                v_lines.append((0.5 * (x1 + x2), min(y1, y2), max(y1, y2)))
-            elif abs(y2 - y1) <= 2.5 and abs(x2 - x1) >= 0.15 * w_px:
-                h_lines.append((0.5 * (y1 + y2), min(x1, x2), max(x1, x2)))
+            try:
+                x1, y1 = float(ent["x1"]), float(ent["y1"])
+                x2, y2 = float(ent["x2"]), float(ent["y2"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if math.hypot(x2 - x1, y2 - y1) < min_line_span:
+                continue
+            px1 = (x1 - fx0) * inv_fw_w
+            py1 = h_px - (y1 - fy0) * inv_fh_h
+            px2 = (x2 - fx0) * inv_fw_w
+            py2 = h_px - (y2 - fy0) * inv_fh_h
+            if abs(px2 - px1) <= 2.5 and abs(py2 - py1) >= min_v_px:
+                v_lines.append((0.5 * (px1 + px2), py1 if py1 < py2 else py2, py2 if py2 > py1 else py1))
+            elif abs(py2 - py1) <= 2.5 and abs(px2 - px1) >= min_h_px:
+                h_lines.append((0.5 * (py1 + py2), px1 if px1 < px2 else px2, px2 if px2 > px1 else px1))
         elif et == "CIRCLE":
-            cx, cy = to_px(ent["cx"], ent["cy"])
-            r_px = abs(float(ent.get("r") or 0.0)) / fw * w_px
-            if 3.0 <= r_px <= 60.0:
-                circles.append((cx, cy, r_px))
+            try:
+                r_px = abs(float(ent.get("r") or 0.0)) * inv_fw_w
+                if 3.0 <= r_px <= 60.0:
+                    cx, cy = float(ent["cx"]), float(ent["cy"])
+                    circles.append(((cx - fx0) * inv_fw_w, h_px - (cy - fy0) * inv_fh_h, r_px))
+            except (KeyError, TypeError, ValueError):
+                continue
         elif et in ("TEXT", "MTEXT"):
             lbl = _norm_grid_label(ent.get("text"))
             if lbl:
-                bx, by = to_px(ent["x"], ent["y"])
-                bubbles.append((lbl, bx, by, on_grid_lay))
+                try:
+                    tx, ty = float(ent["x"]), float(ent["y"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                bubbles.append((lbl, (tx - fx0) * inv_fw_w, h_px - (ty - fy0) * inv_fh_h, _is_grid_layer(lay_name)))
         elif et == "INSERT":
-            attribs = ent.get("attribs")
-            ix, iy = to_px(ent.get("x") or 0.0, ent.get("y") or 0.0)
-            if isinstance(attribs, dict):
-                for av in attribs.values():
-                    lbl = _norm_grid_label(av)
-                    if lbl:
-                        bubbles.append((lbl, ix, iy, on_grid_lay))
-            elif isinstance(attribs, list):
-                for att in attribs:
-                    if isinstance(att, Mapping):
-                        lbl = _norm_grid_label(att.get("text"))
-                        if lbl:
-                            ax, ay = to_px(att.get("x") or ent.get("x") or 0.0, att.get("y") or ent.get("y") or 0.0)
-                            bubbles.append((lbl, ax, ay, on_grid_lay))
-            if depth < 4:
-                blk = blocks.get(str(ent.get("block") or ""))
+            try:
+                ix, iy = float(ent.get("x") or 0.0), float(ent.get("y") or 0.0)
+            except (TypeError, ValueError):
+                ix, iy = 0.0, 0.0
+            valid_attribs = _extract_insert_attribs(ent, ix, iy)
+            if valid_attribs:
+                on_grid_lay = _is_grid_layer(lay_name)
+                for lbl, ax, ay in valid_attribs:
+                    bubbles.append((lbl, (ax - fx0) * inv_fw_w, h_px - (ay - fy0) * inv_fh_h, on_grid_lay))
+            bname = str(ent.get("block") or "")
+            child_items = _get_blk_items(bname)
+            if child_items:
+                blk = blocks.get(bname)
                 if isinstance(blk, Mapping):
-                    base = blk.get("base") or [0.0, 0.0]
-                    ox, oy = float(base[0]), float(base[1])
-                    sx, sy = float(ent.get("sx") or 1.0), float(ent.get("sy") or 1.0)
-                    rot = math.radians(float(ent.get("rotation") or 0.0))
-                    ca, sa = math.cos(rot), math.sin(rot)
-                    m_a, m_b = ca * sx, sa * sx
-                    m_c, m_d = -sa * sy, ca * sy
-                    m_tx = float(ent.get("x") or 0.0) - (m_a * ox + m_c * oy)
-                    m_ty = float(ent.get("y") or 0.0) - (m_b * ox + m_d * oy)
-                    mat = (m_a, m_b, m_c, m_d, m_tx, m_ty)
-                    for ce in blk.get("entities") or []:
-                        if isinstance(ce, Mapping):
-                            _walk(cad_scene._transform_entity(dict(ce), mat), depth=depth + 1, parent_layer=lay_name)
-
-    for ent in scene.get("entities") or []:
-        if isinstance(ent, Mapping):
-            _walk(ent)
+                    try:
+                        c_mat = _insert_local_mat(ent, blk)
+                    except (KeyError, TypeError, ValueError, IndexError):
+                        continue
+                    na, nb, nc, nd = c_mat[0], c_mat[1], c_mat[2], c_mat[3]
+                    sx_c = math.hypot(na, nb)
+                    sy_c = math.hypot(nc, nd)
+                    s_c = (sx_c + sy_c) * 0.5
+                    max_s_c = (sx_c if sx_c >= sy_c else sy_c) if abs(na * nc + nb * nd) <= 1e-9 else math.hypot(sx_c, sy_c)
+                    _walk_block(child_items, c_mat, s_c, max_s_c, 1, lay_name)
 
     if not bubbles:
         return []
@@ -2216,8 +2409,39 @@ def _detect_grids_from_cad_scene(scene: Mapping[str, Any] | None, w_px: float, h
     matched_x: set[str] = set()
     matched_y: set[str] = set()
 
-    def _in_circle(bx: float, by: float) -> bool:
-        return any(math.hypot(bx - cx, by - cy) <= r * 1.45 for cx, cy, r in circles)
+    if len(circles) > 200:
+        max_r = max(c[2] for c in circles)
+        cell_size = max(64.0, 2.0 * max_r)
+        inv_cell = 1.0 / cell_size
+        circle_grid: dict[tuple[int, int], list[tuple[float, float, float]]] = defaultdict(list)
+        for cx, cy, r in circles:
+            r_hit = r * 1.45
+            circle_grid[(math.floor(cx * inv_cell), math.floor(cy * inv_cell))].append((cx, cy, r_hit * r_hit))
+
+        def _in_circle(bx: float, by: float) -> bool:
+            gx = math.floor(bx * inv_cell)
+            gy = math.floor(by * inv_cell)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    bucket = circle_grid.get((gx + dx, gy + dy))
+                    if not bucket:
+                        continue
+                    for cx, cy, r2 in bucket:
+                        ddx = bx - cx
+                        ddy = by - cy
+                        if ddx * ddx + ddy * ddy <= r2:
+                            return True
+            return False
+    else:
+        circle_sq = [(cx, cy, (r * 1.45) ** 2) for cx, cy, r in circles]
+
+        def _in_circle(bx: float, by: float) -> bool:
+            for cx, cy, r2 in circle_sq:
+                ddx = bx - cx
+                ddy = by - cy
+                if ddx * ddx + ddy * ddy <= r2:
+                    return True
+            return False
 
     for lbl, bx, by, on_grid in bubbles:
         in_c = on_grid or _in_circle(bx, by)

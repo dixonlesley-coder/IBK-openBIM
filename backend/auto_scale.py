@@ -382,6 +382,7 @@ def _clamp_vision_box(box) -> list[float] | None:
 def vision_parse_scale(project_id: str, sheet_id: str) -> dict | None:
     """Parse a sheet's scale via AI Vision (reusing plan_index_vision_cache or vision_scale_cache when available)."""
     import ai_features
+    import durable
     import local_plan_indexer as lpi
     import pdfdoc
     import scale_labels
@@ -390,6 +391,8 @@ def vision_parse_scale(project_id: str, sheet_id: str) -> dict | None:
 
     try:
         path, page_no = _source(project_id, sheet_id)
+        if path.suffix.lower() == ".cad":
+            return None
         if not path.is_file():
             return None
         project_dir = store.PROJECTS_DIR / project_id
@@ -432,7 +435,7 @@ def vision_parse_scale(project_id: str, sheet_id: str) -> dict | None:
             scale_cache.parent.mkdir(parents=True, exist_ok=True)
             tmp = scale_cache.with_name(f".{scale_cache.name}.{os.getpid()}.tmp")
             tmp.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, scale_cache)
+            durable.replace_with_retry(tmp, scale_cache)
         except OSError:
             log.debug("vision scale cache write skipped for %s %s", project_id, sheet_id, exc_info=True)
 

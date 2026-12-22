@@ -162,16 +162,41 @@ const ORDER = new Map(DISCIPLINES.map(([k], i) => [k, i]));
  *  The sheet title settles prefixes the letters alone misfile (e2e round 4): ESC / EC sheets are civil erosion and
  *  sediment control, not Electrical; an R sheet titled as a roof plan is the roof (Architectural), not "Resource".
  *  Mirrors backend project_record/sheets.py parse_number. */
+function disciplineFromTitle(t) {
+  if (!t) return null;
+  if (/\b(FIRE\s*ALARM|ALARM\s*KEBAKARAN)\b/.test(t)) return tx("Fire alarm");
+  if (/\b(FIRE\s*FIGHTING|SPRINKLER|HYDRANT|FIRE\s*PROTECTION|PEMADAM)\b/.test(t)) return tx("Fire protection");
+  if (/\b(LIFT|ELEVATOR|ESCALATOR|DUMBWAITER|HVAC|TATA\s*UDARA|AIR\s*CONDITIONING|AC)\b/.test(t)) return "Mechanical";
+  if (/\b(PLUMBING|CWS|HWS|SWP|WWP|STORM\s*WATER|DRAINASE|DRAINAGE|GAS\s*LPG|IRIGASI|IRRIGATION|SWIMMING\s*POOL|KOLAM\s*RENANG|BAK\s*STP|AIR\s*BERSIH|AIR\s*KOTOR|AIR\s*HUJAN)\b/.test(t)) return "Plumbing";
+  if (/\b(CCTV|IP\s*TELEPHONE|IP\s*TV|WIFI|LAN|TATA\s*SUARA|SOUND\s*SYSTEM|PUBLIC\s*ADDRESS|MATV|NURSE\s*CALL|ACCESS\s*CONTROL|TELEPON)\b/.test(t)) return "Telecommunications";
+  if (/\b(SINGLE\s*LINE|PENERANGAN|POWER\s*OUTLET|STOP\s*KONTAK|FEEDER|TRAY\s*KABEL|CABLE\s*TRAY|GROUNDING|LIGHTNING\s*PROTECTION|PENANGKAL\s*PETIR|LISTRIK|ELEKTRIKAL)\b/.test(t)) return "Electrical";
+  return null;
+}
+const MONTH_YEAR_RE = /^(?:JAN|FEB|MAR|APR|MAY|MEI|JUN|JUL|AUG|AGU|AGT|SEP|SEPT|OCT|OKT|NOV|DEC|DES|JANUARI|FEBRUARI|MARET|APRIL|JUNI|JULI|AGUSTUS|SEPTEMBER|OKTOBER|NOVEMBER|DESEMBER)[-.\s/]?(?:19|20)\d{2}$/i;
 export function disciplineOf(sheetNo, title = "") {
-  const s = String(sheetNo || "").toUpperCase().trim();
+  let s = String(sheetNo || "").toUpperCase().trim();
+  if (MONTH_YEAR_RE.test(s)) s = "";
   const t = String(title || "").toUpperCase();
-  if (!s) return "Unnumbered";
+  if (!s) return disciplineFromTitle(t) || "Unnumbered";
   if (/^(ESC|EC)(?![A-Z])/.test(s) || (/^E/.test(s) && /\b(EROSION|SEDIMENT|SWPPP|STORM\s*WATER POLLUTION)\b/.test(t))) return "Civil";
-  if (/^FP/.test(s)) return tx("Fire protection");
-  if (/^(FA)/.test(s)) return tx("Fire alarm");
-  if (/^(ID)/.test(s)) return "Interiors";
-  if (/^(EL|LT)/.test(s)) return "Electrical";
+  // Multi-letter MEP / Indonesian / specialty prefixes take precedence before single-letter US NCS fallback
+  if (/^(FP|FF|FS|FH|HYD|SPR)(?![A-Z])/.test(s)) return tx("Fire protection");
+  if (/^(FA|FAS)(?![A-Z])/.test(s)) return tx("Fire alarm");
+  if (/^(LIFT|HVAC|MVAC|VAC|AC|TU|VT|MEP)(?![A-Z])/.test(s)) return "Mechanical";
+  if (/^(CWS|HWS|SWP|WWP|RWP|STP|SWD|LPG|GAS|PLB|PL|IRG|IR|POOL)(?![A-Z])/.test(s)) return "Plumbing";
+  if (/^(CCTV|IPTV|MATV|TV|WIFI|LAN|IP|IT|PA|TS|TELP|TEL|BAS|BMS|ACS|SEC|DATA|COM|ELV)(?![A-Z])/.test(s)) return "Telecommunications";
+  if (/^(EL|LT|SLD|FDR|FD|TRAY|GRD|GND|PW)(?![A-Z])/.test(s) || (/^LP(?![A-Z])/.test(s) && /\b(LIGHTNING|PETIR|GROUNDING|PROTECTION)\b/.test(t))) return "Electrical";
+  if (/^(ID|IN)(?![A-Z])/.test(s)) return "Interiors";
+  if (/^SS(?![A-Z])/.test(s) && /\b(TATA\s*SUARA|SOUND|PUBLIC\s*ADDRESS|SPEAKER)\b/.test(t)) return "Telecommunications";
+  if (/^D(?![A-Z])/.test(s) && /\b(WIFI|LAN|DATA|NETWORK|INTERNET)\b/.test(t)) return "Telecommunications";
+  if (/^CC(?![A-Z])/.test(s) && /\b(CCTV|CAMERA|SECURITY)\b/.test(t)) return "Telecommunications";
   if (/^R(?![A-Z])/.test(s) && /\bROOF/.test(t)) return "Architectural";
+  // Title keywords classify non-standard/generic/multi-letter prefixes without stealing explicit single-letter US NCS sheets (e.g. E-101 "Lift Power Supply")
+  const singleStd = DISC.has(s[0]) && !/^[A-Z]{2}/.test(s);
+  if (!singleStd && t) {
+    const byTitle = disciplineFromTitle(t);
+    if (byTitle) return byTitle;
+  }
   const k = s[0];
   return DISC.get(k) || "Other";
 }
