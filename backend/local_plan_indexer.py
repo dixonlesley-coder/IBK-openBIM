@@ -41,7 +41,7 @@ RESULT_SCHEMA = "opentakeoff.indexer.result.v1"
 _DISABLED_VALUES = ("0", "false", "no", "off")
 _PAGE_PLACEHOLDER_RE = re.compile(r"^(?:(?i:p\.|pg\.?|page)\s*\d+|p\d+)$")
 _SHEET_NO_RE = re.compile(
-    r"^(?:\d{1,4}[-. ])?[A-Z]{1,3}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:[.\-]\d{1,3}){0,2}(?:[A-Z]{1,2}|[a-z])?$"
+    r"^(?:\d{1,4}[-. ])?[A-Z]{1,4}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:\.\d{1,2}|-\d{1,3}){0,2}(?:[A-Z]{1,2}|[a-z])?$"
 )
 _LABELED_SHEET_NO_RE = re.compile(
     r"^(?:SHEET(?:\s+NO\.?|\s+NUMBER|\s*#)?|DWG\.?(?:\s+CODE|\s+NO\.?|\s*#)?|"
@@ -49,7 +49,7 @@ _LABELED_SHEET_NO_RE = re.compile(
     r"NO\.?\s*GAMBAR|NOMOR\s+GAMBAR|KODE\s+GAMBAR)"
     r"(?:\s*[|/\\]\s*(?:SHEET(?:\s+NO\.?|\s+NUMBER|\s*#)?|DWG\.?(?:\s+CODE|\s+NO\.?|\s*#)?|"
     r"DRAWING(?:\s+CODE|\s+NO\.?|\s*#|\s+NUMBER)?|NO\.?\s*GAMBAR|NOMOR\s+GAMBAR|KODE\s+GAMBAR))?\s*[:.]?\s*"
-    r"((?:\d{1,4}[-. ])?[A-Z]{1,3}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:[.\-]\d{1,3}){0,2}(?:[A-Z]{1,2}|[a-z])?)\s*$",
+    r"((?:\d{1,4}[-. ])?[A-Z]{1,4}(?:[-. ][A-Z]{1,3})?[-. ]?\d{1,4}(?:\.\d{1,2}|-\d{1,3}){0,2}(?:[A-Z]{1,2}|[a-z])?)\s*$",
     re.I,
 )
 _SHEET_NO_LABEL_ONLY_RE = re.compile(
@@ -92,6 +92,9 @@ def _is_valid_sheet_no_token(tok: str) -> bool:
         or not any(c.isalpha() for c in s)
         or re.fullmatch(r"[A-Z]{1,2}\d+[msx]", s)
     ):
+        return False
+    m_lead = re.match(r"^(?:\d{1,4}[-. ])?([A-Z]+)", s.upper())
+    if m_lead and len(m_lead.group(1)) == 4 and m_lead.group(1) not in sheetmeta.FOUR_LETTER:
         return False
     return bool(sheetmeta.parse_number(s))
 
@@ -342,10 +345,14 @@ def _find_sheet_no_bbox(
 
 def _valid_vision_sheet_no(raw: Any) -> str | None:
     """Validate a sheet number returned by AI Vision."""
+    from project_record import sheets as sheetmeta
+
     s = re.sub(r"\s+", " ", str(raw or "")).strip()
     if not s or len(s) > 24:
         return None
     if s.upper() in _VISION_SHEET_NO_PLACEHOLDERS or _PAGE_PLACEHOLDER_RE.match(s) or re.fullmatch(r"[A-Z]{1,2}\d+[msx]", s):
+        return None
+    if sheetmeta._MONTH_YEAR_RE.match(s) or re.search(r"\d\.\d{3,}", s):
         return None
     # Reject elevation callouts (e.g. ELV-0.41, ELV-2.740, ELV-4.400, EL+3.50, FFL+0.00)
     # without rejecting legitimate electrical sheet numbers like EL-101 or ELV-01.
@@ -389,6 +396,8 @@ def _clean_sheet_title(cand: Any, sheet_no: str | None = None) -> str | None:
     if m_lbl and not str(m_lbl.group(1) or "").strip(" :;-–—|/\\"):
         return None
     if re.fullmatch(r"[\d\W]+", t):
+        return None
+    if len(re.findall(r"\b\d{2,4}\.\d{3}\b", t)) >= 2:
         return None
     return t
 

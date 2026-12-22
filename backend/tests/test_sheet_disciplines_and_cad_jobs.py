@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import cad_jobs
+import local_plan_indexer
 import store
 from project_record import sheets
 
@@ -140,6 +141,25 @@ class SheetDisciplineClassificationTests(unittest.TestCase):
 
         self.assertEqual(sheets.parse_number("CC-101", "DENAH INSTALASI CCTV").get("discipline"), "telecommunications")
         self.assertEqual(sheets.parse_number("CC-102", "SECURITY CAMERA LAYOUT").get("discipline"), "telecommunications")
+
+    def test_local_plan_indexer_sheet_no_validation_and_title_cleaning(self):
+        for good in ("CCTV-000", "CCTV-101", "WIFI-101", "LIFT-000", "HVAC-01", "RWP-101", "EL-107", "A-101"):
+            with self.subTest(good=good):
+                self.assertTrue(local_plan_indexer._is_valid_sheet_no_token(good))
+
+        for bad in ("OKT 2026", "NOV 2026", "MH 217.743", "ROOM-101", "AREA-101"):
+            with self.subTest(bad=bad):
+                self.assertFalse(local_plan_indexer._is_valid_sheet_no_token(bad))
+
+        self.assertIsNone(local_plan_indexer._valid_vision_sheet_no("OKT 2026"))
+        self.assertIsNone(local_plan_indexer._valid_vision_sheet_no("MH 217.743"))
+        self.assertEqual(local_plan_indexer._valid_vision_sheet_no("CCTV-101"), "CCTV-101")
+
+        self.assertIsNone(local_plan_indexer._clean_sheet_title("Gazebo 224.929 213.048 217.853 221.508"))
+        self.assertEqual(
+            local_plan_indexer._clean_sheet_title("Instalasi IP CCTV Utility Floor"),
+            "Instalasi IP CCTV Utility Floor",
+        )
 
 
 class CadJobsCleanupTests(unittest.TestCase):
