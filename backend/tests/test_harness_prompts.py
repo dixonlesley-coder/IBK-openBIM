@@ -126,6 +126,11 @@ class HarnessPromptTests(unittest.TestCase):
         self.assertIn("RUANG PANEL", arch_plan)
         self.assertIn("lobby slab soffit", arch_plan)
         self.assertIn("open-porch entry", arch_plan)
+        self.assertIn("SF.01", arch_plan)
+        self.assertIn("TANGGA DARURAT", arch_plan)
+        self.assertIn("balconies", arch_plan)
+        self.assertIn("planter/sun-hood", arch_plan)
+        self.assertIn("rooftop penthouses", arch_plan)
 
     def test_auto_scale_prompt_separates_scales_and_slopes(self):
         p = auto_scale._VISION_SCALE_PROMPT

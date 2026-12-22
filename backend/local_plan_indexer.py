@@ -2741,6 +2741,8 @@ def _vision_index_prompt_for_sheet(sheet_hint: str = "") -> str:
             "\nSheet-kind focus (ARCHITECTURAL PLAN):\n"
             "- Prioritize `rooms` (tag/name/bbox), `grid_bubbles` along the plan perimeter, primary plan `scale`, and `floor_name`/`elevation_m`.\n"
             "- Tag split-level lobbies (e.g. `LOBBY ±0.00`), amphitheater/entry stairs (`TANGGA / AMPHI`), and sunken sub-level rooms/stairs (`RUANG PANEL`, `TANGGA`) with their exact printed room names and elevations so 3D BIM scopes partial slabs, notches upper slabs over split-level lobbies, caps retaining walls below at the lobby slab soffit, omits solid upper-level exterior walls across the open-porch entry, and generates single-flight stairs.\n"
+            "- Distinguish open-air emergency staircases (`TANGGA DARURAT`) enclosed by vertical architectural louver screens (`SF.01`) and cantilevered corridor planter balconies (low parapet walls outside interior door walls) from solid full-height exterior masonry walls.\n"
+            "- Distinguish cantilevered exterior planter/sun-hood ledges (~0.6-1.2 m outside the structural grid) from the full-height glazed facade walls behind them, and apply rooftop penthouses only to enclosed staircases reaching the roof level.\n"
             "- Extract door/window/finish schedules and material `legends` completely with exact printed codes.\n"
             "- Ignore detail callout bubbles, section pointers, and door/window marks when extracting `grid_bubbles`.\n"
         )

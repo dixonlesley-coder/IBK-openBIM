@@ -527,6 +527,473 @@ class BimLobbyStairsAndSplitLevelTests(unittest.TestCase):
         self.assertNotIn("rooms", saved_payloads[0])
         self.assertEqual(len(res["rooms"]), len(bim["rooms"]))
 
+    def test_12_exterior_emergency_stair_louver_screen(self):
+        bim = _make_split_level_school_bim()
+        # Add TANGGA DARURAT on East facade (Grid G=40.0..H=44.0, Grid 4=-15.0..3=-9.0) on fl=1, fl=3, fl=6
+        for fl in (1, 3, 6):
+            bim["rooms"].append({
+                "name": "TANGGA DARURAT",
+                "floor_index": fl,
+                "polygon_m": [[40.0, -15.0], [44.0, -15.0], [44.0, -9.0], [40.0, -9.0]],
+                "source_sheet": f"A2-00{fl}",
+            })
+        # On fl=3 (upper habitable floor): fragmented + diagonal + oversized false walls on east edge x=44.0
+        bad_east_1 = bim_model.normalize_element({
+            "id": "w_bad_e1", "kind": "wall", "floor_index": 3,
+            "x1_m": 44.0, "y1_m": -14.8, "x2_m": 44.0, "y2_m": -12.5,
+            "thickness_m": 0.25, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        bad_east_diag = bim_model.normalize_element({
+            "id": "w_bad_diag", "kind": "wall", "floor_index": 3,
+            "x1_m": 43.9, "y1_m": -12.0, "x2_m": 44.6, "y2_m": -10.5,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        # Interior stairwell wall at Grid G (x=40.0) & Grid 3 (y=-9.0) must be preserved
+        grid_g_wall = bim_model.normalize_element({
+            "id": "w_grid_g", "kind": "wall", "floor_index": 3,
+            "x1_m": 40.0, "y1_m": -15.0, "x2_m": 40.0, "y2_m": -9.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        grid_3_wall = bim_model.normalize_element({
+            "id": "w_grid_3", "kind": "wall", "floor_index": 3,
+            "x1_m": 40.0, "y1_m": -9.0, "x2_m": 44.0, "y2_m": -9.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        # Ground/basement fl=1 and top MEP fl=6 solid walls must NOT be converted to louvers
+        fl1_wall = bim_model.normalize_element({
+            "id": "w_fl1_e", "kind": "wall", "floor_index": 1,
+            "x1_m": 44.0, "y1_m": -14.8, "x2_m": 44.0, "y2_m": -9.2,
+            "thickness_m": 0.30, "height_m": 2.79, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        fl6_wall = bim_model.normalize_element({
+            "id": "w_fl6_e", "kind": "wall", "floor_index": 6,
+            "x1_m": 44.0, "y1_m": -14.8, "x2_m": 44.0, "y2_m": -9.2,
+            "thickness_m": 0.30, "height_m": 3.15, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        elements = [bad_east_1, bad_east_diag, grid_g_wall, grid_3_wall, fl1_wall, fl6_wall]
+        changed = bim_builder._refine_exterior_stairwell_screens(bim, elements)
+        self.assertGreater(changed, 0)
+
+        ids = {e["id"] for e in elements}
+        self.assertNotIn("w_bad_e1", ids)
+        self.assertNotIn("w_bad_diag", ids)
+        self.assertIn("w_grid_g", ids)
+        self.assertIn("w_grid_3", ids)
+        self.assertIn("w_fl1_e", ids)
+        self.assertIn("w_fl6_e", ids)
+
+        fins = [e for e in elements if e.get("source") == "auto_stair_screen"]
+        self.assertGreaterEqual(len(fins), 18)
+        for fin in fins:
+            self.assertEqual(fin["floor_index"], 3)
+            self.assertEqual(fin["tag"], "SF.01")
+            self.assertAlmostEqual(fin["thickness_m"], 0.05, places=3)
+            self.assertAlmostEqual(fin["height_m"], 4.0, places=3)
+            self.assertAlmostEqual(fin["x1_m"], 43.94, places=3)
+            self.assertAlmostEqual(fin["x2_m"], 44.06, places=3)
+            # Clear of structural grid corners at y=-15.0 and y=-9.0 by >= 0.30 m
+            self.assertGreaterEqual(abs(fin["y1_m"] - (-15.0)), 0.30 - 1e-6)
+            self.assertGreaterEqual(abs(fin["y1_m"] - (-9.0)), 0.30 - 1e-6)
+
+        # Idempotent on repeated pass
+        snap_ids = [e["id"] for e in elements]
+        self.assertEqual(bim_builder._refine_exterior_stairwell_screens(bim, elements), 0)
+        self.assertEqual([e["id"] for e in elements], snap_ids)
+
+    def test_13_lower_exterior_balcony_parapet_with_interior_door(self):
+        bim = _make_split_level_school_bim()
+        # Cantilevered east planter/balcony parapet at x=44.85 (0.85 m outside gx_max=44.0) on fl=4
+        balcony_wall = bim_model.normalize_element({
+            "id": "w_balcony_e", "kind": "wall", "floor_index": 4,
+            "x1_m": 44.85, "y1_m": -6.0, "x2_m": 44.85, "y2_m": -1.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            "openings": [],
+        })
+        # Parallel interior wall at x=44.00 (0.85 m inward) WITH a door opening
+        interior_door_wall = bim_model.normalize_element({
+            "id": "w_int_door", "kind": "wall", "floor_index": 4,
+            "x1_m": 44.0, "y1_m": -6.0, "x2_m": 44.0, "y2_m": -1.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            "openings": [{"id": "op_d1", "kind": "door", "offset_m": 2.0, "width_m": 0.9, "height_m": 2.1, "sill_m": 0.0}],
+        })
+        # Cantilevered west wall on fl=4 WITHOUT any interior door behind it -> must stay 4.0 m
+        west_no_door = bim_model.normalize_element({
+            "id": "w_west_no_door", "kind": "wall", "floor_index": 4,
+            "x1_m": -0.85, "y1_m": -6.0, "x2_m": -0.85, "y2_m": -1.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            "openings": [],
+        })
+        # Same cantilevered east wall on lowest full story fl=1 -> must stay 2.79 m
+        fl1_balcony = bim_model.normalize_element({
+            "id": "w_fl1_balc", "kind": "wall", "floor_index": 1,
+            "x1_m": 44.85, "y1_m": -6.0, "x2_m": 44.85, "y2_m": -1.0,
+            "thickness_m": 0.15, "height_m": 2.79, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            "openings": [],
+        })
+        fl1_door_wall = bim_model.normalize_element({
+            "id": "w_fl1_door", "kind": "wall", "floor_index": 1,
+            "x1_m": 44.0, "y1_m": -6.0, "x2_m": 44.0, "y2_m": -1.0,
+            "thickness_m": 0.15, "height_m": 2.79, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            "openings": [{"id": "op_d2", "kind": "door", "offset_m": 2.0, "width_m": 0.9, "height_m": 2.1, "sill_m": 0.0}],
+        })
+        elements = [balcony_wall, interior_door_wall, west_no_door, fl1_balcony, fl1_door_wall]
+        changed = bim_builder._lower_exterior_balcony_parapets(bim, elements)
+        self.assertEqual(changed, 1)
+        self.assertAlmostEqual(balcony_wall["height_m"], 1.10, places=3)
+        self.assertEqual(balcony_wall["tag"], "WP")
+        self.assertEqual(balcony_wall["material"], "Balcony / Planter Parapet")
+        self.assertAlmostEqual(west_no_door["height_m"], 4.0, places=3)
+        self.assertAlmostEqual(fl1_balcony["height_m"], 2.79, places=3)
+        # Idempotent on second call
+        self.assertEqual(bim_builder._lower_exterior_balcony_parapets(bim, elements), 0)
+
+    def test_14_remove_landing_edge_false_walls_inside_stair_room(self):
+        bim = _make_split_level_school_bim()
+        bim["rooms"].append({
+            "name": "TANGGA DARURAT",
+            "floor_index": 3,
+            "polygon_m": [[40.14, -14.99], [43.97, -14.99], [43.97, -8.94], [40.14, -8.94]],
+            "source_sheet": "A2-002",
+        })
+        # Dog-leg stair on fl=3 with Y-running flights
+        stair_el = bim_model.normalize_element({
+            "id": "st_darurat_fl3", "kind": "stair", "floor_index": 3,
+            "x_m": 42.05, "y_m": -11.96, "rise_m": 4.0,
+            "flights": [
+                {"x1_m": 41.0, "y1_m": -9.3, "z1_m": 0.0, "x2_m": 41.0, "y2_m": -13.1, "z2_m": 2.0, "width_m": 1.3},
+                {"x1_m": 43.0, "y1_m": -13.1, "z1_m": 2.0, "x2_m": 43.0, "y2_m": -9.3, "z2_m": 4.0, "width_m": 1.3},
+            ],
+            "landings": [],
+        })
+        stair_el["to_floor_index"] = 4
+        # Two false horizontal landing-edge walls at y=-13.36 (just north of flight bbox y=-13.1..-9.3)
+        false_land_1 = bim_model.normalize_element({
+            "id": "w_land_1", "kind": "wall", "floor_index": 3,
+            "x1_m": 40.24, "y1_m": -13.36, "x2_m": 41.84, "y2_m": -13.36,
+            "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        false_land_2 = bim_model.normalize_element({
+            "id": "w_land_2", "kind": "wall", "floor_index": 3,
+            "x1_m": 42.14, "y1_m": -13.36, "x2_m": 43.74, "y2_m": -13.36,
+            "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        # Central spine wall running parallel to Y-flights -> MUST BE KEPT
+        spine_wall = bim_model.normalize_element({
+            "id": "w_spine", "kind": "wall", "floor_index": 3,
+            "x1_m": 41.99, "y1_m": -13.81, "x2_m": 41.99, "y2_m": -10.81,
+            "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        # Perimeter stairwell walls -> MUST BE KEPT
+        perim_n = bim_model.normalize_element({
+            "id": "w_perim_n", "kind": "wall", "floor_index": 3,
+            "x1_m": 40.14, "y1_m": -14.99, "x2_m": 43.97, "y2_m": -14.99,
+            "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        perim_s = bim_model.normalize_element({
+            "id": "w_perim_s", "kind": "wall", "floor_index": 3,
+            "x1_m": 40.14, "y1_m": -8.94, "x2_m": 43.97, "y2_m": -8.94,
+            "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        perim_w = bim_model.normalize_element({
+            "id": "w_perim_w", "kind": "wall", "floor_index": 3,
+            "x1_m": 40.14, "y1_m": -14.99, "x2_m": 40.14, "y2_m": -8.94,
+            "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        perim_e = bim_model.normalize_element({
+            "id": "w_perim_e", "kind": "wall", "floor_index": 3,
+            "x1_m": 43.97, "y1_m": -14.99, "x2_m": 43.97, "y2_m": -8.94,
+            "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        elements = [stair_el, false_land_1, false_land_2, spine_wall, perim_n, perim_s, perim_w, perim_e]
+        removed = bim_builder._remove_false_walls_inside_stairs(bim, elements)
+        self.assertEqual(removed, 2)
+        kept_ids = {e["id"] for e in elements}
+        self.assertNotIn("w_land_1", kept_ids)
+        self.assertNotIn("w_land_2", kept_ids)
+        self.assertIn("w_spine", kept_ids)
+        self.assertIn("w_perim_n", kept_ids)
+        self.assertIn("w_perim_s", kept_ids)
+        self.assertIn("w_perim_w", kept_ids)
+        self.assertIn("w_perim_e", kept_ids)
+
+    def test_15_lower_cantilevered_planter_ledges_preserve_fins_and_stair_shaft(self):
+        bim = _make_split_level_school_bim()
+        # Full-height backing wall on North Grid 4 (y=-15.0, x=12..36) on fl=4
+        backing_n = bim_model.normalize_element({
+            "id": "w_back_n", "kind": "wall", "floor_index": 4,
+            "x1_m": 12.0, "y1_m": -15.0, "x2_m": 36.0, "y2_m": -15.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        # Cantilevered North planter/sun-hood ledge at y=-16.0 (1.0 m outside gy0=-15.0) with a mis-snapped opening
+        ledge_n = bim_model.normalize_element({
+            "id": "w_ledge_n", "kind": "wall", "floor_index": 4,
+            "x1_m": 12.0, "y1_m": -16.0, "x2_m": 36.0, "y2_m": -16.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            "openings": [{"id": "op_bad", "kind": "window", "offset_m": 2.0, "width_m": 1.2, "height_m": 1.2, "sill_m": 0.9}],
+        })
+        # Side-return stub at x=12.10 connecting Grid 4 (y=-15.0) to ledge (y=-16.0)
+        return_stub = bim_model.normalize_element({
+            "id": "w_ret_n", "kind": "wall", "floor_index": 4,
+            "x1_m": 12.10, "y1_m": -15.0, "x2_m": 12.10, "y2_m": -16.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        # 6 rhythmic North Grid B-C architectural fins at x=8.6..11.4, y=-15.18..-16.38 -> MUST stay 4.0 m
+        fins = [
+            bim_model.normalize_element({
+                "id": f"w_fin_{i}", "kind": "wall", "floor_index": 4,
+                "x1_m": round(8.6 + i * 0.56, 4), "y1_m": -15.18,
+                "x2_m": round(8.6 + i * 0.56, 4), "y2_m": -16.38,
+                "thickness_m": 0.12, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            })
+            for i in range(6)
+        ]
+        # Protruding South Main Stair shaft wall at x=8..12, y=1.70 (outside gy1=0.0) backed by interior wall -> MUST stay 4.0 m
+        stair_backing = bim_model.normalize_element({
+            "id": "w_stair_back", "kind": "wall", "floor_index": 4,
+            "x1_m": 8.0, "y1_m": 0.0, "x2_m": 12.0, "y2_m": 0.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        stair_protrude = bim_model.normalize_element({
+            "id": "w_stair_south", "kind": "wall", "floor_index": 4,
+            "x1_m": 8.0, "y1_m": 1.70, "x2_m": 12.0, "y2_m": 1.70,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        elements = [backing_n, ledge_n, return_stub, *fins, stair_backing, stair_protrude]
+        changed, spans = bim_builder._lower_cantilevered_planter_and_sunhood_walls(bim, elements)
+        self.assertEqual(changed, 2)
+        self.assertAlmostEqual(ledge_n["height_m"], 0.65, places=3)
+        self.assertEqual(ledge_n["tag"], "WP")
+        self.assertEqual(ledge_n["material"], "Exterior Planter / Sun-Hood Ledge")
+        self.assertEqual(ledge_n["openings"], [])
+        self.assertAlmostEqual(return_stub["height_m"], 0.65, places=3)
+        self.assertEqual(return_stub["material"], "Exterior Planter Return")
+        # Fins and stair shaft preserved at 4.0 m
+        for fin in fins:
+            self.assertAlmostEqual(fin["height_m"], 4.0, places=3)
+        self.assertAlmostEqual(stair_protrude["height_m"], 4.0, places=3)
+        # Spans recorded for bay-aware window placement
+        self.assertIn(4, spans)
+        self.assertIn(("north", 12.0, 36.0), spans[4])
+        # Idempotent on second call (changed=0, spans still populated)
+        changed2, spans2 = bim_builder._lower_cantilevered_planter_and_sunhood_walls(bim, elements)
+        self.assertEqual(changed2, 0)
+        self.assertIn(("north", 12.0, 36.0), spans2[4])
+
+    def test_16_remove_stray_exterior_diagonal_and_lobby_stubs(self):
+        bim = _make_split_level_school_bim()
+        # Stray diagonal NW canopy projection on fl=4 strictly outside grid envelope
+        diag_wall = bim_model.normalize_element({
+            "id": "w_diag_nw", "kind": "wall", "floor_index": 4,
+            "x1_m": -1.72, "y1_m": -17.35, "x2_m": -0.90, "y2_m": -16.23,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        # Short floating stub on fl=3 West outside open split-level LOBBY cutout
+        lobby_stub = bim_model.normalize_element({
+            "id": "w_lobby_stub", "kind": "wall", "floor_index": 3,
+            "x1_m": -1.09, "y1_m": -13.32, "x2_m": -1.09, "y2_m": -12.82,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        # Rhythmic architectural fin array (short <= 0.70 m) near north edge -> MUST BE KEPT
+        fins = [
+            bim_model.normalize_element({
+                "id": f"w_short_fin_{i}", "kind": "wall", "floor_index": 3,
+                "x1_m": round(2.0 + i * 0.45, 4), "y1_m": -15.40,
+                "x2_m": round(2.0 + i * 0.45, 4), "y2_m": -16.00,
+                "thickness_m": 0.10, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            })
+            for i in range(4)
+        ]
+        # Manual diagonal wall -> MUST BE KEPT
+        manual_diag = bim_model.normalize_element({
+            "id": "w_manual_diag", "kind": "wall", "floor_index": 4,
+            "x1_m": -2.0, "y1_m": -17.0, "x2_m": -1.0, "y2_m": -16.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": True, "reviewed": True,
+        })
+        elements = [diag_wall, lobby_stub, *fins, manual_diag]
+        removed = bim_builder._remove_stray_exterior_wall_fragments(bim, elements)
+        self.assertEqual(removed, 2)
+        kept_ids = {e["id"] for e in elements}
+        self.assertNotIn("w_diag_nw", kept_ids)
+        self.assertNotIn("w_lobby_stub", kept_ids)
+        for fin in fins:
+            self.assertIn(fin["id"], kept_ids)
+        self.assertIn("w_manual_diag", kept_ids)
+        # Idempotent
+        self.assertEqual(bim_builder._remove_stray_exterior_wall_fragments(bim, elements), 0)
+
+    def test_17_roof_penthouse_only_for_top_reaching_non_emergency_stairs(self):
+        bim = _make_split_level_school_bim()
+        roof_el = bim_model.normalize_element({
+            "id": "arch_roof_main", "kind": "roof", "floor_index": 7,
+            "polygon_m": [[0.0, -15.0], [44.0, -15.0], [44.0, 0.0], [0.0, 0.0]],
+            "thickness_m": 0.12, "slope_deg": 5.0,
+        })
+        # 1. Enclosed main stair reaching fl=6 (roof_fl - 1) -> SHOULD get roof penthouse
+        main_stair = bim_model.normalize_element({
+            "id": "st_main_top", "kind": "stair", "floor_index": 5,
+            "tag": "ST-2", "name": "Main Stair (L5→L6)", "rise_m": 4.0,
+            "flights": [{"x1_m": 9.0, "y1_m": -4.5, "z1_m": 0.0, "x2_m": 9.0, "y2_m": -0.5, "z2_m": 4.0, "width_m": 1.4}],
+            "landings": [],
+        })
+        main_stair["to_floor_index"] = 6
+        # 2. Ground-floor Lobby amphitheater stair (L2->L3) -> must NOT get roof penthouse
+        lobby_stair = bim_model.normalize_element({
+            "id": "st_lobby", "kind": "stair", "floor_index": 2,
+            "tag": "ST-4", "name": "TANGGA / AMPHI (L2→L3)", "rise_m": 1.21,
+            "flights": [{"x1_m": 4.0, "y1_m": -11.7, "z1_m": 0.0, "x2_m": 4.0, "y2_m": -9.9, "z2_m": 1.21, "width_m": 7.5}],
+            "landings": [],
+        })
+        lobby_stair["to_floor_index"] = 3
+        # 3. Underground Panel stair (L0->L1) -> must NOT get roof penthouse
+        panel_stair = bim_model.normalize_element({
+            "id": "st_panel", "kind": "stair", "floor_index": 0,
+            "tag": "ST-1", "name": "TANGGA (L0→L1)", "rise_m": 0.86,
+            "flights": [{"x1_m": 4.5, "y1_m": -8.2, "z1_m": 0.0, "x2_m": 7.8, "y2_m": -8.2, "z2_m": 0.86, "width_m": 1.4}],
+            "landings": [],
+        })
+        panel_stair["to_floor_index"] = 1
+        # 4. Open-air emergency stair reaching fl=6 (TANGGA DARURAT) -> must NOT get roof penthouse
+        emerg_stair = bim_model.normalize_element({
+            "id": "st_emerg_top", "kind": "stair", "floor_index": 5,
+            "tag": "ST-3", "name": "TANGGA DARURAT (L5→L6)", "rise_m": 4.0,
+            "flights": [{"x1_m": 41.5, "y1_m": -14.0, "z1_m": 0.0, "x2_m": 41.5, "y2_m": -10.0, "z2_m": 4.0, "width_m": 1.3}],
+            "landings": [],
+        })
+        emerg_stair["to_floor_index"] = 6
+
+        out = bim_builder._build_roof_parapet_and_framing(
+            bim, [roof_el, main_stair, lobby_stair, panel_stair, emerg_stair]
+        )
+        penthouses = [e for e in out if e.get("tag") == "W-PH"]
+        # Exactly 4 penthouse walls for ST-2 only
+        self.assertEqual(len(penthouses), 4)
+        self.assertTrue(all("ST-2" in str(e.get("name") or "") for e in penthouses))
+
+    def test_18_deduplicate_overlapping_roofs_and_trim_top_fascia_overhang(self):
+        bim = _make_split_level_school_bim()
+        sloped_roof = bim_model.normalize_element({
+            "id": "roof_sloped", "kind": "roof", "floor_index": 7,
+            "polygon_m": [[0.0, -15.0], [44.0, -15.0], [44.0, 0.0], [0.0, 0.0]],
+            "thickness_m": 0.12, "slope_deg": 5.0, "manual_edit": False,
+        })
+        flat_dup = bim_model.normalize_element({
+            "id": "roof_flat_dup", "kind": "roof", "floor_index": 7,
+            "polygon_m": [[0.2, -14.9], [43.8, -14.9], [43.8, -0.1], [0.2, -0.1]],
+            "thickness_m": 0.12, "slope_deg": 0.0, "manual_edit": False,
+        })
+        # Distinct non-overlapping canopy bay -> MUST BE KEPT
+        side_canopy = bim_model.normalize_element({
+            "id": "roof_side", "kind": "roof", "floor_index": 7,
+            "polygon_m": [[-5.0, -15.0], [-0.5, -15.0], [-0.5, 0.0], [-5.0, 0.0]],
+            "thickness_m": 0.12, "slope_deg": 0.0, "manual_edit": False,
+        })
+        # Top-floor (fl=6 = roof_fl - 1) overhanging roof-fascia wall 1.10 m outside North Grid 4
+        fascia_n = bim_model.normalize_element({
+            "id": "w_fascia_n", "kind": "wall", "floor_index": 6,
+            "x1_m": 0.0, "y1_m": -16.10, "x2_m": 44.0, "y2_m": -16.10,
+            "thickness_m": 0.15, "height_m": 3.15, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        # Interior grid-line wall on fl=6 (at y=-15.0, NOT >= 0.80 m outside) -> MUST stay 3.15 m
+        inner_fl6 = bim_model.normalize_element({
+            "id": "w_inner_fl6", "kind": "wall", "floor_index": 6,
+            "x1_m": 0.0, "y1_m": -15.0, "x2_m": 44.0, "y2_m": -15.0,
+            "thickness_m": 0.15, "height_m": 3.15, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        # Protruding stair shaft on fl=6 South (x=8..12, y=1.50) -> MUST stay 3.15 m
+        stair_fl6 = bim_model.normalize_element({
+            "id": "w_stair_fl6", "kind": "wall", "floor_index": 6,
+            "x1_m": 8.0, "y1_m": 1.50, "x2_m": 12.0, "y2_m": 1.50,
+            "thickness_m": 0.15, "height_m": 3.15, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+        })
+        elements = [sloped_roof, flat_dup, side_canopy, fascia_n, inner_fl6, stair_fl6]
+        dropped = bim_builder._deduplicate_overlapping_roofs(elements)
+        self.assertEqual(dropped, 1)
+        kept_ids = {e["id"] for e in elements}
+        self.assertIn("roof_sloped", kept_ids)
+        self.assertNotIn("roof_flat_dup", kept_ids)
+        self.assertIn("roof_side", kept_ids)
+
+        trimmed = bim_builder._trim_top_floor_fascia_overhangs(bim, elements)
+        self.assertEqual(trimmed, 1)
+        self.assertAlmostEqual(fascia_n["height_m"], 1.55, places=3)
+        self.assertEqual(fascia_n["tag"], "WP")
+        self.assertEqual(fascia_n["material"], "Roof Fascia / Lisplang")
+        self.assertAlmostEqual(inner_fl6["height_m"], 3.15, places=3)
+        self.assertAlmostEqual(stair_fl6["height_m"], 3.15, places=3)
+        # Idempotent
+        self.assertEqual(bim_builder._deduplicate_overlapping_roofs(elements), 0)
+        self.assertEqual(bim_builder._trim_top_floor_fascia_overhangs(bim, elements), 0)
+
+    def test_19_bay_aware_classroom_windows_on_glazed_walls_behind_planter(self):
+        bim = _make_split_level_school_bim()
+        bim["sheet_alignments"] = {
+            "A8-003": {"sheet_no": "A8-003", "sheet_title": "RENCANA KUSEN LT 2", "floor_index": 4, "method": "grid"}
+        }
+        # Full-height North exterior classroom wall spanning Grids C-E (x=12..28, two 8 m bays -> four 4 m sub-bays)
+        north_wall = bim_model.normalize_element({
+            "id": "w_north_cls", "kind": "wall", "floor_index": 4,
+            "x1_m": 12.0, "y1_m": -15.0, "x2_m": 28.0, "y2_m": -15.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            "openings": [],
+        })
+        # Lowered 0.65 m planter/sun-hood ledge in front of North wall (y=-16.0)
+        north_ledge = bim_model.normalize_element({
+            "id": "w_north_ledge", "kind": "wall", "floor_index": 4,
+            "x1_m": 12.0, "y1_m": -16.0, "x2_m": 28.0, "y2_m": -16.0,
+            "thickness_m": 0.15, "height_m": 0.65, "tag": "WP", "source": "pdf_vector", "manual_edit": False,
+            "openings": [],
+        })
+        # Solid East wall (x=44.0, y=-6..0) with NO planter ledge in front -> must stay untouched (0 windows)
+        solid_east = bim_model.normalize_element({
+            "id": "w_east_solid", "kind": "wall", "floor_index": 4,
+            "x1_m": 44.0, "y1_m": -6.0, "x2_m": 44.0, "y2_m": 0.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            "openings": [],
+        })
+        # Full-height South wall spanning Main Stair B-C (x=8..12) AND classroom C-D (x=12..20)
+        south_wall = bim_model.normalize_element({
+            "id": "w_south_mix", "kind": "wall", "floor_index": 4,
+            "x1_m": 8.0, "y1_m": 0.0, "x2_m": 20.0, "y2_m": 0.0,
+            "thickness_m": 0.15, "height_m": 4.0, "source": "pdf_vector", "manual_edit": False, "reviewed": True,
+            "openings": [],
+        })
+        south_ledge = bim_model.normalize_element({
+            "id": "w_south_ledge", "kind": "wall", "floor_index": 4,
+            "x1_m": 8.0, "y1_m": 1.0, "x2_m": 20.0, "y2_m": 1.0,
+            "thickness_m": 0.15, "height_m": 0.65, "tag": "WP", "source": "pdf_vector", "manual_edit": False,
+            "openings": [],
+        })
+        walls = [north_wall, north_ledge, solid_east, south_wall, south_ledge]
+        # Auto-detects lowered planter ledges even when glazed_ledge_spans is omitted
+        added = bim_builder._snap_annotations_and_a8_openings(
+            "test-split-school", bim, {"conditions": [], "shapes": []}, None, [], walls
+        )
+        self.assertGreaterEqual(added, 6)
+        # Planter ledges must NEVER receive openings
+        self.assertEqual(north_ledge["openings"], [])
+        self.assertEqual(south_ledge["openings"], [])
+        # North wall (16 m = four 4 m sub-bays) gets 4 clean classroom windows
+        north_wins = [op for op in north_wall["openings"] if op["kind"] == "window"]
+        self.assertEqual(len(north_wins), 4)
+        for op in north_wins:
+            self.assertAlmostEqual(op["height_m"], 1.5, places=2)
+            self.assertAlmostEqual(op["sill_m"], 0.9, places=2)
+            self.assertTrue(1.4 <= op["width_m"] <= 2.4)
+        # Solid East wall without planter ledge gets 0 windows
+        self.assertEqual([op for op in solid_east["openings"] if op["kind"] == "window"], [])
+        # South wall gets 2 windows in classroom C-D (x=12..20 -> offsets 4..12), 0 in excluded Main Stair B-C (offsets 0..4)
+        south_wins = [op for op in south_wall["openings"] if op["kind"] == "window"]
+        self.assertEqual(len(south_wins), 2)
+        for op in south_wins:
+            self.assertGreater(op["offset_m"], 4.0)
+        # 100% idempotent on second call
+        snap_ops = {w["id"]: list(w["openings"]) for w in walls}
+        added2 = bim_builder._snap_annotations_and_a8_openings(
+            "test-split-school", bim, {"conditions": [], "shapes": []}, None, [], walls
+        )
+        self.assertEqual(added2, 0)
+        self.assertEqual({w["id"]: list(w["openings"]) for w in walls}, snap_ops)
+
 
 if __name__ == "__main__":
     unittest.main()

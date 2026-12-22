@@ -5002,6 +5002,10 @@ _STAIR_ROOM_RE = re.compile(
     r"\b(stair|stairwell|staircase|tangga|fire\s*stair|emergency\s*stair|main\s*stair)\b",
     re.IGNORECASE,
 )
+_EMERGENCY_STAIR_RE = re.compile(
+    r"\b(?:tangga\s*darurat|emergency\s*stair|fire\s*stair|exit\s*stair)\b",
+    re.IGNORECASE,
+)
 _OPENING_SHEET_TITLE_RE = re.compile(
     r"\b(kusen|pintu|jendela|door|window|opening|schedule)\b",
     re.IGNORECASE,
@@ -5362,9 +5366,17 @@ def _snap_annotations_and_a8_openings(
     mechx: Mapping[str, Any] | None,
     target_sheets: Sequence[Mapping[str, Any]],
     walls: list[dict[str, Any]],
+    *,
+    glazed_ledge_spans: Mapping[int, Sequence[tuple[str, float, float]]] | None = None,
 ) -> int:
     """Attach door/window openings from aligned plan/kusen sheets & `annotations.json` onto walls."""
-    walls = [w for w in walls if not w.get("manual_edit")]
+    all_walls = [w for w in walls if not w.get("site_structure")]
+    walls = [
+        w for w in all_walls
+        if not w.get("manual_edit")
+        and float(_num(w.get("height_m"), 0.0)) >= 2.2
+        and str(w.get("source") or "") != "auto_stair_screen"
+    ]
     if not walls:
         return 0
     # Build aligned A2 reference maps dynamically (by floor_index and by numeric suffix, e.g. 001 -> A2-001)
@@ -5472,9 +5484,96 @@ def _snap_annotations_and_a8_openings(
     if cand_ops:
         _snap_openings_to_walls(walls, cand_ops)
 
-    # Fallback openings only for floors that actually have an aligned/discovered opening (A8-*) sheet
+    # Fallback & bay-aware exterior classroom openings for floors with an aligned/discovered opening (A8-*) sheet
     if opening_floors and len(xs_grid) >= 2 and len(ys_grid) >= 2:
+        gx_min, gx_max = xs_grid[0], xs_grid[-1]
         gy_min, gy_max = ys_grid[0], ys_grid[-1]
+
+        # Resolve level bounds for upper habitable floors (strictly above lowest full story, below top MEP/roof)
+        ordered_levels = sorted(
+            (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
+            key=lambda lv: int(_num(lv.get("index"), 0)),
+        )
+        full_story_indices = [
+            int(_num(lv.get("index"), 0))
+            for lv in ordered_levels
+            if not _is_partial_split_level(lv, ordered_levels)
+            and not re.search(r"\b(?:roof|atap|dak)\b", str(lv.get("name") or ""), re.I)
+        ]
+        min_full_fl = min(full_story_indices) if full_story_indices else -1
+        roof_indices = [
+            int(_num(lv.get("index"), 0))
+            for lv in ordered_levels
+            if re.search(r"\b(?:roof|atap|dak)\b", str(lv.get("name") or ""), re.I)
+        ]
+        roof_fl = min(roof_indices) if roof_indices else ((max(full_story_indices) + 1) if full_story_indices else 999)
+
+        # Auto-detect lowered exterior planter / sun-hood ledges when caller didn't pass glazed_ledge_spans
+        eff_ledge_spans: dict[int, list[tuple[str, float, float]]] = {}
+        if glazed_ledge_spans is not None:
+            for k_fl, spans in glazed_ledge_spans.items():
+                eff_ledge_spans[int(k_fl)] = [(str(f), float(a), float(b)) for f, a, b in spans]
+        else:
+            for lw in all_walls:
+                if float(_num(lw.get("height_m"), 0.0)) > 1.35:
+                    continue
+                lfl = int(_num(lw.get("floor_index"), 0))
+                lx1, ly1 = float(_num(lw.get("x1_m"), 0.0)), float(_num(lw.get("y1_m"), 0.0))
+                lx2, ly2 = float(_num(lw.get("x2_m"), 0.0)), float(_num(lw.get("y2_m"), 0.0))
+                lmx, lmy = 0.5 * (lx1 + lx2), 0.5 * (ly1 + ly2)
+                if abs(ly2 - ly1) <= 0.20 and abs(lx2 - lx1) >= 0.30:
+                    if (gy_min - 1.80) <= lmy <= (gy_min - 0.35):
+                        eff_ledge_spans.setdefault(lfl, []).append(("north", min(lx1, lx2), max(lx1, lx2)))
+                    elif (gy_max + 0.35) <= lmy <= (gy_max + 1.80):
+                        eff_ledge_spans.setdefault(lfl, []).append(("south", min(lx1, lx2), max(lx1, lx2)))
+                elif abs(lx2 - lx1) <= 0.20 and abs(ly2 - ly1) >= 0.30:
+                    if (gx_min - 1.80) <= lmx <= (gx_min - 0.35):
+                        eff_ledge_spans.setdefault(lfl, []).append(("west", min(ly1, ly2), max(ly1, ly2)))
+                    elif (gx_max + 0.35) <= lmx <= (gx_max + 1.80):
+                        eff_ledge_spans.setdefault(lfl, []).append(("east", min(ly1, ly2), max(ly1, ly2)))
+
+        # Build ~4.0 m sub-bay intervals from structural grid lines
+        def _subdivide_grid_bays(coords: Sequence[float]) -> list[tuple[float, float]]:
+            bays: list[tuple[float, float]] = []
+            for i in range(len(coords) - 1):
+                g0, g1 = float(coords[i]), float(coords[i + 1])
+                span = g1 - g0
+                if span >= 7.0:
+                    n_sub = max(2, int(round(span / 4.0)))
+                    step = span / n_sub
+                    for s in range(n_sub):
+                        bays.append((g0 + s * step, g0 + (s + 1) * step))
+                elif span >= 2.4:
+                    bays.append((g0, g1))
+            return bays
+
+        x_bays = _subdivide_grid_bays(xs_grid)
+        y_bays = _subdivide_grid_bays(ys_grid)
+
+        _NON_GLAZED_ROOM_RE = re.compile(r"\b(?:taman\s+dalam|lobby|shaft)\b", re.I)
+        excl_rooms_by_fl: dict[int, list[tuple[float, float, float, float]]] = {}
+        shared_stair_boxes: list[tuple[float, float, float, float]] = []
+        for rm in bim.get("rooms") or []:
+            if not isinstance(rm, Mapping):
+                continue
+            label = " ".join(
+                str(rm.get(k) or "") for k in ("name", "tag", "room", "type", "category")
+            ).strip()
+            is_stair_rm = bool(_STAIR_ROOM_RE.search(label))
+            is_excl = is_stair_rm or bool(_VOID_ROOM_RE.search(label)) or bool(_NON_GLAZED_ROOM_RE.search(label))
+            if not is_excl:
+                continue
+            poly = rm.get("polygon_m") or []
+            if len(poly) < 3:
+                continue
+            box = _poly_bbox(poly)
+            if (box[2] - box[0]) < 0.8 or (box[3] - box[1]) < 0.8:
+                continue
+            r_fl = int(_num(rm.get("floor_index"), 0))
+            excl_rooms_by_fl.setdefault(r_fl, []).append(box)
+            if is_stair_rm and min_full_fl < r_fl < roof_fl - 1:
+                shared_stair_boxes.append(box)
+
         wall_floors = sorted({int(_num(w.get("floor_index"), 0)) for w in walls})
         for fl_idx in wall_floors:
             if fl_idx not in opening_floors:
@@ -5482,6 +5581,98 @@ def _snap_annotations_and_a8_openings(
             fl_walls = [w for w in walls if int(_num(w.get("floor_index"), 0)) == fl_idx]
             if not fl_walls:
                 continue
+
+            # Bay-aware classroom windows on glazed exterior walls behind cantilevered planter/sun-hood ledges
+            fl_ledges = eff_ledge_spans.get(fl_idx) or []
+            if fl_ledges and min_full_fl < fl_idx < (roof_fl - 1):
+                fl_excl = list(excl_rooms_by_fl.get(fl_idx) or []) + shared_stair_boxes
+                face_win_counter: dict[str, int] = {}
+                for w in fl_walls:
+                    if float(_num(w.get("height_m"), 0.0)) < 2.5:
+                        continue
+                    x1, y1 = float(_num(w.get("x1_m"), 0.0)), float(_num(w.get("y1_m"), 0.0))
+                    x2, y2 = float(_num(w.get("x2_m"), 0.0)), float(_num(w.get("y2_m"), 0.0))
+                    wlen = math.hypot(x2 - x1, y2 - y1)
+                    if wlen < 2.4:
+                        continue
+                    xm, ym = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+                    face = ""
+                    axis = ""
+                    coord = 0.0
+                    w_lo = 0.0
+                    w_hi = 0.0
+                    is_rev = False
+                    if abs(y2 - y1) <= 0.25 and abs(ym - gy_min) <= 0.60:
+                        face, axis, coord, w_lo, w_hi, is_rev = "north", "x", ym, min(x1, x2), max(x1, x2), (x2 < x1)
+                    elif abs(y2 - y1) <= 0.25 and abs(ym - gy_max) <= 0.60:
+                        face, axis, coord, w_lo, w_hi, is_rev = "south", "x", ym, min(x1, x2), max(x1, x2), (x2 < x1)
+                    elif abs(x2 - x1) <= 0.25 and abs(xm - gx_min) <= 0.60:
+                        face, axis, coord, w_lo, w_hi, is_rev = "west", "y", xm, min(y1, y2), max(y1, y2), (y2 < y1)
+                    elif abs(x2 - x1) <= 0.25 and abs(xm - gx_max) <= 0.60:
+                        face, axis, coord, w_lo, w_hi, is_rev = "east", "y", xm, min(y1, y2), max(y1, y2), (y2 < y1)
+                    if not face:
+                        continue
+                    face_ledges = [(l0, l1) for f, l0, l1 in fl_ledges if f == face]
+                    if not face_ledges:
+                        continue
+
+                    bays = x_bays if axis == "x" else y_bays
+                    ops = list(w.get("openings") or [])
+                    added_to_wall = False
+                    for b0, b1 in bays:
+                        u0 = max(w_lo, b0)
+                        u1 = min(w_hi, b1)
+                        if (u1 - u0) < 2.4:
+                            continue
+                        uc = 0.5 * (u0 + u1)
+                        # Must be covered by a cantilevered planter/sun-hood ledge on this face
+                        covered_by_ledge = any(
+                            (l0 - 0.35) <= uc <= (l1 + 0.35)
+                            and (min(u1, l1) - max(u0, l0)) >= 1.0
+                            for l0, l1 in face_ledges
+                        )
+                        if not covered_by_ledge:
+                            continue
+                        # Must not lie inside an excluded non-glazed room (stair, void, lobby, shaft, taman dalam)
+                        in_excl = False
+                        for rx0, ry0, rx1, ry1 in fl_excl:
+                            if axis == "x":
+                                if (ry0 - 0.65) <= coord <= (ry1 + 0.65) and (rx0 - 0.15) <= uc <= (rx1 + 0.15):
+                                    in_excl = True
+                                    break
+                            else:
+                                if (rx0 - 0.65) <= coord <= (rx1 + 0.65) and (ry0 - 0.15) <= uc <= (ry1 + 0.15):
+                                    in_excl = True
+                                    break
+                        if in_excl:
+                            continue
+
+                        win_w = round(min(2.4, max(1.4, (u1 - u0) * 0.58)), 2)
+                        along_center = (w_hi - uc) if is_rev else (uc - w_lo)
+                        off = round(max(0.15, min(wlen - win_w - 0.15, along_center - 0.5 * win_w)), 4)
+                        new_mid = off + 0.5 * win_w
+                        if any(
+                            abs((float(op.get("offset_m") or 0.0) + 0.5 * float(op.get("width_m") or 0.0)) - new_mid)
+                            < max(0.55, 0.45 * (float(op.get("width_m") or 0.0) + win_w))
+                            for op in ops
+                        ):
+                            continue
+                        k = face_win_counter.get(face, 0) + 1
+                        face_win_counter[face] = k
+                        ops.append(bim_model.normalize_opening({
+                            "id": f"op_win_bay_fl{fl_idx}_{face}_{k}",
+                            "kind": "window",
+                            "offset_m": off,
+                            "width_m": win_w,
+                            "height_m": 1.5,
+                            "sill_m": 0.9,
+                            "tag": f"W{k}",
+                        }))
+                        added_to_wall = True
+                    if added_to_wall:
+                        ops.sort(key=lambda o: (o["offset_m"], o["id"]))
+                        w["openings"] = ops
+
             win_count = sum(1 for w in fl_walls for op in (w.get("openings") or []) if op.get("kind") == "window")
             door_count = sum(1 for w in fl_walls for op in (w.get("openings") or []) if op.get("kind") == "door")
             if door_count == 0:
@@ -5502,7 +5693,7 @@ def _snap_annotations_and_a8_openings(
                         "tag": "D",
                     }))
                     best_w["openings"] = ops
-            if win_count < 4:
+            if win_count < 4 and not fl_ledges:
                 ext_wins = 0
                 for w in fl_walls:
                     if ext_wins >= 10:
@@ -5892,6 +6083,41 @@ def _remove_false_walls_inside_stairs(
     if not flight_zones:
         return 0
 
+    # Also identify stair room interiors and their primary flight axis on each floor
+    # so false horizontal/vertical landing-edge walls perpendicular to the flights are removed
+    # while preserving central spine walls (parallel to flights) and perimeter stairwell walls.
+    stair_room_zones: list[tuple[int, float, float, float, float, str]] = []
+    for room in bim.get("rooms") or []:
+        if not isinstance(room, Mapping):
+            continue
+        label = " ".join(
+            str(room.get(k) or "")
+            for k in ("name", "tag", "room", "type", "category")
+        ).strip()
+        if not _STAIR_ROOM_RE.search(label):
+            continue
+        poly = room.get("polygon_m") or []
+        if len(poly) < 3:
+            continue
+        rx0, ry0, rx1, ry1 = _poly_bbox(poly)
+        if (rx1 - rx0) < 0.9 or (ry1 - ry0) < 0.9:
+            continue
+        r_fl = int(_num(room.get("floor_index"), 0))
+        y_cnt = 0
+        x_cnt = 0
+        for floors, fx0, fy0, fx1, fy1, run_axis in flight_zones:
+            if r_fl not in floors:
+                continue
+            if rx0 - 0.5 <= fx1 and fx0 <= rx1 + 0.5 and ry0 - 0.5 <= fy1 and fy0 <= ry1 + 0.5:
+                if run_axis == "y":
+                    y_cnt += 1
+                else:
+                    x_cnt += 1
+        if y_cnt == 0 and x_cnt == 0:
+            continue
+        primary_axis = "y" if y_cnt >= x_cnt else "x"
+        stair_room_zones.append((r_fl, rx0, ry0, rx1, ry1, primary_axis))
+
     removed = 0
     kept: list[dict[str, Any]] = []
     for el in elements:
@@ -5931,6 +6157,34 @@ def _remove_false_walls_inside_stairs(
                     if (fx0 + 0.10) <= wcx <= (fx1 - 0.10):
                         is_false = True
                         break
+        if not is_false and stair_room_zones:
+            wcx = 0.5 * (wx1 + wx2)
+            wcy = 0.5 * (wy1 + wy2)
+            for r_fl, rx0, ry0, rx1, ry1, primary_axis in stair_room_zones:
+                if w_fl != r_fl:
+                    continue
+                if primary_axis == "y":
+                    if (
+                        abs(wy2 - wy1) <= 0.15
+                        and abs(wx2 - wx1) >= 0.30
+                        and (ry0 + 0.35) <= wcy <= (ry1 - 0.35)
+                        and (rx0 + 0.15) <= wcx <= (rx1 - 0.15)
+                        and (rx0 - 0.10) <= min(wx1, wx2)
+                        and max(wx1, wx2) <= (rx1 + 0.10)
+                    ):
+                        is_false = True
+                        break
+                else:
+                    if (
+                        abs(wx2 - wx1) <= 0.15
+                        and abs(wy2 - wy1) >= 0.30
+                        and (rx0 + 0.35) <= wcx <= (rx1 - 0.35)
+                        and (ry0 + 0.15) <= wcy <= (ry1 - 0.15)
+                        and (ry0 - 0.10) <= min(wy1, wy2)
+                        and max(wy1, wy2) <= (ry1 + 0.10)
+                    ):
+                        is_false = True
+                        break
         if is_false:
             removed += 1
         else:
@@ -5938,6 +6192,831 @@ def _remove_false_walls_inside_stairs(
     if removed > 0:
         elements[:] = kept
     return removed
+
+
+def _refine_exterior_stairwell_screens(
+    bim: Mapping[str, Any],
+    elements: list[dict[str, Any]],
+) -> int:
+    """Replace fragmented/diagonal/oversized exterior walls on upper emergency staircases with louver fins (SF.01)."""
+    ordered_levels = sorted(
+        (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
+        key=lambda lv: int(_num(lv.get("index"), 0)),
+    )
+    full_story_indices = [
+        int(_num(lv.get("index"), 0))
+        for lv in ordered_levels
+        if not _is_partial_split_level(lv, ordered_levels)
+        and not re.search(r"\b(?:roof|atap|dak)\b", str(lv.get("name") or ""), re.I)
+    ]
+    if len(full_story_indices) <= 2:
+        return 0
+    min_full = min(full_story_indices)
+    max_full = max(full_story_indices)
+    target_floors = {fl for fl in full_story_indices if min_full < fl < max_full}
+    if not target_floors:
+        return 0
+
+    xs_grid, ys_grid = _grid_coords(bim)
+    if len(xs_grid) < 2 or len(ys_grid) < 2:
+        return 0
+    gx_min, gx_max = xs_grid[0], xs_grid[-1]
+    gy_min, gy_max = ys_grid[0], ys_grid[-1]
+
+    to_remove_ids: set[int] = set()
+    to_add: list[dict[str, Any]] = []
+    processed_edges: set[tuple[int, str]] = set()
+    changed = 0
+
+    for room in bim.get("rooms") or []:
+        if not isinstance(room, Mapping):
+            continue
+        label = " ".join(
+            str(room.get(k) or "")
+            for k in ("name", "tag", "room", "type", "category")
+        ).strip()
+        if not _EMERGENCY_STAIR_RE.search(label):
+            continue
+        fl = int(_num(room.get("floor_index"), 0))
+        if fl not in target_floors:
+            continue
+        poly = room.get("polygon_m") or []
+        if len(poly) < 3:
+            continue
+        rx0, ry0, rx1, ry1 = _poly_bbox(poly)
+        if (rx1 - rx0) < 0.9 or (ry1 - ry0) < 0.9:
+            continue
+
+        touched_edges: list[str] = []
+        if abs(rx1 - gx_max) <= 0.60:
+            touched_edges.append("east")
+        if abs(rx0 - gx_min) <= 0.60:
+            touched_edges.append("west")
+        if abs(ry0 - gy_min) <= 0.60:
+            touched_edges.append("north")
+        if abs(ry1 - gy_max) <= 0.60:
+            touched_edges.append("south")
+        if not touched_edges:
+            continue
+
+        _elev_m, raw_fl_h = bim_model.level_elevation_and_height(bim, fl)
+        fl_h = round(float(raw_fl_h or 3.5), 4)
+        source_sheet = str(room.get("source_sheet") or "").strip()
+
+        for edge in touched_edges:
+            if (fl, edge) in processed_edges:
+                continue
+            processed_edges.add((fl, edge))
+
+            cands: list[tuple[int, dict[str, Any]]] = []
+            existing_fins: list[tuple[int, dict[str, Any]]] = []
+            id_prefix = f"auto_screen_{edge}_fl{fl}_"
+
+            for idx_el, el in enumerate(elements):
+                if idx_el in to_remove_ids:
+                    continue
+                if el.get("kind") != "wall" or el.get("manual_edit") or el.get("site_structure"):
+                    continue
+                if int(_num(el.get("floor_index"), 0)) != fl:
+                    continue
+                src = str(el.get("source") or "")
+                if src == "auto_stair_screen" and str(el.get("id") or "").startswith(id_prefix):
+                    existing_fins.append((idx_el, el))
+                    continue
+                if src not in ("pdf_vector", "cad_vector"):
+                    continue
+                x1 = float(_num(el.get("x1_m"), 0.0))
+                y1 = float(_num(el.get("y1_m"), 0.0))
+                x2 = float(_num(el.get("x2_m"), 0.0))
+                y2 = float(_num(el.get("y2_m"), 0.0))
+                if edge == "east":
+                    in_band = (
+                        (gx_max - 0.35) <= x1 <= (gx_max + 1.20)
+                        and (gx_max - 0.35) <= x2 <= (gx_max + 1.20)
+                        and (ry0 - 1.0) <= y1 <= (ry1 + 0.25)
+                        and (ry0 - 1.0) <= y2 <= (ry1 + 0.25)
+                    )
+                elif edge == "west":
+                    in_band = (
+                        (gx_min - 1.20) <= x1 <= (gx_min + 0.35)
+                        and (gx_min - 1.20) <= x2 <= (gx_min + 0.35)
+                        and (ry0 - 1.0) <= y1 <= (ry1 + 0.25)
+                        and (ry0 - 1.0) <= y2 <= (ry1 + 0.25)
+                    )
+                elif edge == "north":
+                    in_band = (
+                        (gy_min - 1.20) <= y1 <= (gy_min + 0.35)
+                        and (gy_min - 1.20) <= y2 <= (gy_min + 0.35)
+                        and (rx0 - 0.25) <= x1 <= (rx1 + 0.25)
+                        and (rx0 - 0.25) <= x2 <= (rx1 + 0.25)
+                    )
+                else:  # south
+                    in_band = (
+                        (gy_max - 0.35) <= y1 <= (gy_max + 1.20)
+                        and (gy_max - 0.35) <= y2 <= (gy_max + 1.20)
+                        and (rx0 - 0.25) <= x1 <= (rx1 + 0.25)
+                        and (rx0 - 0.25) <= x2 <= (rx1 + 0.25)
+                    )
+                if in_band:
+                    cands.append((idx_el, el))
+
+            has_diagonal = any(
+                abs(float(_num(w.get("x2_m"), 0.0)) - float(_num(w.get("x1_m"), 0.0))) > 0.15
+                and abs(float(_num(w.get("y2_m"), 0.0)) - float(_num(w.get("y1_m"), 0.0))) > 0.15
+                for _i, w in cands
+            )
+            has_fragmented = len(cands) >= 2
+            has_oversized = any(
+                float(_num(w.get("thickness_m"), 0.15)) >= 0.24
+                for _i, w in cands
+            )
+            triggered = has_diagonal or has_fragmented or has_oversized
+            if not triggered and not existing_fins:
+                continue
+
+            expected_fins: list[dict[str, Any]] = []
+            fin_idx = 0
+            if edge in ("east", "west"):
+                edge_x = gx_max if edge == "east" else gx_min
+                y_pos = ry0 + 0.30
+                y_end = ry1 - 0.30
+                while y_pos <= y_end + 1e-6:
+                    if not any(abs(y_pos - gy) < 0.30 for gy in ys_grid):
+                        fin_idx += 1
+                        expected_fins.append(bim_model.normalize_element({
+                            "id": f"auto_screen_{edge}_fl{fl}_{fin_idx}",
+                            "kind": "wall",
+                            "discipline": "architectural",
+                            "name": f"Stair Louver Screen SF.01 ({edge.title()}) #{fin_idx}",
+                            "tag": "SF.01",
+                            "floor_index": fl,
+                            "x1_m": round(edge_x - 0.06, 4),
+                            "y1_m": round(y_pos, 4),
+                            "x2_m": round(edge_x + 0.06, 4),
+                            "y2_m": round(y_pos, 4),
+                            "thickness_m": 0.05,
+                            "height_m": fl_h,
+                            "z_offset_m": 0.0,
+                            "material": "Steel Louver Screen (SF.01)",
+                            "openings": [],
+                            "source": "auto_stair_screen",
+                            "source_sheet": source_sheet,
+                            "manual_edit": False,
+                            "reviewed": False,
+                        }))
+                    y_pos += 0.25
+            else:
+                edge_y = gy_min if edge == "north" else gy_max
+                x_pos = rx0 + 0.30
+                x_end = rx1 - 0.30
+                while x_pos <= x_end + 1e-6:
+                    if not any(abs(x_pos - gx) < 0.30 for gx in xs_grid):
+                        fin_idx += 1
+                        expected_fins.append(bim_model.normalize_element({
+                            "id": f"auto_screen_{edge}_fl{fl}_{fin_idx}",
+                            "kind": "wall",
+                            "discipline": "architectural",
+                            "name": f"Stair Louver Screen SF.01 ({edge.title()}) #{fin_idx}",
+                            "tag": "SF.01",
+                            "floor_index": fl,
+                            "x1_m": round(x_pos, 4),
+                            "y1_m": round(edge_y - 0.06, 4),
+                            "x2_m": round(x_pos, 4),
+                            "y2_m": round(edge_y + 0.06, 4),
+                            "thickness_m": 0.05,
+                            "height_m": fl_h,
+                            "z_offset_m": 0.0,
+                            "material": "Steel Louver Screen (SF.01)",
+                            "openings": [],
+                            "source": "auto_stair_screen",
+                            "source_sheet": source_sheet,
+                            "manual_edit": False,
+                            "reviewed": False,
+                        }))
+                    x_pos += 0.25
+
+            def _fin_sig(e: Mapping[str, Any]) -> tuple[Any, ...]:
+                return (
+                    str(e.get("id") or ""),
+                    round(float(_num(e.get("x1_m"), 0.0)), 4),
+                    round(float(_num(e.get("y1_m"), 0.0)), 4),
+                    round(float(_num(e.get("x2_m"), 0.0)), 4),
+                    round(float(_num(e.get("y2_m"), 0.0)), 4),
+                    round(float(_num(e.get("height_m"), 0.0)), 4),
+                )
+
+            existing_sigs = [_fin_sig(e) for _i, e in existing_fins]
+            expected_sigs = [_fin_sig(e) for e in expected_fins]
+            if not cands and existing_sigs == expected_sigs:
+                continue
+
+            for idx_el, _w in cands:
+                to_remove_ids.add(idx_el)
+            for idx_el, _w in existing_fins:
+                to_remove_ids.add(idx_el)
+            to_add.extend(expected_fins)
+            changed += len(cands) + len(expected_fins)
+
+    if changed > 0:
+        elements[:] = [el for idx_el, el in enumerate(elements) if idx_el not in to_remove_ids]
+        elements.extend(to_add)
+    return changed
+
+
+def _lower_exterior_balcony_parapets(
+    bim: Mapping[str, Any],
+    elements: list[dict[str, Any]],
+) -> int:
+    """Lower full-height cantilevered exterior balcony/planter walls (outside interior door walls) to 1.10 m parapets."""
+    ordered_levels = sorted(
+        (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
+        key=lambda lv: int(_num(lv.get("index"), 0)),
+    )
+    full_story_indices = [
+        int(_num(lv.get("index"), 0))
+        for lv in ordered_levels
+        if not _is_partial_split_level(lv, ordered_levels)
+        and not re.search(r"\b(?:roof|atap|dak)\b", str(lv.get("name") or ""), re.I)
+    ]
+    if len(full_story_indices) <= 1:
+        return 0
+    min_full = min(full_story_indices)
+    roof_indices = [
+        int(_num(lv.get("index"), 0))
+        for lv in ordered_levels
+        if re.search(r"\b(?:roof|atap|dak)\b", str(lv.get("name") or ""), re.I)
+    ]
+    roof_floor_min = min(roof_indices) if roof_indices else None
+
+    xs_grid, ys_grid = _grid_coords(bim)
+    if len(xs_grid) < 2 or len(ys_grid) < 2:
+        return 0
+    gx_min, gx_max = xs_grid[0], xs_grid[-1]
+    gy_min, gy_max = ys_grid[0], ys_grid[-1]
+
+    door_walls_by_fl: dict[int, list[dict[str, Any]]] = {}
+    for w in elements:
+        if w.get("kind") != "wall" or w.get("site_structure"):
+            continue
+        ops = w.get("openings") or []
+        if any(isinstance(op, Mapping) and str(op.get("kind") or "").lower() == "door" for op in ops):
+            door_walls_by_fl.setdefault(int(_num(w.get("floor_index"), 0)), []).append(w)
+
+    changed = 0
+    for el in elements:
+        if (
+            el.get("kind") != "wall"
+            or el.get("manual_edit")
+            or el.get("site_structure")
+            or str(el.get("source") or "") not in ("pdf_vector", "cad_vector")
+            or el.get("openings")
+        ):
+            continue
+        if float(_num(el.get("height_m"), 0.0)) <= 1.35:
+            continue
+        fl = int(_num(el.get("floor_index"), 0))
+        if fl <= min_full or (roof_floor_min is not None and fl >= roof_floor_min):
+            continue
+        fl_door_walls = door_walls_by_fl.get(fl)
+        if not fl_door_walls:
+            continue
+
+        x1 = float(_num(el.get("x1_m"), 0.0))
+        y1 = float(_num(el.get("y1_m"), 0.0))
+        x2 = float(_num(el.get("x2_m"), 0.0))
+        y2 = float(_num(el.get("y2_m"), 0.0))
+
+        side = ""
+        run_lo = 0.0
+        run_hi = 0.0
+        xm = 0.5 * (x1 + x2)
+        ym = 0.5 * (y1 + y2)
+        if abs(x2 - x1) <= 0.15 and abs(y2 - y1) >= 0.30:
+            run_lo, run_hi = min(y1, y2), max(y1, y2)
+            if xm > gx_max + 0.20:
+                side = "east"
+            elif xm < gx_min - 0.20:
+                side = "west"
+        elif abs(y2 - y1) <= 0.15 and abs(x2 - x1) >= 0.30:
+            run_lo, run_hi = min(x1, x2), max(x1, x2)
+            if ym > gy_max + 0.20:
+                side = "south"
+            elif ym < gy_min - 0.20:
+                side = "north"
+        if not side:
+            continue
+
+        run_len = run_hi - run_lo
+        matched_interior_door = False
+        for iw in fl_door_walls:
+            if iw is el:
+                continue
+            ix1 = float(_num(iw.get("x1_m"), 0.0))
+            iy1 = float(_num(iw.get("y1_m"), 0.0))
+            ix2 = float(_num(iw.get("x2_m"), 0.0))
+            iy2 = float(_num(iw.get("y2_m"), 0.0))
+            if side in ("east", "west"):
+                if abs(ix2 - ix1) > 0.15:
+                    continue
+                ixm = 0.5 * (ix1 + ix2)
+                inward_dist = (xm - ixm) if side == "east" else (ixm - xm)
+                if not (0.40 <= inward_dist <= 1.80):
+                    continue
+                ov = min(run_hi, max(iy1, iy2)) - max(run_lo, min(iy1, iy2))
+                if ov >= 0.50 * run_len:
+                    matched_interior_door = True
+                    break
+            else:
+                if abs(iy2 - iy1) > 0.15:
+                    continue
+                iym = 0.5 * (iy1 + iy2)
+                inward_dist = (ym - iym) if side == "south" else (iym - ym)
+                if not (0.40 <= inward_dist <= 1.80):
+                    continue
+                ov = min(run_hi, max(ix1, ix2)) - max(run_lo, min(ix1, ix2))
+                if ov >= 0.50 * run_len:
+                    matched_interior_door = True
+                    break
+
+        if matched_interior_door:
+            el["height_m"] = 1.10
+            el["tag"] = "WP"
+            el["material"] = "Balcony / Planter Parapet"
+            changed += 1
+
+    return changed
+
+
+def _find_rhythmic_exterior_fin_ids(
+    walls: Sequence[Mapping[str, Any]],
+    gx0: float,
+    gx1: float,
+    gy0: float,
+    gy1: float,
+) -> set[str]:
+    """Identify IDs of rhythmic architectural exterior fin arrays (>= 3 parallel short walls outside the grid)."""
+    # Group by (floor_index, face) -> list of (wall_id, axis_pos, span_lo, span_hi)
+    groups: dict[tuple[int, str], list[tuple[str, float, float, float]]] = {}
+    for w in walls:
+        if w.get("kind") != "wall" or w.get("site_structure"):
+            continue
+        wid = str(w.get("id") or "")
+        if not wid:
+            continue
+        x1 = float(_num(w.get("x1_m"), 0.0))
+        y1 = float(_num(w.get("y1_m"), 0.0))
+        x2 = float(_num(w.get("x2_m"), 0.0))
+        y2 = float(_num(w.get("y2_m"), 0.0))
+        wlen = math.hypot(x2 - x1, y2 - y1)
+        if not (0.15 <= wlen <= 1.65):
+            continue
+        xm, ym = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+        dx, dy = abs(x2 - x1), abs(y2 - y1)
+        fl = int(_num(w.get("floor_index"), 0))
+        if dx <= 0.15 and dy >= 0.15:
+            if ym < gy0:
+                groups.setdefault((fl, "north"), []).append((wid, xm, min(y1, y2), max(y1, y2)))
+            elif ym > gy1:
+                groups.setdefault((fl, "south"), []).append((wid, xm, min(y1, y2), max(y1, y2)))
+        elif dy <= 0.15 and dx >= 0.15:
+            if xm < gx0:
+                groups.setdefault((fl, "west"), []).append((wid, ym, min(x1, x2), max(x1, x2)))
+            elif xm > gx1:
+                groups.setdefault((fl, "east"), []).append((wid, ym, min(x1, x2), max(x1, x2)))
+
+    fin_ids: set[str] = set()
+    for items in groups.values():
+        if len(items) < 3:
+            continue
+        n = len(items)
+        adj: list[list[int]] = [[] for _ in range(n)]
+        for i in range(n):
+            _, pi, loi, hii = items[i]
+            for j in range(i + 1, n):
+                _, pj, loj, hij = items[j]
+                gap = abs(pi - pj)
+                if 0.25 <= gap <= 0.90 and abs(loi - loj) <= 0.15 and abs(hii - hij) <= 0.15:
+                    adj[i].append(j)
+                    adj[j].append(i)
+        visited = [False] * n
+        for i in range(n):
+            if visited[i]:
+                continue
+            comp: list[int] = []
+            stack = [i]
+            visited[i] = True
+            while stack:
+                cur = stack.pop()
+                comp.append(cur)
+                for nb in adj[cur]:
+                    if not visited[nb]:
+                        visited[nb] = True
+                        stack.append(nb)
+            if len(comp) >= 3:
+                for idx in comp:
+                    fin_ids.add(items[idx][0])
+    return fin_ids
+
+
+def _expanded_stair_room_bboxes(
+    bim: Mapping[str, Any],
+    gx0: float,
+    gx1: float,
+    gy0: float,
+    gy1: float,
+    target_floors: set[int] | None = None,
+) -> list[tuple[int, float, float, float, float]]:
+    """Return expanded stair room bboxes ``(floor_index, x0, y0, x1, y1)`` (0.60 m lateral, 2.0 m outward)."""
+    boxes: list[tuple[int, float, float, float, float]] = []
+    for rm in bim.get("rooms") or []:
+        if not isinstance(rm, Mapping):
+            continue
+        label = " ".join(
+            str(rm.get(k) or "") for k in ("name", "tag", "room", "type", "category")
+        ).strip()
+        if not _STAIR_ROOM_RE.search(label):
+            continue
+        poly = rm.get("polygon_m") or []
+        if len(poly) < 3:
+            continue
+        rx0, ry0, rx1, ry1 = _poly_bbox(poly)
+        if (rx1 - rx0) < 0.8 or (ry1 - ry0) < 0.8:
+            continue
+        r_fl = int(_num(rm.get("floor_index"), 0))
+        if target_floors is not None and r_fl not in target_floors:
+            continue
+        ex0 = rx0 - (2.0 if abs(rx0 - gx0) <= 1.2 else 0.60)
+        ex1 = rx1 + (2.0 if abs(rx1 - gx1) <= 1.2 else 0.60)
+        ey0 = ry0 - (2.0 if abs(ry0 - gy0) <= 1.2 else 0.60)
+        ey1 = ry1 + (2.0 if abs(ry1 - gy1) <= 1.2 else 0.60)
+        boxes.append((r_fl, ex0, ey0, ex1, ey1))
+    return boxes
+
+
+def _lower_cantilevered_planter_and_sunhood_walls(
+    bim: Mapping[str, Any],
+    elements: list[dict[str, Any]],
+) -> tuple[int, dict[int, list[tuple[str, float, float]]]]:
+    """Lower cantilevered exterior planter/sun-hood ledges & side returns on upper habitable floors to 0.65 m."""
+    glazed_ledge_spans: dict[int, list[tuple[str, float, float]]] = {}
+    ordered_levels = sorted(
+        (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
+        key=lambda lv: int(_num(lv.get("index"), 0)),
+    )
+    full_story_indices = [
+        int(_num(lv.get("index"), 0))
+        for lv in ordered_levels
+        if not _is_partial_split_level(lv, ordered_levels)
+        and not re.search(r"\b(?:roof|atap|dak)\b", str(lv.get("name") or ""), re.I)
+    ]
+    if len(full_story_indices) <= 2:
+        return 0, glazed_ledge_spans
+    min_full = min(full_story_indices)
+    max_full = max(full_story_indices)
+    target_floors = {fl for fl in full_story_indices if min_full < fl < max_full}
+    if not target_floors:
+        return 0, glazed_ledge_spans
+
+    xs_grid, ys_grid = _grid_coords(bim)
+    if len(xs_grid) < 2 or len(ys_grid) < 2:
+        return 0, glazed_ledge_spans
+    gx0, gx1 = xs_grid[0], xs_grid[-1]
+    gy0, gy1 = ys_grid[0], ys_grid[-1]
+
+    # Collect stair room bboxes across target floors (vertical stair shafts span all upper floors even if untagged on one)
+    stair_boxes = _expanded_stair_room_bboxes(bim, gx0, gx1, gy0, gy1, target_floors=target_floors)
+
+    def _in_stair_shaft(x: float, y: float) -> bool:
+        return any(sx0 <= x <= sx1 and sy0 <= y <= sy1 for _fl, sx0, sy0, sx1, sy1 in stair_boxes)
+
+    fin_ids = _find_rhythmic_exterior_fin_ids(elements, gx0, gx1, gy0, gy1)
+
+    # Full-height backing walls per target floor
+    backing_walls_by_fl: dict[int, list[dict[str, Any]]] = {}
+    for w in elements:
+        if w.get("kind") != "wall" or w.get("site_structure"):
+            continue
+        wfl = int(_num(w.get("floor_index"), 0))
+        if wfl not in target_floors:
+            continue
+        if float(_num(w.get("height_m"), 0.0)) >= 2.0:
+            backing_walls_by_fl.setdefault(wfl, []).append(w)
+
+    changed = 0
+
+    # Pass 1: Parallel cantilevered ledge walls (0.35-1.80 m outside grid envelope, backed by parallel full-height wall)
+    for el in elements:
+        if (
+            el.get("kind") != "wall"
+            or el.get("manual_edit")
+            or el.get("site_structure")
+            or str(el.get("source") or "") not in ("pdf_vector", "cad_vector")
+        ):
+            continue
+        fl = int(_num(el.get("floor_index"), 0))
+        if fl not in target_floors:
+            continue
+        if str(el.get("id") or "") in fin_ids:
+            continue
+        x1 = float(_num(el.get("x1_m"), 0.0))
+        y1 = float(_num(el.get("y1_m"), 0.0))
+        x2 = float(_num(el.get("x2_m"), 0.0))
+        y2 = float(_num(el.get("y2_m"), 0.0))
+        xm, ym = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+        dx, dy = abs(x2 - x1), abs(y2 - y1)
+
+        face = ""
+        run_lo = 0.0
+        run_hi = 0.0
+        if dy <= 0.20 and dx >= 0.30:
+            if (gy0 - 1.80) <= ym <= (gy0 - 0.35):
+                face, run_lo, run_hi = "north", min(x1, x2), max(x1, x2)
+            elif (gy1 + 0.35) <= ym <= (gy1 + 1.80):
+                face, run_lo, run_hi = "south", min(x1, x2), max(x1, x2)
+        elif dx <= 0.20 and dy >= 0.30:
+            if (gx0 - 1.80) <= xm <= (gx0 - 0.35):
+                face, run_lo, run_hi = "west", min(y1, y2), max(y1, y2)
+            elif (gx1 + 0.35) <= xm <= (gx1 + 1.80):
+                face, run_lo, run_hi = "east", min(y1, y2), max(y1, y2)
+        if not face:
+            continue
+        if _in_stair_shaft(xm, ym):
+            continue
+
+        run_len = run_hi - run_lo
+        ov_intervals: list[tuple[float, float]] = []
+        for bw in backing_walls_by_fl.get(fl, ()):
+            if bw is el:
+                continue
+            bx1 = float(_num(bw.get("x1_m"), 0.0))
+            by1 = float(_num(bw.get("y1_m"), 0.0))
+            bx2 = float(_num(bw.get("x2_m"), 0.0))
+            by2 = float(_num(bw.get("y2_m"), 0.0))
+            if face in ("north", "south"):
+                if abs(by2 - by1) > 0.20:
+                    continue
+                bym = 0.5 * (by1 + by2)
+                inward = (bym - ym) if face == "north" else (ym - bym)
+                if not (0.40 <= inward <= 1.80):
+                    continue
+                lo, hi = max(run_lo, min(bx1, bx2)), min(run_hi, max(bx1, bx2))
+                if hi > lo:
+                    ov_intervals.append((lo, hi))
+            else:
+                if abs(bx2 - bx1) > 0.20:
+                    continue
+                bxm = 0.5 * (bx1 + bx2)
+                inward = (bxm - xm) if face == "west" else (xm - bxm)
+                if not (0.40 <= inward <= 1.80):
+                    continue
+                lo, hi = max(run_lo, min(by1, by2)), min(run_hi, max(by1, by2))
+                if hi > lo:
+                    ov_intervals.append((lo, hi))
+        if not ov_intervals:
+            continue
+        ov_intervals.sort()
+        covered = 0.0
+        cur_lo, cur_hi = ov_intervals[0]
+        for lo, hi in ov_intervals[1:]:
+            if lo <= cur_hi:
+                cur_hi = max(cur_hi, hi)
+            else:
+                covered += cur_hi - cur_lo
+                cur_lo, cur_hi = lo, hi
+        covered += cur_hi - cur_lo
+        if covered < 0.35 * run_len:
+            continue
+
+        glazed_ledge_spans.setdefault(fl, []).append((face, run_lo, run_hi))
+        if float(_num(el.get("height_m"), 0.0)) > 1.35 or bool(el.get("openings")):
+            el["height_m"] = 0.65
+            el["tag"] = "WP"
+            el["material"] = "Exterior Planter / Sun-Hood Ledge"
+            el["openings"] = []
+            changed += 1
+
+    # Pass 2: Perpendicular side-return stubs (len <= 1.85 m, midpoint outside grid envelope, not fin, not stair)
+    for el in elements:
+        if (
+            el.get("kind") != "wall"
+            or el.get("manual_edit")
+            or el.get("site_structure")
+            or str(el.get("source") or "") not in ("pdf_vector", "cad_vector")
+        ):
+            continue
+        fl = int(_num(el.get("floor_index"), 0))
+        if fl not in target_floors:
+            continue
+        if float(_num(el.get("height_m"), 0.0)) <= 1.35:
+            continue
+        if str(el.get("id") or "") in fin_ids:
+            continue
+        x1 = float(_num(el.get("x1_m"), 0.0))
+        y1 = float(_num(el.get("y1_m"), 0.0))
+        x2 = float(_num(el.get("x2_m"), 0.0))
+        y2 = float(_num(el.get("y2_m"), 0.0))
+        wlen = math.hypot(x2 - x1, y2 - y1)
+        if not (0.15 <= wlen <= 1.85):
+            continue
+        xm, ym = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+        dx, dy = abs(x2 - x1), abs(y2 - y1)
+        is_perp_outside = (
+            (dx <= 0.20 and dy >= 0.15 and (ym < gy0 - 0.15 or ym > gy1 + 0.15))
+            or (dy <= 0.20 and dx >= 0.15 and (xm < gx0 - 0.15 or xm > gx1 + 0.15))
+        )
+        if not is_perp_outside:
+            continue
+        if _in_stair_shaft(xm, ym):
+            continue
+        el["height_m"] = 0.65
+        el["tag"] = "WP"
+        el["material"] = "Exterior Planter Return"
+        el["openings"] = []
+        changed += 1
+
+    return changed, glazed_ledge_spans
+
+
+def _remove_stray_exterior_wall_fragments(
+    bim: Mapping[str, Any],
+    elements: list[dict[str, Any]],
+) -> int:
+    """Remove floating exterior diagonal wall fragments and short isolated stubs outside open split-level lobbies."""
+    xs_grid, ys_grid = _grid_coords(bim)
+    if len(xs_grid) < 2 or len(ys_grid) < 2:
+        return 0
+    gx0, gx1 = xs_grid[0], xs_grid[-1]
+    gy0, gy1 = ys_grid[0], ys_grid[-1]
+
+    ordered_levels = sorted(
+        (lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)),
+        key=lambda lv: int(_num(lv.get("index"), 0)),
+    )
+    cutout_zones: list[tuple[int, float, float, float, float]] = []
+    for pos in range(len(ordered_levels) - 1):
+        lv_split = ordered_levels[pos]
+        if not _is_partial_split_level(lv_split, ordered_levels):
+            continue
+        fl_upper = int(_num(ordered_levels[pos + 1].get("index"), 0))
+        matched_rooms = _rooms_for_partial_level(bim, lv_split)
+        r_boxes = [_poly_bbox(rm["polygon_m"]) for rm in matched_rooms if len(rm.get("polygon_m") or []) >= 3]
+        if r_boxes:
+            cutout_zones.append((
+                fl_upper,
+                min(b[0] for b in r_boxes),
+                min(b[1] for b in r_boxes),
+                max(b[2] for b in r_boxes),
+                max(b[3] for b in r_boxes),
+            ))
+
+    fin_ids = _find_rhythmic_exterior_fin_ids(elements, gx0, gx1, gy0, gy1)
+
+    def _strictly_outside(x: float, y: float) -> bool:
+        return not (gx0 - 0.35 <= x <= gx1 + 0.35 and gy0 - 0.35 <= y <= gy1 + 0.35)
+
+    removed = 0
+    kept: list[dict[str, Any]] = []
+    for el in elements:
+        if (
+            el.get("kind") != "wall"
+            or el.get("manual_edit")
+            or el.get("site_structure")
+            or str(el.get("source") or "") not in ("pdf_vector", "cad_vector")
+        ):
+            kept.append(el)
+            continue
+        wx1 = float(_num(el.get("x1_m"), 0.0))
+        wy1 = float(_num(el.get("y1_m"), 0.0))
+        wx2 = float(_num(el.get("x2_m"), 0.0))
+        wy2 = float(_num(el.get("y2_m"), 0.0))
+        if not (_strictly_outside(wx1, wy1) and _strictly_outside(wx2, wy2)):
+            kept.append(el)
+            continue
+        is_diag = abs(wx2 - wx1) > 0.20 and abs(wy2 - wy1) > 0.20
+        is_lobby_stub = False
+        if not is_diag and str(el.get("id") or "") not in fin_ids:
+            wlen = math.hypot(wx2 - wx1, wy2 - wy1)
+            if wlen <= 0.70 and cutout_zones:
+                w_fl = int(_num(el.get("floor_index"), 0))
+                wmx, wmy = 0.5 * (wx1 + wx2), 0.5 * (wy1 + wy2)
+                for fl_upper, lx0, ly0, lx1, ly1 in cutout_zones:
+                    if w_fl == fl_upper and (lx0 - 1.50) <= wmx <= (lx1 + 1.50) and (ly0 - 1.50) <= wmy <= (ly1 + 1.50):
+                        is_lobby_stub = True
+                        break
+        if is_diag or is_lobby_stub:
+            removed += 1
+        else:
+            kept.append(el)
+
+    if removed > 0:
+        elements[:] = kept
+    return removed
+
+
+def _deduplicate_overlapping_roofs(elements: list[dict[str, Any]]) -> int:
+    """Remove duplicate overlapping non-manual roof slabs/canopies on the same floor (IoU >= 0.75)."""
+    by_fl: dict[int, list[tuple[int, dict[str, Any], tuple[float, float, float, float], float]]] = {}
+    for idx, el in enumerate(elements):
+        if el.get("kind") != "roof" or el.get("manual_edit") or el.get("site_structure"):
+            continue
+        poly = el.get("polygon_m") or []
+        if len(poly) < 3:
+            continue
+        box = _poly_bbox(poly)
+        area = max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+        if area <= 1e-4:
+            continue
+        fl = int(_num(el.get("floor_index"), 0))
+        by_fl.setdefault(fl, []).append((idx, el, box, area))
+
+    to_drop: set[int] = set()
+    for roofs in by_fl.values():
+        if len(roofs) < 2:
+            continue
+        # Prefer sloped roofs over flat, then larger bbox area
+        ordered = sorted(
+            roofs,
+            key=lambda item: (1 if float(_num(item[1].get("slope_deg"), 0.0)) > 0.1 else 0, item[3]),
+            reverse=True,
+        )
+        kept_boxes: list[tuple[tuple[float, float, float, float], float]] = []
+        for idx, _el, box, area in ordered:
+            bx0, by0, bx1, by1 = box
+            is_dup = False
+            for (kx0, ky0, kx1, ky1), karea in kept_boxes:
+                ix0, iy0 = max(bx0, kx0), max(by0, ky0)
+                ix1, iy1 = min(bx1, kx1), min(by1, ky1)
+                inter = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
+                union = area + karea - inter
+                if union > 1e-9 and (inter / union) >= 0.75:
+                    is_dup = True
+                    break
+            if is_dup:
+                to_drop.add(idx)
+            else:
+                kept_boxes.append((box, area))
+
+    if to_drop:
+        elements[:] = [el for idx, el in enumerate(elements) if idx not in to_drop]
+    return len(to_drop)
+
+
+def _trim_top_floor_fascia_overhangs(
+    bim: Mapping[str, Any],
+    elements: list[dict[str, Any]],
+) -> int:
+    """Trim overhanging top-floor (roof_fl - 1) roof-fascia collar walls outside the grid envelope to 1.55 m."""
+    roof_els = [e for e in elements if e.get("kind") == "roof" and not e.get("site_structure")]
+    if roof_els:
+        roof_fl = max(int(_num(e.get("floor_index"), 0)) for e in roof_els)
+    else:
+        levels = [lv for lv in (bim.get("levels") or []) if isinstance(lv, Mapping)]
+        if not levels:
+            return 0
+        roof_fl = max(int(_num(lv.get("index"), 0)) for lv in levels)
+    fascia_fl = roof_fl - 1
+    if fascia_fl < 0:
+        return 0
+
+    xs_grid, ys_grid = _grid_coords(bim)
+    if len(xs_grid) < 2 or len(ys_grid) < 2:
+        return 0
+    gx0, gx1 = xs_grid[0], xs_grid[-1]
+    gy0, gy1 = ys_grid[0], ys_grid[-1]
+
+    fin_ids = _find_rhythmic_exterior_fin_ids(elements, gx0, gx1, gy0, gy1)
+    stair_boxes = _expanded_stair_room_bboxes(bim, gx0, gx1, gy0, gy1)
+
+    changed = 0
+    for el in elements:
+        if (
+            el.get("kind") != "wall"
+            or el.get("manual_edit")
+            or el.get("site_structure")
+            or str(el.get("source") or "") not in ("pdf_vector", "cad_vector")
+        ):
+            continue
+        if int(_num(el.get("floor_index"), 0)) != fascia_fl:
+            continue
+        if float(_num(el.get("height_m"), 0.0)) <= 1.80:
+            continue
+        if str(el.get("id") or "") in fin_ids:
+            continue
+        x1 = float(_num(el.get("x1_m"), 0.0))
+        y1 = float(_num(el.get("y1_m"), 0.0))
+        x2 = float(_num(el.get("x2_m"), 0.0))
+        y2 = float(_num(el.get("y2_m"), 0.0))
+        xm, ym = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+        outside = (ym < gy0 - 0.80) or (ym > gy1 + 0.80) or (xm < gx0 - 0.80) or (xm > gx1 + 0.80)
+        if not outside:
+            continue
+        if any(sx0 <= xm <= sx1 and sy0 <= ym <= sy1 for _fl, sx0, sy0, sx1, sy1 in stair_boxes):
+            continue
+        el["height_m"] = 1.55
+        el["tag"] = "WP"
+        el["material"] = "Roof Fascia / Lisplang"
+        changed += 1
+    return changed
 
 
 def _clip_segment_to_aabb(
@@ -6366,15 +7445,45 @@ def _build_roof_parapet_and_framing(bim: Mapping[str, Any], elements: list[dict[
                 "reviewed": False,
             }))
 
-        # Stair penthouse enclosure walls only for detected staircases
+        # Stair penthouse enclosure walls only for enclosed staircases reaching the roof / top floor
+        def _stair_top_floor(st_el: Mapping[str, Any]) -> int:
+            if st_el.get("to_floor_index") is not None:
+                return int(_num(st_el.get("to_floor_index"), 0))
+            m_lbl = re.search(r"\(L\d+\s*(?:→|->)\s*L(\d+)\)", str(st_el.get("name") or ""))
+            if m_lbl:
+                return int(m_lbl.group(1))
+            fl_from = int(_num(st_el.get("floor_index"), 0))
+            rise = float(_num(st_el.get("rise_m"), 0.0))
+            if rise > 0.1:
+                elev_from, _ = bim_model.level_elevation_and_height(bim, fl_from)
+                top_z = elev_from + rise
+                best_idx: int | None = None
+                best_diff = 0.65
+                for lv in bim.get("levels") or []:
+                    if not isinstance(lv, Mapping):
+                        continue
+                    diff = abs(float(_num(lv.get("elevation_m"), 0.0)) - top_z)
+                    if diff < best_diff:
+                        best_diff = diff
+                        best_idx = int(_num(lv.get("index"), 0))
+                if best_idx is not None:
+                    return best_idx
+            return fl_from + 1
+
         stair_els = [e for e in elements if e.get("kind") == "stair"]
-        top_stairs_by_tag: dict[str, dict[str, Any]] = {}
+        top_stairs_by_tag: dict[str, tuple[int, dict[str, Any]]] = {}
         for st in stair_els:
             st_tag = str(st.get("tag") or st.get("id") or "ST")
+            st_top = _stair_top_floor(st)
             prev = top_stairs_by_tag.get(st_tag)
-            if prev is None or int(_num(st.get("floor_index"), 0)) > int(_num(prev.get("floor_index"), 0)):
-                top_stairs_by_tag[st_tag] = st
-        for st_tag, st in top_stairs_by_tag.items():
+            if prev is None or st_top > prev[0]:
+                top_stairs_by_tag[st_tag] = (st_top, st)
+        for st_tag, (fl_to, st) in top_stairs_by_tag.items():
+            if fl_to < roof_fl - 1:
+                continue
+            st_blob = f"{st.get('name') or ''} {st.get('tag') or ''}"
+            if _EMERGENCY_STAIR_RE.search(st_blob):
+                continue
             pts: list[tuple[float, float]] = []
             for ld in st.get("landings") or []:
                 for p in ld.get("polygon_m") or []:
@@ -6586,9 +7695,13 @@ def build_3d_bim(
         arch_els = _build_architectural_elements(
             project_id, bim, ann, mechx, target_sheets, rebar_cids, rebar_codes
         )
+        # Lower cantilevered exterior planter/sun-hood ledges before snapping openings onto full-height walls
+        _planter_cnt, arch_ledge_spans = _lower_cantilevered_planter_and_sunhood_walls(bim, arch_els)
         # Ensure all-floor doors & windows from A8-* kusen plans and annotations.json are snapped
         arch_walls = [e for e in arch_els if e.get("kind") == "wall"]
-        _snap_annotations_and_a8_openings(project_id, bim, ann, mechx, target_sheets, arch_walls)
+        _snap_annotations_and_a8_openings(
+            project_id, bim, ann, mechx, target_sheets, arch_walls, glazed_ledge_spans=arch_ledge_spans
+        )
         new_elements.extend(arch_els)
         replace_bim_disciplines.append("architectural")
 
@@ -6659,6 +7772,12 @@ def build_3d_bim(
     if "architectural" in disc_set:
         new_elements.extend(_build_stair_elements(project_id, bim, target_sheets))
         _remove_false_walls_inside_stairs(bim, new_elements)
+        _refine_exterior_stairwell_screens(bim, new_elements)
+        _lower_exterior_balcony_parapets(bim, new_elements)
+        _lower_cantilevered_planter_and_sunhood_walls(bim, new_elements)
+        _remove_stray_exterior_wall_fragments(bim, new_elements)
+        _deduplicate_overlapping_roofs(new_elements)
+        _trim_top_floor_fascia_overhangs(bim, new_elements)
 
     # Apply partial-level slab scoping, slab void cutouts, floating split-cutout wall removal,
     # and lower-wall capping under partial split-level slabs.
@@ -6702,8 +7821,23 @@ def build_3d_bim(
     if "architectural" in disc_set:
         if _remove_false_walls_inside_stairs(bim, bim["elements"]) > 0:
             post_changed = True
+        if _refine_exterior_stairwell_screens(bim, bim["elements"]) > 0:
+            post_changed = True
+        if _lower_exterior_balcony_parapets(bim, bim["elements"]) > 0:
+            post_changed = True
+        planter_changed, merged_ledge_spans = _lower_cantilevered_planter_and_sunhood_walls(bim, bim["elements"])
+        if planter_changed > 0:
+            post_changed = True
+        if _remove_stray_exterior_wall_fragments(bim, bim["elements"]) > 0:
+            post_changed = True
+        if _deduplicate_overlapping_roofs(bim["elements"]) > 0:
+            post_changed = True
+        if _trim_top_floor_fascia_overhangs(bim, bim["elements"]) > 0:
+            post_changed = True
         merged_walls = [e for e in bim["elements"] if e.get("kind") == "wall" and not e.get("site_structure")]
-        if _snap_annotations_and_a8_openings(project_id, bim, ann, mechx, target_sheets, merged_walls) > 0:
+        if _snap_annotations_and_a8_openings(
+            project_id, bim, ann, mechx, target_sheets, merged_walls, glazed_ledge_spans=merged_ledge_spans
+        ) > 0:
             post_changed = True
     if post_changed:
         bim = bim_model.save_bim(
