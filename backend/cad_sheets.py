@@ -1177,13 +1177,13 @@ def _trim_outlier_primitives(
             gap = right_lo - left_hi
             left_count = idx + 1
             right_count = n - left_count
-            if right_count >= 0.75 * n:
+            if right_count >= 0.60 * n:
                 core_span = min(max(1e-6, full_hi - right_lo), robust_span)
-                if gap > 5.0 * core_span:
+                if (right_count >= 0.75 * n and gap > 5.0 * core_span) or (gap > 20.0 * core_span):
                     lo_cut = right_lo
-            if left_count >= 0.75 * n:
+            if left_count >= 0.60 * n:
                 core_span = min(max(1e-6, left_hi - full_lo), robust_span)
-                if gap > 5.0 * core_span:
+                if (left_count >= 0.75 * n and gap > 5.0 * core_span) or (gap > 20.0 * core_span):
                     hi_cut = left_hi
                     break
         if lo_cut is None and hi_cut is None:

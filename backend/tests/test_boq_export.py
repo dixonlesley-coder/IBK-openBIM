@@ -722,4 +722,54 @@ def test_xlsx_formula_cells_include_cached_values_for_protected_view_and_data_on
     assert float(wb_v["REBAR_SCHEDULE"]["O10"].value) > 17000.0
 
 
+def test_allocate_area_quantities_discrete_and_continuous():
+    # 1. 1 set -> single dominant slice with merged sheets & rooms
+    slices_2 = [
+        {"area": "Level 2", "frac": 0.30, "sheets": ["E-201"], "rooms": ["Hall"]},
+        {"area": "Ground Floor", "frac": 0.70, "sheets": ["E-101"], "rooms": ["Lobby"]},
+    ]
+    out_set = boq_export._allocate_area_quantities(1.0, slices_2, "set")
+    assert len(out_set) == 1
+    assert out_set[0][0]["area"] == "Ground Floor"
+    assert out_set[0][1] == 1.0
+    assert out_set[0][0]["sheets"] == ["E-101", "E-201"]
+    assert out_set[0][0]["rooms"] == ["Hall", "Lobby"]
+
+    # 2. 1 LS -> single dominant slice with merged sheets & rooms (even for qty > 1 on LS)
+    out_ls = boq_export._allocate_area_quantities(1.0, slices_2, "LS")
+    assert len(out_ls) == 1
+    assert out_ls[0][0]["area"] == "Ground Floor"
+    assert out_ls[0][1] == 1.0
+    assert out_ls[0][0]["sheets"] == ["E-101", "E-201"]
+
+    # 3. 19 EA with 0.17 + 18.83 -> 19 on dominant area, zero slice dropped
+    slices_19 = [
+        {"area": "Basement 1", "frac": 0.17 / 19.0, "sheets": ["E-001"], "rooms": []},
+        {"area": "Ground Floor", "frac": 18.83 / 19.0, "sheets": ["E-101"], "rooms": []},
+    ]
+    out_19 = boq_export._allocate_area_quantities(19.0, slices_19, "EA")
+    assert len(out_19) == 1
+    assert out_19[0][0]["area"] == "Ground Floor"
+    assert out_19[0][1] == 19.0
+
+    # 4. 10 EA across 3 equal areas -> Hamilton apportionment [4, 3, 3] summing to 10
+    slices_3 = [
+        {"area": "Level 2", "frac": 1.0 / 3.0, "sheets": ["E-201"], "rooms": []},
+        {"area": "Ground Floor", "frac": 1.0 / 3.0, "sheets": ["E-101"], "rooms": []},
+        {"area": "Level 1", "frac": 1.0 / 3.0, "sheets": ["E-102"], "rooms": []},
+    ]
+    out_10 = boq_export._allocate_area_quantities(10.0, slices_3, "EA")
+    by_area = {sl["area"]: q for sl, q in out_10}
+    assert sum(by_area.values()) == 10.0
+    assert all(q == int(q) for q in by_area.values())
+    assert by_area == {"Ground Floor": 4.0, "Level 1": 3.0, "Level 2": 3.0}
+
+    # 5. Continuous unit (m) stays fractional
+    out_m = boq_export._allocate_area_quantities(19.0, slices_19, "m")
+    assert len(out_m) == 2
+    assert out_m[0][1] == pytest.approx(0.17, abs=1e-4)
+    assert out_m[1][1] == pytest.approx(18.83, abs=1e-4)
+
+
+
 

@@ -790,6 +790,33 @@ def _decide_with_cad_meta(
                         "where": str(where),
                         "why": f"CAD geometry unit-corrected ({factor:g}x) to match AI Vision ({lbl})",
                     }
+                if cad_meta.get("split_mode") in ("model_frames", "model_single") and conf == "high":
+                    ratio = v_upp / cad_upp
+                    valid_unit_factors = (0.001, 0.01, 0.1, 1.0 / 25.4, 1.0 / 12.0, 10.0, 12.0, 25.4, 100.0, 1000.0)
+                    if not any(abs(ratio - f) / f <= 0.15 for f in valid_unit_factors):
+                        lbl = cad_lbl or "CAD 1:1"
+                        layout_name = str(cad_meta.get("layout") or "CAD")
+                        v_lbl = str(vd.get("label") or "").strip()
+                        return {
+                            "decision": "apply",
+                            "label": lbl,
+                            "units_per_px": cad_upp,
+                            "title": vd.get("title") or str(cad_meta.get("sheet_title") or ""),
+                            "as_noted": False,
+                            "signals": ["CAD geometry"],
+                            "single_source": True,
+                            "agree": "",
+                            "choices": [{"label": lbl, "title": layout_name}],
+                            "ai_vision": False,
+                            "cad_geometry": True,
+                            "where": f"CAD {cad_meta.get('split_mode') or 'geometry'} ({cad_meta.get('insunits') or 'units'})",
+                            "why": (
+                                f"Exact CAD geometry scale {lbl} from {layout_name} preserved "
+                                f"(ignored non-unit-factor AI Vision ratio {ratio:.2f}x"
+                                + (f" for {v_lbl}" if v_lbl else "")
+                                + ")"
+                            ),
+                        }
                 return vd
 
     if lines:

@@ -651,6 +651,66 @@ def _index_costbook(book: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+_DISCRETE_UNITS = {
+    "EA", "SET", "UNIT", "UNITS", "LS", "LOT", "LUMP SUM", "POINT", "TITIK",
+    "BH", "BUAH", "PCS", "PC", "NO", "NOS", "PANEL", "CAB", "BAY", "PAIR", "SYS", "SYSTEM",
+}
+_LUMP_UNITS = {"LS", "LOT", "LUMP SUM"}
+
+
+def _allocate_area_quantities(
+    qty_out: float,
+    slices: list[dict[str, Any]],
+    unit_out: str,
+) -> list[tuple[dict[str, Any], float]]:
+    """Allocate ``qty_out`` across area slices without fractional splits on discrete/integer units."""
+    if not slices:
+        return []
+    unit_norm = str(unit_out or "").strip().upper()
+    if (
+        unit_norm in _DISCRETE_UNITS
+        and qty_out > 0
+        and abs(qty_out - round(qty_out)) < 1e-6
+        and len(slices) > 1
+    ):
+        total_int = int(round(qty_out))
+        if unit_norm in _LUMP_UNITS or total_int == 1:
+            dom_idx = min(
+                range(len(slices)),
+                key=lambda i: (
+                    -float(slices[i].get("frac") or 0.0),
+                    area_sort_key(str(slices[i].get("area") or "")),
+                ),
+            )
+            dom = dict(slices[dom_idx])
+            dom["sheets"] = sorted({s for sl in slices for s in (sl.get("sheets") or ()) if s})
+            dom["rooms"] = sorted({r for sl in slices for r in (sl.get("rooms") or ()) if r})
+            return [(dom, float(total_int))]
+
+        # Largest Remainder Method (Hamilton apportionment) for integer totals >= 2
+        raw_fracs = [max(0.0, float(sl.get("frac") or 0.0)) for sl in slices]
+        frac_sum = sum(raw_fracs)
+        norm_fracs = [f / frac_sum for f in raw_fracs] if frac_sum > 0 else [1.0 / len(slices)] * len(slices)
+        exacts = [total_int * f for f in norm_fracs]
+        bases = [int(math.floor(e)) for e in exacts]
+        rems = [e - b for e, b in zip(exacts, bases)]
+        deficit = total_int - sum(bases)
+        if deficit > 0:
+            order = sorted(
+                range(len(slices)),
+                key=lambda i: (
+                    -rems[i],
+                    -raw_fracs[i],
+                    area_sort_key(str(slices[i].get("area") or "")),
+                ),
+            )
+            for idx in order[:deficit]:
+                bases[idx] += 1
+        return [(sl, float(alloc)) for sl, alloc in zip(slices, bases) if alloc > 0]
+
+    return [(sl, round(qty_out * float(sl.get("frac") or 0.0), 4)) for sl in slices]
+
+
 # ── Unified Build Entry Point ─────────────────────────────────────────────────
 
 def build(
@@ -1434,8 +1494,7 @@ def build(
             note_txt = str(src_line.get("qty_note") or getattr(est, "qty_note", "") or "")
             cond_thick = next((cs.get("thickness_mm") for cs in cond_shapes if cs.get("thickness_mm")), None)
             cond_vol_total = sum(float(cs.get("volume_m3") or 0.0) for cs in cond_shapes)
-            for sl in area_slices:
-                sl_qty = round(qty_out * sl["frac"], 4)
+            for sl, sl_qty in _allocate_area_quantities(qty_out, area_slices, unit_out):
                 sl_vol = round(cond_vol_total * sl["frac"], 6) if (cond_vol_total > 0 and not is_lab) else None
                 _emit_item(
                     disc=disc,
@@ -1487,6 +1546,18 @@ def build(
                     sl["sheets"].add(cs["sheet_label"])
                 if cs["room"]:
                     sl["rooms"].add(cs["room"])
+            buildup_slices = [
+                {
+                    "area": area,
+                    "frac": (abs(sl["qty"]) / total_area_qty) if total_area_qty else (1.0 / len(by_area_sh)),
+                    "qty": sl["qty"],
+                    "vol": sl["vol"],
+                    "thick_mm": sl["thick_mm"],
+                    "sheets": sorted(sl["sheets"]),
+                    "rooms": sorted(sl["rooms"]),
+                }
+                for area, sl in by_area_sh.items()
+            ]
             for b in buildups:
                 b_desc = str(b.get("item") or desc)
                 b_role = str(b.get("role") or "material")
@@ -1497,21 +1568,24 @@ def build(
                 b_mat, b_lab = _costbook_unit_cost(b.get("cost_item_ref"), book_by_key, units_system=resolved_units, target_unit=b_unit)
                 disc = classify_discipline(trade=trade, csi_code=csi, tag=tag, description=b_desc, sheet_no=cond_shapes[0]["sheet_no"])
                 keep_vol = not is_lab and (b_role == "finish" or len(buildups) == 1)
-                for area, sl in by_area_sh.items():
-                    frac = (abs(sl["qty"]) / total_area_qty) if total_area_qty else (1.0 / len(by_area_sh))
-                    item_qty = round((explicit_qty * frac) if explicit_qty else sl["qty"], 4)
+                alloc_rows = (
+                    _allocate_area_quantities(explicit_qty, buildup_slices, b_unit)
+                    if explicit_qty
+                    else [(sl, round(float(sl["qty"]), 4)) for sl in buildup_slices]
+                )
+                for sl, item_qty in alloc_rows:
                     sl_vol = round(float(sl["vol"]), 6) if (keep_vol and sl["vol"] > 0) else None
                     _emit_item(
                         disc=disc,
-                        area=area,
+                        area=sl["area"],
                         description=b_desc,
                         tag=csi or tag,
                         qty=item_qty,
                         unit=b_unit,
                         base_mat=(None if is_lab else b_mat),
                         base_lab=(b_lab if is_lab else None),
-                        sheets=sorted(sl["sheets"]),
-                        rooms=sorted(sl["rooms"]),
+                        sheets=sl["sheets"],
+                        rooms=sl["rooms"],
                         note=str(b.get("qty_note") or ""),
                         pair_key=f"buildup:{cid}:{b_unit}:{tag}",
                         is_labor=is_lab,

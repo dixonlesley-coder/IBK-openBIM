@@ -725,6 +725,27 @@ def sheets_of(doc) -> tuple[list, str]:
 
     layouts = [doc.layouts.get(name) for name in doc.layouts.names_in_taborder() if name != "Model"]
     real = [lay for lay in layouts if cad_sheets.is_real_paper_layout(lay)]
+    if len(real) == 1:
+        ps_lay = real[0]
+        named = None
+        try:
+            dxf_lay = getattr(ps_lay, "dxf_layout", None)
+            if dxf_lay is not None:
+                named = dxf_lay.dxf.get("viewport_handle")
+        except Exception:  # noqa: BLE001
+            named = None
+        active_vps = [vp for vp in ps_lay.query("VIEWPORT") if vp.dxf.get("status", 1) > 0]
+        model_vps = [vp for vp in active_vps if not cad_sheets._is_paper_canvas_viewport(vp, named)]
+        msp = doc.modelspace()
+        if (len(ps_lay) < 80 or len(model_vps) == 0) and len(msp) >= 200:
+            try:
+                rec, pipe = render_layout(doc, msp)
+                texts = merge_words(pipe.texts, plain_lookup(doc))
+                frames = cad_sheets.detect_model_frames(doc, rec, texts)
+                if len(frames) >= 2:
+                    return [msp], "model_frames"
+            except Exception:  # noqa: BLE001
+                pass
     if real:
         return real, "paper_space"
     return [doc.modelspace()], "model_single"

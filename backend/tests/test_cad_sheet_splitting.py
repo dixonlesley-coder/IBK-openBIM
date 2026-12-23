@@ -248,5 +248,74 @@ class TestMonthYearRejectionAndContainerBox(unittest.TestCase):
         self.assertEqual(sorted(f["sheet_no"] for f in frames), [f"EL-{n}" for n in range(107, 113)])
 
 
+class TestOutlierClusterAndPaperStubFallback(unittest.TestCase):
+    def test_trim_outlier_primitives_drops_26pct_faraway_cluster(self):
+        """A ~26% stray-junk cluster at (0,0) separated by >20x core span from a 74% core cluster is dropped."""
+        lines = []
+        # 26 stray junk lines near (0, 0)
+        for i in range(26):
+            lines.append((0.25, [(i * 10.0, 0.0), (i * 10.0 + 5.0, 5.0)], "0"))
+        # 74 real drawing lines in a 1e6 span centered near 3.5e8
+        base_x = 350_000_000.0
+        for i in range(74):
+            x = base_x + i * 10_000.0
+            lines.append((0.25, [(x, 0.0), (x + 5_000.0, 50_000.0)], "POOL"))
+
+        t_lines, _t_fills, _t_texts = cad_sheets._trim_outlier_primitives(lines, [], [])
+        self.assertEqual(len(t_lines), 74)
+        self.assertTrue(all(pts[0][0] >= base_x for _lw, pts, _l in t_lines))
+
+        # Tight drawing with 65% vs 35% separated by only 3x core span must NOT be trimmed
+        tight_lines = []
+        for i in range(35):
+            tight_lines.append((0.25, [(i * 10.0, 0.0), (i * 10.0 + 5.0, 5.0)], "A"))
+        for i in range(65):
+            x = 2_000.0 + i * 10.0
+            tight_lines.append((0.25, [(x, 0.0), (x + 5.0, 5.0)], "B"))
+        kt_lines, _, _ = cad_sheets._trim_outlier_primitives(tight_lines, [], [])
+        self.assertEqual(len(kt_lines), 100)
+
+    def test_sheets_of_falls_back_to_model_frames_when_single_paper_layout_is_stub(self):
+        """1 small Paper Space layout (<80 primitives) with >=200 Model Space primitives forming >=2 frames falls back."""
+        doc = ezdxf.new("R2010")
+        lay = doc.layouts.get("Layout1")
+        for e in list(lay):
+            lay.delete_entity(e)
+        vp1 = lay.add_viewport(
+            center=(420.0, 297.0),
+            size=(841.0, 594.0),
+            view_center_point=(420.0, 297.0),
+            view_height=594.0,
+        )
+        vp1.dxf.id = 1
+        vp1.dxf.status = 1
+        # 4 non-VP entities in Paper Space (passes is_real_paper_layout, but < 80 primitives and 0 model VPs)
+        lay.add_lwpolyline([(0, 0), (841, 0), (841, 594), (0, 594), (0, 0)])
+        lay.add_line((700, 0), (700, 594))
+        lay.add_text("STUB", dxfattribs={"insert": (720, 40), "height": 10})
+        lay.add_line((0, 100), (841, 100))
+
+        # Populate Model Space with >= 200 primitives across 2 clear sheet frames
+        msp = doc.modelspace()
+        w, h = 84100.0, 59400.0
+        for idx in range(2):
+            x0 = idx * 100000.0
+            y0 = 0.0
+            x1, y1 = x0 + w, y0 + h
+            msp.add_lwpolyline([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], dxfattribs={"layer": "KOP"})
+            for k in range(105):
+                ly = y0 + 2000.0 + k * 500.0
+                msp.add_line((x0 + 5000.0, ly), (x1 - 15000.0, ly), dxfattribs={"layer": "WALL"})
+            msp.add_text(
+                f"M-{idx + 1:02d}",
+                dxfattribs={"insert": (x0 + w * 0.85, y0 + h * 0.10), "height": 2000.0, "layer": "TEXT"},
+            )
+
+        self.assertTrue(cad_sheets.is_real_paper_layout(lay))
+        sheets, mode = cad_to_pdf.sheets_of(doc)
+        self.assertEqual(mode, "model_frames")
+        self.assertEqual([s.name for s in sheets], ["Model"])
+
+
 if __name__ == "__main__":
     unittest.main()

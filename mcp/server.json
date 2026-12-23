@@ -9,12 +9,12 @@
     "source": "github",
     "subfolder": "mcp"
   },
-  "version": "1.8.17",
+  "version": "1.8.18",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "opentakeoff-mcp",
-      "version": "1.8.17",
+      "version": "1.8.18",
       "transport": {
         "type": "stdio"
       },

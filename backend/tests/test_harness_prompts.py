@@ -100,6 +100,31 @@ class HarnessPromptTests(unittest.TestCase):
         self.assertIn("OKT 2026", gen)
         self.assertIn("NOV 2026", gen)
 
+    def test_takeoff_methods_mep_and_vertical_dz_guardrails(self):
+        gen = takeoff_methods.method("general")["method"]
+        self.assertEqual(takeoff_methods.method("electrical")["kind"], "general")
+        self.assertEqual(takeoff_methods.method("plumbing")["kind"], "general")
+        self.assertEqual(takeoff_methods.method("mechanical")["kind"], "general")
+        for needle in (
+            "Single Line Diagrams (SLDs)",
+            "CAD 1:1",
+            "144 px/in",
+            'basis: "manual"',
+            "manual_qty",
+            "basis_qty",
+            "Needs quantity",
+            "titik",
+            "TRAY ELEKTRONIK",
+            "Sumur Resapan",
+            "pool pump room",
+            "duty+standby",
+            "Δz",
+            "vertical shaft risers",
+            "vertical cable trays/ladders",
+            "qty_note",
+        ):
+            self.assertIn(needle, gen)
+
     def test_vision_index_prompt_and_sheet_focus_blocks(self):
         base = local_plan_indexer._VISION_INDEX_PROMPT
         self.assertIn("SHX", base)

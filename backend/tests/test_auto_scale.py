@@ -395,3 +395,59 @@ def test_heal_stale_cad_scales_fixes_25_4x_and_clears_nts_without_touching_human
     assert by_id["set.pdf#15"]["scale_origin"]["healed_unit_factor"] == pytest.approx(25.4, rel=1e-3)
     assert "units_per_px" not in by_id["set.pdf#2"]
     assert by_id["set.pdf#9"]["units_per_px"] == 2.2048611111  # human scale untouched!
+
+
+def test_cad_meta_model_frames_preserves_cad_upp_on_dpi_ratio_mismatch():
+    import scale_labels
+
+    v_upp = scale_labels.label_upp("1:100")
+    cad_upp = v_upp / 2.25  # 2.25x non-unit-factor DPI ratio
+    cad_meta = {
+        "layout": "Model",
+        "sheet_title": "DENAH INSTALASI LISTRIK",
+        "insunits": "mm",
+        "split_mode": "model_frames",
+        "units_per_px": cad_upp,
+        "cad_scale_label": "CAD 1:1",
+        "confidence": "high",
+    }
+    vision_data = {
+        "source": "ai_vision",
+        "scale": "1:100",
+        "where": "title block (SKALA 1:100)",
+        "is_not_to_scale": False,
+        "views": [],
+    }
+    d = auto_scale._decide_with_cad_meta(cad_meta, vision_data, [], None, W, H)
+    assert d is not None and d["decision"] == "apply"
+    assert d["units_per_px"] == pytest.approx(cad_upp, rel=1e-6)
+    assert d["cad_geometry"] is True
+    assert d["label"] == "CAD 1:1"
+    assert "2.25x" in d["why"]
+
+
+def test_cad_meta_model_frames_still_applies_vision_on_unit_factor_mismatch():
+    import scale_labels
+
+    v_upp = scale_labels.label_upp("1:100")
+    vision_data = {
+        "source": "ai_vision",
+        "scale": "1:100",
+        "where": "title block (SKALA 1:100)",
+        "is_not_to_scale": False,
+        "views": [],
+    }
+    for factor in (10.0, 25.4):
+        cad_meta = {
+            "layout": "Model",
+            "sheet_title": "DENAH INSTALASI LISTRIK",
+            "insunits": "mm",
+            "split_mode": "model_frames",
+            "units_per_px": v_upp * factor,
+            "cad_scale_label": "CAD 1:1",
+            "confidence": "high",
+        }
+        d = auto_scale._decide_with_cad_meta(cad_meta, vision_data, [], None, W, H)
+        assert d is not None and d["decision"] == "apply"
+        assert d["units_per_px"] == pytest.approx(v_upp, rel=0.01)
+
