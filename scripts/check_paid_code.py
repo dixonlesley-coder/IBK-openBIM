@@ -18,6 +18,7 @@ lists them. This check fails when
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import subprocess
@@ -88,6 +89,64 @@ def _py_imports(text: str):
 
 
 _JS_SPEC = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["']([^"'\n]+)["']""")
+_JS_REL_SPEC = re.compile(
+    r"""(?:\bfrom[^\S\r\n]+|\bimport[^\S\r\n]*\([^\S\r\n]*|\bimport[^\S\r\n]+|\brequire[^\S\r\n]*\([^\S\r\n]*)["'](\.[^"'\r\n]*)["']"""
+)
+_RUN_M_RX = re.compile(r"-m[^\S\r\n]+([\w.]+)")
+_RUN_Q_RX = re.compile(r"""["']([\w]+(?:\.[\w]+)+)["']""")
+_PY_IMPORT_HINT = re.compile(
+    r"\bfrom[^\S\r\n]+([\w]+(?:[^\S\r\n]*\.[^\S\r\n]*[\w]+)*)[^\S\r\n]+import[^\S\r\n]+(\([^)]*\)|(?:[^\n#;\\]|\\[\r\n]+)+)"
+    r"|\bimport[^\S\r\n]+((?:[^\n#;\\]|\\[\r\n]+)+)"
+)
+_GENERIC_PY_PARTS = frozenset({"backend", "reading", "tests", "scripts"})
+
+
+def _may_import_py(text: str, py: set[str]) -> bool:
+    """Fast regex pre-check before ast.parse; returns True if any import/from statement could match py."""
+    for m in _PY_IMPORT_HINT.finditer(text):
+        from_mod = m.group(1)
+        if from_mod is not None:
+            mod = re.sub(r"\s+", "", from_mod)
+            imported = m.group(2)
+            for p in py:
+                if mod == p or mod.startswith(p + "."):
+                    return True
+                if p.startswith(mod + "."):
+                    nxt = p[len(mod) + 1:].split(".", 1)[0]
+                    if nxt in imported:
+                        return True
+        else:
+            for item in m.group(3).split(","):
+                tok = item.strip().split(None, 1)[0] if item.strip() else ""
+                if tok and any(tok == p or tok.startswith(p + ".") for p in py):
+                    return True
+    return False
+
+
+def _min_substrings(items: set[str] | list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """Keep only minimal strings: drop any string that already contains a shorter one."""
+    out: list[str] = []
+    for s in sorted(set(items), key=len):
+        if s and not any(o in s for o in out):
+            out.append(s)
+    return tuple(out)
+
+
+def _git_grep_files(needles: tuple[str, ...], pathspecs: list[str]) -> set[str] | None:
+    """Return tracked files matching any literal needle via git grep, or None on git error."""
+    if not needles:
+        return set()
+    res = subprocess.run(
+        ["git", "grep", "-F", "-l", "-z", "-f", "-", *pathspecs],
+        cwd=ROOT,
+        input=("\n".join(needles) + "\n").encode("utf-8"),
+        capture_output=True,
+    )
+    if res.returncode == 1:
+        return set()
+    if res.returncode != 0:
+        return None
+    return {p for p in res.stdout.decode("utf-8", "replace").split("\0") if p}
 
 
 def problems() -> list[str]:
@@ -95,8 +154,51 @@ def problems() -> list[str]:
     files = tracked()
     out = [f"{rel}: removed paid code is tracked again" for rel in files if is_removed(rel, paths)]
     py, js, frags = names(paths)
-    frag_rx = re.compile(r"(?<![\w.-])(?:" + "|".join(re.escape(f) for f in sorted(frags, key=len, reverse=True)) + r")(?![\w-])") if frags else None
-    for rel in files:
+    py_parts = tuple(tuple(m.split(".")) for m in py)
+    py_dotted = tuple(sorted(x for x in py if "." in x))
+    min_frags = _min_substrings(frags)
+    min_py_dotted = _min_substrings(py_dotted)
+    file_stems = {r.rsplit(".", 1)[0] for r in paths if not r.endswith("/")}
+    dir_prefixes = tuple(r for r in paths if r.endswith("/"))
+    frag_rx = (
+        re.compile(r"(?<![\w.-])(?:" + "|".join(re.escape(f) for f in sorted(frags, key=len, reverse=True)) + r")(?![\w-])")
+        if frags
+        else None
+    )
+
+    # Prefilter tracked CODE files in C via git grep (two parallel passes: non-AST literals + Python import parts).
+    # Falls back to scanning all tracked files if git grep fails for any reason.
+    code_specs = ["--", *(f"*{ext}" for ext in sorted(CODE)), ":!docs/**", ":!backend/tests/fixtures/**"]
+    py_specs = ["--", "*.py", ":!docs/**", ":!backend/tests/fixtures/**"]
+
+    js_needles: set[str] = set()
+    for p in paths:
+        if p.endswith("/"):
+            js_needles.add(f"/{p.rstrip('/').rsplit('/', 1)[-1]}/")
+        else:
+            js_needles.add(f"/{p.rsplit('/', 1)[-1].rsplit('.', 1)[0]}")
+    code_needles = _min_substrings((*min_frags, *min_py_dotted, *js_needles))
+
+    py_needles_set: set[str] = set()
+    for parts in py_parts:
+        specific = [p for p in parts if p not in _GENERIC_PY_PARTS] or list(parts)
+        py_needles_set.add(max(specific, key=len))
+    py_needles = _min_substrings(py_needles_set)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_code = pool.submit(_git_grep_files, code_needles, code_specs)
+        f_py = pool.submit(_git_grep_files, py_needles, py_specs)
+        code_cands = f_code.result()
+        py_cands = f_py.result()
+
+    if code_cands is None or py_cands is None:
+        candidates = files
+        py_only: set[str] = set()
+    else:
+        candidates = sorted(code_cands | py_cands)
+        py_only = py_cands - code_cands
+
+    for rel in candidates:
         if rel in EXEMPT or is_removed(rel, paths) or Path(rel).suffix not in CODE or "node_modules" in rel \
                 or rel.startswith("docs/"):          # documentation and its test-run records name history, not code
             continue
@@ -107,30 +209,51 @@ def problems() -> list[str]:
             text = path.read_text(errors="ignore")
         except OSError:
             continue
-        lines = text.splitlines()
+        lines: list[str] | None = None
+
+        def get_lines() -> list[str]:
+            nonlocal lines
+            if lines is None:
+                lines = text.splitlines()
+            return lines
+
         def optional(n: int) -> bool:
-            return 0 < n <= len(lines) and "public-build: optional" in lines[n - 1]
-        if rel.endswith(".py") and any(m.rsplit(".", 1)[-1] in text for m in py):   # parse only a file that could import one
+            ls = get_lines()
+            return 0 < n <= len(ls) and "public-build: optional" in ls[n - 1]
+
+        if rel.endswith(".py") and _may_import_py(text, py):
             for mod, n in _py_imports(text):
                 if any(mod == m or mod.startswith(m + ".") for m in py) and not optional(n):
                     out.append(f"{rel}:{n}: imports {mod}")
-        for n, line in enumerate(lines, 1):
-            if "public-build: optional" in line:
-                continue
-            for spec in _JS_SPEC.findall(line):
-                if not spec.startswith("."):
-                    continue
-                target = os.path.normpath(os.path.join(os.path.dirname(rel), spec)).replace(os.sep, "/")
+
+        if rel in py_only:
+            continue
+
+        if ('".' in text or "'." in text) and ("from" in text or "import" in text or "require" in text):
+            rel_dir = os.path.dirname(rel)
+            for m in _JS_REL_SPEC.finditer(text):
+                spec = m.group(1)
+                target = os.path.normpath(os.path.join(rel_dir, spec)).replace(os.sep, "/")
                 stem = target.rsplit(".", 1)[0] if Path(target).suffix else target
-                if any(r.rsplit(".", 1)[0] == stem for r in paths if not r.endswith("/")) \
-                        or any(target.startswith(r) for r in paths if r.endswith("/")):
-                    out.append(f"{rel}:{n}: imports {spec}")
-            if frag_rx is not None:
+                if stem in file_stems or any(target.startswith(r) for r in dir_prefixes):
+                    n = text.count("\n", 0, m.start()) + 1
+                    if not optional(n):
+                        out.append(f"{rel}:{n}: imports {spec}")
+
+        if frag_rx is not None and any(f in text for f in min_frags):
+            for n, line in enumerate(get_lines(), 1):
+                if "public-build: optional" in line:
+                    continue
                 for m in frag_rx.finditer(line):
                     out.append(f"{rel}:{n}: names {m.group(0)}")
-            for mod in re.findall(r"-m\s+([\w.]+)", line) + re.findall(r"""["']([\w]+(?:\.[\w]+)+)["']""", line):
-                if any(mod == x or mod.startswith(x + ".") for x in py if "." in x):
-                    out.append(f"{rel}:{n}: runs {mod}")
+
+        if min_py_dotted and any(x in text for x in min_py_dotted):
+            for n, line in enumerate(get_lines(), 1):
+                if "public-build: optional" in line:
+                    continue
+                for mod in _RUN_M_RX.findall(line) + _RUN_Q_RX.findall(line):
+                    if any(mod == x or mod.startswith(x + ".") for x in py_dotted):
+                        out.append(f"{rel}:{n}: runs {mod}")
     return sorted(set(out))
 
 

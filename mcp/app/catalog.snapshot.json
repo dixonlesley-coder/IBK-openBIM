@@ -3676,6 +3676,10 @@
       ],
       "type": "string"
      },
+     "models_ok": {
+      "description": "true when the person has approved running configured AI detection/vision models",
+      "type": "boolean"
+     },
      "only_these": {
       "description": "true when the person limited the takeoff to sheets (\"on this sheet\", \"just A2.1\"): put those sheets (this sheet = the one on screen) in `sheets`; the run never moves to other sheets, and a sheet that is not one for the trade is answered as such (say why, and which sheets are) instead of taken off elsewhere",
       "type": "boolean"

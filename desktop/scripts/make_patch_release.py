@@ -28,6 +28,7 @@ Standard library only (runs on host Python 3.9+ and bundled Windows Python 3.12)
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime as _dt
 import gzip
 import hashlib
@@ -185,22 +186,29 @@ def find_dwg2dxf_exe(resources_dir: Path) -> Path | None:
 
 def compute_resource_layer_hashes(resources_dir: Path, lock_path: Path) -> dict[str, str]:
     """Compute per-layer ``content_sha256`` hashes for ``BUILD-INFO.json`` and ``patch-manifest.json``."""
-    layers: dict[str, str] = {}
+    tasks: list[tuple[str, object]] = []
     app_dir = resources_dir / "app"
     if app_dir.is_dir():
-        layers["app_code"] = dir_content_sha256(app_dir, exclude_prefixes=("backend/static",))
+        tasks.append(("app_code", lambda: dir_content_sha256(app_dir, exclude_prefixes=("backend/static",))))
     static_dir = app_dir / "backend" / "static"
     if static_dir.is_dir():
-        layers["frontend_static"] = dir_content_sha256(static_dir)
+        tasks.append(("frontend_static", lambda: dir_content_sha256(static_dir)))
     mcp_dir = resources_dir / "mcp-server"
     if mcp_dir.is_dir() and (mcp_dir / "index.js").is_file():
-        layers["mcp_server"] = dir_content_sha256(mcp_dir)
+        tasks.append(("mcp_server", lambda: dir_content_sha256(mcp_dir)))
     if lock_path.is_file():
-        layers["python_deps"] = file_sha256(lock_path)
+        tasks.append(("python_deps", lambda: file_sha256(lock_path)))
     dwg_exe = find_dwg2dxf_exe(resources_dir)
     if dwg_exe is not None:
-        layers["dwg2dxf"] = file_sha256(dwg_exe)
-    return layers
+        tasks.append(("dwg2dxf", lambda p=dwg_exe: file_sha256(p)))
+
+    if len(tasks) <= 1:
+        return {name: fn() for name, fn in tasks}
+
+    workers = min(len(tasks), os.cpu_count() or 4)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [(name, pool.submit(fn)) for name, fn in tasks]
+        return {name: fut.result() for name, fut in futs}
 
 
 def _file_mode(path: Path) -> int:
@@ -266,77 +274,151 @@ def write_deterministic_targz(entries: list[tuple[str, Path]], out_path: Path, *
 
 def build_patch_release(
     *,
-    resources_dir: Path,
+    resources_dir: Path | None,
     out_dir: Path,
     version: str,
     platform: str,
     base_url: str,
-    lock_path: Path,
+    lock_path: Path | None,
     shell_bin: Path | None = None,
     notes: str = "",
     release_url: str | None = None,
     fallback_installer: Path | None = None,
     published_at: str | None = None,
+    layers_only: bool = False,
+    finalize_only: bool = False,
+    layers_meta_path: Path | None = None,
 ) -> dict:
-    """Package all available delta layers into ``out_dir`` and write ``patch-manifest.json``."""
+    """Package all available delta layers into ``out_dir`` and write ``patch-manifest.json``.
+
+    Supports 2-phase execution so resource layers can be compressed concurrently while ``makensis`` builds:
+      * ``layers_only=True`` compresses layers in parallel and writes intermediate metadata JSON.
+      * ``finalize_only=True`` loads that metadata, optionally packages ``shell_bin``, hashes
+        ``fallback_installer``, and writes ``patch-manifest.json``.
+    """
+    if layers_only and finalize_only:
+        raise ValueError("layers_only and finalize_only are mutually exclusive")
+
     clean_version = version.lstrip("v").strip()
     if not clean_version:
         raise ValueError("version must not be empty")
-    if not resources_dir.is_dir():
-        raise FileNotFoundError(f"resources directory does not exist: {resources_dir}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     base = base_url.rstrip("/")
-    content_hashes = compute_resource_layer_hashes(resources_dir, lock_path)
+    default_meta_path = out_dir / ".patch-layers-meta.json"
+    meta_path = layers_meta_path or default_meta_path
 
-    layer_specs: list[tuple[str, list[tuple[str, Path]], str]] = []
-
-    app_dir = resources_dir / "app"
-    if app_dir.is_dir():
-        app_entries = _iter_layer_files(app_dir, exclude_prefixes=("backend/static",), skip_pycache=True)
-        layer_specs.append(("app_code", app_entries, content_hashes["app_code"]))
-
-    static_dir = app_dir / "backend" / "static"
-    if static_dir.is_dir():
-        static_entries = _iter_layer_files(static_dir, skip_pycache=True)
-        layer_specs.append(("frontend_static", static_entries, content_hashes["frontend_static"]))
-
-    mcp_dir = resources_dir / "mcp-server"
-    if mcp_dir.is_dir() and (mcp_dir / "index.js").is_file():
-        mcp_entries = _iter_layer_files(mcp_dir, skip_pycache=True)
-        layer_specs.append(("mcp_server", mcp_entries, content_hashes["mcp_server"]))
-
-    site_dir = find_site_packages(resources_dir)
-    if site_dir is not None and lock_path.is_file():
-        py_entries = _iter_layer_files(site_dir, skip_pycache=False, skip_redundant_pyc=True)
-        layer_specs.append(("python_deps", py_entries, content_hashes["python_deps"]))
-
-    dwg_exe = find_dwg2dxf_exe(resources_dir)
-    if dwg_exe is not None:
-        dwg_entries = _iter_layer_files(resources_dir / "dwg2dxf", skip_pycache=True)
-        layer_specs.append(("dwg2dxf", dwg_entries, content_hashes["dwg2dxf"]))
-
-    if shell_bin is not None:
-        if not shell_bin.is_file():
-            raise FileNotFoundError(f"shell binary does not exist: {shell_bin}")
-        shell_hash = file_sha256(shell_bin)
-        layer_specs.append(("shell_bin", [(shell_bin.name, shell_bin)], shell_hash))
-
-    if not layer_specs:
-        raise RuntimeError(f"no delta layers found under {resources_dir}")
-
-    layers_manifest: dict[str, dict] = {}
-    for layer_name, entries, content_sha in layer_specs:
+    def _pack_layer(layer_name: str, entries: list[tuple[str, Path]], content_sha: str) -> tuple[str, dict]:
         filename = f"ibk-patch-{clean_version}-{platform}-{layer_name}.tar.gz"
         archive_path = out_dir / filename
         archive_sha, archive_size = write_deterministic_targz(entries, archive_path)
-        layers_manifest[layer_name] = {
+        return layer_name, {
             "filename": filename,
             "url": f"{base}/{quote(filename)}",
             "sha256": archive_sha,
             "size": archive_size,
             "content_sha256": content_sha,
         }
+
+    layers_manifest: dict[str, dict] = {}
+
+    if finalize_only:
+        if not meta_path.is_file():
+            raise FileNotFoundError(f"prebuilt layers metadata not found: {meta_path}")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta.get("version") != clean_version or meta.get("platform") != platform:
+            raise ValueError(
+                f"layers metadata mismatch: got ({meta.get('version')}, {meta.get('platform')}), "
+                f"expected ({clean_version}, {platform})"
+            )
+        for layer_name, info in meta.get("layers", {}).items():
+            archive_path = out_dir / info["filename"]
+            if not archive_path.is_file():
+                raise FileNotFoundError(f"prebuilt layer archive missing: {archive_path}")
+            if archive_path.stat().st_size != info["size"]:
+                raise ValueError(
+                    f"prebuilt layer size mismatch for {layer_name}: "
+                    f"{archive_path.stat().st_size} != {info['size']}"
+                )
+            layers_manifest[layer_name] = {
+                **info,
+                "url": f"{base}/{quote(info['filename'])}",
+            }
+        if shell_bin is not None:
+            if not shell_bin.is_file():
+                raise FileNotFoundError(f"shell binary does not exist: {shell_bin}")
+            shell_hash = file_sha256(shell_bin)
+            _, shell_meta = _pack_layer("shell_bin", [(shell_bin.name, shell_bin)], shell_hash)
+            layers_manifest["shell_bin"] = shell_meta
+        if not layers_manifest:
+            raise RuntimeError(f"no layers present in {meta_path}")
+    else:
+        if resources_dir is None or not resources_dir.is_dir():
+            raise FileNotFoundError(f"resources directory does not exist: {resources_dir}")
+        if lock_path is None:
+            raise ValueError("lock_path is required unless finalize_only=True")
+
+        content_hashes = compute_resource_layer_hashes(resources_dir, lock_path)
+
+        layer_specs: list[tuple[str, list[tuple[str, Path]], str]] = []
+
+        app_dir = resources_dir / "app"
+        if app_dir.is_dir():
+            app_entries = _iter_layer_files(app_dir, exclude_prefixes=("backend/static",), skip_pycache=True)
+            layer_specs.append(("app_code", app_entries, content_hashes["app_code"]))
+
+        static_dir = app_dir / "backend" / "static"
+        if static_dir.is_dir():
+            static_entries = _iter_layer_files(static_dir, skip_pycache=True)
+            layer_specs.append(("frontend_static", static_entries, content_hashes["frontend_static"]))
+
+        mcp_dir = resources_dir / "mcp-server"
+        if mcp_dir.is_dir() and (mcp_dir / "index.js").is_file():
+            mcp_entries = _iter_layer_files(mcp_dir, skip_pycache=True)
+            layer_specs.append(("mcp_server", mcp_entries, content_hashes["mcp_server"]))
+
+        site_dir = find_site_packages(resources_dir)
+        if site_dir is not None and lock_path.is_file():
+            py_entries = _iter_layer_files(site_dir, skip_pycache=False, skip_redundant_pyc=True)
+            layer_specs.append(("python_deps", py_entries, content_hashes["python_deps"]))
+
+        dwg_exe = find_dwg2dxf_exe(resources_dir)
+        if dwg_exe is not None:
+            dwg_entries = _iter_layer_files(resources_dir / "dwg2dxf", skip_pycache=True)
+            layer_specs.append(("dwg2dxf", dwg_entries, content_hashes["dwg2dxf"]))
+
+        if shell_bin is not None:
+            if not shell_bin.is_file():
+                raise FileNotFoundError(f"shell binary does not exist: {shell_bin}")
+            shell_hash = file_sha256(shell_bin)
+            layer_specs.append(("shell_bin", [(shell_bin.name, shell_bin)], shell_hash))
+
+        if not layer_specs:
+            raise RuntimeError(f"no delta layers found under {resources_dir}")
+
+        # zlib/gzip releases the GIL in C, so ThreadPoolExecutor saturates CPU cores without spawn overhead.
+        workers = max(1, min(len(layer_specs), os.cpu_count() or 4))
+        if workers == 1:
+            packed = [_pack_layer(name, entries, csha) for name, entries, csha in layer_specs]
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = [pool.submit(_pack_layer, name, entries, csha) for name, entries, csha in layer_specs]
+                packed = [fut.result() for fut in futs]
+        for layer_name, info in packed:
+            layers_manifest[layer_name] = info
+
+        if layers_only:
+            meta_payload = {
+                "schema": "ibk.patch_layers_meta.v1",
+                "version": clean_version,
+                "platform": platform,
+                "layers": layers_manifest,
+            }
+            meta_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_meta = meta_path.with_suffix(meta_path.suffix + ".tmp")
+            tmp_meta.write_text(json.dumps(meta_payload, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp_meta, meta_path)
+            return meta_payload
 
     manifest: dict = {
         "schema": SCHEMA_VERSION,
@@ -360,6 +442,8 @@ def build_patch_release(
 
     manifest_path = out_dir / "patch-manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    if finalize_only and layers_meta_path is None and default_meta_path.exists():
+        default_meta_path.unlink(missing_ok=True)
     return manifest
 
 
@@ -595,17 +679,20 @@ def prune_node_modules(node_modules_dir: Path) -> dict[str, int]:
 
 
 def _add_build_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--resources", required=True, type=Path, help="path to desktop/build/resources")
+    p.add_argument("--resources", type=Path, help="path to desktop/build/resources (required unless --finalize-only)")
     p.add_argument("--out-dir", required=True, type=Path, help="output folder for patch archives + patch-manifest.json")
     p.add_argument("--version", required=True, help="release version (e.g. 1.7.0)")
     p.add_argument("--platform", default="windows-x86_64", help="target platform key (e.g. windows-x86_64)")
     p.add_argument("--base-url", required=True, help="release download base URL")
-    p.add_argument("--lock", required=True, type=Path, help="path to desktop/requirements.lock")
+    p.add_argument("--lock", type=Path, help="path to desktop/requirements.lock (required unless --finalize-only)")
     p.add_argument("--shell-bin", type=Path, help="path to compiled opentakeoff(.exe) shell binary")
     p.add_argument("--notes", default="", help="release notes summary")
     p.add_argument("--release-url", default="", help="GitHub release HTML URL")
     p.add_argument("--fallback-installer", type=Path, help="optional full installer (*-setup.exe) for fallback")
     p.add_argument("--published-at", help="optional ISO-8601 UTC timestamp")
+    p.add_argument("--layers-only", action="store_true", help="compress layer .tar.gz archives and write intermediate metadata without patch-manifest.json")
+    p.add_argument("--finalize-only", action="store_true", help="read prebuilt layer metadata, optionally pack --shell-bin, hash --fallback-installer, and write patch-manifest.json")
+    p.add_argument("--layers-meta", type=Path, help="path for intermediate layer metadata JSON (defaults to <out-dir>/.patch-layers-meta.json)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -646,6 +733,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(raw_argv)
 
     if args.cmd == "build":
+        if args.layers_only and args.finalize_only:
+            parser.error("--layers-only and --finalize-only cannot be used together")
+        if not args.finalize_only and (args.resources is None or args.lock is None):
+            parser.error("--resources and --lock are required unless --finalize-only is set")
         fb = args.fallback_installer if (args.fallback_installer and str(args.fallback_installer).strip()) else None
         sb = args.shell_bin if (args.shell_bin and str(args.shell_bin).strip()) else None
         manifest = build_patch_release(
@@ -660,9 +751,16 @@ def main(argv: list[str] | None = None) -> int:
             release_url=args.release_url or None,
             fallback_installer=fb,
             published_at=args.published_at,
+            layers_only=args.layers_only,
+            finalize_only=args.finalize_only,
+            layers_meta_path=args.layers_meta,
         )
         summary = ", ".join(f"{k}={v['size'] / (1024 * 1024):.2f}MB" for k, v in manifest["layers"].items())
-        print(f"wrote {args.out_dir / 'patch-manifest.json'} ({manifest['version']} {manifest['platform']}): {summary}")
+        if args.layers_only:
+            meta_dest = args.layers_meta or (args.out_dir / ".patch-layers-meta.json")
+            print(f"wrote prebuilt layers metadata {meta_dest} ({manifest['version']} {manifest['platform']}): {summary}")
+        else:
+            print(f"wrote {args.out_dir / 'patch-manifest.json'} ({manifest['version']} {manifest['platform']}): {summary}")
         return 0
 
     if args.cmd == "write-build-info":

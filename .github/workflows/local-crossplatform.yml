@@ -40,16 +40,25 @@ jobs:
       OTP_COLLAB_STORE: files
     steps:
       - uses: actions/checkout@v4.4.0
+      - name: Exclude build paths from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:LOCALAPPDATA\uv" -ErrorAction SilentlyContinue
+          } catch {}
       - uses: actions/setup-python@v5.6.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: |
+      - uses: astral-sh/setup-uv@v6.8.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
             backend/requirements.txt
             backend/requirements-reading.txt
             backend/requirements-dev.txt
       - name: Install backend dependencies
-        run: python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt pytest pytest-xdist
+        run: uv pip install --system -r backend/requirements.txt -r backend/requirements-dev.txt pytest pytest-xdist
       # The full suite drives the Node readers (plan index, trace engines), which import frontend/ and mcp/ packages.
       - uses: actions/setup-node@v4.4.0
         if: github.event.inputs.suite == 'full'
@@ -62,8 +71,8 @@ jobs:
       - name: Install node deps (full suite only)
         if: github.event.inputs.suite == 'full'
         run: |
-          (cd frontend && npm ci)
-          (cd mcp && npm ci)
+          (cd frontend && npm ci --no-audit --no-fund --prefer-offline)
+          (cd mcp && npm ci --no-audit --no-fund --prefer-offline)
 
       - name: Local-mode smoke (OTP_LOCAL=1, psycopg blocked, GET /api/health)
         run: python scripts/ci/local_smoke.py --block-optional --timeout 300
@@ -72,7 +81,7 @@ jobs:
         if: github.event.inputs.suite != 'full'
         working-directory: backend
         run: >-
-          python -m pytest -q -p no:cacheprovider
+          python -m pytest -q -p no:cacheprovider -n auto
           tests/test_platform_compat.py
           tests/test_local_mode.py
           tests/test_db_optional.py

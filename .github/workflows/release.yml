@@ -1,7 +1,8 @@
 name: Desktop release
 
 # Fast single-job Windows x64 release workflow for IBK-openBIM:
-#   - Builds the Windows x64 NSIS installer + Ed25519 updater signature
+#   - Restores pre-warmed main caches (Rust, downloads, pruned Python, dwg2dxf, uv, npm)
+#   - Overlaps resource assembly with Rust shell compilation, and NSIS bundling with parallel delta-layer compression
 #   - Packages all 6 signed layered delta patch archives (patch-manifest.json + .sig)
 #   - Publishes directly to GitHub Releases with latest.json (no extra plan/publish VMs, no macOS/Linux steps)
 
@@ -26,7 +27,7 @@ concurrency:
 jobs:
   release-windows:
     if: github.repository == 'dixonlesley-coder/IBK-openBIM'
-    runs-on: windows-latest
+    runs-on: ${{ (vars.USE_SELF_HOSTED_WIN == 'true' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')) && fromJSON('["self-hosted", "windows", "x64", "ibk-openbim-release"]') || 'windows-latest' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -41,6 +42,13 @@ jobs:
       - uses: actions/checkout@v4.4.0
         with:
           persist-credentials: false
+
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\uv" -ErrorAction SilentlyContinue
+          } catch {}
 
       - name: Release plan & updater key check
         id: plan
@@ -77,13 +85,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: desktop/src-tauri
+          shared-key: "win-release"
           key: x86_64-pc-windows-msvc
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@v4.4.0
         with:
           node-version-file: .nvmrc
-          cache: ${{ github.ref == 'refs/heads/main' && 'npm' || '' }}
+          cache: npm
           cache-dependency-path: |
             frontend/package-lock.json
             mcp/package-lock.json
@@ -94,11 +103,6 @@ jobs:
           save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: desktop/requirements.lock
 
-      - name: Setup .NET 8 SDK (Windows DWG converter)
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-
       - name: Restore standalone runtime downloads cache
         id: win-downloads-cache
         uses: actions/cache/restore@v4
@@ -106,11 +110,73 @@ jobs:
           path: desktop/build/downloads
           key: win-downloads-${{ hashFiles('desktop/scripts/versions.env') }}
 
+      - name: Restore prebuilt Python runtime cache
+        id: win-python-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            desktop/build/resources/python
+            desktop/build/stamps/win-python.stamp
+          key: win-python-${{ hashFiles('desktop/requirements.lock', 'desktop/scripts/versions.env', 'desktop/scripts/make_patch_release.py') }}
+
+      - name: Restore prebuilt dwg2dxf cache
+        id: win-dwg2dxf-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            desktop/build/resources/dwg2dxf
+            desktop/build/stamps/win-dwg2dxf.stamp
+          key: win-dwg2dxf-${{ hashFiles('backend/reading/dwg2dxf/**') }}
+
+      - name: Setup .NET 8 SDK (only on dwg2dxf cache miss)
+        if: steps.win-dwg2dxf-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@2 --no-audit --no-fund
 
-      - name: Assemble Windows x64 resources
-        run: pwsh -File desktop/scripts/assemble-resources.ps1
+      - name: Assemble Windows x64 resources & compile Tauri shell (parallel)
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          SIGNED: ${{ steps.plan.outputs.signed }}
+        run: |
+          set -uo pipefail
+          LOG_RES="$RUNNER_TEMP/release-assemble.log"
+          LOG_BIN="$RUNNER_TEMP/release-cargo-build.log"
+
+          (
+            set -euo pipefail
+            pwsh -File desktop/scripts/assemble-resources.ps1
+          ) >"$LOG_RES" 2>&1 &
+          PID_RES=$!
+
+          (
+            set -euo pipefail
+            cd desktop/src-tauri
+            # Omit tauri.bundle.conf.json here so Cargo never touches desktop/build/resources while assemble-resources.ps1 runs.
+            build_configs=(--config "{\"version\":\"$VERSION\"}")
+            if [ "$SIGNED" = true ]; then build_configs+=(--config tauri.updater.conf.json); fi
+            tauri build --no-bundle --target x86_64-pc-windows-msvc --features updater "${build_configs[@]}"
+          ) >"$LOG_BIN" 2>&1 &
+          PID_BIN=$!
+
+          RC_RES=0; wait "$PID_RES" || RC_RES=$?
+          RC_BIN=0; wait "$PID_BIN" || RC_BIN=$?
+
+          echo "::group::Assemble Windows x64 resources (exit $RC_RES)"
+          cat "$LOG_RES"
+          echo "::endgroup::"
+
+          echo "::group::Compile Tauri shell binary (exit $RC_BIN)"
+          cat "$LOG_BIN"
+          echo "::endgroup::"
+
+          if [ "$RC_RES" -ne 0 ] || [ "$RC_BIN" -ne 0 ]; then
+            echo "::error::Parallel assemble/compile failed (resources=$RC_RES, shell_bin=$RC_BIN)"
+            exit 1
+          fi
 
       - name: Save standalone runtime downloads cache
         if: github.ref == 'refs/heads/main' && steps.win-downloads-cache.outputs.cache-hit != 'true'
@@ -119,17 +185,78 @@ jobs:
           path: desktop/build/downloads
           key: win-downloads-${{ hashFiles('desktop/scripts/versions.env') }}
 
-      - name: Build Windows x64 NSIS installer
-        working-directory: desktop/src-tauri
+      - name: Save prebuilt Python runtime cache
+        if: github.ref == 'refs/heads/main' && steps.win-python-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            desktop/build/resources/python
+            desktop/build/stamps/win-python.stamp
+          key: win-python-${{ hashFiles('desktop/requirements.lock', 'desktop/scripts/versions.env', 'desktop/scripts/make_patch_release.py') }}
+
+      - name: Save prebuilt dwg2dxf cache
+        if: github.ref == 'refs/heads/main' && steps.win-dwg2dxf-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            desktop/build/resources/dwg2dxf
+            desktop/build/stamps/win-dwg2dxf.stamp
+          key: win-dwg2dxf-${{ hashFiles('backend/reading/dwg2dxf/**') }}
+
+      - name: Bundle NSIS installer & compress resource delta layers (parallel)
         env:
           VERSION: ${{ steps.plan.outputs.version }}
+          TAG: ${{ steps.plan.outputs.tag }}
           SIGNED: ${{ steps.plan.outputs.signed }}
         run: |
-          configs=(--config tauri.bundle.conf.json --config "{\"version\":\"$VERSION\"}")
-          if [ "$SIGNED" = true ]; then configs+=(--config tauri.updater.conf.json); fi
-          tauri build --target x86_64-pc-windows-msvc --features updater --bundles nsis "${configs[@]}"
+          set -uo pipefail
+          PY="$(command -v python3 || command -v python)"
+          mkdir -p dist
+          LOG_NSIS="$RUNNER_TEMP/release-tauri-bundle.log"
+          LOG_LAYERS="$RUNNER_TEMP/release-patch-layers.log"
 
-      - name: Collect installer & package signed delta patch layers
+          (
+            set -euo pipefail
+            cd desktop/src-tauri
+            bundle_configs=(--config tauri.bundle.conf.json --config "{\"version\":\"$VERSION\"}")
+            if [ "$SIGNED" = true ]; then bundle_configs+=(--config tauri.updater.conf.json); fi
+            tauri bundle --target x86_64-pc-windows-msvc --bundles nsis "${bundle_configs[@]}"
+          ) >"$LOG_NSIS" 2>&1 &
+          PID_NSIS=$!
+
+          (
+            set -euo pipefail
+            # Compress the 5 resource layers in parallel while makensis runs; shell_bin is packed in finalize
+            # after tauri bundle completes any binary patching on opentakeoff.exe.
+            "$PY" desktop/scripts/make_patch_release.py build \
+              --resources desktop/build/resources \
+              --out-dir dist \
+              --version "$VERSION" \
+              --platform windows-x86_64 \
+              --base-url "https://github.com/$OTP_UPDATE_REPO/releases/download/$TAG" \
+              --lock desktop/requirements.lock \
+              --layers-only \
+              --layers-meta "$RUNNER_TEMP/patch-layers-meta.json"
+          ) >"$LOG_LAYERS" 2>&1 &
+          PID_LAYERS=$!
+
+          RC_NSIS=0;   wait "$PID_NSIS"   || RC_NSIS=$?
+          RC_LAYERS=0; wait "$PID_LAYERS" || RC_LAYERS=$?
+
+          echo "::group::Bundle Windows x64 NSIS installer (exit $RC_NSIS)"
+          cat "$LOG_NSIS"
+          echo "::endgroup::"
+
+          echo "::group::Compress resource delta patch layers (exit $RC_LAYERS)"
+          cat "$LOG_LAYERS"
+          echo "::endgroup::"
+
+          if [ "$RC_NSIS" -ne 0 ] || [ "$RC_LAYERS" -ne 0 ]; then
+            echo "::error::Parallel bundle/layers failed (nsis=$RC_NSIS, layers=$RC_LAYERS)"
+            exit 1
+          fi
+
+      - name: Finalize installer, shell_bin layer & signed update manifests
         env:
           VERSION: ${{ steps.plan.outputs.version }}
           TAG: ${{ steps.plan.outputs.tag }}
@@ -148,13 +275,13 @@ jobs:
           FALLBACK="$(ls dist/*-setup.exe 2>/dev/null | head -n1 || true)"
           args=(
             build
-            --resources desktop/build/resources
+            --finalize-only
+            --layers-meta "$RUNNER_TEMP/patch-layers-meta.json"
             --out-dir dist
             --version "$VERSION"
             --platform windows-x86_64
             --base-url "https://github.com/$OTP_UPDATE_REPO/releases/download/$TAG"
             --release-url "https://github.com/$OTP_UPDATE_REPO/releases/tag/$TAG"
-            --lock desktop/requirements.lock
             --shell-bin "$SHELL_BIN"
             --notes "IBK-openBIM $VERSION ($CHANNEL) built from ${GITHUB_SHA::12}."
           )

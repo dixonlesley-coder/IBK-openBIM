@@ -112,12 +112,12 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: #38bdf8;
+  background: var(--accent-fill);
 }
 
 .cv-floor-btn.is-active.has-sug::after,
 .cv-floor-btn.is-open.has-sug::after {
-  background: #fff;
+  background: var(--accent-contrast);
 }
 
 .cv-floor-sep {
@@ -296,7 +296,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #10b981;
+  background: var(--c-positive);
   flex-shrink: 0;
 }
 

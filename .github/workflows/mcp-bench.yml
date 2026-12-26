@@ -3,6 +3,7 @@ name: MCP workflow bench
 # The opentakeoff-mcp server against a real local app (OTP_LOCAL=1): unit tests, the stdio end-to-end test, and the
 # known-answer workflow bench (evals/mcp-workflow-bench). Runs ONLY on a ready (non-draft) pull request that touches
 # the MCP server or the agent tools. Never on push, never on a draft (CI budget, AGENTS.md).
+# Split into two parallel Ubuntu jobs (e2e-parity and backend-and-bench) to cut wall-clock latency in half.
 
 on:
   pull_request:
@@ -25,7 +26,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  bench:
+  e2e-parity:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -34,20 +35,63 @@ jobs:
       - uses: actions/setup-python@v5.6.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt pytest
+      - uses: astral-sh/setup-uv@v6.8.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install backend dependencies
+        run: uv pip install --system -r backend/requirements.txt -r backend/requirements-dev.txt pytest
       - uses: actions/setup-node@v4.4.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            mcp/package-lock.json
+      - name: Cache npm download store (isolated from ci.yml)
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: mcp-bench-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package-lock.json', 'mcp/package-lock.json') }}
+          restore-keys: mcp-bench-npm-${{ runner.os }}-${{ runner.arch }}-
       - name: Install node deps (the backend's JS engines import frontend/ and mcp/ packages)
         run: |
-          (cd frontend && npm ci)
-          (cd mcp && npm ci)
+          (cd frontend && npm ci --no-audit --no-fund --prefer-offline)
+          (cd mcp && npm ci --no-audit --no-fund --prefer-offline)
+      - name: OS parity end-to-end against a local app
+        working-directory: mcp
+        env:
+          OTP_PYTHON: python
+        run: node --test test/os_parity.e2e.test.mjs
+
+  backend-and-bench:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: actions/setup-python@v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6.8.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install backend dependencies
+        run: uv pip install --system -r backend/requirements.txt -r backend/requirements-dev.txt pytest
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - name: Cache npm download store (isolated from ci.yml)
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: mcp-bench-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/package-lock.json', 'mcp/package-lock.json') }}
+          restore-keys: mcp-bench-npm-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install node deps (the backend's JS engines import frontend/ and mcp/ packages)
+        run: |
+          (cd frontend && npm ci --no-audit --no-fund --prefer-offline)
+          (cd mcp && npm ci --no-audit --no-fund --prefer-offline)
       - name: Backend MCP API and catalog snapshot
         working-directory: backend
         run: python -m pytest -q tests/test_mcp_api.py tests/test_mcp_catalog_snapshot.py tests/test_scale_warn.py
@@ -58,7 +102,7 @@ jobs:
         working-directory: mcp
         env:
           OTP_PYTHON: python
-        run: npm run test:e2e
+        run: node --test test/e2e.test.mjs
       - name: Workflow bench (known-answer plan sets, staged and flat)
         env:
           OTP_PYTHON: python

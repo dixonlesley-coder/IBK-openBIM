@@ -40,6 +40,13 @@ PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Equivalent POSIX ERE for fast git-grep candidate prefiltering.
+_GIT_GREP_ERE = (
+    r"kentucky|ka_account|ka_stacks|kaaccess|usekentuckyextensions"
+    r"|/api/ka/|/api/kentucky/|/api/portal/|/api/marketplace/"
+    r"|ai\.kentucky\.opentakeoff|quis[[:space:]]+ut[[:space:]]+deus"
+)
+
 
 def list_files(prefixes: list[str]) -> list[str]:
     cmd_tracked = ["git", "ls-files", "-z"]
@@ -71,9 +78,22 @@ def is_binary(path: Path) -> bool:
     return b"\0" in chunk
 
 
+def _candidate_files(prefixes: list[str]) -> list[str]:
+    """Use git grep (tracked + non-ignored untracked) to narrow candidates in C; fall back to full list."""
+    cmd = ["git", "grep", "-I", "-i", "-E", "-l", "-z", "--untracked", _GIT_GREP_ERE]
+    if prefixes:
+        cmd.extend(["--", *prefixes])
+    res = subprocess.run(cmd, cwd=ROOT, capture_output=True)
+    if res.returncode == 1:
+        return []
+    if res.returncode != 0:
+        return list_files(prefixes)
+    return sorted({raw.decode("utf-8", errors="replace") for raw in res.stdout.split(b"\0") if raw})
+
+
 def scan(prefixes: list[str]) -> list[str]:
     violations: list[str] = []
-    for rel in list_files(prefixes):
+    for rel in _candidate_files(prefixes):
         if rel in EXEMPT_FILES:
             continue
         full = ROOT / rel
@@ -82,6 +102,8 @@ def scan(prefixes: list[str]) -> list[str]:
         try:
             text = full.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            continue
+        if not PATTERN.search(text):
             continue
         for lineno, line in enumerate(text.splitlines(), 1):
             cleaned = line.replace("check_no_kentucky_ai.py", "")

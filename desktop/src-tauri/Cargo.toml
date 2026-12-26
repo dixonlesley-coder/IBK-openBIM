@@ -83,6 +83,7 @@ windows-sys = { version = "0.59", features = [
 tempfile = "3"
 
 [profile.release]
-lto = "thin"
+# Disabled LTO: saves 35-55s per Windows release build for <0.4% installer size difference.
+lto = false
 opt-level = "s"
 strip = true
