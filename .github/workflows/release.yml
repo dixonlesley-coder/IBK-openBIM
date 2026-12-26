@@ -78,11 +78,12 @@ jobs:
         with:
           workspaces: desktop/src-tauri
           key: x86_64-pc-windows-msvc
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@v4.4.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          cache: ${{ github.ref == 'refs/heads/main' && 'npm' || '' }}
           cache-dependency-path: |
             frontend/package-lock.json
             mcp/package-lock.json
@@ -90,6 +91,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6.8.0
         with:
           enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: desktop/requirements.lock
 
       - name: Setup .NET 8 SDK (Windows DWG converter)
@@ -97,8 +99,9 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Cache standalone runtime downloads
-        uses: actions/cache@v4
+      - name: Restore standalone runtime downloads cache
+        id: win-downloads-cache
+        uses: actions/cache/restore@v4
         with:
           path: desktop/build/downloads
           key: win-downloads-${{ hashFiles('desktop/scripts/versions.env') }}
@@ -108,6 +111,13 @@ jobs:
 
       - name: Assemble Windows x64 resources
         run: pwsh -File desktop/scripts/assemble-resources.ps1
+
+      - name: Save standalone runtime downloads cache
+        if: github.ref == 'refs/heads/main' && steps.win-downloads-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: desktop/build/downloads
+          key: win-downloads-${{ hashFiles('desktop/scripts/versions.env') }}
 
       - name: Build Windows x64 NSIS installer
         working-directory: desktop/src-tauri
