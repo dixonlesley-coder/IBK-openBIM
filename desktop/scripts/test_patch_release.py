@@ -223,6 +223,69 @@ class PatchReleaseTest(unittest.TestCase):
             disk_manifest = json.loads((out_dir / "patch-manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(disk_manifest, manifest)
 
+    def test_two_phase_layers_only_and_finalize_matches_single_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            res, lock, shell_bin, installer = _make_synthetic_resources(tmp, windows=True)
+            out_single = tmp / "dist-single"
+            out_two = tmp / "dist-two"
+            meta_file = tmp / "layers-meta.json"
+
+            single = mpr.build_patch_release(
+                resources_dir=res,
+                out_dir=out_single,
+                version="1.8.0",
+                platform="windows-x86_64",
+                base_url="https://example.test/dl/v1.8.0",
+                lock_path=lock,
+                shell_bin=shell_bin,
+                notes="two-phase parity",
+                release_url="https://example.test/tag/v1.8.0",
+                fallback_installer=installer,
+                published_at="2026-12-26T00:00:00Z",
+            )
+
+            # Phase 1: resource layers only (concurrent with makensis; no shell_bin or installer yet)
+            meta = mpr.build_patch_release(
+                resources_dir=res,
+                out_dir=out_two,
+                version="1.8.0",
+                platform="windows-x86_64",
+                base_url="https://example.test/dl/v1.8.0",
+                lock_path=lock,
+                layers_only=True,
+                layers_meta_path=meta_file,
+            )
+            self.assertTrue(meta_file.is_file())
+            self.assertFalse((out_two / "patch-manifest.json").exists())
+            self.assertEqual(
+                sorted(meta["layers"]),
+                ["app_code", "dwg2dxf", "frontend_static", "mcp_server", "python_deps"],
+            )
+
+            # Phase 2: pack final post-bundle shell_bin, hash fallback installer, write patch-manifest.json
+            two_phase = mpr.build_patch_release(
+                resources_dir=None,
+                out_dir=out_two,
+                version="1.8.0",
+                platform="windows-x86_64",
+                base_url="https://example.test/dl/v1.8.0",
+                lock_path=None,
+                shell_bin=shell_bin,
+                notes="two-phase parity",
+                release_url="https://example.test/tag/v1.8.0",
+                fallback_installer=installer,
+                published_at="2026-12-26T00:00:00Z",
+                finalize_only=True,
+                layers_meta_path=meta_file,
+            )
+            self.assertEqual(two_phase, single)
+            for name in single["layers"]:
+                self.assertEqual(
+                    (out_single / single["layers"][name]["filename"]).read_bytes(),
+                    (out_two / two_phase["layers"][name]["filename"]).read_bytes(),
+                )
+
     def test_determinism_across_mtimes_and_pycache(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)

@@ -1,6 +1,6 @@
 name: CI
 
-# Fast critical-only CI gate on push/PR (< 2 min).
+# Fast critical-only CI gate on push/PR (< 30s on warm cache).
 # Heavy full-stack suites (Postgres backend, E2E, licenses, audit) are manual workflow_dispatch only.
 
 on:
@@ -25,7 +25,7 @@ concurrency:
 jobs:
   critical:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4.4.0
@@ -35,25 +35,80 @@ jobs:
       - uses: actions/setup-node@v4.4.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            mcp/package-lock.json
-      - name: Critical repo guardrails
+      - name: Cache frontend/node_modules
+        id: fe-nm
+        uses: actions/cache@v4
+        with:
+          path: frontend/node_modules
+          key: ci-fe-nm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'frontend/package-lock.json') }}
+      - name: Cache mcp/node_modules
+        id: mcp-nm
+        uses: actions/cache@v4
+        with:
+          path: mcp/node_modules
+          key: ci-mcp-nm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'mcp/package-lock.json') }}
+      - name: Critical guardrails, frontend build/guards, and MCP checks (parallel)
+        env:
+          FE_NM_HIT: ${{ steps.fe-nm.outputs.cache-hit }}
+          MCP_NM_HIT: ${{ steps.mcp-nm.outputs.cache-hit }}
         run: |
-          python3 scripts/check_no_kentucky_ai.py
-          python3 scripts/check_paid_code.py
-          node scripts/check_doc_links.mjs
-          bash scripts/leak_scan.sh
-      - name: Frontend build & chunk/CSS/i18n guards
-        run: |
-          (cd frontend && npm ci --no-audit --no-fund && npm run build)
-          REQUIRE_STATIC=1 node scripts/test_vite_chunk_graph.mjs
-          node scripts/test_css_tokens.mjs
-          node scripts/test_i18n.mjs
-      - name: MCP check & unit tests
-        working-directory: mcp
-        run: npm ci --no-audit --no-fund && npm run check && npm test
+          set -uo pipefail
+          LOG_GUARD="$RUNNER_TEMP/ci-guardrails.log"
+          LOG_FE="$RUNNER_TEMP/ci-frontend.log"
+          LOG_MCP="$RUNNER_TEMP/ci-mcp.log"
+
+          (
+            set -euo pipefail
+            python3 scripts/check_no_kentucky_ai.py
+            python3 scripts/check_paid_code.py
+            node scripts/check_doc_links.mjs
+            bash scripts/leak_scan.sh
+          ) >"$LOG_GUARD" 2>&1 &
+          PID_GUARD=$!
+
+          (
+            set -euo pipefail
+            if [ "$FE_NM_HIT" != "true" ]; then
+              (cd frontend && npm ci --ignore-scripts --no-audit --no-fund --prefer-offline)
+            fi
+            (cd frontend && npm run build)
+            REQUIRE_STATIC=1 node scripts/test_vite_chunk_graph.mjs
+            node scripts/test_css_tokens.mjs
+            node scripts/test_i18n.mjs
+          ) >"$LOG_FE" 2>&1 &
+          PID_FE=$!
+
+          (
+            set -euo pipefail
+            cd mcp
+            if [ "$MCP_NM_HIT" != "true" ]; then
+              npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
+            fi
+            npm run check
+            npm test
+          ) >"$LOG_MCP" 2>&1 &
+          PID_MCP=$!
+
+          RC_GUARD=0; wait "$PID_GUARD" || RC_GUARD=$?
+          RC_FE=0;    wait "$PID_FE"    || RC_FE=$?
+          RC_MCP=0;   wait "$PID_MCP"   || RC_MCP=$?
+
+          echo "::group::Track 1: Critical repo guardrails (exit $RC_GUARD)"
+          cat "$LOG_GUARD"
+          echo "::endgroup::"
+
+          echo "::group::Track 2: Frontend build & chunk/CSS/i18n guards (exit $RC_FE)"
+          cat "$LOG_FE"
+          echo "::endgroup::"
+
+          echo "::group::Track 3: MCP check & unit tests (exit $RC_MCP)"
+          cat "$LOG_MCP"
+          echo "::endgroup::"
+
+          if [ "$RC_GUARD" -ne 0 ] || [ "$RC_FE" -ne 0 ] || [ "$RC_MCP" -ne 0 ]; then
+            echo "::error::Parallel CI tracks failed (guardrails=$RC_GUARD, frontend=$RC_FE, mcp=$RC_MCP)"
+            exit 1
+          fi
 
   full-backend:
     if: github.event_name == 'workflow_dispatch' && inputs.full_ci == true
@@ -64,11 +119,15 @@ jobs:
       - uses: actions/setup-python@v5.6.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt pytest
+      - uses: astral-sh/setup-uv@v6.8.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - run: uv pip install --system -r backend/requirements.txt -r backend/requirements-dev.txt pytest pytest-xdist
       - name: Backend & MEP pytest
         working-directory: backend
         env:
           OTP_STANDIN_MODE: replay
-        run: python -m pytest tests/test_mep_*.py tests/test_cad_async_progress.py tests/test_antigravity_mcp.py tests/test_vision_plan_indexer.py -q
+        run: python -m pytest -n auto tests/test_mep_*.py tests/test_cad_async_progress.py tests/test_antigravity_mcp.py tests/test_vision_plan_indexer.py -q

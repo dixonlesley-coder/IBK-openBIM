@@ -1,0 +1,181 @@
+name: Warm Windows release cache
+
+# Keeps Windows x64 release caches warm on refs/heads/main so tag builds (release.yml) hit every cache:
+#   - Rust release target (Swatinem/rust-cache, shared-key: win-release)
+#   - Standalone runtime downloads (win-downloads-*)
+#   - Prebuilt pruned bundled Python runtime (win-python-*)
+#   - Prebuilt trimmed dwg2dxf.exe (win-dwg2dxf-*)
+#   - uv wheel cache and npm cache
+# Also runs every 5 days so GitHub's 7-day cache LRU eviction never drops warm main caches.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/src-tauri/**'
+      - 'desktop/requirements.lock'
+      - 'desktop/scripts/versions.env'
+      - 'desktop/scripts/assemble-resources.ps1'
+      - 'desktop/scripts/make_patch_release.py'
+      - 'backend/reading/dwg2dxf/**'
+      - 'frontend/package-lock.json'
+      - 'mcp/package-lock.json'
+      - '.github/workflows/warm-windows-release-cache.yml'
+  schedule:
+    - cron: '0 4 */5 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-windows-release-cache
+  cancel-in-progress: true
+
+jobs:
+  warm-windows:
+    if: github.repository == 'dixonlesley-coder/IBK-openBIM'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\uv" -ErrorAction SilentlyContinue
+          } catch {}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+          shared-key: "win-release"
+          key: x86_64-pc-windows-msvc
+
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            mcp/package-lock.json
+
+      - uses: astral-sh/setup-uv@v6.8.0
+        with:
+          enable-cache: true
+          save-cache: true
+          cache-dependency-glob: desktop/requirements.lock
+
+      - name: Restore standalone runtime downloads cache
+        id: win-downloads-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: desktop/build/downloads
+          key: win-downloads-${{ hashFiles('desktop/scripts/versions.env') }}
+
+      - name: Restore prebuilt Python runtime cache
+        id: win-python-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            desktop/build/resources/python
+            desktop/build/stamps/win-python.stamp
+          key: win-python-${{ hashFiles('desktop/requirements.lock', 'desktop/scripts/versions.env', 'desktop/scripts/make_patch_release.py') }}
+
+      - name: Restore prebuilt dwg2dxf cache
+        id: win-dwg2dxf-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            desktop/build/resources/dwg2dxf
+            desktop/build/stamps/win-dwg2dxf.stamp
+          key: win-dwg2dxf-${{ hashFiles('backend/reading/dwg2dxf/**') }}
+
+      - name: Setup .NET 8 SDK (only on dwg2dxf cache miss)
+        if: steps.win-dwg2dxf-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Warm Rust release target, runtime caches, and npm cache (parallel)
+        run: |
+          set -uo pipefail
+          LOG_RUST="$RUNNER_TEMP/warm-rust.log"
+          LOG_RES="$RUNNER_TEMP/warm-resources.log"
+          LOG_NPM="$RUNNER_TEMP/warm-npm.log"
+
+          (
+            set -euo pipefail
+            cd desktop/src-tauri
+            cargo build --release --target x86_64-pc-windows-msvc --features updater
+          ) >"$LOG_RUST" 2>&1 &
+          PID_RUST=$!
+
+          (
+            set -euo pipefail
+            pwsh -File desktop/scripts/assemble-resources.ps1 -OnlyPrebuildCaches
+          ) >"$LOG_RES" 2>&1 &
+          PID_RES=$!
+
+          (
+            set -euo pipefail
+            (cd frontend && npm ci --ignore-scripts --no-audit --no-fund --prefer-offline)
+            (cd mcp && npm ci --ignore-scripts --no-audit --no-fund --prefer-offline)
+          ) >"$LOG_NPM" 2>&1 &
+          PID_NPM=$!
+
+          RC_RUST=0; wait "$PID_RUST" || RC_RUST=$?
+          RC_RES=0;  wait "$PID_RES"  || RC_RES=$?
+          RC_NPM=0;  wait "$PID_NPM"  || RC_NPM=$?
+
+          echo "::group::Rust release warm build (exit $RC_RUST)"
+          cat "$LOG_RUST"
+          echo "::endgroup::"
+
+          echo "::group::Runtime caches warm build (exit $RC_RES)"
+          cat "$LOG_RES"
+          echo "::endgroup::"
+
+          echo "::group::npm cache warm install (exit $RC_NPM)"
+          cat "$LOG_NPM"
+          echo "::endgroup::"
+
+          if [ "$RC_RUST" -ne 0 ] || [ "$RC_RES" -ne 0 ] || [ "$RC_NPM" -ne 0 ]; then
+            echo "::error::Cache warmup failed (rust=$RC_RUST, resources=$RC_RES, npm=$RC_NPM)"
+            exit 1
+          fi
+
+      - name: Save standalone runtime downloads cache
+        if: steps.win-downloads-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: desktop/build/downloads
+          key: win-downloads-${{ hashFiles('desktop/scripts/versions.env') }}
+
+      - name: Save prebuilt Python runtime cache
+        if: steps.win-python-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            desktop/build/resources/python
+            desktop/build/stamps/win-python.stamp
+          key: win-python-${{ hashFiles('desktop/requirements.lock', 'desktop/scripts/versions.env', 'desktop/scripts/make_patch_release.py') }}
+
+      - name: Save prebuilt dwg2dxf cache
+        if: steps.win-dwg2dxf-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            desktop/build/resources/dwg2dxf
+            desktop/build/stamps/win-dwg2dxf.stamp
+          key: win-dwg2dxf-${{ hashFiles('backend/reading/dwg2dxf/**') }}
