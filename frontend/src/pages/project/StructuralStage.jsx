@@ -243,7 +243,7 @@ export default function StructuralStage({ id, canEdit = true, onGo, onEstimateUp
         <div className="disc-kpi disc-kpi-accent">
           <span className="disc-kpi-label">{tx("Total Rebar")}</span>
           <span className="disc-kpi-val">
-            {fmt(totals.rebar_kg, 1)} kg <small>({fmt(totals.rebar_ton, 2)} t)</small>
+            {fmt(totals.rebar_kg, 1)} kg <small>{`(${fmt(totals.rebar_ton, 2)} t)`}</small>
           </span>
         </div>
       </div>
