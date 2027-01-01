@@ -52,8 +52,8 @@
     "cursor"
   ],
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.30.0",
-    "@opendataloader/pdf": "2.5.24",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@opendataloader/pdf": "2.7.0",
     "cacache": "20.0.4",
     "p-limit": "7.3.3",
     "pdf-lib": "1.17.1",
@@ -61,6 +61,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "ajv": "^8.20.0"
+    "ajv": "^8.21.0"
   }
 }
