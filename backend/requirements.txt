@@ -45,7 +45,7 @@ numpy<3
 ezdxf==1.4.5
 pillow==13.0.0
 
-boto3>=1.35,<2  # shared R2 workspace files in explicit replica mode
+boto3>=1.45.9,<2  # shared R2 workspace files in explicit replica mode
 psutil==7.2.2  # BSD-3; process trees, memory and pid checks on Windows/macOS (platform_compat.py)
 
 # Bidirectional IFC4 BIM import/export & storey GLB mesh generation (backend/mep_ifc/)
